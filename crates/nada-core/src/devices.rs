@@ -1,4 +1,5 @@
 //! The public parameter registry. A row defines both its TOML name and its DSP slot.
+pub mod chimera;
 mod effects;
 mod instruments;
 pub mod neural_amp;
