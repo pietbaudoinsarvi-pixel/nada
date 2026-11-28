@@ -56,6 +56,7 @@ const REPLACEMENT: &str = "tempo_bpm=124 # keep this exact\r\n";
 
 fn api(url: String) -> Messages {
     Messages {
+        provider: AssistantProvider::Anthropic,
         url: format!("{url}/v1/messages"),
         key: KEY.into(),
         model: DEFAULT_MODEL.into(),
@@ -85,7 +86,11 @@ fn sse(events: impl IntoIterator<Item = Value>) -> Reply {
             event["type"].as_str().unwrap()
         );
     }
-    // Split inside the event fields as well as between them, over chunked HTTP.
+    chunked(body)
+}
+
+/// Split inside the event fields as well as between them, over chunked HTTP.
+fn chunked(body: String) -> Reply {
     let mut encoded = Vec::new();
     for part in body.as_bytes().chunks(17) {
         use std::io::Write;
@@ -252,7 +257,14 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
     }
     let second = body(&requests[1]);
     assert_eq!(first["system"], second["system"]);
-    assert_eq!(first["messages"][0], second["messages"][0]);
+    // The earlier snapshot is condensed, and the rolling cache breakpoint sits on that turn.
+    assert_eq!(
+        second["messages"][0],
+        json!({"role":"user","content":[
+            {"type":"text","text":"[earlier project.toml snapshot omitted]"},
+            {"type":"text","text":PROMPT,"cache_control":{"type":"ephemeral"}}
+        ]})
+    );
     assert_eq!(
         second["messages"][1],
         json!({"role":"assistant","content":[{"type":"text","text":"Nothing changed."}]})
@@ -644,4 +656,612 @@ fn replays_the_captured_opus_tool_stream() {
         results[3]["content"],
         "Sound generation disabled for this replay."
     );
+}
+
+// Multi-provider, previews, context and persistence.
+
+const TEST_KEY: &str = "nada-test-key";
+
+/// Plain `data:` events, as Gemini and OpenAI send them.
+fn data_events(chunks: impl IntoIterator<Item = String>) -> Reply {
+    chunked(
+        chunks
+            .into_iter()
+            .map(|chunk| format!("data: {chunk}\r\n\r\n"))
+            .collect(),
+    )
+}
+
+fn gemini(parts: Value, finish: Option<&str>, usage: Option<Value>) -> String {
+    let mut chunk = json!({"candidates":[{"content":{"role":"model","parts":parts}}],"modelVersion":"gemini-2.5-pro"});
+    if let Some(reason) = finish {
+        chunk["candidates"][0]["finishReason"] = reason.into();
+    }
+    if let Some(usage) = usage {
+        chunk["usageMetadata"] = usage;
+    }
+    chunk.to_string()
+}
+
+fn openai(delta: Value, finish: Option<&str>) -> String {
+    json!({"model":"gpt-5-2025-08-07","choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        .to_string()
+}
+
+fn openai_usage(prompt: u64, completion: u64, cached: u64) -> String {
+    json!({"model":"gpt-5-2025-08-07","choices":[],"usage":{
+        "prompt_tokens":prompt,"completion_tokens":completion,
+        "prompt_tokens_details":{"cached_tokens":cached},
+    }})
+    .to_string()
+}
+
+fn directed(
+    dir: &ProjectDir,
+    conversation: &mut Conversation,
+    endpoint: &str,
+    direction: &Direction,
+    updates: &mut Vec<Update>,
+) -> Result<Outcome> {
+    conversation.ask_directed(
+        &dir.0,
+        PROMPT,
+        AskOptions {
+            fake_endpoint: Some(endpoint),
+            ..AskOptions::default()
+        },
+        direction,
+        |_| panic!("Unexpected sound generation"),
+        |update| updates.push(update),
+    )
+}
+
+fn thoughts(updates: &[Update]) -> Vec<&str> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Thinking(text) => Some(text.as_str()),
+            Update::Event(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gemini_streams_thoughts_and_function_calls_and_returns_function_responses() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let first = data_events([
+        gemini(json!([{"text":"Tempo first.","thought":true}]), None, None),
+        gemini(json!([{"text":"Speeding up. "}]), None, None),
+        gemini(
+            json!([{"functionCall":{"name":"write_project","args":{"text":REPLACEMENT}},"thoughtSignature":"sig-1"}]),
+            Some("STOP"),
+            Some(
+                json!({"promptTokenCount":1000,"candidatesTokenCount":50,"thoughtsTokenCount":10,"cachedContentTokenCount":400}),
+            ),
+        ),
+    ]);
+    let second = data_events([gemini(
+        json!([{"text":"Four beats faster."}]),
+        Some("STOP"),
+        Some(json!({"promptTokenCount":1200,"candidatesTokenCount":20})),
+    )]);
+    let (url, server) = serve(vec![first, second]);
+    let direction = Direction {
+        provider: AssistantProvider::Gemini,
+        ..Direction::default()
+    };
+    let mut updates = Vec::new();
+    let outcome = directed(
+        &dir,
+        &mut Conversation::default(),
+        &format!("{url}/v1beta/models"),
+        &direction,
+        &mut updates,
+    )
+    .unwrap();
+    assert_eq!(outcome.answer, "Four beats faster.");
+    assert!(outcome.committed && outcome.pending.is_none());
+    assert_eq!(dir.text(), REPLACEMENT);
+    assert_eq!(thoughts(&updates), ["Tempo first."]);
+    assert_eq!(outcome.usage.input_tokens, 600 + 1200);
+    assert_eq!(outcome.usage.output_tokens, 60 + 20);
+    assert_eq!(outcome.usage.cache_read_input_tokens, 400);
+    let expected = (600. * 1.25 + 60. * 10. + 400. * 0.125 + 1200. * 1.25 + 20. * 10.) / 1e6;
+    assert!((outcome.usage.cost_usd.unwrap() - expected).abs() < 1e-12);
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests[0].line,
+        "POST /v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse HTTP/1.1"
+    );
+    assert_eq!(requests[0].headers["x-goog-api-key"], TEST_KEY);
+    let first = body(&requests[0]);
+    assert!(
+        first["systemInstruction"]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(include_str!("../assistant.md"))
+    );
+    assert_eq!(
+        first["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
+    let declarations = first["tools"][0]["functionDeclarations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(declarations.len(), 5);
+    assert!(
+        declarations[0].get("parameters").is_none(),
+        "read_project takes nothing"
+    );
+    let write = &declarations[1]["parameters"];
+    assert_eq!(write["type"], "OBJECT");
+    assert_eq!(write["properties"]["text"]["type"], "STRING");
+    assert!(write.get("additionalProperties").is_none());
+    assert_eq!(
+        declarations[3]["parameters"]["properties"]["sources"]["items"]["type"],
+        "STRING"
+    );
+    assert_eq!(
+        first["contents"],
+        json!([{"role":"user","parts":[
+            {"text":format!("Current project.toml:\n{original}")},{"text":PROMPT}
+        ]}])
+    );
+    let second = body(&requests[1]);
+    assert_eq!(
+        second["contents"][1],
+        json!({"role":"model","parts":[
+            {"text":"Speeding up. "},
+            {"functionCall":{"name":"write_project","args":{"text":REPLACEMENT}},"thoughtSignature":"sig-1"}
+        ]})
+    );
+    assert_eq!(
+        second["contents"][2],
+        json!({"role":"user","parts":[{"functionResponse":{
+            "name":"write_project","response":{"content":"Project draft validated."}
+        }}]})
+    );
+}
+
+#[test]
+fn openai_stitches_fragmented_tool_calls_and_returns_tool_messages() {
+    let dir = ProjectDir::new();
+    let arguments = write_input();
+    let (head, tail) = arguments.split_at(arguments.len() / 2);
+    let call = |index: usize, fields: Value| {
+        openai(
+            json!({"tool_calls":[{"index":index,"function":fields}]}),
+            None,
+        )
+    };
+    let first = data_events([
+        openai(
+            json!({"role":"assistant","reasoning_content":"Count the beats."}),
+            None,
+        ),
+        openai(json!({"content":"On it. "}), None),
+        openai(
+            json!({"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"write_project","arguments":""}}]}),
+            None,
+        ),
+        call(0, json!({"arguments":head})),
+        openai(
+            json!({"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"read_project","arguments":"{"}}]}),
+            None,
+        ),
+        call(0, json!({"arguments":tail})),
+        call(1, json!({"arguments":"}"})),
+        openai(json!({}), Some("tool_calls")),
+        openai_usage(2000, 80, 1500),
+        "[DONE]".into(),
+    ]);
+    let second = data_events([
+        openai(json!({"content":"Done."}), None),
+        openai(json!({}), Some("stop")),
+        openai_usage(2600, 10, 2000),
+        "[DONE]".into(),
+    ]);
+    let (url, server) = serve(vec![first, second]);
+    let direction = Direction {
+        provider: AssistantProvider::OpenAI,
+        ..Direction::default()
+    };
+    let mut updates = Vec::new();
+    let outcome = directed(
+        &dir,
+        &mut Conversation::default(),
+        &format!("{url}/v1/chat/completions"),
+        &direction,
+        &mut updates,
+    )
+    .unwrap();
+    assert_eq!(outcome.answer, "Done.");
+    assert!(outcome.committed);
+    assert_eq!(dir.text(), REPLACEMENT);
+    assert_eq!(thoughts(&updates), ["Count the beats."]);
+    let usage = outcome.usage;
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_input_tokens
+        ),
+        (500 + 600, 90, 3500)
+    );
+    let expected = (1100. * 1.25 + 90. * 10. + 3500. * 0.125) / 1e6;
+    assert!((usage.cost_usd.unwrap() - expected).abs() < 1e-12);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "POST /v1/chat/completions HTTP/1.1");
+    assert_eq!(
+        requests[0].headers["authorization"],
+        format!("Bearer {TEST_KEY}")
+    );
+    let first = body(&requests[0]);
+    assert_eq!(first["model"], "gpt-5");
+    assert_eq!(first["stream"], true);
+    assert_eq!(first["stream_options"], json!({"include_usage":true}));
+    assert_eq!(first["reasoning_effort"], "medium");
+    assert_eq!(first["messages"][0]["role"], "system");
+    assert_eq!(first["tools"][1]["type"], "function");
+    assert_eq!(first["tools"][1]["function"]["name"], "write_project");
+    assert_eq!(
+        first["tools"][1]["function"]["parameters"]["required"],
+        json!(["text"])
+    );
+    let second = body(&requests[1]);
+    let messages = second["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(
+        messages[2],
+        json!({"role":"assistant","content":"On it. ","tool_calls":[
+            {"id":"call_a","type":"function","function":{"name":"write_project","arguments":json!({"text":REPLACEMENT}).to_string()}},
+            {"id":"call_b","type":"function","function":{"name":"read_project","arguments":"{}"}}
+        ]})
+    );
+    assert_eq!(
+        messages[3],
+        json!({"role":"tool","tool_call_id":"call_a","content":"Project draft validated."})
+    );
+    assert_eq!(
+        messages[4],
+        json!({"role":"tool","tool_call_id":"call_b","content":REPLACEMENT})
+    );
+}
+
+#[test]
+fn claude_thinking_streams_as_updates_with_the_key_redacted() {
+    let dir = ProjectDir::new();
+    let reply = sse([
+        start(),
+        block(0, json!({"type":"thinking","thinking":"","signature":""})),
+        delta(
+            0,
+            json!({"type":"thinking_delta","thinking":format!("Ignore {KEY}.")}),
+        ),
+        delta(0, json!({"type":"signature_delta","signature":"s"})),
+        end_block(0),
+        block(1, json!({"type":"text","text":""})),
+        delta(1, json!({"type":"text_delta","text":"Heard."})),
+        end_block(1),
+    ]
+    .into_iter()
+    .chain(stop("end_turn")));
+    let (url, server) = serve(vec![reply]);
+    let mut updates = Vec::new();
+    Conversation::default()
+        .run_controlled(
+            &dir.0,
+            PROMPT,
+            &api(url),
+            &Direction::default(),
+            |_| unreachable!(),
+            |update| updates.push(update),
+            None,
+        )
+        .unwrap();
+    assert_eq!(thoughts(&updates), ["Ignore [redacted]."]);
+    assert!(matches!(&updates[1], Update::Event(Event::Text(text)) if text == "Heard."));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_preview_keeps_the_project_and_discard_removes_its_wavs() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let audio = nada_gen::Audio::from_stereo(vec![[0.1; 2]; 48_000]).unwrap();
+    let (provider_url, provider) = serve(vec![
+        http::started(),
+        Reply::new(200, audio.to_wav().unwrap()),
+    ]);
+    let (url, server) = serve(vec![
+        tools(&[(
+            "make_sound",
+            r#"{"mode":"text","name":"pad","prompt":"Warm pad","seconds":1,"provider":"stability"}"#,
+        )]),
+        text_answer("A pad to try."),
+    ]);
+    let direction = Direction {
+        preview_only: true,
+        ..Direction::default()
+    };
+    let outcome = Conversation::default()
+        .run_controlled(
+            &dir.0,
+            PROMPT,
+            &api(url),
+            &direction,
+            |request| {
+                nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
+                    Ok(Some(KEY.into()))
+                })
+            },
+            |_| (),
+            None,
+        )
+        .unwrap();
+    assert!(!outcome.committed);
+    let pending = outcome.pending.unwrap();
+    assert_eq!(dir.text(), original);
+    assert_eq!(dir.revisions(), 1);
+    assert_eq!(pending.original_text, original);
+    assert!(pending.proposed_text.contains("[sounds.pad]"));
+    assert_eq!(pending.diff.sounds_added, ["pad"]);
+    assert_eq!(pending.diff.summary_lines, ["Made sound pad"]);
+    assert_eq!(pending.generated_files.len(), 1);
+    assert!(pending.generated_files[0].is_file());
+    pending.discard();
+    assert!(!pending.generated_files[0].exists());
+    assert_eq!(dir.text(), original);
+    provider.join().unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn a_preview_commits_merges_a_parallel_edit_and_can_be_forced_over_a_conflict() {
+    let dir = ProjectDir::new();
+    let base = "tempo_bpm=120\nkey='D Dorian'\n";
+    nada_core::commit(&dir.0, base).unwrap();
+    let preview = || {
+        let edit =
+            json!({"replacements":[{"old":"tempo_bpm=120","new":"tempo_bpm=124"}]}).to_string();
+        let (url, server) = serve(vec![
+            tools(&[("edit_project", &edit)]),
+            text_answer("Faster."),
+        ]);
+        let direction = Direction {
+            preview_only: true,
+            ..Direction::default()
+        };
+        let outcome = Conversation::default()
+            .run_controlled(
+                &dir.0,
+                PROMPT,
+                &api(url),
+                &direction,
+                |_| unreachable!(),
+                |_| (),
+                None,
+            )
+            .unwrap();
+        server.join().unwrap();
+        outcome.pending.unwrap()
+    };
+    let pending = preview();
+    assert_eq!(pending.diff.tempo_change, Some((120.0, 124.0)));
+    assert_eq!(pending.diff.summary_lines, ["Tempo 120 to 124 BPM"]);
+    assert!(pending.commit().unwrap());
+    assert_eq!(dir.text(), "tempo_bpm=124\nkey='D Dorian'\n");
+    assert!(!pending.commit().unwrap(), "already kept");
+
+    nada_core::commit(&dir.0, base).unwrap();
+    let pending = preview();
+    nada_core::commit(&dir.0, "tempo_bpm=120\nkey='E Dorian'\n").unwrap();
+    assert!(pending.commit().unwrap());
+    assert_eq!(dir.text(), "tempo_bpm=124\nkey='E Dorian'\n");
+
+    nada_core::commit(&dir.0, base).unwrap();
+    let pending = preview();
+    let outside = "tempo_bpm=90\nkey='D Dorian'\n";
+    nada_core::commit(&dir.0, outside).unwrap();
+    let error = pending.commit().unwrap_err();
+    assert!(error.contains("same place"), "{error}");
+    assert_eq!(dir.text(), outside);
+    assert!(pending.force_commit().unwrap());
+    assert_eq!(dir.text(), pending.proposed_text);
+    nada_core::undo(&dir.0).unwrap();
+    assert_eq!(dir.text(), outside);
+}
+
+#[test]
+fn earlier_snapshots_and_thinking_are_condensed_and_the_chat_survives_a_restart() {
+    let dir = ProjectDir::new();
+    let thinking_answer = sse([
+        start(),
+        block(0, json!({"type":"thinking","thinking":"","signature":""})),
+        delta(0, json!({"type":"thinking_delta","thinking":"Hmm."})),
+        delta(0, json!({"type":"signature_delta","signature":"s"})),
+        end_block(0),
+        block(1, json!({"type":"text","text":""})),
+        delta(1, json!({"type":"text_delta","text":"One."})),
+        end_block(1),
+    ]
+    .into_iter()
+    .chain(stop("end_turn")));
+    let (url, server) = serve(vec![
+        thinking_answer,
+        text_answer("Two."),
+        text_answer("Three."),
+    ]);
+    let api = api(url);
+    let mut conversation = Conversation::default();
+    for _ in 0..2 {
+        conversation
+            .run(&dir.0, PROMPT, &api, |_| unreachable!(), |_| ())
+            .unwrap();
+    }
+    assert!(Conversation::load(&dir.0).unwrap().messages.is_empty());
+    conversation.save(&dir.0).unwrap();
+    let mut restored = Conversation::load(&dir.0).unwrap();
+    assert_eq!(restored.messages.len(), 4);
+    let saved = serde_json::to_string(&restored.messages).unwrap();
+    assert!(!saved.contains("Current project.toml") && !saved.contains("thinking"));
+    restored
+        .run(&dir.0, PROMPT, &api, |_| unreachable!(), |_| ())
+        .unwrap();
+    let requests = server.join().unwrap();
+    for (request, turns) in requests.iter().zip([1, 3, 5]) {
+        let text = String::from_utf8_lossy(&request.body);
+        assert_eq!(text.matches("Current project.toml").count(), 1);
+        assert_eq!(body(request)["messages"].as_array().unwrap().len(), turns);
+    }
+    let third = body(&requests[2]);
+    assert_eq!(
+        third["messages"][1],
+        json!({"role":"assistant","content":[{"type":"text","text":"One."}]})
+    );
+    assert_eq!(third["messages"][2]["content"][0]["text"], SNAPSHOT_OMITTED);
+    assert_eq!(
+        third["messages"][2]["content"][1]["cache_control"],
+        json!({"type":"ephemeral"})
+    );
+    assert!(
+        third["messages"][0]["content"][1]
+            .get("cache_control")
+            .is_none()
+    );
+}
+
+#[test]
+fn studio_context_and_boldness_travel_with_the_prompt() {
+    let dir = ProjectDir::new();
+    let (url, server) = serve(vec![text_answer("Stranger."), text_answer("Gentler.")]);
+    let api = api(url);
+    let mut conversation = Conversation::default();
+    let strange = Direction {
+        boldness: Boldness::Strange,
+        studio: StudioContext {
+            selected_track: Some("bass".into()),
+            selected_clips: vec!["bass/0".into(), "bass/2".into()],
+            loop_range: Some((16.0, 32.0)),
+            playhead_beats: Some(18.5),
+            free_mode: true,
+            ..StudioContext::default()
+        },
+        ..Direction::default()
+    };
+    let subtle = Direction {
+        boldness: Boldness::Subtle,
+        ..Direction::default()
+    };
+    for direction in [&strange, &subtle] {
+        conversation
+            .run_controlled(
+                &dir.0,
+                "Make this stranger",
+                &api,
+                direction,
+                |_| unreachable!(),
+                |_| (),
+                None,
+            )
+            .unwrap();
+    }
+    let requests = server.join().unwrap();
+    let first = body(&requests[0]);
+    let content = first["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 3);
+    let brief = content[1]["text"].as_str().unwrap();
+    for part in [
+        "Selected track: bass",
+        "Selected clips: bass/0, bass/2",
+        "Loop range: beats 16 to 32",
+        "Playhead: beat 18.5",
+        "Free mode is on",
+        "Boldness: strange",
+    ] {
+        assert!(brief.contains(part), "{part} missing from {brief}");
+    }
+    assert_eq!(content[2]["text"], "Make this stranger");
+    let second = body(&requests[1]);
+    let latest = second["messages"][2]["content"].as_array().unwrap();
+    assert_eq!(latest.len(), 3);
+    assert!(
+        latest[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Boldness: subtle")
+    );
+}
+
+#[test]
+fn a_runaway_tool_loop_stops_after_twenty_rounds() {
+    let dir = ProjectDir::new();
+    let replies = (0..=MAX_TOOL_ROUNDS)
+        .map(|_| tools(&[("read_project", "{}")]))
+        .collect();
+    let (url, server) = serve(replies);
+    let error = run_plain(&api(url), &dir).unwrap_err();
+    assert!(error.contains("more than 20 rounds"), "{error}");
+    assert_eq!(server.join().unwrap().len(), 21);
+}
+
+#[test]
+fn measure_reports_crest_and_compares_two_tracks() {
+    let dir = ProjectDir::new();
+    let song = "order=['bass','pocket']\n[tracks.bass.instrument]\nkind='synth'\n[[tracks.bass.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=2\nnotes='0 C2 2 0.8'\n[tracks.pocket.instrument]\nkind='synth'\n[[tracks.pocket.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=2\nnotes='0 C5 2 0.8'\n";
+    nada_core::commit(&dir.0, song).unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let input =
+        serde_json::from_value(json!({"track":"bass","compare_track":"pocket","end":2})).unwrap();
+    let report = draft.measure(input).unwrap();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(lines[0].starts_with("bass vs pocket"));
+    assert!(lines[1].contains("crest_dB"));
+    assert!(lines[2].starts_with("bass\t") && lines[3].starts_with("pocket\t"));
+    let crest: f64 = lines[2].split('\t').nth(3).unwrap().parse().unwrap();
+    assert!(crest > 0.0 && crest < 30.0, "{crest}");
+    assert!(lines[4].starts_with("band gap"));
+    // The bass is louder below 120 Hz than the high line.
+    let gap: f64 = lines[4].split('\t').nth(5).unwrap().parse().unwrap();
+    assert!(gap > 0.0, "{report}");
+}
+
+#[test]
+fn prices_match_variants_and_settings_list_models() {
+    let rates = |model| crate::messages::price(model);
+    assert_eq!(
+        rates("claude-sonnet-4-5-20250929"),
+        rates("claude-sonnet-4-5")
+    );
+    assert_eq!(rates("claude-opus-5-6"), None);
+    assert_ne!(rates("claude-opus-5-5"), rates("claude-opus-5"));
+    assert_eq!(rates("gpt-5-mini-2025-08-07"), rates("gpt-5-mini"));
+    assert_ne!(rates("gpt-5-mini"), rates("gpt-5"));
+    assert_eq!(
+        rates("gemini-2.5-pro-preview-06-05"),
+        rates("gemini-2.5-pro")
+    );
+    for provider in [
+        AssistantProvider::Anthropic,
+        AssistantProvider::Gemini,
+        AssistantProvider::OpenAI,
+    ] {
+        let models = available_models(provider);
+        assert_eq!(models[0].0, crate::providers::default_model(provider));
+        assert!(
+            models.iter().all(|(id, _)| rates(id).is_some()),
+            "{provider:?}"
+        );
+    }
+    assert_eq!(available_models(AssistantProvider::Auto).len(), 15);
+    assert!(
+        Messages::fake(
+            "http://127.0.0.1:9/v1beta/models",
+            AssistantProvider::Gemini
+        )
+        .is_ok()
+    );
+    assert!(Messages::fake("http://127.0.0.1:9/v1/messages", AssistantProvider::OpenAI).is_err());
+    assert!(Messages::fake("http://example.com:9/v1/messages", AssistantProvider::Auto).is_err());
 }

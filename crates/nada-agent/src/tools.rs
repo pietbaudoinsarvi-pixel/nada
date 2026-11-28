@@ -1,5 +1,5 @@
 use crate::{
-    Event, Result,
+    Event, Result, Update,
     project::{Draft, Measure, Replacement, SoundRequest},
 };
 use nada_gen::{GeneratedSound, GenerationRequest};
@@ -62,9 +62,10 @@ pub(crate) fn definitions() -> Value {
         ),
         definition(
             "measure",
-            "Measure stereo peak, loudness, width and band power from the draft's mix or one track. Range is absolute quarter-note beats, start inclusive and end exclusive. Omit the range for the whole arrangement and tail.",
+            "Measure stereo peak, loudness, crest factor, width and band power from the draft's mix or one track. Give compare_track to measure a second track over the same range and see where their bands overlap, for masking. Range is absolute quarter-note beats, start inclusive and end exclusive. Omit the range for the whole arrangement and tail.",
             json!({
                 "track": {"type":"string"},
+                "compare_track": {"type":"string"},
                 "start": {"type":"number","minimum":0},
                 "end": {"type":"number","minimum":0},
             }),
@@ -78,7 +79,7 @@ pub(crate) fn run(
     block: &Value,
     input_error: Option<&str>,
     generate: &impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
-    emit: &mut impl FnMut(Event),
+    emit: &mut impl FnMut(Update),
 ) -> Result<Value> {
     let id = block["id"]
         .as_str()
@@ -100,24 +101,33 @@ pub(crate) fn run(
             format!("Making sound: {sound_name}, {} s", input["seconds"])
         }
         "make_sound" => format!("Making sound: {sound_name}"),
-        "measure" => format!("Measuring {}", input["track"].as_str().unwrap_or("the mix")),
+        "measure" => match input["compare_track"].as_str() {
+            Some(other) => format!(
+                "Comparing {} with {other}",
+                input["track"].as_str().unwrap_or("the mix")
+            ),
+            None => format!("Measuring {}", input["track"].as_str().unwrap_or("the mix")),
+        },
         _ => "Checking a tool call".into(),
     };
-    emit(Event::ToolStarted(label));
+    emit(Event::ToolStarted(label).into());
     let result = input_error.map_or_else(
         || execute(draft, name, input, generate),
         |error| Err(error.into()),
     );
     Ok(match result {
         Ok((content, progress)) => {
-            emit(Event::ToolFinished(progress));
+            emit(Event::ToolFinished(progress).into());
             json!({"type":"tool_result","tool_use_id":id,"content":content})
         }
         Err(error) => {
-            emit(Event::ToolFinished(format!(
-                "Tool returned an error: {}",
-                error.lines().next().unwrap_or_default()
-            )));
+            emit(
+                Event::ToolFinished(format!(
+                    "Tool returned an error: {}",
+                    error.lines().next().unwrap_or_default()
+                ))
+                .into(),
+            );
             json!({"type":"tool_result","tool_use_id":id,"content":error,"is_error":true})
         }
     })
