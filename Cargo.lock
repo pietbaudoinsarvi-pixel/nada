@@ -1554,6 +1554,7 @@ dependencies = [
  "minreq",
  "nada-fit",
  "nanomp3",
+ "native-tls",
  "rubato 0.16.2",
  "rustfft",
  "serde",

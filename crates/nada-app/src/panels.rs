@@ -1175,5 +1175,7 @@ fn provider_text(provider: Provider) -> &'static str {
         Provider::Auto => "Automatic provider",
         Provider::Stability => "Stability",
         Provider::ElevenLabs => "ElevenLabs",
+        Provider::Fal => "fal.ai",
+        Provider::Lyria => "Lyria RealTime",
     }
 }
