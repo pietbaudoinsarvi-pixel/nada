@@ -297,3 +297,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 54
 
 > ok ja stuur die namlijst maar
+
+### 55
+
+> push het naar main en dan ga ik het uitgebreid testen
