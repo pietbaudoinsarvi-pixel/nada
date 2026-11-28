@@ -121,3 +121,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 20
 
 > [Image #1] why are there two options for zoom l12 which one is which the input is even worse it isnt specific
+
+### 21
+
+> hi were going to work on nada my ai daw you can find it yourself i think this is the first time i work with gemini and antigravity
