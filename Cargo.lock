@@ -1534,6 +1534,7 @@ dependencies = [
  "rubato 5.1.0",
  "rustfft",
  "serde",
+ "serde_json",
  "toml",
 ]
 
