@@ -45,8 +45,72 @@ enum DragKind {
     Loop,
 }
 pub struct AutomationDrag {
+    lane: (Channel, String),
     index: usize,
     origin: (f64, Setting),
+}
+
+/// A fade handle in flight: which clip, which end, and the length it started from.
+pub struct FadeDrag {
+    track: String,
+    index: usize,
+    out: bool,
+    origin_ms: f64,
+}
+
+/// Where the track lanes were last drawn, so a file dropped on the window finds its place.
+pub struct DropZone {
+    rows: Vec<(Rect, String)>,
+    x0: f32,
+    zoom: f32,
+}
+
+impl DropZone {
+    pub fn place(&self, at: Pos2) -> Option<(String, f64)> {
+        let (_, track) = self.rows.iter().find(|(rect, _)| rect.contains(at))?;
+        Some((track.clone(), f64::from((at.x - self.x0) / self.zoom)))
+    }
+}
+
+/// What a dragged number did this frame.
+enum Nudge {
+    None,
+    Preview(f64),
+    Commit(f64),
+}
+
+/// A number dragged sideways, heard while it moves and saved once on release.
+fn nudge(
+    ui: &mut Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    suffix: &str,
+) -> Nudge {
+    let id = Id::unique(key);
+    let mut shown = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
+    let response = ui.add(
+        egui::DragValue::new(&mut shown)
+            .range(range)
+            .speed(speed)
+            .max_decimals(2)
+            .suffix(suffix),
+    );
+    if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, shown));
+        return if shown == value {
+            Nudge::None
+        } else {
+            Nudge::Preview(shown)
+        };
+    }
+    ui.data_mut(|d| d.remove::<f64>(id));
+    if (response.drag_stopped() || response.changed()) && shown != value {
+        Nudge::Commit(shown)
+    } else {
+        Nudge::None
+    }
 }
 
 struct Chart {
@@ -73,8 +137,51 @@ impl Chart {
 }
 
 impl Studio {
-    pub fn arrangement(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        let mut zoom_slider = self.zoom;
+    pub fn studio_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        match self.view {
+            View::Arrangement => self.arrangement(ui, doc),
+            View::Mixer => {
+                self.drop_zone = None;
+                self.view_header(ui, doc, None);
+                self.mixer_view(ui, doc);
+            }
+        }
+    }
+
+    fn mixer_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        self.feed_meters();
+        let actions = mixer::draw_mixer(
+            ui,
+            &doc.project,
+            &mut self.meters,
+            self.track.as_ref(),
+            self.armed.as_deref(),
+        );
+        for action in actions {
+            match &action {
+                mixer::MixerAction::ToggleArm(name) => {
+                    self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
+                }
+                mixer::MixerAction::SelectTrack(name) => {
+                    self.select(Channel::Track(name.clone()), None);
+                }
+                _ => {
+                    let mut project = doc.project.clone();
+                    if action.apply(&mut project) {
+                        if action.is_preview() {
+                            self.preview(doc, || project);
+                        } else {
+                            self.edit(doc, project);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The studio header: the piece's name, the Arrangement and Mixer switch, and the
+    /// arrangement's own few controls.
+    fn view_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, zoom_slider: Option<&mut f32>) {
         let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
         ui.scope_builder(
             UiBuilder::new().max_rect(top.shrink2(vec2(14., 5.))),
@@ -83,7 +190,18 @@ impl Studio {
                     ui.spacing_mut().item_spacing.x = 7.;
                     ui.label(strong(title(doc), 20.));
                     ui.add_space(9.);
-                    ui.label(label("ARRANGEMENT"));
+                    for (text, view) in [("Arrangement", View::Arrangement), ("Mixer", View::Mixer)]
+                    {
+                        if tab(ui, text, self.view == view)
+                            .on_hover_text("Switch view · M")
+                            .clicked()
+                        {
+                            self.view = view;
+                        }
+                    }
+                    let Some(zoom_slider) = zoom_slider else {
+                        return;
+                    };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let add = ui.menu_button("+ Track", |ui| {
                             for (label, instrument) in [
@@ -126,12 +244,6 @@ impl Studio {
                         }
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
-                        if action(ui, "Snap", self.snap)
-                            .on_hover_text("Snap to the quarter-beat grid")
-                            .clicked()
-                        {
-                            self.snap = !self.snap;
-                        }
                         if action(ui, "Follow", self.follow && !self.follow_suspended)
                             .on_hover_text("Follow playback by pages")
                             .clicked()
@@ -141,7 +253,7 @@ impl Studio {
                         }
                         ui.spacing_mut().slider_width = 86.;
                         ui.add(
-                            egui::Slider::new(&mut zoom_slider, 12.0..=220.)
+                            egui::Slider::new(zoom_slider, 12.0..=220.)
                                 .logarithmic(true)
                                 .show_value(false),
                         )
@@ -151,8 +263,32 @@ impl Studio {
                 });
             },
         );
+    }
 
-        let area = ui.available_rect_before_wrap();
+    pub fn arrangement(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let mut zoom_slider = self.zoom;
+        self.view_header(ui, doc, Some(&mut zoom_slider));
+        let audio_selected: Vec<(String, usize)> = self
+            .clips_selected
+            .iter()
+            .filter(|(track, i)| {
+                matches!(
+                    doc.project.tracks.get(track).and_then(|t| t.clips.get(*i)),
+                    Some(Clip::Audio(_))
+                )
+            })
+            .cloned()
+            .collect();
+        let full = ui.available_rect_before_wrap();
+        let mut area = full;
+        if (1..=2).contains(&audio_selected.len()) && self.clips_selected.len() <= 2 {
+            area.max.y -= 40.;
+            let strip = Rect::from_min_max(pos2(full.left(), area.bottom()), full.max);
+            ui.scope_builder(
+                UiBuilder::new().max_rect(strip).id_salt("clip_inspector"),
+                |ui| self.clip_inspector(ui, doc, &audio_selected),
+            );
+        }
         let w = area.width();
         let h = area.height();
         if w < HEADER + 55. || h < SECTION + RULER + 30. {
@@ -172,8 +308,9 @@ impl Studio {
         for channel in channels {
             let automation = self
                 .automation
-                .as_ref()
-                .is_some_and(|(track, _)| track == &channel);
+                .iter()
+                .filter(|(track, _)| track == &channel)
+                .count();
             let height = ROW
                 + doc
                     .clip_layer_count
@@ -182,7 +319,7 @@ impl Studio {
                     .unwrap_or(0) as f32
                     * 12.;
             rows.push((channel, total, automation, height));
-            total += height + if automation { LANE } else { 0. };
+            total += height + automation as f32 * LANE;
         }
         let body = Rect::from_min_max(
             pos2(area.left(), area.top() + SECTION + RULER),
@@ -240,7 +377,7 @@ impl Studio {
         let mut body_ui = ui.new_child(UiBuilder::new().id_salt("track_rows").max_rect(body));
         body_ui.set_clip_rect(body);
         let grid_painter = ui.painter_at(grid);
-        self.draw_time_grid(&grid_painter, &chart, grid, bar);
+        self.draw_time_grid(&grid_painter, &chart, grid, bar, doc.project.tempo_bpm);
 
         let target = self.arrange_gesture.as_ref().and_then(|drag| {
             let pointer = ui
@@ -257,20 +394,26 @@ impl Studio {
             ))
         });
         self.sections(ui, doc, &chart, grid, target);
-        self.ruler(ui, &chart, grid, bar, target);
+        self.ruler(ui, &chart, grid, bar, doc.project.tempo_bpm, target);
 
         let mut clip_hits = Vec::new();
-        for (lane, (channel, y, automation, height)) in rows.iter().enumerate() {
+        let mut drop_rows = Vec::new();
+        for (channel, y, automation, height) in &rows {
             let row = chart.row(*y, *height);
-            if !row
-                .expand2(vec2(0., if *automation { LANE } else { 0. }))
-                .intersects(body)
+            if !Rect::from_min_size(
+                row.min,
+                vec2(row.width(), row.height() + *automation as f32 * LANE),
+            )
+            .intersects(body)
             {
                 continue;
             }
             let header = Rect::from_min_max(row.min, pos2(grid.left(), row.top() + ROW));
             if header.intersects(body) {
                 self.track_header(&mut body_ui, doc, channel, header);
+            }
+            if let Channel::Track(name) = channel {
+                drop_rows.push((row.intersect(body), name.clone()));
             }
             let track_grid = Rect::from_min_max(
                 pos2(grid.left(), row.top()),
@@ -367,7 +510,6 @@ impl Studio {
                             clip,
                             bounds,
                             active,
-                            lane,
                         );
                     }
                     let live_clip = self
@@ -411,10 +553,34 @@ impl Studio {
                     );
                 }
             }
-            if *automation {
-                self.automation_lane(&mut body_ui, doc, channel, &chart, grid, *y + *height);
+            let paths: Vec<String> = self
+                .automation
+                .iter()
+                .filter(|(track, _)| track == channel)
+                .map(|(_, path)| path.clone())
+                .collect();
+            for (i, path) in paths.into_iter().enumerate() {
+                let top = *y + *height + i as f32 * LANE;
+                self.automation_lane(&mut body_ui, doc, channel, &path, &chart, grid, top);
             }
         }
+        self.drop_zone = Some(DropZone {
+            rows: drop_rows
+                .into_iter()
+                .map(|(rect, name)| {
+                    (
+                        Rect::from_min_max(
+                            pos2(grid.left(), rect.top()),
+                            pos2(grid.right(), rect.bottom()),
+                        ),
+                        name,
+                    )
+                })
+                .collect(),
+            x0: chart.x0,
+            zoom: chart.beats,
+        });
+        self.track_reorder(ui, doc, &chart, &rows, body);
         if let Some(origin) = self.timeline_box
             && let Some(pointer) = ui.ctx().pointer_latest_pos()
         {
@@ -527,7 +693,7 @@ impl Studio {
             self.timeline_scroll.y = v;
         }
 
-        ui.allocate_rect(area, Sense::hover());
+        ui.allocate_rect(full, Sense::hover());
     }
 
     pub fn arrangement_keys(&mut self, ctx: &Context, doc: &Arc<Document>) {
@@ -622,8 +788,31 @@ impl Studio {
         self.edit(doc, project);
     }
 
-    fn draw_time_grid(&self, p: &Painter, chart: &Chart, grid: Rect, bar: f64) {
+    /// Seconds between ruler marks in Free mode, so marks stay a comfortable distance apart.
+    fn second_step(&self, tempo: f64, spacing: f32) -> f64 {
+        let pixels_per_second = self.zoom as f64 * tempo / 60.;
+        [0.5, 1., 2., 5., 10., 15., 30., 60., 120., 300.]
+            .into_iter()
+            .find(|step| step * pixels_per_second >= f64::from(spacing))
+            .unwrap_or(600.)
+    }
+
+    fn draw_time_grid(&self, p: &Painter, chart: &Chart, grid: Rect, bar: f64, tempo: f64) {
         let (first, last) = (chart.beat(grid.left()).max(0.), chart.beat(grid.right()));
+        if !self.pulse {
+            // Free time: faint second lines, no bars.
+            let step = self.second_step(tempo, 48.) * tempo / 60.;
+            let mut beat = (first / step).floor() * step;
+            while beat <= last {
+                p.vline(
+                    chart.x(beat),
+                    grid.y_range(),
+                    Stroke::new(1.0_f32, SOFT_LINE),
+                );
+                beat += step;
+            }
+            return;
+        }
         let minor = if self.zoom >= 92. {
             0.25
         } else if self.zoom >= 26. {
@@ -652,6 +841,7 @@ impl Studio {
         chart: &Chart,
         grid: Rect,
         bar: f64,
+        tempo: f64,
         ghost: Option<(f64, f64, Option<usize>)>,
     ) {
         let rect = Rect::from_min_max(
@@ -681,11 +871,17 @@ impl Studio {
             p.vline(r.left(), r.y_range(), Stroke::new(1.0_f32, SAFFRON));
             p.vline(r.right(), r.y_range(), Stroke::new(1.0_f32, SAFFRON));
         }
-        let step = (26. / (bar as f32 * self.zoom)).ceil().max(1.) as f64;
-        let start = (chart.beat(rect.left()) / bar / step).floor().max(0.) * step;
-        let mut i = start;
-        while chart.x(i * bar) <= rect.right() {
-            let x = chart.x(i * bar);
+        let (mark, unit, text): (f64, f64, fn(f64) -> String) = if self.pulse {
+            let step = (26. / (bar as f32 * self.zoom)).ceil().max(1.) as f64;
+            (step * bar, bar, |i| format!("{}", i as u64 + 1))
+        } else {
+            let seconds = self.second_step(tempo, 48.);
+            (seconds * tempo / 60., tempo / 60., seconds_label)
+        };
+        let mut n = (chart.beat(rect.left()) / mark).floor().max(0.);
+        while chart.x(n * mark) <= rect.right() {
+            let beat = n * mark;
+            let x = chart.x(beat);
             p.vline(
                 x,
                 rect.bottom() - 6. ..=rect.bottom(),
@@ -694,11 +890,15 @@ impl Studio {
             p.text(
                 pos2(x + 6., rect.center().y - 1.),
                 Align2::LEFT_CENTER,
-                format!("{}", i as u64 + 1),
+                text(if self.pulse {
+                    beat / unit
+                } else {
+                    (beat / unit * 1000.).round() / 1000.
+                }),
                 FontId::proportional(12.),
                 MUTED,
             );
-            i += step;
+            n += 1.;
         }
         p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, LINE));
         let response = ui
@@ -918,12 +1118,7 @@ impl Studio {
     }
 
     fn track_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel, rect: Rect) {
-        let index = doc
-            .project
-            .order
-            .iter()
-            .position(|name| name == channel.name());
-        let color = index.map_or(FAINT, |i| COLORS[i % COLORS.len()]);
+        let color = channel_color(channel);
         let selected = self.track.as_ref() == Some(channel);
         let p = ui.painter_at(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, 0., if selected { RAISED } else { PANEL });
@@ -942,10 +1137,16 @@ impl Studio {
             Channel::Master => "Output",
         };
         let id = Id::unique(("track_header", channel));
-        let response = ui.interact(rect.intersect(ui.clip_rect()), id, Sense::click());
+        let response = ui.interact(rect.intersect(ui.clip_rect()), id, Sense::click_and_drag());
         if response.clicked() {
             self.piano_focus = false;
             self.select(channel.clone(), None);
+        }
+        if response.drag_started() && *channel != Channel::Master {
+            self.track_drag = Some(channel.clone());
+        }
+        if response.hovered() && *channel != Channel::Master {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         if response.double_clicked() && *channel != Channel::Master {
             self.rename = Some(channel.clone());
@@ -965,6 +1166,7 @@ impl Studio {
         }
         let mut mix = channel.mixer(&doc.project);
         let mut next_mix = false;
+        let mut preview_mix = false;
         ui.scope_builder(
             UiBuilder::new()
                 .id_salt(id)
@@ -1033,30 +1235,42 @@ impl Studio {
                     {
                         self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
                     }
-                    if let Some(gain) =
-                        text_field(ui, id.with("gain"), &format!("{:.1}", mix.0), 32., "Gain")
-                        && let Ok(gain) = gain.parse()
-                    {
-                        mix.0 = gain;
-                        next_mix = true;
+                    ui.add_space(2.);
+                    match mixer::inline_gain_drag(ui, mix.0 as f32) {
+                        mixer::DragEdit::Preview(db) => {
+                            mix.0 = f64::from(db);
+                            preview_mix = true;
+                        }
+                        mixer::DragEdit::Commit(db) => {
+                            mix.0 = f64::from(db);
+                            next_mix = true;
+                        }
+                        mixer::DragEdit::None => {}
                     }
-                    if let Some(pan) =
-                        text_field(ui, id.with("pan"), &format!("{:.2}", mix.1), 34., "Pan")
-                        && let Ok(pan) = pan.parse()
-                    {
-                        mix.1 = pan;
-                        next_mix = true;
+                    match mixer::inline_pan_knob(ui, mix.1 as f32) {
+                        mixer::DragEdit::Preview(pan) => {
+                            mix.1 = f64::from(pan);
+                            preview_mix = true;
+                        }
+                        mixer::DragEdit::Commit(pan) => {
+                            mix.1 = f64::from(pan);
+                            next_mix = true;
+                        }
+                        mixer::DragEdit::None => {}
                     }
-                    meter(ui, self.peak(channel), vec2(34., 8.));
-                })
-                .response
-                .on_hover_text("Gain in dB · pan from −1 to +1");
+                    ui.add_space(2.);
+                    meter(ui, self.peak(channel), vec2(30., 8.));
+                });
             },
         );
-        if next_mix {
+        if next_mix || preview_mix {
             let mut project = doc.project.clone();
             channel.mix(&mut project, mix);
-            self.edit(doc, project);
+            if next_mix {
+                self.edit(doc, project);
+            } else {
+                self.preview(doc, || project);
+            }
         }
         response.context_menu(|ui| {
             if *channel != Channel::Master && ui.button("Rename").clicked() {
@@ -1096,6 +1310,7 @@ impl Studio {
                 }
             }
             ui.menu_button("Automation", |ui| {
+                ui.label(small("Open lanes side by side"));
                 for path in ["gain_db", "pan", "mute", "solo"]
                     .into_iter()
                     .filter(|p| *p != "solo" || *channel != Channel::Master)
@@ -1107,7 +1322,11 @@ impl Studio {
                             .filter(|p| p.contains('.')),
                     )
                 {
-                    if ui.button(path).clicked() {
+                    let open = self
+                        .automation
+                        .iter()
+                        .any(|(c, p)| c == channel && p == path);
+                    if ui.selectable_label(open, path).clicked() {
                         self.toggle_lane(channel.clone(), path.into());
                         ui.close();
                     }
@@ -1134,7 +1353,6 @@ impl Studio {
         clip: &Clip,
         rect: Rect,
         selected: bool,
-        color_index: usize,
     ) {
         let bounds = rect.intersect(grid);
         if !bounds.is_positive() {
@@ -1142,7 +1360,7 @@ impl Studio {
         }
         let painter = ui.painter_at(bounds);
         let name = channel.name();
-        let color = COLORS[color_index % COLORS.len()];
+        let color = channel_color(channel);
         painter.rect_filled(
             rect,
             4.,
@@ -1254,22 +1472,17 @@ impl Studio {
                     format!("Missing · {file}")
                 } else {
                     self.waveform(doc, audio, rect, bounds, chart.beats, &painter, color);
-                    let pixels_per_ms = chart.beats * doc.project.tempo_bpm as f32 / 60_000.;
-                    let height = rect.height() - 5.;
-                    for (edge, direction, length) in [
-                        (rect.left(), 1., audio.fade_in_ms),
-                        (rect.right(), -1., audio.fade_out_ms),
-                    ] {
-                        if length > 0. {
-                            let x = edge
-                                + direction
-                                    * (length as f32 * pixels_per_ms).clamp(2., rect.width());
-                            painter.line_segment(
-                                [pos2(edge, rect.top() + height), pos2(x, rect.top() + 3.)],
-                                Stroke::new(1., BONE),
-                            );
-                        }
-                    }
+                    let hovered = response.contains_pointer() || self.fade_drag.is_some();
+                    self.fade_handles(
+                        ui,
+                        doc,
+                        chart,
+                        name,
+                        index,
+                        audio,
+                        rect,
+                        selected || hovered,
+                    );
                     if audio.gain_db == 0. {
                         audio.sound.clone()
                     } else {
@@ -1331,6 +1544,37 @@ impl Studio {
                 self.editor = Editor::Notes;
                 ui.close();
             }
+            if let Clip::Audio(audio) = clip {
+                let others: Vec<String> = self
+                    .clips_selected
+                    .iter()
+                    .filter(|(t, i)| !(t == name && *i == index))
+                    .filter_map(|(t, i)| match doc.project.tracks.get(t)?.clips.get(*i)? {
+                        Clip::Audio(a) => Some(a.sound.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if let [other] = others.as_slice() {
+                    if ui.button("Blend these two…").clicked() {
+                        self.alchemy(panels::Mode::Blend, [audio.sound.clone(), other.clone()]);
+                        ui.close();
+                    }
+                } else if ui.button("Transform sound…").clicked() {
+                    self.alchemy(
+                        panels::Mode::Transform,
+                        [audio.sound.clone(), String::new()],
+                    );
+                    ui.close();
+                }
+                if ui.button("Variations / Family").clicked() {
+                    self.alchemy(
+                        panels::Mode::Variations,
+                        [audio.sound.clone(), String::new()],
+                    );
+                    ui.close();
+                }
+                ui.separator();
+            }
             for (text, action) in [
                 ("Duplicate", ClipAction::Duplicate),
                 ("Split at playhead", ClipAction::Split),
@@ -1342,6 +1586,277 @@ impl Studio {
                 }
             }
         });
+    }
+
+    /// Fade envelopes drawn on the clip, with a handle at each end to drag the fade by hand.
+    #[allow(clippy::too_many_arguments)]
+    fn fade_handles(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        chart: &Chart,
+        track: &str,
+        index: usize,
+        audio: &AudioClip,
+        rect: Rect,
+        show: bool,
+    ) {
+        let pixels_per_ms = chart.beats * doc.project.tempo_bpm as f32 / 60_000.;
+        let length_ms = audio.length_beats * 60_000. / doc.project.tempo_bpm;
+        let dragging = self
+            .fade_drag
+            .as_ref()
+            .filter(|d| d.track == track && d.index == index);
+        let pointer = ui.ctx().pointer_latest_pos();
+        let live = |out: bool| -> f64 {
+            match (dragging, pointer) {
+                (Some(d), Some(p)) if d.out == out => {
+                    let x = if out {
+                        rect.right() - p.x
+                    } else {
+                        p.x - rect.left()
+                    };
+                    f64::from(x.max(0.) / pixels_per_ms).clamp(0., length_ms)
+                }
+                _ if out => audio.fade_out_ms,
+                _ => audio.fade_in_ms,
+            }
+        };
+        let (fade_in, fade_out) = (live(false), live(true));
+        let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
+        let top = rect.top() + 3.;
+        let bottom = rect.bottom() - 3.;
+        for (out, ms) in [(false, fade_in), (true, fade_out)] {
+            if ms <= 0. {
+                continue;
+            }
+            let width = (ms as f32 * pixels_per_ms).min(rect.width());
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.;
+                    let gain = (t * std::f32::consts::FRAC_PI_2).sin();
+                    let x = if out {
+                        rect.right() - width * t
+                    } else {
+                        rect.left() + width * t
+                    };
+                    pos2(x, bottom - (bottom - top) * gain)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, Stroke::new(1.2_f32, BONE)));
+        }
+        if !show || rect.width() < 48. {
+            return;
+        }
+        for (out, ms) in [(false, fade_in), (true, fade_out)] {
+            let x = if out {
+                (rect.right() - ms as f32 * pixels_per_ms).min(rect.right() - 16.)
+            } else {
+                (rect.left() + ms as f32 * pixels_per_ms).max(rect.left() + 10.)
+            };
+            let center = pos2(x, rect.top() + 6.);
+            let handle = Rect::from_center_size(center, vec2(10., 10.));
+            let id = Id::unique(("fade", track, index, out));
+            let response = ui
+                .interact(handle, id, Sense::drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                .on_hover_text(format!(
+                    "{} {:.0} ms · drag",
+                    if out { "Fade out" } else { "Fade in" },
+                    ms
+                ));
+            let active = response.hovered() || response.dragged();
+            painter.circle_filled(center, if active { 4.5 } else { 3.5 }, GOLD);
+            painter.circle_stroke(center, 4.5, Stroke::new(1.0_f32, INK));
+            if response.drag_started() {
+                self.fade_drag = Some(FadeDrag {
+                    track: track.into(),
+                    index,
+                    out,
+                    origin_ms: if out {
+                        audio.fade_out_ms
+                    } else {
+                        audio.fade_in_ms
+                    },
+                });
+            }
+            let mine = self
+                .fade_drag
+                .as_ref()
+                .is_some_and(|d| d.track == track && d.index == index && d.out == out);
+            if !mine {
+                continue;
+            }
+            let ms = (ms * 10.).round() / 10.;
+            let set = |project: &mut Project| {
+                if let Some(Clip::Audio(a)) = project
+                    .tracks
+                    .get_mut(track)
+                    .and_then(|t| t.clips.get_mut(index))
+                {
+                    if out {
+                        a.fade_out_ms = ms;
+                    } else {
+                        a.fade_in_ms = ms;
+                    }
+                }
+            };
+            if response.drag_stopped() {
+                let origin = self.fade_drag.take().map_or(ms, |d| d.origin_ms);
+                if origin != ms {
+                    let mut project = doc.project.clone();
+                    set(&mut project);
+                    self.edit(doc, project);
+                }
+            } else if response.dragged() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                self.preview(doc, || {
+                    let mut project = doc.project.clone();
+                    set(&mut project);
+                    project
+                });
+            }
+        }
+    }
+
+    /// The selected audio clip's few qualities, and what Nada can make from it.
+    fn clip_inspector(&mut self, ui: &mut Ui, doc: &Arc<Document>, chosen: &[(String, usize)]) {
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0., PANEL);
+        ui.painter()
+            .hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, LINE));
+        let sounds: Vec<String> = chosen
+            .iter()
+            .filter_map(|(t, i)| match doc.project.tracks.get(t)?.clips.get(*i)? {
+                Clip::Audio(a) => Some(a.sound.clone()),
+                _ => None,
+            })
+            .collect();
+        ui.scope_builder(
+            UiBuilder::new().max_rect(rect.shrink2(vec2(14., 6.))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    if let [(track, index)] = chosen
+                        && let Some(Clip::Audio(clip)) = doc
+                            .project
+                            .tracks
+                            .get(track)
+                            .and_then(|t| t.clips.get(*index))
+                    {
+                        ui.label(label("CLIP"));
+                        ui.label(strong(&clip.sound, 13.));
+                        ui.add_space(6.);
+                        let mut next = clip.clone();
+                        let mut commit = false;
+                        let mut preview = false;
+                        let mut nudged = |nudge: Nudge, field: &mut f64| match nudge {
+                            Nudge::Preview(v) => {
+                                *field = v;
+                                preview = true;
+                            }
+                            Nudge::Commit(v) => {
+                                *field = v;
+                                commit = true;
+                            }
+                            Nudge::None => {}
+                        };
+                        match mixer::inline_gain_drag(ui, clip.gain_db as f32) {
+                            mixer::DragEdit::Preview(db) => {
+                                nudged(Nudge::Preview(f64::from(db)), &mut next.gain_db)
+                            }
+                            mixer::DragEdit::Commit(db) => {
+                                nudged(Nudge::Commit(f64::from(db)), &mut next.gain_db)
+                            }
+                            mixer::DragEdit::None => {}
+                        }
+                        let length_ms = clip.length_beats * 60_000. / doc.project.tempo_bpm;
+                        ui.label(small("Fade in"));
+                        nudged(
+                            nudge(
+                                ui,
+                                ("fade_in", track, index),
+                                clip.fade_in_ms,
+                                0.0..=length_ms,
+                                2.,
+                                " ms",
+                            ),
+                            &mut next.fade_in_ms,
+                        );
+                        ui.label(small("Fade out"));
+                        nudged(
+                            nudge(
+                                ui,
+                                ("fade_out", track, index),
+                                clip.fade_out_ms,
+                                0.0..=length_ms,
+                                2.,
+                                " ms",
+                            ),
+                            &mut next.fade_out_ms,
+                        );
+                        ui.label(small("Pitch"));
+                        nudged(
+                            nudge(
+                                ui,
+                                ("pitch", track, index),
+                                clip.transpose_semitones,
+                                -48.0..=48.0,
+                                0.01,
+                                " st",
+                            ),
+                            &mut next.transpose_semitones,
+                        );
+                        for (text, value, help) in [
+                            ("Reverse", &mut next.reverse, "Play the sound backwards"),
+                            ("Fit tempo", &mut next.tempo_fit, "Follow the project tempo"),
+                            (
+                                "Loop",
+                                &mut next.loop_on,
+                                "Repeat the sound to fill the clip",
+                            ),
+                        ] {
+                            if action(ui, text, *value).on_hover_text(help).clicked() {
+                                *value = !*value;
+                                commit = true;
+                            }
+                        }
+                        if commit || preview {
+                            let mut project = doc.project.clone();
+                            project.tracks.get_mut(track).unwrap().clips[*index] =
+                                Clip::Audio(next);
+                            if commit {
+                                self.edit(doc, project);
+                            } else {
+                                self.preview(doc, || project);
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let [first, ..] = sounds.as_slice()
+                            && action(ui, "Variations / Family", false).clicked()
+                        {
+                            self.alchemy(panels::Mode::Variations, [first.clone(), String::new()]);
+                        }
+                        let (mode, text, sources) = match sounds.as_slice() {
+                            [a, b] => (
+                                panels::Mode::Blend,
+                                "Blend these two…",
+                                [a.clone(), b.clone()],
+                            ),
+                            [a] => (
+                                panels::Mode::Transform,
+                                "Transform sound…",
+                                [a.clone(), String::new()],
+                            ),
+                            _ => return,
+                        };
+                        if action(ui, text, true).clicked() {
+                            self.alchemy(mode, sources);
+                        }
+                    });
+                });
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1410,7 +1925,7 @@ impl Studio {
         &self,
         doc: &Document,
         chart: &Chart,
-        rows: &[(Channel, f32, bool, f32)],
+        rows: &[(Channel, f32, usize, f32)],
         drag: &Gesture,
         pointer: Pos2,
         free: bool,
@@ -1467,7 +1982,7 @@ impl Studio {
     fn finish_arrange(
         &mut self,
         doc: &Arc<Document>,
-        rows: &[(Channel, f32, bool, f32)],
+        rows: &[(Channel, f32, usize, f32)],
         gesture: Gesture,
         start: f64,
         end: f64,
@@ -1703,32 +2218,98 @@ impl Studio {
 
     pub fn toggle_lane(&mut self, channel: Channel, path: String) {
         let target = (channel, path);
-        self.automation = (self.automation.as_ref() != Some(&target)).then_some(target);
+        if let Some(i) = self.automation.iter().position(|lane| *lane == target) {
+            self.automation.remove(i);
+        } else {
+            self.automation.push(target);
+        }
         self.automation_drag = None;
     }
 
+    /// A track header dragged up or down: a line shows where it lands, release moves it.
+    fn track_reorder(
+        &mut self,
+        ui: &Ui,
+        doc: &Arc<Document>,
+        chart: &Chart,
+        rows: &[(Channel, f32, usize, f32)],
+        body: Rect,
+    ) {
+        let Some(dragged) = self.track_drag.clone() else {
+            return;
+        };
+        let Some(pointer) = ui.ctx().pointer_latest_pos() else {
+            return;
+        };
+        let same_kind = |c: &Channel| {
+            matches!(
+                (c, &dragged),
+                (Channel::Track(_), Channel::Track(_)) | (Channel::Return(_), Channel::Return(_))
+            )
+        };
+        let kin: Vec<_> = rows.iter().filter(|(c, ..)| same_kind(c)).collect();
+        let y = pointer.y - chart.body.top() + chart.scroll;
+        let slot = kin
+            .iter()
+            .position(|(_, top, lanes, height)| y < top + (height + *lanes as f32 * LANE) / 2.)
+            .unwrap_or(kin.len());
+        let line_y = kin.get(slot).map_or_else(
+            || {
+                kin.last().map_or(body.top(), |(_, top, lanes, height)| {
+                    chart.body.top() + top + height + *lanes as f32 * LANE - chart.scroll
+                })
+            },
+            |(_, top, ..)| chart.body.top() + top - chart.scroll,
+        );
+        if body.y_range().contains(line_y) {
+            ui.painter()
+                .hline(body.x_range(), line_y, Stroke::new(2.0_f32, SAFFRON));
+        }
+        if !ui.input(|i| i.pointer.primary_released()) {
+            return;
+        }
+        self.track_drag = None;
+        let mut order: Vec<String> = kin.iter().map(|(c, ..)| c.name().to_owned()).collect();
+        let Some(from) = order.iter().position(|n| n == dragged.name()) else {
+            return;
+        };
+        let to = if slot > from { slot - 1 } else { slot };
+        if to == from {
+            return;
+        }
+        let name = order.remove(from);
+        order.insert(to, name);
+        let mut project = doc.project.clone();
+        match dragged {
+            Channel::Track(_) => project.order = order,
+            Channel::Return(_) => project.return_order = order,
+            Channel::Master => return,
+        }
+        self.edit(doc, project);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn automation_lane(
         &mut self,
         ui: &mut Ui,
         doc: &Arc<Document>,
         channel: &Channel,
+        path: &str,
         chart: &Chart,
         grid: Rect,
         y: f32,
     ) {
-        let Some((_, path)) = self.automation.clone() else {
-            return;
-        };
+        let lane_key = (channel.clone(), path.to_owned());
         let track = channel.track(&doc.project);
         let empty = BTreeMap::new();
         let resolve = resolve_target(
-            &path,
+            path,
             track.and_then(|t| t.instrument.as_ref()),
             channel.fx(&doc.project),
             track.map_or(&empty, |t| &t.sends),
         );
         let Ok((_, param)) = resolve else {
-            self.automation = None;
+            self.automation.retain(|lane| *lane != lane_key);
             return;
         };
         let row = chart.row(y, LANE);
@@ -1739,26 +2320,31 @@ impl Studio {
         let p = ui.painter_at(rect.intersect(grid));
         let header = Rect::from_min_max(row.min, pos2(grid.left(), row.bottom()));
         ui.scope_builder(
-            UiBuilder::new().max_rect(header.shrink2(vec2(10., 8.))),
+            UiBuilder::new()
+                .id_salt(("lane_header", channel, path))
+                .max_rect(header.shrink2(vec2(10., 8.))),
             |ui| {
                 ui.horizontal(|ui| {
                     if ui.small_button("×").on_hover_text("Close lane").clicked() {
-                        self.automation = None;
+                        self.automation.retain(|lane| *lane != lane_key);
                     }
-                    ui.add(egui::Label::new(small(&path)).truncate());
+                    ui.add(
+                        egui::Label::new(small(format!("{} · {path}", channel.name()))).truncate(),
+                    );
                 });
             },
         );
         p.rect_filled(rect, 0., Color32::from_rgb(34, 28, 23));
+        p.hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, SOFT_LINE));
         let plot = rect.shrink2(vec2(0., 8.));
         let points = channel
             .automation(&doc.project)
-            .get(&path)
+            .get(path)
             .map(Vec::as_slice)
             .unwrap_or_default();
         let r = ui.interact(
             rect.intersect(grid),
-            Id::unique(("automation", channel, &path)),
+            Id::unique(("automation", channel, path)),
             Sense::click_and_drag(),
         );
         let pointer = r
@@ -1781,11 +2367,14 @@ impl Studio {
             && let Some(index) = nearest(origin)
         {
             self.automation_drag = Some(AutomationDrag {
+                lane: lane_key.clone(),
                 index,
                 origin: points[index].clone(),
             });
         }
-        let from_pointer = |p: Pos2, snap: bool| {
+        // Alt lets a point go between the grid lines.
+        let snap = self.snap && self.pulse && !ui.input(|i| i.modifiers.alt);
+        let from_pointer = |p: Pos2| {
             let beat = chart.beat(p.x).max(0.);
             let beat = if snap {
                 (beat * 4.).round() * 0.25
@@ -1798,10 +2387,11 @@ impl Studio {
             );
             (beat, setting(param, value))
         };
-        let ghost = self
+        let drag = self
             .automation_drag
             .as_ref()
-            .and_then(|drag| pointer.map(|p| (drag.index, from_pointer(p, self.snap))));
+            .filter(|drag| drag.lane == lane_key);
+        let ghost = drag.and_then(|drag| pointer.map(|p| (drag.index, from_pointer(p))));
         let mut previous = None;
         for (i, point) in points.iter().enumerate() {
             let (beat, value) = ghost
@@ -1830,51 +2420,113 @@ impl Studio {
                 FAINT,
             );
         }
-        let edit = if r.drag_stopped() {
-            let drag = self.automation_drag.take();
-            drag.and_then(|drag| {
-                pointer.map(|p| {
-                    (
-                        Some(drag.index),
-                        Some(from_pointer(p, self.snap)),
-                        Some(drag.origin),
-                    )
-                })
-            })
-        } else if r.secondary_clicked() {
-            pointer.and_then(nearest).map(|i| (Some(i), None, None))
-        } else if r.double_clicked() {
-            pointer
-                .filter(|p| nearest(*p).is_none())
-                .map(|p| (None, Some(from_pointer(p, self.snap)), None))
-        } else {
-            None
+        let tempo = doc.project.tempo_bpm;
+        let pulse = self.pulse;
+        let place = |beat: f64| {
+            if pulse {
+                format!("beat {:.2}", beat + 1.)
+            } else {
+                format!("{:.2} s", beat * 60. / tempo)
+            }
         };
-        if let Some((old, add, original)) = edit {
+        let readout = |(beat, value): &(f64, Setting)| {
+            let shown = match value {
+                Setting::Number(n) => format!("{n:.2}"),
+                Setting::Switch(b) => if *b { "on" } else { "off" }.to_owned(),
+                Setting::Choice(c) => c.clone(),
+            };
+            format!("{shown} · {}", place(*beat))
+        };
+        // Hear the point where it is going while it moves.
+        let lane_with = |point: Option<(usize, (f64, Setting))>, remove: bool| {
             let mut project = doc.project.clone();
             let lane = channel
                 .automation_mut(&mut project)
-                .entry(path.clone())
+                .entry(path.to_owned())
                 .or_default();
-            if let Some(i) = old {
-                if i >= lane.len() || original.is_some_and(|point| point != lane[i]) {
-                    return;
+            if let Some((i, (beat, value))) = point {
+                if i < lane.len() {
+                    lane.remove(i);
                 }
-                lane.remove(i);
-            }
-            if let Some((beat, value)) = add {
-                let frame_per_beat = f64::from(SAMPLE_RATE) * 60. / doc.project.tempo_bpm;
-                let frame = (beat * frame_per_beat).round();
-                lane.retain(|(b, _)| (*b * frame_per_beat).round() != frame);
-                lane.push((beat, value));
-                lane.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+                if !remove {
+                    let frame_per_beat = f64::from(SAMPLE_RATE) * 60. / tempo;
+                    let frame = (beat * frame_per_beat).round();
+                    lane.retain(|(b, _)| (*b * frame_per_beat).round() != frame);
+                    lane.push((beat, value));
+                    lane.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+                }
             }
             if lane.is_empty() {
-                channel.automation_mut(&mut project).remove(&path);
+                channel.automation_mut(&mut project).remove(path);
             }
+            project
+        };
+        if r.dragged()
+            && let Some(ghost) = ghost.clone()
+            && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
+        {
+            self.preview(doc, || lane_with(Some(ghost), false));
+        }
+        let edit = if r.drag_stopped() {
+            let mine = self
+                .automation_drag
+                .as_ref()
+                .is_some_and(|drag| drag.lane == lane_key);
+            let drag = if mine {
+                self.automation_drag.take()
+            } else {
+                None
+            };
+            drag.and_then(|drag| {
+                let still = points.get(drag.index) == Some(&drag.origin);
+                pointer
+                    .filter(|_| still)
+                    .map(|p| lane_with(Some((drag.index, from_pointer(p))), false))
+            })
+        } else if r.secondary_clicked() {
+            pointer
+                .and_then(nearest)
+                .map(|i| lane_with(Some((i, points[i].clone())), true))
+        } else if r.double_clicked() {
+            pointer
+                .filter(|p| nearest(*p).is_none())
+                .map(|p| lane_with(Some((usize::MAX, from_pointer(p))), false))
+        } else {
+            None
+        };
+        if let Some(project) = edit {
             self.edit(doc, project);
         }
-        r.on_hover_text("Click to add · drag to move · right-click a point to remove");
+        let hover = ghost
+            .map(|(_, point)| point)
+            .or_else(|| pointer.filter(|p| rect.contains(*p)).map(from_pointer));
+        let help =
+            "Double-click to add · drag to move · Alt for off-grid · right-click a point to remove";
+        match hover {
+            Some(point) if r.hovered() || r.dragged() => {
+                r.on_hover_text(format!("{}\n{help}", readout(&point)));
+            }
+            _ => {
+                r.on_hover_text(help);
+            }
+        }
+    }
+}
+
+fn channel_color(channel: &Channel) -> Color32 {
+    match channel {
+        Channel::Track(name) => track_color(name),
+        _ => FAINT,
+    }
+}
+
+fn seconds_label(seconds: f64) -> String {
+    if seconds >= 60. {
+        format!("{}:{:02}", (seconds / 60.).floor(), (seconds % 60.).floor())
+    } else if seconds.fract() == 0. {
+        format!("{seconds}s")
+    } else {
+        format!("{seconds:.1}s")
     }
 }
 

@@ -138,6 +138,9 @@ impl Piano {
     pub fn pressed_key(&self) -> Option<u8> {
         self.key
     }
+    pub fn dragged_pitch(&self) -> Option<u8> {
+        self.drag_pitch
+    }
 }
 #[derive(Clone, Copy)]
 struct Gesture {
@@ -152,6 +155,8 @@ enum Mode {
     Resize,
     Draw,
     Velocity,
+    /// Alt + vertical drag: bend the selected notes in cents, by ear.
+    Bend,
 }
 
 struct Roll {
@@ -482,7 +487,7 @@ impl Studio {
                         }
                     })
                     .response
-                    .on_hover_text("Timing grid · Alt bypasses snap while editing");
+                    .on_hover_text("Timing grid · Alt bypasses snap · Alt-drag a note up or down to bend it in cents");
                 quantise = ui
                     .add_enabled(
                         editable
@@ -814,6 +819,8 @@ impl Studio {
             if let Some((index, note)) = choice(origin, velocity) {
                 let mode = if velocity {
                     Mode::Velocity
+                } else if ui.input(|i| i.modifiers.alt) {
+                    Mode::Bend
                 } else if origin.x >= resize_edge(roll.note_rect(note)) {
                     Mode::Resize
                 } else {
@@ -927,9 +934,28 @@ impl Studio {
                         .clamp(0., 1.);
                     Change::Velocity(f64::from(velocity) - n.velocity)
                 }
+                Mode::Bend => {
+                    let fine = if ui.input(|i| i.modifiers.shift) {
+                        0.2
+                    } else {
+                        2.
+                    };
+                    Change::Bend(((g.origin.y - pos.y) * fine).round())
+                }
             };
             (Some(moved(n, change)), Some(change))
         });
+        if let Some((g, _)) = gesture
+            && matches!(g.mode, Mode::Bend)
+            && let Some(Change::Bend(delta)) = change
+        {
+            let base = g.index.map_or(0., |i| cent(&cached.cents, i));
+            if self.piano.drag_pitch.is_none() {
+                self.piano.drag_pitch = Some(g.note.pitch);
+                self.audio(AudioCommand::Key(g.note.pitch, Some(0.8)));
+            }
+            self.audio(AudioCommand::Bend(f64::from(base + delta) / 100.));
+        }
         if let Some(((g, _), note)) = gesture.zip(ghost)
             && matches!(g.mode, Mode::Move)
         {
@@ -944,7 +970,11 @@ impl Studio {
         }
         let p = ui.painter_at(roll.grid);
         let lane = ui.painter_at(roll.velocity);
-        let draw = |note, selected| {
+        let bend = match change {
+            Some(Change::Bend(delta)) => delta,
+            _ => 0.,
+        };
+        let draw = |note, selected, cents: f32| {
             let rect = roll.note_rect(note);
             if rect.intersects(roll.grid) {
                 p.rect_filled(
@@ -958,6 +988,15 @@ impl Studio {
                 );
                 if selected {
                     p.rect_stroke(rect, 2., Stroke::new(1.0_f32, BONE), StrokeKind::Inside);
+                }
+                if cents != 0. && rect.width() > 26. {
+                    p.with_clip_rect(rect.intersect(roll.grid)).text(
+                        pos2(rect.left() + 3., rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{cents:+.0}c"),
+                        FontId::proportional(roll.row_height.clamp(8., 10.)),
+                        INK,
+                    );
                 }
             }
             let xy = velocity_xy(&note);
@@ -978,15 +1017,21 @@ impl Studio {
         let right = roll.beat(roll.grid.right());
         for (i, note) in cached.visible(left, right) {
             if change.is_none() || !self.piano.selected.contains(&i) {
-                draw(note, self.piano.selected.contains(&i));
+                draw(
+                    note,
+                    self.piano.selected.contains(&i),
+                    cent(&cached.cents, i),
+                );
             }
         }
         if let Some(change) = change {
-            for n in selected_notes(notes, &self.piano.selected) {
-                draw(moved(*n, change), true);
+            for &i in &self.piano.selected {
+                if let Some(n) = notes.get(i) {
+                    draw(moved(*n, change), true, cent(&cached.cents, i) + bend);
+                }
             }
         } else if let Some(note) = ghost {
-            draw(note, true);
+            draw(note, true, 0.);
         }
         if let Some(((g, _), note)) = gesture.zip(ghost)
             && note.length_beats > 0.
@@ -1003,6 +1048,16 @@ impl Studio {
             } else {
                 draft.push(note);
             }
+            let bent = matches!(g.mode, Mode::Bend).then(|| {
+                let mut cents = cached.cents.clone();
+                cents.resize(notes.len(), 0.);
+                for &i in &self.piano.selected {
+                    if let Some(c) = cents.get_mut(i) {
+                        *c = (*c + bend).clamp(-1200., 1200.);
+                    }
+                }
+                cents
+            });
             if commit_pointer {
                 if g.index.is_none() {
                     self.piano.selected = BTreeSet::from([draft.len() - 1]);
@@ -1010,7 +1065,19 @@ impl Studio {
                 if matches!(g.mode, Mode::Draw | Mode::Resize) {
                     self.note_length = note.length_beats;
                 }
-                self.save_notes(doc, selection, clip, &draft);
+                if let Some(cents) = &bent {
+                    if let Some(pitch) = self.piano.drag_pitch {
+                        self.audio(AudioCommand::Key(pitch, None));
+                    }
+                    self.audio(AudioCommand::Bend(0.));
+                    if bend != 0. {
+                        self.edit(doc, tuned_project(doc, selection, clip, &draft, cents));
+                    }
+                } else {
+                    self.save_notes(doc, selection, clip, &draft);
+                }
+            } else if let Some(cents) = bent.filter(|_| bend != 0.) {
+                self.preview(doc, || tuned_project(doc, selection, clip, &draft, &cents));
             } else if draft != notes {
                 self.preview(doc, || note_project(doc, selection, clip, &draft));
             } else if self.preview_at.take().is_some() {
@@ -1247,17 +1314,34 @@ impl Studio {
     }
 }
 
+/// The project with these notes in the clip; each note keeps the cents it had.
 fn note_project(
     doc: &Document,
     (track, index): (&str, usize),
     clip: &NoteClip,
     notes: &[Note],
 ) -> Project {
+    let cached = &doc.notes[track][index];
+    let cents = crate::model::carry_cents(&cached.notes, &cached.cents, notes);
+    tuned_project(doc, (track, index), clip, notes, &cents)
+}
+
+fn tuned_project(
+    doc: &Document,
+    (track, index): (&str, usize),
+    clip: &NoteClip,
+    notes: &[Note],
+    cents: &[f32],
+) -> Project {
     let mut project = doc.project.clone();
     let mut clip = clip.clone();
-    clip.notes = note_text(notes);
+    clip.notes = crate::model::tuned_text(notes, cents);
     project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(clip);
     project
+}
+
+fn cent(cents: &[f32], index: usize) -> f32 {
+    cents.get(index).copied().unwrap_or(0.)
 }
 
 fn allows_pitch(doc: &Document, track: &str, beat: f64, pitch: u8, in_key: bool) -> bool {
@@ -1285,9 +1369,14 @@ fn selected_notes<'a>(
 
 #[derive(Clone, Copy)]
 enum Change {
-    Move { beats: f64, pitch: i16 },
+    Move {
+        beats: f64,
+        pitch: i16,
+    },
     Resize(f64),
     Velocity(f64),
+    /// Cents added to each selected note; the notes themselves stay.
+    Bend(f32),
 }
 
 fn moved(mut note: Note, change: Change) -> Note {
@@ -1298,6 +1387,7 @@ fn moved(mut note: Note, change: Change) -> Note {
         }
         Change::Resize(beats) => note.length_beats += beats,
         Change::Velocity(delta) => note.velocity = (note.velocity + delta).clamp(0., 1.),
+        Change::Bend(_) => {}
     }
     note
 }

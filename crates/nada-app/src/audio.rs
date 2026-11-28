@@ -1,4 +1,5 @@
 use crate::{
+    model::Channel,
     panels::Preferences,
     project_io::{Capture, Document},
 };
@@ -32,6 +33,15 @@ pub enum AudioCommand {
     Setup(Preferences),
     Capture(Arc<Document>, Option<String>, f64),
     FinishCapture,
+    /// Pitch bend in semitones on the selected track: MIDI wheel or a note bent by hand.
+    Bend(f64),
+    Sustain(bool),
+    /// Hear the input live through the output.
+    Monitor(bool),
+    /// Click on each beat while playing; the number is the beats in a bar, for the accent.
+    Metronome(Option<f64>),
+    /// Read gain reduction for these named effects on this channel.
+    Watch(Option<Channel>, Vec<String>),
     Shutdown,
 }
 
@@ -43,6 +53,13 @@ pub struct Position {
     pub returns: Vec<Frame>,
     pub track_names: Arc<[String]>,
     pub return_names: Arc<[String]>,
+    /// RMS beside each peak above: master, then tracks, then returns.
+    pub rms: Vec<Frame>,
+    /// Gain reduction in dB (<= 0) of the watched channel's dynamics, by effect name.
+    pub gr: Vec<(String, f32)>,
+    /// Input level while recording or monitoring.
+    pub input: Option<Frame>,
+    pub dropouts: u64,
 }
 
 pub enum Event {
@@ -108,6 +125,13 @@ pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
     (send, replies)
 }
 
+struct Metronome {
+    bar: f64,
+    last: Option<i64>,
+    click: Arc<[Frame]>,
+    accent: Arc<[Frame]>,
+}
+
 struct Take {
     capture: Capture,
     input: Option<Input>,
@@ -133,6 +157,11 @@ struct Audio {
     midi: Vec<midir::MidiInputConnection<()>>,
     take: Option<Take>,
     published: Position,
+    monitor: bool,
+    monitor_input: Option<Input>,
+    metronome: Option<Metronome>,
+    watch: Option<(Channel, Vec<String>)>,
+    scratch: Vec<Frame>,
 }
 
 impl Audio {
@@ -179,6 +208,9 @@ impl Audio {
                     };
                     self.live = Some(opened);
                     self.reopen = false;
+                    if self.monitor {
+                        self.restart_monitor(emit);
+                    }
                     if !reset {
                         let live = self.live.as_mut().unwrap();
                         live.seek(frame_at(position, tempo).min(fallback))?;
@@ -208,9 +240,47 @@ impl Audio {
             AudioCommand::Setup(prefs) => {
                 self.reopen |=
                     self.prefs.output != prefs.output || self.prefs.buffer != prefs.buffer;
+                let input_changed = self.prefs.input != prefs.input
+                    || self.prefs.input_channels != prefs.input_channels;
                 self.silent_fallback = false;
                 self.prefs = prefs;
                 self.connect_midi(midi);
+                if input_changed && self.monitor {
+                    self.restart_monitor(emit);
+                }
+            }
+            AudioCommand::Bend(semitones) => {
+                if let (Some(live), Some(track)) = (&mut self.live, &self.selected) {
+                    let _ = live.pitch_bend(track, semitones.clamp(-24., 24.));
+                }
+            }
+            AudioCommand::Sustain(down) => {
+                if let (Some(live), Some(track)) = (&mut self.live, &self.selected) {
+                    let _ = live.sustain(track, down);
+                }
+            }
+            AudioCommand::Monitor(on) => {
+                self.monitor = on;
+                if on {
+                    self.restart_monitor(emit);
+                } else {
+                    self.monitor_input = None;
+                    if let Some(live) = &mut self.live {
+                        live.set_monitor(false);
+                        let _ = live.detach_monitor();
+                    }
+                }
+            }
+            AudioCommand::Metronome(bar) => {
+                self.metronome = bar.map(|bar| Metronome {
+                    bar,
+                    last: None,
+                    click: count_click(),
+                    accent: click(1650., 0.36),
+                });
+            }
+            AudioCommand::Watch(channel, names) => {
+                self.watch = channel.map(|channel| (channel, names));
             }
             AudioCommand::Inspect => {
                 let midi = midir::MidiInput::new("Nada")
@@ -328,13 +398,20 @@ impl Audio {
                 &port,
                 "Nada notes",
                 move |_, bytes, _| {
-                    if let [status, pitch, velocity] = bytes {
-                        let value = match (status & 0xf0, *velocity) {
-                            (0x90, v) if v != 0 => Some(f64::from(v) / 127.),
-                            (0x80 | 0x90, _) => None,
+                    if let [status, data, value] = bytes {
+                        let command = match (status & 0xf0, *data, *value) {
+                            (0x90, pitch, v) if v != 0 => {
+                                AudioCommand::Midi(pitch, Some(f64::from(v) / 127.))
+                            }
+                            (0x80 | 0x90, pitch, _) => AudioCommand::Midi(pitch, None),
+                            (0xB0, 64, v) => AudioCommand::Sustain(v >= 64),
+                            (0xE0, lsb, msb) => {
+                                let bend = (i32::from(msb) << 7 | i32::from(lsb)) - 8192;
+                                AudioCommand::Bend(f64::from(bend) / 8192. * 2.)
+                            }
                             _ => return,
                         };
-                        let _ = midi.send(AudioCommand::Midi(*pitch, value));
+                        let _ = midi.send(command);
                     }
                 },
                 (),
@@ -382,6 +459,64 @@ impl Audio {
             input.finish(&mut take.capture.frames)?;
             emit(Event::Captured(take.capture));
         }
+        if self.monitor {
+            self.restart_monitor(emit);
+        }
+        Ok(())
+    }
+
+    /// Open (or reopen) the monitored input. A take opens its own monitored input instead.
+    fn restart_monitor(&mut self, emit: &impl Fn(Event)) {
+        self.monitor_input = None;
+        if self.take.as_ref().is_some_and(|take| take.input.is_some()) {
+            return;
+        }
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let opened = live.attach_monitor().and_then(|producer| {
+            Input::open_monitored(
+                self.prefs.input.as_deref(),
+                self.prefs.input_channels,
+                Some(producer),
+            )
+        });
+        match opened {
+            Ok(input) => {
+                live.set_monitor(true);
+                self.monitor_input = Some(input);
+            }
+            Err(error) => {
+                live.set_monitor(false);
+                emit(Event::Error(format!("Input monitoring: {error}")));
+            }
+        }
+    }
+
+    fn metronome_tick(&mut self) -> Result<(), String> {
+        let beat = self.position();
+        let (Some(live), Some(metronome)) = (&mut self.live, &mut self.metronome) else {
+            return Ok(());
+        };
+        if !self.playing {
+            metronome.last = None;
+            return Ok(());
+        }
+        let index = beat.floor() as i64;
+        if metronome.last != Some(index) {
+            // Only a fresh beat clicks: a seek into the middle of one waits for the next.
+            let fresh = beat.fract() < 0.12;
+            if metronome.last.is_some() && fresh {
+                let bar = metronome.bar.max(1.);
+                let accent = (index as f64).rem_euclid(bar) < 0.5;
+                live.audition(Some(if accent {
+                    metronome.accent.clone()
+                } else {
+                    metronome.click.clone()
+                }))?;
+            }
+            metronome.last = Some(index);
+        }
         Ok(())
     }
 
@@ -391,22 +526,62 @@ impl Audio {
             self.take = None;
             emit(Event::CaptureEnded);
         }
+        self.metronome_tick()?;
+        if let Some(input) = &mut self.monitor_input {
+            self.scratch.clear();
+            if let Err(error) = input.drain(&mut self.scratch) {
+                self.monitor_input = None;
+                emit(Event::Error(format!("Input monitoring: {error}")));
+            }
+        }
+        let input = self
+            .take
+            .as_ref()
+            .and_then(|take| take.input.as_ref())
+            .or(self.monitor_input.as_ref())
+            .map(Input::input_peaks);
         if let Some(live) = &self.live {
+            let master = live.take_meter(None).unwrap_or_default();
+            let tracks: Vec<_> = self
+                .tracks
+                .iter()
+                .map(|t| live.take_meter(Some(t)).unwrap_or_default())
+                .collect();
+            let returns: Vec<_> = self
+                .returns
+                .iter()
+                .map(|t| live.take_return_meter(t).unwrap_or_default())
+                .collect();
+            let gr = self
+                .watch
+                .as_ref()
+                .map_or_else(Vec::new, |(channel, names)| {
+                    names
+                        .iter()
+                        .filter_map(|name| {
+                            let db = match channel {
+                                Channel::Track(track) => live.take_effect_gr_db(Some(track), name),
+                                Channel::Return(bus) => live.take_return_effect_gr_db(bus, name),
+                                Channel::Master => live.take_effect_gr_db(None, name),
+                            }?;
+                            Some((name.clone(), db))
+                        })
+                        .collect()
+                });
             let mut next = Position {
                 beat: self.position(),
-                master: live.take_peak(None).unwrap_or_default(),
+                master: master.peak,
                 track_names: self.tracks.clone(),
                 return_names: self.returns.clone(),
-                tracks: self
-                    .tracks
-                    .iter()
-                    .map(|t| live.take_peak(Some(t)).unwrap_or_default())
+                tracks: tracks.iter().map(|m| m.peak).collect(),
+                returns: returns.iter().map(|m| m.peak).collect(),
+                rms: std::iter::once(master.rms)
+                    .chain(tracks.iter().map(|m| m.rms))
+                    .chain(returns.iter().map(|m| m.rms))
                     .collect(),
-                returns: self
-                    .returns
-                    .iter()
-                    .map(|t| live.take_return_peak(t).unwrap_or_default())
-                    .collect(),
+                gr,
+                input,
+                dropouts: live.output_status().dropouts,
             };
             let decay = |next: &mut Frame, before: Frame| {
                 for (value, old) in next.iter_mut().zip(before) {
@@ -462,7 +637,17 @@ impl Audio {
                 }
                 return Ok(());
             }
-            let input = Input::open(self.prefs.input.as_deref(), self.prefs.input_channels)?;
+            // A take is monitored through its own input, so the device has one reader.
+            self.monitor_input = None;
+            let monitor = match (&mut self.live, self.monitor) {
+                (Some(live), true) => Some(live.attach_monitor()?),
+                _ => None,
+            };
+            let input = Input::open_monitored(
+                self.prefs.input.as_deref(),
+                self.prefs.input_channels,
+                monitor,
+            )?;
             take.capture.rate = input.sample_rate;
             take.capture.channels = input.channels;
             take.input = Some(input);
@@ -490,10 +675,14 @@ pub fn count_interval(project: &nada_core::Project) -> Duration {
 }
 
 pub fn count_click() -> Arc<[Frame]> {
+    click(1150., 0.30)
+}
+
+fn click(hz: f64, level: f64) -> Arc<[Frame]> {
     (0..1800)
         .map(|i| {
             let t = f64::from(i) / f64::from(SAMPLE_RATE);
-            [(0.30 * (std::f64::consts::TAU * 1150. * t).sin() * (-150. * t).exp()) as f32; 2]
+            [(level * (std::f64::consts::TAU * hz * t).sin() * (-150. * t).exp()) as f32; 2]
         })
         .collect::<Vec<_>>()
         .into()

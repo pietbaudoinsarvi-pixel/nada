@@ -1,10 +1,12 @@
 use super::*;
+use crate::{dialogs, project_io::Staged};
 use eframe::egui::{
     Align, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit,
     UiBuilder, pos2,
 };
-use nada_agent::{Provider, SoundMode, SoundRequest};
+use nada_agent::{AssistantProvider, Provider};
 use nada_core::live::InputChannels;
+use nada_gen::{GeneratedSound, GenerationRequest, Shape};
 use serde::{Deserialize, Serialize};
 use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
 
@@ -18,6 +20,8 @@ pub struct Preferences {
     pub buffer: Option<u32>,
     pub latency_ms: f64,
     pub count_in: bool,
+    /// The assistant's provider: auto, anthropic, gemini or openai.
+    pub provider: String,
     pub model: String,
     pub effort: String,
     pub recent: Vec<PathBuf>,
@@ -32,6 +36,7 @@ impl Default for Preferences {
             buffer: None,
             latency_ms: 0.,
             count_in: true,
+            provider: "auto".into(),
             model: String::new(),
             effort: String::new(),
             recent: Vec::new(),
@@ -72,6 +77,8 @@ pub enum ProjectAction {
 pub struct Dialog {
     action: ProjectAction,
     path: String,
+    browse: Option<dialogs::FileDialogJob>,
+    note: Option<String>,
 }
 
 #[derive(Clone)]
@@ -92,7 +99,7 @@ impl Mode {
             Self::Transform => "Transform",
             Self::Blend => "Blend",
             Self::Sketch => "Voice sketch",
-            Self::Variations => "Variations",
+            Self::Variations => "Variations / Family",
         }
     }
 }
@@ -102,8 +109,12 @@ pub struct SoundForm {
     pub composer: bool,
     name: String,
     prompt: String,
+    focus_prompt: bool,
     seconds: f64,
     strength: f32,
+    blend_ratio: f32,
+    density: f32,
+    brightness: f32,
     count: u8,
     provider: Provider,
     fit_tempo: bool,
@@ -119,15 +130,134 @@ impl Default for SoundForm {
             composer: true,
             name: String::new(),
             prompt: String::new(),
+            focus_prompt: false,
             seconds: 4.,
             strength: 0.5,
+            blend_ratio: 0.5,
+            density: 0.5,
+            brightness: 0.5,
             count: 3,
             provider: Provider::Auto,
-            fit_tempo: true,
-            fit_key: true,
+            // Free by default: generated sounds keep their own pitch and timing.
+            fit_tempo: false,
+            fit_key: false,
             loop_audio: false,
             error: None,
         }
+    }
+}
+
+/// A generated take in the tray, with what the project should remember of it if kept.
+pub fn staged_take(sound: GeneratedSound, tempo: Option<f64>) -> Staged {
+    let frames = nada_gen::Audio::read(&sound.path)
+        .map(|audio| audio.frames().to_vec())
+        .unwrap_or_default()
+        .into();
+    let name = sound
+        .path
+        .file_stem()
+        .map_or_else(|| "sound".into(), |s| s.to_string_lossy().into_owned());
+    let provenance = &sound.provenance;
+    let bpm = if sound.processing.source_bpm.is_some() {
+        tempo
+    } else {
+        sound.analysis.tempo.first().map(|c| c.bpm)
+    };
+    Staged {
+        name,
+        sound: nada_core::project::Sound {
+            file: String::new(),
+            prompt: Some(provenance.prompt.clone()),
+            provider: Some(provenance.provider.as_str().into()),
+            model: Some(provenance.effective_model().into()),
+            date: Some(provenance.generated_at_utc.clone()),
+            root_note: sound.analysis.root_note.map(|r| r.midi),
+            source_tempo_bpm: bpm,
+            key: sound.analysis.keys.first().map(|k| k.key.to_string()),
+        },
+        path: sound.path,
+        frames,
+    }
+}
+
+fn seconds_text(seconds: f64) -> String {
+    let minutes = (seconds / 60.).floor();
+    format!("{minutes}:{:05.2}", seconds - minutes * 60.)
+}
+
+/// Every sound a clip, instrument or pad plays.
+fn used_sounds(project: &Project) -> BTreeSet<&str> {
+    fn devices(t: &nada_core::project::Track) -> impl Iterator<Item = &str> {
+        t.instrument.iter().chain(&t.fx).flat_map(|d| {
+            d.sound
+                .iter()
+                .map(String::as_str)
+                .chain(d.pads.values().map(|p| p.sound.as_str()))
+        })
+    }
+    project
+        .tracks
+        .values()
+        .flat_map(|t| {
+            t.clips
+                .iter()
+                .filter_map(|c| match c {
+                    Clip::Audio(a) => Some(a.sound.as_str()),
+                    Clip::Notes(_) => None,
+                })
+                .chain(devices(t))
+        })
+        .chain(
+            project
+                .returns
+                .values()
+                .chain([&project.master])
+                .flat_map(|b| &b.fx)
+                .filter_map(|d| d.sound.as_deref()),
+        )
+        .collect()
+}
+
+fn diff_chips(diff: &nada_agent::ProjectDiff) -> Vec<String> {
+    let mut chips = Vec::new();
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    if !diff.tracks_added.is_empty() {
+        chips.push(format!("+{}", diff.tracks_added.join(", +")));
+    }
+    if !diff.tracks_removed.is_empty() {
+        chips.push(format!("−{}", diff.tracks_removed.join(", −")));
+    }
+    if !diff.tracks_modified.is_empty() {
+        chips.push(format!("Modified: {}", diff.tracks_modified.join(", ")));
+    }
+    if !diff.sounds_added.is_empty() {
+        chips.push(format!("+{}", plural(diff.sounds_added.len(), "sound")));
+    }
+    if let Some((before, after)) = diff.tempo_change {
+        chips.push(format!("{before:.0} → {after:.0} BPM"));
+    }
+    if chips.is_empty() {
+        chips.extend(diff.summary_lines.iter().take(2).cloned());
+    }
+    chips
+}
+
+fn provider_name(provider: AssistantProvider) -> &'static str {
+    match provider {
+        AssistantProvider::Auto => "Auto",
+        AssistantProvider::Anthropic => "Anthropic",
+        AssistantProvider::Gemini => "Gemini",
+        AssistantProvider::OpenAI => "OpenAI",
+    }
+}
+
+fn provider_text(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Auto => "Auto",
+        Provider::Stability => "Stability",
+        Provider::ElevenLabs => "ElevenLabs",
+        Provider::Lyria => "Google Lyria",
+        Provider::Fal => "fal.ai",
     }
 }
 
@@ -150,11 +280,7 @@ impl Studio {
                         ("New project…", ProjectAction::New, true),
                         ("Open folder…", ProjectAction::Open, true),
                         ("Save as folder…", ProjectAction::SaveAs, self.doc.is_some()),
-                        (
-                            "Export mix to WAV…",
-                            ProjectAction::Export,
-                            self.doc.is_some(),
-                        ),
+                        ("Export…", ProjectAction::Export, self.doc.is_some()),
                     ] {
                         if ui
                             .add_enabled(enabled, egui::Button::new(name).frame(false))
@@ -186,7 +312,7 @@ impl Studio {
                 let Some(doc) = self.doc.clone() else {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Settings").clicked() {
-                            self.open_settings(ui.ctx());
+                            self.open_settings();
                         }
                     });
                     return;
@@ -223,36 +349,51 @@ impl Studio {
                     self.set_loop();
                 }
                 ui.add_space(5.);
-                let bar = bar_beats(&doc.project);
-                let beat_unit = 4. / f64::from(doc.project.time_signature[1]);
                 let beat = self.position.beat;
                 ui.allocate_ui_with_layout(vec2(91., 44.), Layout::top_down(Align::Min), |ui| {
                     ui.label(label("POSITION"));
-                    ui.label(
-                        strong(
-                            format!(
-                                "{:02}.{:02}.{:02}",
-                                (beat / bar).floor() as u64 + 1,
-                                (beat.rem_euclid(bar) / beat_unit).floor() as u64 + 1,
-                                ((beat / beat_unit).fract() * 100.).floor() as u64
-                            ),
-                            19.,
+                    let text = if self.pulse {
+                        let bar = bar_beats(&doc.project);
+                        let beat_unit = 4. / f64::from(doc.project.time_signature[1]);
+                        format!(
+                            "{:02}.{:02}.{:02}",
+                            (beat / bar).floor() as u64 + 1,
+                            (beat.rem_euclid(bar) / beat_unit).floor() as u64 + 1,
+                            ((beat / beat_unit).fract() * 100.).floor() as u64
                         )
-                        .color(GOLD),
-                    );
+                    } else {
+                        seconds_text(beat * 60. / doc.project.tempo_bpm)
+                    };
+                    ui.label(strong(text, 19.).color(GOLD));
                 });
                 ui.add_space(7.);
                 ui.separator();
-                let compact = ui.ctx().content_rect().width() < 1090.;
-                self.transport_fields(ui, &doc, compact);
+                for (text, pulse, help) in [
+                    ("Free", false, "Free time: seconds, no grid"),
+                    ("Pulse", true, "Pulse: a tempo, beats and a grid"),
+                ] {
+                    if action(ui, text, self.pulse == pulse)
+                        .on_hover_text(help)
+                        .clicked()
+                        && self.pulse != pulse
+                    {
+                        self.pulse = pulse;
+                        self.snap = pulse;
+                    }
+                }
+                if self.pulse {
+                    ui.add_space(4.);
+                    self.pulse_fields(ui, &doc);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Settings").clicked() {
-                        self.open_settings(ui.ctx());
+                        self.open_settings();
                     }
                     if action(ui, "Sounds", self.sounds_open).clicked() {
                         self.sounds_open = !self.sounds_open;
                     }
-                    let meter_width = if compact { 45. } else { 76. };
+                    let compact = ui.ctx().content_rect().width() < 1180.;
+                    let meter_width = if compact { 45. } else { 70. };
                     ui.add_space(6.);
                     ui.allocate_ui_with_layout(
                         vec2(meter_width + 2., 32.),
@@ -274,36 +415,55 @@ impl Studio {
                     if ui.button("Undo").on_hover_text("Undo · Ctrl+Z").clicked() {
                         self.history(false);
                     }
+                    ui.add_space(6.);
+                    if self.position.dropouts > 0 {
+                        ui.label(
+                            RichText::new(format!("Xrun {}", self.position.dropouts))
+                                .size(11.)
+                                .color(CLIP),
+                        )
+                        .on_hover_text(
+                            "Audio dropouts since the output opened. A larger buffer in Studio settings helps.",
+                        );
+                    }
+                    let listening = self.monitoring || self.audio_capture.is_some();
+                    if listening {
+                        meter(ui, self.position.input.unwrap_or_default(), vec2(36., 9.))
+                            .on_hover_text("Input level");
+                    }
+                    if action(ui, "Monitor", self.monitoring)
+                        .on_hover_text("Hear the input live")
+                        .clicked()
+                    {
+                        self.monitoring = !self.monitoring;
+                        self.audio(AudioCommand::Monitor(self.monitoring));
+                    }
                 });
             },
         );
     }
 
-    fn transport_fields(&mut self, ui: &mut Ui, doc: &Arc<Document>, compact: bool) {
-        let p = &doc.project;
-        let mut changed = None;
-        for (label_text, value, size) in [
-            ("TEMPO · BPM", p.tempo_bpm.to_string(), 48.0_f32),
-            (
-                "METER",
-                format!("{}/{}", p.time_signature[0], p.time_signature[1]),
-                34.,
-            ),
-            ("KEY", p.key.clone(), if compact { 55. } else { 94. }),
-        ] {
-            ui.allocate_ui_with_layout(
-                vec2(size.max(57.) + 12., 43.),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.label(label(label_text));
-                    ui.add_space(3.);
-                    if let Some(text) = text_field(ui, Id::unique(label_text), &value, size, "—")
-                    {
-                        changed = Some((label_text, text));
+    fn pulse_fields(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        ui.allocate_ui_with_layout(vec2(56., 43.), Layout::top_down(Align::Min), |ui| {
+            ui.label(label("BPM"));
+            ui.add_space(3.);
+            if let Some(text) = text_field(
+                ui,
+                Id::unique("transport_bpm"),
+                &doc.project.tempo_bpm.to_string(),
+                44.,
+                "—",
+            ) {
+                match text.trim().parse::<f64>() {
+                    Ok(bpm) if (20. ..=400.).contains(&bpm) => {
+                        let mut p = doc.project.clone();
+                        p.tempo_bpm = bpm;
+                        self.edit(doc, p);
                     }
-                },
-            );
-        }
+                    _ => self.error("Enter a tempo between 20 and 400 BPM."),
+                }
+            }
+        });
         if ui
             .small_button("Tap")
             .on_hover_text("Tap a tempo")
@@ -319,32 +479,305 @@ impl Studio {
                 }
             }
         }
-        if let Some((field, text)) = changed {
-            let mut p = p.clone();
-            match field {
-                "TEMPO · BPM" => {
-                    let Ok(value) = text.trim().parse() else {
-                        self.error("Enter a tempo in BPM.");
-                        return;
-                    };
-                    p.tempo_bpm = value;
-                }
-                "METER" => {
-                    let Some((a, b)) = text
-                        .split_once('/')
-                        .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
-                    else {
-                        self.error("Enter a time signature such as 4/4.");
-                        return;
-                    };
-                    p.time_signature = [a, b];
-                }
-                _ => p.key = text.trim().to_owned(),
-            }
-            self.edit(doc, p);
+        if action(ui, "Snap", self.snap)
+            .on_hover_text("Snap to the quarter-beat grid · G")
+            .clicked()
+        {
+            self.snap = !self.snap;
+        }
+        if action(ui, "Click", self.metronome)
+            .on_hover_text("Metronome while playing")
+            .clicked()
+        {
+            self.metronome = !self.metronome;
         }
     }
 
+    pub fn prompt_panel(&mut self, ui: &mut Ui) {
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.max_rect().top(),
+            Stroke::new(1.0_f32, LINE),
+        );
+        ui.add_space(9.);
+        if self.pending_change.is_some() {
+            self.preview_bar(ui);
+            ui.add_space(6.);
+        } else {
+            ui.add_space(2.);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            let (mark, _) = ui.allocate_exact_size(vec2(22., 26.), Sense::hover());
+            paint_glyph(ui, mark.center(), Glyph::Prompt, SAFFRON);
+            ui.vertical(|ui| {
+                ui.label(strong("Assistant", 14.).color(BONE));
+                ui.label(label("CTRL + L"));
+            });
+            ui.add_space(5.);
+            let enabled = self.doc.is_some();
+            let busy = self.ask_job.is_some();
+            let width = (ui.available_width() - 88. - 196.).max(50.);
+            let answer = ui.add_enabled(
+                enabled && !busy,
+                TextEdit::singleline(&mut self.prompt)
+                    .id(Id::unique("nada_prompt"))
+                    .desired_width(width)
+                    .margin(vec2(11., 9.))
+                    .hint_text(if enabled {
+                        "Ask for an idea or describe a change…"
+                    } else {
+                        "Open a project to ask the assistant…"
+                    }),
+            );
+            let enter = answer.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.spacing_mut().item_spacing.x = 2.;
+            for (text, boldness, help) in [
+                ("Subtle", Boldness::Subtle, "Stay close to what is there"),
+                ("Bold", Boldness::Bold, "The assistant's own measure"),
+                ("Strange", Boldness::Strange, "Go further than asked"),
+            ] {
+                if action(ui, text, self.boldness == boldness)
+                    .on_hover_text(help)
+                    .clicked()
+                {
+                    self.boldness = boldness;
+                }
+            }
+            ui.spacing_mut().item_spacing.x = 10.;
+            if busy {
+                if action(ui, "Stop", true).clicked() {
+                    self.cancel_ask();
+                }
+            } else {
+                let send = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(strong("Ask", 13.).color(INK))
+                        .fill(SAFFRON)
+                        .min_size(vec2(65., 37.)),
+                );
+                if send.clicked() || enter {
+                    self.launch_ask(ui.ctx());
+                }
+            }
+        });
+        ui.add_space(5.);
+        ui.horizontal(|ui| {
+            let text = self.status.lines().next().unwrap_or_default();
+            ui.label(
+                RichText::new(text)
+                    .size(11.)
+                    .color(if self.fault { GOLD } else { FAINT }),
+            )
+            .on_hover_text(&self.status);
+            if self.pending {
+                ui.label(small("Saving…"));
+            }
+        });
+    }
+
+    /// Before and After of the assistant's draft, heard live, kept or discarded in one click.
+    fn preview_bar(&mut self, ui: &mut Ui) {
+        let Some(change) = &self.pending_change else {
+            return;
+        };
+        let chips = diff_chips(&change.diff);
+        let summary = change.diff.summary_lines.join("\n");
+        let mut hear = None;
+        let mut keep = None;
+        let mut discard = false;
+        Frame::new()
+            .fill(SAFFRON.gamma_multiply(0.16))
+            .stroke(Stroke::new(1.0_f32, SAFFRON))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.label(label("PREVIEW"));
+                    for (text, after) in [("Before", false), ("After", true)] {
+                        if action(ui, text, self.hear_after == after)
+                            .on_hover_text(if after {
+                                "Hear the assistant's draft"
+                            } else {
+                                "Hear the piece as it is"
+                            })
+                            .clicked()
+                        {
+                            hear = Some(after);
+                        }
+                    }
+                    ui.add_space(6.);
+                    for chip in &chips {
+                        Frame::new()
+                            .fill(RAISED)
+                            .corner_radius(9)
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(chip).size(11.).color(BONE));
+                            })
+                            .response
+                            .on_hover_text(&summary);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Discard").clicked() {
+                            discard = true;
+                        }
+                        if self.keep_conflict.is_some()
+                            && ui
+                                .button("Keep AI version")
+                                .on_hover_text(
+                                    "Keep the draft exactly. Your edit stays in the history.",
+                                )
+                                .clicked()
+                        {
+                            keep = Some(true);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(strong("Keep", 13.).color(INK))
+                                    .fill(SAFFRON)
+                                    .min_size(vec2(58., 24.)),
+                            )
+                            .on_hover_text("Keep as one undo step")
+                            .clicked()
+                        {
+                            keep = Some(false);
+                        }
+                    });
+                });
+            });
+        if let Some(after) = hear {
+            self.hear_change(after);
+        }
+        if let Some(force) = keep {
+            self.keep_change(force);
+        }
+        if discard {
+            self.discard_change();
+            self.notice("Discarded the assistant's change");
+        }
+    }
+
+    pub fn editor(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.max_rect().top(),
+            Stroke::new(1.0_f32, LINE),
+        );
+        frame(PANEL, 13, 6).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                for (text, editor) in [
+                    ("Devices", Editor::Devices),
+                    ("Piano roll", Editor::Notes),
+                    ("Conversation", Editor::Conversation),
+                ] {
+                    if tab(ui, text, self.editor == editor).clicked() {
+                        if self.editor == Editor::Notes
+                            && editor != Editor::Notes
+                            && let Some(pitch) = self.piano.pressed_key()
+                        {
+                            self.audio(AudioCommand::Key(pitch, None));
+                            self.piano = piano::Piano::default();
+                        }
+                        self.editor = editor;
+                        self.piano_focus = editor == Editor::Notes;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.editor == Editor::Conversation {
+                        if ui
+                            .add_enabled(self.ask_job.is_none(), egui::Button::new("New chat"))
+                            .on_hover_text("Start over; the piece stays as it is")
+                            .clicked()
+                        {
+                            self.new_chat();
+                        }
+                        if self.ask_job.is_some() {
+                            ui.spinner();
+                            ui.label(small("Working"));
+                        }
+                    } else if let Some(track) = &self.track {
+                        ui.label(label(track.name().to_uppercase()));
+                    }
+                });
+            });
+        });
+        let line = ui.next_widget_position();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), line.y, Stroke::new(1.0_f32, LINE));
+        match self.editor {
+            Editor::Devices => self.devices_panel(ui, doc),
+            Editor::Notes => self.piano_panel(ui, doc),
+            Editor::Conversation => self.conversation_panel(ui),
+        }
+    }
+
+    fn conversation_panel(&mut self, ui: &mut Ui) {
+        let busy = self.ask_job.is_some();
+        let last = self.messages.len().saturating_sub(1);
+        frame(INK, 18, 8).show(ui, |ui| {
+            ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                ui.set_max_width(740.);
+                if self.messages.is_empty() {
+                    ui.add_space(12.);
+                    ui.label(strong("Talk about the piece", 18.));
+                    ui.add_space(4.);
+                    ui.label(small(if self.chat_restored {
+                        "This project's conversation continues where it left off. New chat starts over."
+                    } else {
+                        "Ask where the arrangement could go next. Every change comes back as a preview to keep or discard."
+                    }));
+                }
+                for (i, message) in self.messages.iter().enumerate() {
+                    ui.add_space(10.);
+                    ui.label(label("YOU"));
+                    ui.label(strong(&message.prompt, 15.));
+                    ui.add_space(9.);
+                    ui.label(label("NADA"));
+                    let streaming = busy && i == last;
+                    if !message.thinking.is_empty() || streaming && message.answer.is_empty() {
+                        Frame::new()
+                            .fill(PANEL)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                let title = if streaming && message.answer.is_empty() {
+                                    "Thinking…"
+                                } else {
+                                    "Thought"
+                                };
+                                egui::CollapsingHeader::new(small(title))
+                                    .id_salt(("thinking", i))
+                                    .default_open(streaming)
+                                    .show(ui, |ui| {
+                                        if message.thinking.is_empty() {
+                                            ui.spinner();
+                                        } else {
+                                            ui.label(RichText::new(&message.thinking).size(12.).color(MUTED));
+                                        }
+                                    });
+                            });
+                        ui.add_space(4.);
+                    }
+                    for line in &message.actions { ui.label(small(format!("•  {line}"))); }
+                    if !message.answer.is_empty() { ui.label(RichText::new(&message.answer).size(15.)); }
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.;
+                        if !message.result.is_empty() { ui.label(small(&message.result)); }
+                        if !message.cost.is_empty() { ui.label(label(&message.cost)); }
+                    });
+                    ui.add_space(9.);
+                    ui.separator();
+                }
+            });
+        });
+    }
     pub fn welcome(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         let center = pos2(area.center().x + area.width() * 0.16, area.center().y + 5.);
@@ -401,149 +834,6 @@ impl Studio {
         );
     }
 
-    pub fn prompt_panel(&mut self, ui: &mut Ui) {
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.max_rect().top(),
-            Stroke::new(1.0_f32, LINE),
-        );
-        ui.add_space(11.);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.;
-            let (mark, _) = ui.allocate_exact_size(vec2(22., 26.), Sense::hover());
-            paint_glyph(ui, mark.center(), Glyph::Prompt, SAFFRON);
-            ui.vertical(|ui| {
-                ui.label(strong("Assistant", 14.).color(BONE));
-                ui.label(label("CTRL + L"));
-            });
-            ui.add_space(5.);
-            let enabled = self.doc.is_some();
-            let busy = self.ask_job.is_some();
-            let width = (ui.available_width() - 88.).max(50.);
-            let answer = ui.add_enabled(
-                enabled && !busy,
-                TextEdit::singleline(&mut self.prompt)
-                    .id(Id::unique("nada_prompt"))
-                    .desired_width(width)
-                    .margin(vec2(11., 9.))
-                    .hint_text(if enabled {
-                        "Ask for an idea or describe a change…"
-                    } else {
-                        "Open a project to ask the assistant…"
-                    }),
-            );
-            let enter = answer.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if busy {
-                if action(ui, "Stop", true).clicked() {
-                    self.cancel_ask();
-                }
-            } else {
-                let send = ui.add_enabled(
-                    enabled,
-                    egui::Button::new(strong("Ask", 13.).color(INK))
-                        .fill(SAFFRON)
-                        .min_size(vec2(65., 37.)),
-                );
-                if send.clicked() || enter {
-                    self.launch_ask(ui.ctx());
-                }
-            }
-        });
-        ui.add_space(5.);
-        ui.horizontal(|ui| {
-            let text = self.status.lines().next().unwrap_or_default();
-            ui.label(
-                RichText::new(text)
-                    .size(11.)
-                    .color(if self.fault { GOLD } else { FAINT }),
-            )
-            .on_hover_text(&self.status);
-            if self.pending {
-                ui.label(small("Saving…"));
-            }
-        });
-    }
-
-    pub fn editor(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.max_rect().top(),
-            Stroke::new(1.0_f32, LINE),
-        );
-        frame(PANEL, 13, 6).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                for (text, editor) in [
-                    ("Devices", Editor::Devices),
-                    ("Piano roll", Editor::Notes),
-                    ("Conversation", Editor::Conversation),
-                ] {
-                    if tab(ui, text, self.editor == editor).clicked() {
-                        if self.editor == Editor::Notes
-                            && editor != Editor::Notes
-                            && let Some(pitch) = self.piano.pressed_key()
-                        {
-                            self.audio(AudioCommand::Key(pitch, None));
-                            self.piano = piano::Piano::default();
-                        }
-                        self.editor = editor;
-                        self.piano_focus = editor == Editor::Notes;
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.editor != Editor::Conversation
-                        && let Some(track) = &self.track
-                    {
-                        ui.label(label(track.name().to_uppercase()));
-                    } else if self.ask_job.is_some() {
-                        ui.spinner();
-                        ui.label(small("Working"));
-                    }
-                });
-            });
-        });
-        let line = ui.next_widget_position();
-        ui.painter()
-            .hline(ui.max_rect().x_range(), line.y, Stroke::new(1.0_f32, LINE));
-        match self.editor {
-            Editor::Devices => self.devices_panel(ui, doc),
-            Editor::Notes => self.piano_panel(ui, doc),
-            Editor::Conversation => self.conversation_panel(ui),
-        }
-    }
-
-    fn conversation_panel(&mut self, ui: &mut Ui) {
-        frame(INK, 18, 8).show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                ui.set_max_width(740.);
-                if self.messages.is_empty() {
-                    ui.add_space(12.);
-                    ui.label(strong("Talk about the piece", 18.));
-                    ui.add_space(4.);
-                    ui.label(small("Ask where the arrangement could go next, or ask for a change you can undo."));
-                }
-                for message in &self.messages {
-                    ui.add_space(10.);
-                    ui.label(label("YOU"));
-                    ui.label(strong(&message.prompt, 15.));
-                    ui.add_space(9.);
-                    ui.label(label("NADA"));
-                    for line in &message.actions { ui.label(small(format!("•  {line}"))); }
-                    if !message.answer.is_empty() { ui.label(RichText::new(&message.answer).size(15.)); }
-                    ui.add_space(6.);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.;
-                        if !message.result.is_empty() { ui.label(small(&message.result)); }
-                        if !message.cost.is_empty() { ui.label(label(&message.cost)); }
-                    });
-                    ui.add_space(9.);
-                    ui.separator();
-                }
-            });
-        });
-    }
-
     pub fn sounds_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.painter().vline(
             ui.max_rect().left(),
@@ -565,17 +855,24 @@ impl Studio {
             });
             ui.add_space(4.);
             ui.label(small(if doc.project.sounds.is_empty() {
-                "Make or record your first sound."
+                "Make, record or drop a WAV for your first sound."
             } else {
                 "Drag to the timeline or a track header."
             }));
-            ui.add_space(10.);
+            ui.add_space(8.);
+            if !self.staged.is_empty() || self.stage_job.is_some() {
+                self.staging_tray(ui);
+                ui.add_space(8.);
+            }
             let available = ui.available_height();
             let list_height = if self.sound.composer {
-                (available * 0.47).max(86.)
+                (available * 0.42).max(86.)
             } else {
                 available
             };
+            let used = used_sounds(&doc.project);
+            let mut remove = None;
+            let mut alchemy = None;
             ScrollArea::vertical()
                 .id_salt("sound_bank")
                 .max_height(list_height)
@@ -605,7 +902,7 @@ impl Studio {
                             .corner_radius(6)
                             .stroke(Stroke::new(1.0_f32, LINE))
                             .inner_margin(egui::Margin::symmetric(8, 6));
-                        card.show(ui, |ui| {
+                        let shown = card.show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 7.;
@@ -641,6 +938,17 @@ impl Studio {
                                 if let Some(hint) = missing.or(sound.prompt.as_deref()) {
                                     drag.response.on_hover_text(hint);
                                 }
+                                if !used.contains(name.as_str()) {
+                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_text("Remove this unused sound")
+                                            .clicked()
+                                        {
+                                            remove = Some(name.clone());
+                                        }
+                                    });
+                                }
                             });
                             if let Some(prompt) = &sound.prompt {
                                 ui.add_space(4.);
@@ -651,9 +959,28 @@ impl Studio {
                                 .on_hover_text(prompt);
                             }
                         });
+                        shown.response.context_menu(|ui| {
+                            if ui.button("Transform sound…").clicked() {
+                                alchemy = Some((Mode::Transform, name.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Variations / Family").clicked() {
+                                alchemy = Some((Mode::Variations, name.clone()));
+                                ui.close();
+                            }
+                        });
                         ui.add_space(5.);
                     }
                 });
+            if let Some(name) = remove {
+                let mut project = doc.project.clone();
+                project.sounds.remove(&name);
+                self.edit(doc, project);
+                self.notice(format!("Removed {name} · Undo brings it back"));
+            }
+            if let Some((mode, name)) = alchemy {
+                self.alchemy(mode, [name, String::new()]);
+            }
             if self.sound.composer {
                 ui.add_space(8.);
                 ui.separator();
@@ -666,10 +993,130 @@ impl Studio {
         });
     }
 
+    /// Takes waiting to be heard. Nothing reaches the project until one is kept.
+    fn staging_tray(&mut self, ui: &mut Ui) {
+        let mut keep = None;
+        let mut discard = None;
+        let mut discard_all = false;
+        let mut hear = None;
+        Frame::new()
+            .fill(SAFFRON.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0_f32, SAFFRON.gamma_multiply(0.7)))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(label("TO AUDITION"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !self.staged.is_empty() && ui.small_button("Discard all").clicked() {
+                            discard_all = true;
+                        }
+                    });
+                });
+                if let Some(job) = &self.stage_job {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        let text = job.progress.as_ref().map_or_else(
+                            || "Starting…".to_owned(),
+                            |p| {
+                                format!(
+                                    "Take {} of {} · {}",
+                                    p.take_index + 1,
+                                    p.take_count.max(1),
+                                    p.stage
+                                )
+                            },
+                        );
+                        ui.label(small(text));
+                    });
+                    if let Some(fraction) = job.progress.as_ref().and_then(|p| p.fraction) {
+                        ui.add(egui::ProgressBar::new(fraction).desired_height(4.));
+                    }
+                }
+                for (i, take) in self.staged.iter().enumerate() {
+                    let key = format!("staged:{}", take.path.display());
+                    let playing = self.audition.as_ref().is_some_and(|(k, _)| *k == key);
+                    let seconds = take.frames.len() as f64 / f64::from(nada_core::SAMPLE_RATE);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        if glyph_button(
+                            ui,
+                            if playing { Glyph::Stop } else { Glyph::Play },
+                            playing,
+                            &format!("Audition {}", take.name),
+                        )
+                        .clicked()
+                        {
+                            hear = Some(
+                                (!playing).then(|| (key.clone(), seconds, take.frames.clone())),
+                            );
+                        }
+                        ui.label(strong(&take.name, 13.))
+                            .on_hover_text(take.sound.prompt.as_deref().unwrap_or_default());
+                        ui.label(small(format!("{seconds:.1} s")));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("×").on_hover_text("Discard").clicked() {
+                                discard = Some(i);
+                            }
+                            if action(ui, "Keep", true)
+                                .on_hover_text("Add to the project's sounds")
+                                .clicked()
+                            {
+                                keep = Some(i);
+                            }
+                        });
+                    });
+                }
+            });
+        match hear {
+            Some(Some((key, seconds, frames))) => {
+                self.audition = Some((key, Instant::now() + Duration::from_secs_f64(seconds)));
+                self.audio(AudioCommand::Audition(Some(frames)));
+            }
+            Some(None) => {
+                self.audition = None;
+                self.audio(AudioCommand::Audition(None));
+            }
+            None => {}
+        }
+        if let Some(i) = keep {
+            self.send(Command::Keep(self.staged[i].clone()));
+        }
+        if let Some(i) = discard {
+            let take = self.staged.remove(i);
+            let _ = fs::remove_file(&take.path);
+        }
+        if discard_all {
+            for take in self.staged.drain(..) {
+                let _ = fs::remove_file(&take.path);
+            }
+            self.audio(AudioCommand::Audition(None));
+            self.audition = None;
+        }
+    }
+
+    /// Open the sound maker on a sound already in the piece.
+    pub fn alchemy(&mut self, mode: Mode, sources: [String; 2]) {
+        let suffix = match mode {
+            Mode::Transform => "changed",
+            Mode::Blend => "blend",
+            Mode::Variations => "family",
+            Mode::Text | Mode::Sketch => "new",
+        };
+        self.sound.name = format!("{}-{suffix}", sources[0]);
+        self.sound.mode = mode;
+        self.sound.sources = sources;
+        self.sound.composer = true;
+        self.sound.focus_prompt = true;
+        self.sound.error = None;
+        self.sounds_open = true;
+    }
+
     fn sound_maker(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.spacing_mut().item_spacing = vec2(6., 6.);
         ui.label(strong("Make a sound", 18.));
-        let busy = self.sound_job.is_some();
+        let busy = self.stage_job.is_some();
         ui.add_enabled_ui(!busy, |ui| {
             ComboBox::from_id_salt("sound_mode")
                 .selected_text(self.sound.mode.title())
@@ -691,12 +1138,16 @@ impl Studio {
                     .desired_width(width)
                     .hint_text("Sound name"),
             );
-            ui.add(
+            let prompt = ui.add(
                 TextEdit::multiline(&mut self.sound.prompt)
+                    .id(Id::unique("sound_prompt"))
                     .desired_width(width)
                     .desired_rows(2)
                     .hint_text("A soft mallet on a ceramic bowl…"),
             );
+            if std::mem::take(&mut self.sound.focus_prompt) {
+                prompt.request_focus();
+            }
             let mode = self.sound.mode;
             let count = match mode {
                 Mode::Text => 0,
@@ -725,18 +1176,40 @@ impl Studio {
                         }
                     });
             }
+            if mode == Mode::Blend {
+                ui.horizontal(|ui| {
+                    ui.label(small("A"));
+                    ui.add(
+                        egui::Slider::new(&mut self.sound.blend_ratio, 0.0..=1.).show_value(false),
+                    )
+                    .on_hover_text("Lean towards the first or the second sound");
+                    ui.label(small("B"));
+                });
+            }
             if mode == Mode::Sketch {
-                if ui
-                    .button(if self.audio_capture == Some(true) {
-                        "Stop sketch"
-                    } else {
-                        "Record a hum"
-                    })
-                    .clicked()
-                {
-                    self.record(true);
-                }
-                ui.label(small("A sketch is saved to this project's sounds."));
+                let recording = self.audio_capture == Some(true);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if recording {
+                            "Stop sketch"
+                        } else {
+                            "Record a hum"
+                        })
+                        .clicked()
+                    {
+                        self.record(true);
+                    }
+                    if recording {
+                        meter(ui, self.position.input.unwrap_or_default(), vec2(60., 10.));
+                        let elapsed = self
+                            .capture_started
+                            .map_or(0., |at| at.elapsed().as_secs_f64());
+                        ui.label(strong(seconds_text(elapsed), 13.).color(GOLD));
+                    }
+                });
+                ui.label(small(
+                    "Hum, sing or beatbox. The sketch is saved to this project's sounds.",
+                ));
             }
             ui.horizontal(|ui| {
                 ui.label(small("Length"));
@@ -754,121 +1227,177 @@ impl Studio {
                     );
                 }
             });
-            if matches!(mode, Mode::Transform | Mode::Blend) {
+            if mode != Mode::Text {
                 ui.horizontal(|ui| {
                     ui.label(small("Strength"));
-                    ui.add(egui::Slider::new(&mut self.sound.strength, 0.0..=1.).show_value(true));
+                    ui.add(egui::Slider::new(&mut self.sound.strength, 0.0..=1.).show_value(true))
+                        .on_hover_text("How far the result may move from the source");
                 });
             }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.sound.fit_tempo, "Fit tempo");
-                ui.checkbox(&mut self.sound.fit_key, "Fit key");
-            });
-            ui.collapsing("More settings", |ui| {
-                ui.add_enabled_ui(self.sound.fit_tempo, |ui| {
-                    ui.checkbox(&mut self.sound.loop_audio, "Cut to bars");
+            ComboBox::from_id_salt("sound_provider")
+                .selected_text(provider_text(self.sound.provider))
+                .width(width)
+                .show_ui(ui, |ui| {
+                    for provider in [
+                        Provider::Auto,
+                        Provider::Stability,
+                        Provider::ElevenLabs,
+                        Provider::Lyria,
+                        Provider::Fal,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.sound.provider,
+                            provider,
+                            provider_text(provider),
+                        );
+                    }
                 });
-                ComboBox::from_id_salt("sound_provider")
-                    .selected_text(provider_text(self.sound.provider))
-                    .show_ui(ui, |ui| {
-                        for provider in [Provider::Auto, Provider::Stability, Provider::ElevenLabs]
-                        {
-                            ui.selectable_value(
-                                &mut self.sound.provider,
-                                provider,
-                                provider_text(provider),
-                            );
-                        }
+            if self.sound.provider == Provider::Lyria {
+                for (text, value) in [
+                    ("Density", &mut self.sound.density),
+                    ("Brightness", &mut self.sound.brightness),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(small(text));
+                        ui.add(egui::Slider::new(value, 0.0..=1.).show_value(false));
                     });
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.sound.fit_tempo, "Fit tempo")
+                    .on_hover_text("Stretch to the project tempo");
+                ui.checkbox(&mut self.sound.fit_key, "Fit key")
+                    .on_hover_text("Tune into the key at the playhead");
+                if self.sound.fit_tempo {
+                    ui.checkbox(&mut self.sound.loop_audio, "Cut to bars");
+                }
             });
             let titled = !self.sound.name.trim().is_empty();
-            let prompt = !self.sound.prompt.trim().is_empty();
+            let described = !self.sound.prompt.trim().is_empty() || mode != Mode::Text;
             let ready = mode == Mode::Text
                 || mode == Mode::Variations
                 || (0..count).all(|i| doc.project.sounds.contains_key(&self.sound.sources[i]));
             if ui
                 .add_enabled(
-                    titled && prompt && ready,
-                    egui::Button::new(strong("Make sound", 13.).color(INK)).fill(SAFFRON),
+                    titled && described && ready,
+                    egui::Button::new(strong("Make takes", 13.).color(INK)).fill(SAFFRON),
                 )
+                .on_hover_text("Takes wait above to be heard; keep the ones you like")
                 .clicked()
             {
-                let key = doc.project.key_at(self.position.beat).to_owned();
-                self.sound_job = Some(cloud::sound(
-                    ui.ctx().clone(),
-                    doc.dir.clone(),
-                    SoundRequest {
-                        mode: match mode {
-                            Mode::Text => SoundMode::Text,
-                            Mode::Transform => SoundMode::Transform,
-                            Mode::Blend => SoundMode::Blend,
-                            Mode::Sketch => SoundMode::Sketch,
-                            Mode::Variations => SoundMode::Variations,
-                        },
-                        name: self.sound.name.trim().into(),
-                        prompt: self.sound.prompt.trim().into(),
-                        seconds: Some(self.sound.seconds),
-                        loop_audio: self.sound.fit_tempo && self.sound.loop_audio,
-                        sources: self
-                            .sound
-                            .sources
-                            .iter()
-                            .take(count)
-                            .filter(|source| !source.is_empty())
-                            .cloned()
-                            .collect(),
-                        strength: matches!(mode, Mode::Transform | Mode::Blend)
-                            .then_some(self.sound.strength),
-                        count: (mode == Mode::Variations)
-                            .then(|| NonZeroU8::new(self.sound.count).unwrap()),
-                        provider: self.sound.provider,
-                        seed: None,
-                    },
-                    self.sound.fit_tempo,
-                    self.sound.fit_key,
-                    Some(key),
-                ));
-                self.sound.error = None;
-                self.notice("Making sound…");
+                match self.generation_request(doc) {
+                    Ok(request) => {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let tempo = request.hints.bpm;
+                        let reply = cloud::stage(
+                            ui.ctx().clone(),
+                            request,
+                            doc.dir.join(".nada").join("staging"),
+                            cancel.clone(),
+                        );
+                        self.stage_job = Some(StageJob {
+                            reply,
+                            cancel,
+                            progress: None,
+                            tempo,
+                        });
+                        self.sound.error = None;
+                        self.notice("Making takes…");
+                    }
+                    Err(error) => self.sound.error = Some(error),
+                }
             }
         });
+        if busy && ui.button("Cancel").clicked() {
+            self.cancel_stage();
+            self.notice("Stopped making takes");
+        }
         if let Some(error) = &self.sound.error {
             ui.add_space(4.);
             ui.label(RichText::new(error).size(12.).color(GOLD));
         }
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(small("Generating and analysing…"));
-            });
+    }
+
+    fn generation_request(&self, doc: &Document) -> Result<GenerationRequest, String> {
+        let form = &self.sound;
+        let source = |i: usize| -> Result<PathBuf, String> {
+            let name = &form.sources[i];
+            let sound = doc
+                .project
+                .sounds
+                .get(name)
+                .ok_or_else(|| format!("Choose a source sound for {}.", form.mode.title()))?;
+            Ok(doc.dir.join(&sound.file))
+        };
+        let strength = form.strength;
+        let shape = match form.mode {
+            Mode::Text => Shape::Text,
+            Mode::Transform => Shape::Transform {
+                source: source(0)?,
+                strength,
+            },
+            Mode::Blend => Shape::Blend {
+                first: source(0)?,
+                second: source(1)?,
+                strength,
+            },
+            Mode::Sketch => Shape::Sketch { voice: source(0)? },
+            Mode::Variations => Shape::Variations {
+                source: (!form.sources[0].is_empty())
+                    .then(|| source(0))
+                    .transpose()?,
+                count: NonZeroU8::new(form.count).unwrap_or(NonZeroU8::MIN),
+            },
+        };
+        let mut request = GenerationRequest::new(
+            form.name.trim().into(),
+            form.prompt.trim().into(),
+            shape,
+            doc.dir.join(".nada").join("staging"),
+        );
+        request.provider = form.provider;
+        let lyria = form.provider == Provider::Lyria;
+        request.options.seconds = Some(form.seconds);
+        request.options.loop_audio = form.fit_tempo && form.loop_audio;
+        request.options.strength = (matches!(form.mode, Mode::Sketch)
+            || matches!(form.mode, Mode::Variations) && !form.sources[0].is_empty())
+        .then_some(strength);
+        request.options.blend_ratio = (form.mode == Mode::Blend).then_some(form.blend_ratio);
+        request.options.density = lyria.then_some(form.density);
+        request.options.brightness = lyria.then_some(form.brightness);
+        if form.fit_tempo {
+            request.hints.bpm = Some(doc.project.tempo_bpm);
+            request.beats_per_bar = Some(bar_beats(&doc.project));
         }
+        let key = doc.project.key_at(self.position.beat).trim().to_owned();
+        if form.fit_key && !key.is_empty() {
+            request.hints.key = cloud::analysis_key(&key).and_then(|k| k.parse().ok());
+            request.fit_key = true;
+            request.target_scale = Some(key);
+        }
+        Ok(request)
     }
 
     fn project_dialog(&mut self, action: ProjectAction) {
-        let path = if matches!(action, ProjectAction::Export) {
-            self.doc
-                .as_ref()
-                .map(|doc| doc.dir.join("mix.wav").display().to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        self.dialog = Some(Dialog { action, path });
+        if matches!(action, ProjectAction::Export) {
+            if let Some(doc) = &self.doc {
+                self.export = Some(dialogs::ExportDialogState::new(&doc.dir));
+            }
+            return;
+        }
+        self.dialog = Some(Dialog {
+            action,
+            path: String::new(),
+            browse: None,
+            note: None,
+        });
     }
 
-    fn open_settings(&mut self, ctx: &Context) {
+    fn open_settings(&mut self) {
         self.settings = true;
         self.audio(AudioCommand::Inspect);
         self.inspect_input();
-        if self.keys.is_none() {
-            let (send, recv) = mpsc::channel();
-            self.keys = Some(recv);
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let _ = send.send(cloud::keys());
-                ctx.request_repaint();
-            });
-        }
+        self.api_keys = Some(dialogs::ApiKeysPanelState::load());
     }
 
     fn inspect_input(&mut self) {
@@ -876,15 +1405,108 @@ impl Studio {
         self.audio(AudioCommand::InspectInput(self.prefs.input.clone()));
     }
 
+    fn start_export(&mut self, ctx: &Context, settings: dialogs::ExportSettings) {
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        if settings.path.as_os_str().is_empty() {
+            if let Some(state) = &mut self.export {
+                state.error = Some("Choose where to save the export.".into());
+            }
+            return;
+        }
+        let dir = doc.dir.clone();
+        let range =
+            (settings.scope == dialogs::ExportScope::Range).then(|| self.loop_range.clone());
+        let (send, recv) = mpsc::channel();
+        self.export_job = Some(recv);
+        if let Some(state) = &mut self.export {
+            state.progress = Some(0.);
+            state.error = None;
+        }
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = (|| {
+                let session = nada_core::Session::open(&dir)?;
+                let options = nada_core::ExportOptions {
+                    bit_depth: match settings.format {
+                        dialogs::ExportFormat::Float32 => nada_core::BitDepth::Float32,
+                        dialogs::ExportFormat::Pcm24 => nada_core::BitDepth::Int24,
+                        dialogs::ExportFormat::Pcm16 => nada_core::BitDepth::Int16,
+                    },
+                    sample_rate: settings.sample_rate,
+                    start_beats: range.as_ref().map(|r| r.start),
+                    end_beats: range.as_ref().map(|r| r.end),
+                    tail_mode: settings
+                        .tail_seconds
+                        .map_or(nada_core::TailMode::Auto, nada_core::TailMode::Fixed),
+                    normalize_peak_db: settings.normalize_dbtp,
+                    track: None,
+                };
+                let mut progress = |p: f32| {
+                    let _ = send.send(ExportReply::Progress(p));
+                    ctx.request_repaint();
+                };
+                let path = &settings.path;
+                if settings.scope == dialogs::ExportScope::Stems {
+                    let stems =
+                        nada_core::export_all_stems(&session, path, &options, Some(&mut progress))?;
+                    Ok(format!(
+                        "Exported {} stems · {}",
+                        stems.len(),
+                        path.display()
+                    ))
+                } else {
+                    let done =
+                        nada_core::export_wav(&session, path, &options, Some(&mut progress))?;
+                    Ok(format!(
+                        "Exported {} · peak {:.1} dBFS",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        done.peak_dbfs
+                    ))
+                }
+            })();
+            let _ = send.send(ExportReply::Done(result));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn dialogs(&mut self, ctx: &Context) {
+        if let Some(mut state) = self.export.take() {
+            match dialogs::draw_export_dialog(ctx, &mut state, self.looping) {
+                dialogs::ExportDialogAction::Export(settings) => {
+                    self.export = Some(state);
+                    self.start_export(ctx, settings);
+                }
+                dialogs::ExportDialogAction::Cancel => {
+                    if self.export_job.is_some() {
+                        self.notice("The export finishes in the background");
+                    }
+                }
+                dialogs::ExportDialogAction::None => {
+                    if !(ctx.input(|i| i.key_pressed(Key::Escape)) && state.progress.is_none()) {
+                        self.export = Some(state);
+                    }
+                }
+            }
+        }
         if let Some(mut dialog) = self.dialog.take() {
             let mut open = true;
             let mut submit = false;
+            if let Some(choice) = dialog
+                .browse
+                .as_ref()
+                .and_then(dialogs::FileDialogJob::poll)
+            {
+                dialog.browse = None;
+                if let Some(path) = choice {
+                    dialog.path = path.display().to_string();
+                }
+            }
             let title = match dialog.action {
                 ProjectAction::New => "New project",
                 ProjectAction::Open => "Open project",
-                ProjectAction::SaveAs => "Save as folder",
-                ProjectAction::Export => "Export mix",
+                ProjectAction::SaveAs | ProjectAction::Export => "Save as folder",
             };
             egui::Window::new(title)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -892,25 +1514,44 @@ impl Studio {
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.set_width(410.);
+                    ui.set_width(430.);
                     ui.label(small(match dialog.action {
-                        ProjectAction::Open => "Enter a project folder or its project.toml path.",
-                        ProjectAction::New | ProjectAction::SaveAs => {
-                            "Choose a folder for the project and its sounds."
+                        ProjectAction::Open => {
+                            "Choose a project folder, or type it or its project.toml path."
                         }
-                        ProjectAction::Export => "Choose a new WAV file for the stereo mix.",
+                        _ => "Choose a folder for the project and its sounds.",
                     }));
-                    let path = ui.add(
-                        TextEdit::singleline(&mut dialog.path)
-                            .desired_width(f32::INFINITY)
-                            .id(Id::unique("folder_path"))
-                            .hint_text(if matches!(dialog.action, ProjectAction::Export) {
-                                "Path to WAV"
-                            } else {
-                                "Folder path"
-                            }),
-                    );
-                    if !ui.memory(|m| m.has_focus(path.id))
+                    let mut path = None;
+                    ui.horizontal(|ui| {
+                        path = Some(
+                            ui.add(
+                                TextEdit::singleline(&mut dialog.path)
+                                    .desired_width(ui.available_width() - 80.)
+                                    .id(Id::unique("folder_path"))
+                                    .hint_text("Folder path"),
+                            ),
+                        );
+                        if ui
+                            .add_enabled(dialog.browse.is_none(), egui::Button::new("Browse…"))
+                            .clicked()
+                        {
+                            let start = (!dialog.path.trim().is_empty())
+                                .then(|| PathBuf::from(dialog.path.trim()));
+                            match dialogs::pick_folder(ctx, title, start.as_deref()) {
+                                Ok(job) => dialog.browse = Some(job),
+                                Err(_) => {
+                                    dialog.note =
+                                        Some("No file chooser here. Type the path.".into());
+                                }
+                            }
+                        }
+                    });
+                    let path = path.unwrap();
+                    if let Some(note) = &dialog.note {
+                        ui.label(small(note));
+                    }
+                    if dialog.browse.is_none()
+                        && !ui.memory(|m| m.has_focus(path.id))
                         && !ui.input(|i| i.pointer.any_pressed())
                         && !path.lost_focus()
                     {
@@ -925,8 +1566,7 @@ impl Studio {
                 self.send(match dialog.action {
                     ProjectAction::New => Command::New(path),
                     ProjectAction::Open => Command::Open(path),
-                    ProjectAction::SaveAs => Command::SaveAs(path),
-                    ProjectAction::Export => Command::Export(path),
+                    ProjectAction::SaveAs | ProjectAction::Export => Command::SaveAs(path),
                 });
             } else if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.dialog = Some(dialog);
@@ -940,8 +1580,10 @@ impl Studio {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
+                .vscroll(true)
+                .min_height((ctx.content_rect().height() - 200.).clamp(300., 640.))
                 .show(ctx, |ui| {
-                    ui.set_width(460.);
+                    ui.set_width(480.);
                     ui.label(label("AUDIO AND MIDI"));
                     let outputs = self
                         .devices
@@ -1012,13 +1654,53 @@ impl Studio {
                     );
                     ui.separator();
                     ui.label(label("ASSISTANT"));
+                    let provider: AssistantProvider =
+                        self.prefs.provider.parse().unwrap_or_default();
+                    ComboBox::from_label("Provider")
+                        .selected_text(provider_name(provider))
+                        .width(215.)
+                        .show_ui(ui, |ui| {
+                            for choice in [
+                                AssistantProvider::Auto,
+                                AssistantProvider::Anthropic,
+                                AssistantProvider::Gemini,
+                                AssistantProvider::OpenAI,
+                            ] {
+                                if ui
+                                    .selectable_label(provider == choice, provider_name(choice))
+                                    .clicked()
+                                {
+                                    self.prefs.provider = provider_name(choice).to_lowercase();
+                                    self.prefs.model.clear();
+                                }
+                            }
+                        });
+                    let models = nada_agent::available_models(provider);
+                    let known = models.iter().find(|(id, _)| *id == self.prefs.model);
+                    ComboBox::from_label("Model")
+                        .selected_text(match (known, self.prefs.model.is_empty()) {
+                            (_, true) => "Provider default",
+                            (Some((_, name)), _) => name,
+                            (None, false) => "Custom",
+                        })
+                        .width(215.)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.prefs.model,
+                                String::new(),
+                                "Provider default",
+                            );
+                            for (id, name) in models {
+                                ui.selectable_value(&mut self.prefs.model, (*id).to_owned(), *name);
+                            }
+                        });
                     ui.horizontal(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut self.prefs.model)
                                 .desired_width(206.)
-                                .hint_text("From configuration"),
+                                .hint_text("Or type a model id"),
                         );
-                        ui.label("Model");
+                        ui.label(small("Custom model"));
                     });
                     ComboBox::from_label("Effort")
                         .selected_text(if self.prefs.effort.is_empty() {
@@ -1041,28 +1723,11 @@ impl Studio {
                         });
                     ui.separator();
                     ui.label(label("API KEYS"));
-                    for (i, name) in [
-                        "ANTHROPIC_API_KEY",
-                        "STABILITY_API_KEY",
-                        "ELEVENLABS_API_KEY",
-                    ]
-                    .into_iter()
-                    .enumerate()
+                    if let Some(keys) = &mut self.api_keys
+                        && dialogs::draw_api_keys_section(ui, keys)
                     {
-                        ui.horizontal(|ui| {
-                            ui.label(small(name));
-                            ui.label(small(match self.key_found {
-                                None => "Checking…",
-                                Some(found) if found[i] => "Found",
-                                _ => "Missing",
-                            }));
-                        });
+                        keys.refresh();
                     }
-                    let path = nada_gen::config_path()
-                        .map_or_else(|| "keys.toml".into(), |p| p.display().to_string());
-                    ui.label(small(format!(
-                        "Set missing keys in the environment or {path}"
-                    )));
                     ui.add_space(9.);
                     save = action(ui, "Apply settings", true).clicked();
                 });
@@ -1168,14 +1833,4 @@ fn record_from(
             }
         }
     });
-}
-
-fn provider_text(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Auto => "Automatic provider",
-        Provider::Stability => "Stability",
-        Provider::ElevenLabs => "ElevenLabs",
-        Provider::Fal => "fal.ai",
-        Provider::Lyria => "Lyria RealTime",
-    }
 }

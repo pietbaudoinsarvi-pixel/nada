@@ -19,10 +19,10 @@ use crate::{
     theme::*,
 };
 use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuilder, vec2};
-use nada_agent::{Conversation, ProjectSound};
+use nada_agent::{Boldness, Conversation, PendingChange};
 use nada_core::{
     Project,
-    project::{Clip, Note, NoteClip, parse_notes},
+    project::{Clip, Note, NoteClip},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -78,6 +78,12 @@ enum Editor {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Arrangement,
+    Mixer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureMode {
     Notes,
     Audio,
@@ -101,10 +107,25 @@ struct CountIn {
 
 struct Message {
     prompt: String,
+    thinking: String,
     answer: String,
     actions: Vec<String>,
     cost: String,
     result: String,
+}
+
+/// A staged generation in flight.
+struct StageJob {
+    reply: Receiver<cloud::Staging>,
+    cancel: Arc<AtomicBool>,
+    progress: Option<nada_gen::GenerationProgress>,
+    /// The tempo the takes were fitted to, if they were.
+    tempo: Option<f64>,
+}
+
+enum ExportReply {
+    Progress(f32),
+    Done(Result<String, String>),
 }
 
 struct Studio {
@@ -142,19 +163,40 @@ struct Studio {
     editor: Editor,
     knob: Option<rack::KnobDrag>,
     rack_drag: Option<rack::RackDrag>,
-    automation: Option<(Channel, String)>,
+    automation: Vec<(Channel, String)>,
     automation_drag: Option<timeline::AutomationDrag>,
+    fade_drag: Option<timeline::FadeDrag>,
+    track_drag: Option<Channel>,
+    drop_zone: Option<timeline::DropZone>,
     sounds_open: bool,
     sound: SoundForm,
-    sound_job: Option<Receiver<Result<Vec<ProjectSound>, String>>>,
+    stage_job: Option<StageJob>,
+    staged: Vec<project_io::Staged>,
     audition: Option<(String, Instant)>,
     prefs: Preferences,
     devices: Option<nada_core::live::Devices>,
     input_channels: Option<Result<u16, String>>,
     midi_ports: Vec<String>,
-    keys: Option<Receiver<[bool; 3]>>,
-    key_found: Option<[bool; 3]>,
+    api_keys: Option<dialogs::ApiKeysPanelState>,
     settings: bool,
+    export: Option<dialogs::ExportDialogState>,
+    export_job: Option<Receiver<ExportReply>>,
+    pulse: bool,
+    metronome: bool,
+    sent_metronome: Option<Option<f64>>,
+    monitoring: bool,
+    view: View,
+    meters: mixer::MixerMeterState,
+    meter_clock: Instant,
+    boldness: Boldness,
+    pending_change: Option<Box<PendingChange>>,
+    hear_after: bool,
+    keep_conflict: Option<String>,
+    chat_restored: bool,
+    capture_started: Option<Instant>,
+    /// An edit made while the previous one is still saving; saved as soon as that one lands.
+    queued: bool,
+    saved: Option<Arc<Document>>,
     dialog: Option<Dialog>,
     icon: egui::TextureHandle,
     prompt: String,
@@ -197,7 +239,7 @@ impl Studio {
             note_length: 0.5,
             looping: false,
             loop_range: 0. ..16.,
-            snap: true,
+            snap: false,
             zoom: 49.,
             timeline_scroll: Vec2::ZERO,
             timeline_pivot: 0.,
@@ -213,19 +255,39 @@ impl Studio {
             editor: Editor::Devices,
             knob: None,
             rack_drag: None,
-            automation: None,
+            automation: Vec::new(),
             automation_drag: None,
+            fade_drag: None,
+            track_drag: None,
+            drop_zone: None,
             sounds_open: true,
             sound: SoundForm::default(),
-            sound_job: None,
+            stage_job: None,
+            staged: Vec::new(),
             audition: None,
             prefs: Preferences::default(),
             devices: None,
             input_channels: None,
             midi_ports: Vec::new(),
-            keys: None,
-            key_found: None,
+            api_keys: None,
             settings: false,
+            export: None,
+            export_job: None,
+            pulse: false,
+            metronome: false,
+            sent_metronome: None,
+            monitoring: false,
+            view: View::Arrangement,
+            meters: mixer::MixerMeterState::default(),
+            meter_clock: Instant::now(),
+            boldness: Boldness::default(),
+            pending_change: None,
+            hear_after: true,
+            keep_conflict: None,
+            chat_restored: false,
+            capture_started: None,
+            queued: false,
+            saved: None,
             dialog: None,
             icon,
             prompt: String::new(),
@@ -247,12 +309,18 @@ impl Studio {
     }
 
     fn loaded(&mut self, doc: Arc<Document>, reset: bool) {
+        self.saved = Some(doc.clone());
         if reset {
             self.cancel_ask();
-            self.sound_job = None;
+            self.cancel_stage();
+            self.staged.clear();
+            self.discard_change();
+            self.queued = false;
             self.sound.error = None;
             self.messages.clear();
-            self.conversation = Conversation::default();
+            self.conversation = Conversation::load(&doc.dir).unwrap_or_default();
+            self.chat_restored = doc.dir.join(".nada").join("chat.json").is_file();
+            self.export = None;
             self.held_keys.clear();
             self.take = None;
             self.armed = None;
@@ -274,7 +342,8 @@ impl Studio {
                 .map(|_| 0);
             self.section = None;
             self.clips_selected.clear();
-            self.automation = None;
+            self.automation.clear();
+            self.view = View::Arrangement;
             self.piano = piano::Piano::default();
             self.editor = Editor::Devices;
             self.timeline_scroll = Vec2::ZERO;
@@ -309,6 +378,7 @@ impl Studio {
             self.rack_drag = None;
             self.piano.cancel();
             self.automation_drag = None;
+            self.fade_drag = None;
         }
         self.clips_selected.retain(|(name, index)| {
             doc.project
@@ -316,8 +386,23 @@ impl Studio {
                 .get(name)
                 .is_some_and(|t| *index < t.clips.len())
         });
-        self.doc = Some(doc);
+        self.automation.retain(|(channel, _)| {
+            channel.track(&doc.project).is_some() || channel.bus(&doc.project).is_some()
+        });
         self.pending = false;
+        // Edits made while the last one saved: save them on top of what just landed.
+        let queued = std::mem::take(&mut self.queued)
+            .then(|| self.doc.as_ref().map(|d| d.project.clone()))
+            .flatten()
+            .filter(|project| !reset && *project != doc.project);
+        self.doc = Some(doc.clone());
+        if let Some(project) = queued {
+            self.edit(&doc, project.clone());
+            self.doc = Some(Arc::new(doc.with_project(project)));
+        }
+        if self.pending_change.is_some() && self.hear_after {
+            self.hear_change(true);
+        }
         self.send_selected_track();
     }
 
@@ -332,6 +417,13 @@ impl Studio {
                 Event::Failed(text) => {
                     self.error(text);
                     self.pending = false;
+                    if std::mem::take(&mut self.queued) {
+                        self.doc = self.saved.clone();
+                    }
+                }
+                Event::Kept(path, name) => {
+                    self.staged.retain(|take| take.path != path);
+                    self.notice(format!("Kept {name} · drag it onto the timeline"));
                 }
                 Event::Sketch(name) => {
                     self.sound.sources[0] = name;
@@ -371,6 +463,7 @@ impl Studio {
                     if self.audio_capture == Some(false) {
                         self.running = true;
                     }
+                    self.capture_started = Some(Instant::now());
                     self.notice("Recording input");
                 }
                 AudioEvent::CaptureProgress(track, start, length) => {
@@ -379,30 +472,13 @@ impl Studio {
                 AudioEvent::CaptureEnded => {
                     self.audio_capture = None;
                     self.audio_progress = None;
+                    self.capture_started = None;
                 }
                 AudioEvent::Captured(take) => self.send(Command::Record(take)),
             }
         }
-        if let Some(reply) = self.sound_job.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.sound_job = None;
-            match reply {
-                Ok(sounds) => {
-                    self.send(Command::Refresh);
-                    self.notice(format!(
-                        "Made {}",
-                        sounds
-                            .iter()
-                            .map(|s| s.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                Err(error) => {
-                    self.sound.error = Some(error.clone());
-                    self.error(error);
-                }
-            }
-        }
+        self.poll_stage();
+        self.poll_export();
         while let Some(reply) = self
             .ask_job
             .as_ref()
@@ -412,6 +488,13 @@ impl Studio {
                 cloud::Reply::Stream(event) => {
                     let Some(message) = self.messages.last_mut() else {
                         continue;
+                    };
+                    let event = match event {
+                        nada_agent::Update::Thinking(text) => {
+                            message.thinking.push_str(&text);
+                            continue;
+                        }
+                        nada_agent::Update::Event(event) => event,
                     };
                     match event {
                         nada_agent::Event::Text(text) => message.answer.push_str(&text),
@@ -438,23 +521,28 @@ impl Studio {
                     match reply {
                         Ok((conversation, outcome)) => {
                             self.conversation = conversation;
+                            self.chat_restored = false;
                             message.result = if outcome.committed {
                                 "Saved as one undo step".into()
+                            } else if outcome.pending.is_some() {
+                                "Listen, then keep or discard".into()
                             } else {
                                 "Conversation only".into()
                             };
                             if outcome.committed {
                                 self.send(Command::Refresh);
                             }
+                            if let Some(change) = outcome.pending {
+                                self.discard_change();
+                                self.pending_change = Some(change);
+                                self.keep_conflict = None;
+                                self.hear_change(true);
+                            }
                         }
                         Err(error) => message.result = error,
                     }
                 }
             }
-        }
-        if let Some(found) = self.keys.as_ref().and_then(|keys| keys.try_recv().ok()) {
-            self.key_found = Some(found);
-            self.keys = None;
         }
         if self
             .audition
@@ -474,16 +562,24 @@ impl Studio {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
+        let direction = nada_agent::Direction {
+            provider: self.prefs.provider.parse().unwrap_or_default(),
+            boldness: self.boldness,
+            studio: self.studio_context(doc),
+            preview_only: true,
+        };
         let job = cloud::ask(
             ctx.clone(),
             doc.dir.clone(),
             self.conversation.clone(),
             prompt.clone(),
             self.prefs.clone(),
+            direction,
             cancel.clone(),
         );
         self.messages.push(Message {
             prompt,
+            thinking: String::new(),
             answer: String::new(),
             actions: Vec::new(),
             cost: String::new(),
@@ -492,6 +588,190 @@ impl Studio {
         self.ask_job = Some((job, cancel));
         self.editor = Editor::Conversation;
         self.prompt.clear();
+    }
+
+    /// What the musician is looking at, in words the assistant can resolve "this" against.
+    fn studio_context(&self, doc: &Document) -> nada_agent::StudioContext {
+        let p = &doc.project;
+        let beats = |b: f64| (b * 1000.).round() / 1000.;
+        nada_agent::StudioContext {
+            selected_track: self.track.as_ref().map(|t| t.name().to_owned()),
+            selected_clips: self
+                .clips_selected
+                .iter()
+                .filter_map(|(track, i)| {
+                    let clip = p.tracks.get(track)?.clips.get(*i)?;
+                    let (start, length) = model::clip_range(clip);
+                    let what = match clip {
+                        Clip::Audio(a) => format!("audio clip of sound {}", a.sound),
+                        Clip::Notes(_) => "note clip".into(),
+                    };
+                    Some(format!(
+                        "{track} clip {i}: {what}, beats {} to {}",
+                        beats(start),
+                        beats(start + length)
+                    ))
+                })
+                .collect(),
+            selected_section: self.section.clone(),
+            loop_range: self
+                .looping
+                .then(|| (beats(self.loop_range.start), beats(self.loop_range.end))),
+            playhead_beats: Some(beats(self.position.beat)),
+            free_mode: !self.pulse,
+            armed_track: self.armed.clone(),
+        }
+    }
+
+    /// Hear the assistant's draft (`true`) or the project as it is (`false`).
+    fn hear_change(&mut self, after: bool) {
+        self.hear_after = after;
+        match (&self.pending_change, after) {
+            (Some(change), true) => self.send(Command::PreviewText(change.proposed_text.clone())),
+            _ => self.send(Command::Restore),
+        }
+    }
+
+    fn keep_change(&mut self, force: bool) {
+        let Some(change) = self.pending_change.take() else {
+            return;
+        };
+        let result = if force {
+            change.force_commit()
+        } else {
+            change.commit()
+        };
+        match result {
+            Ok(_) => {
+                self.keep_conflict = None;
+                self.send(Command::Restore);
+                self.send(Command::Refresh);
+                self.notice("Kept the assistant's change as one undo step");
+            }
+            Err(error) => {
+                self.keep_conflict = Some(error.clone());
+                self.pending_change = Some(change);
+                self.error(error);
+            }
+        }
+    }
+
+    fn discard_change(&mut self) {
+        if let Some(change) = self.pending_change.take() {
+            change.discard();
+            self.send(Command::Restore);
+        }
+        self.keep_conflict = None;
+    }
+
+    fn new_chat(&mut self) {
+        self.cancel_ask();
+        self.messages.clear();
+        self.conversation = Conversation::default();
+        self.chat_restored = false;
+        if let Some(doc) = &self.doc
+            && let Err(error) = self.conversation.save(&doc.dir)
+        {
+            self.error(error);
+        }
+    }
+
+    fn cancel_stage(&mut self) {
+        if let Some(job) = self.stage_job.take() {
+            job.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn poll_stage(&mut self) {
+        let mut done = None;
+        if let Some(job) = &mut self.stage_job {
+            while let Ok(reply) = job.reply.try_recv() {
+                match reply {
+                    cloud::Staging::Progress(p) => job.progress = Some(p),
+                    cloud::Staging::Done(result) => done = Some(result),
+                }
+            }
+        }
+        let Some(result) = done else {
+            return;
+        };
+        let job = self.stage_job.take().unwrap();
+        match result {
+            Ok(outcome) => {
+                let count = outcome.sounds.len();
+                for sound in outcome.sounds {
+                    self.staged.push(panels::staged_take(sound, job.tempo));
+                }
+                let mut note = format!(
+                    "{count} take{} to audition",
+                    if count == 1 { "" } else { "s" }
+                );
+                if !outcome.failed_takes.is_empty() {
+                    note.push_str(&format!(" · {} failed", outcome.failed_takes.len()));
+                }
+                self.notice(note);
+            }
+            Err(error) => {
+                self.sound.error = Some(error.clone());
+                self.error(error);
+            }
+        }
+    }
+
+    fn poll_export(&mut self) {
+        while let Some(reply) = self.export_job.as_ref().and_then(|job| job.try_recv().ok()) {
+            match reply {
+                ExportReply::Progress(p) => {
+                    if let Some(state) = &mut self.export {
+                        state.progress = Some(p);
+                    }
+                }
+                ExportReply::Done(result) => {
+                    self.export_job = None;
+                    match result {
+                        Ok(text) => {
+                            self.export = None;
+                            self.notice(text);
+                        }
+                        Err(error) => {
+                            if let Some(state) = &mut self.export {
+                                state.progress = None;
+                                state.error = Some(error.clone());
+                            }
+                            self.error(error);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Move the console's meters on by the time since the last frame.
+    fn feed_meters(&mut self) {
+        let dt = self.meter_clock.elapsed().as_secs_f32().min(0.25);
+        self.meter_clock = Instant::now();
+        let position = &self.position;
+        let rms = |i: usize| position.rms.get(i).copied().unwrap_or_default();
+        self.meters.update("master", position.master, rms(0), dt);
+        for (i, (name, peak)) in position
+            .track_names
+            .iter()
+            .zip(&position.tracks)
+            .enumerate()
+        {
+            let key = mixer::meter_key(&Channel::Track(name.clone()));
+            self.meters.update(&key, *peak, rms(1 + i), dt);
+        }
+        let first = 1 + position.tracks.len();
+        for (i, (name, peak)) in position
+            .return_names
+            .iter()
+            .zip(&position.returns)
+            .enumerate()
+        {
+            let key = mixer::meter_key(&Channel::Return(name.clone()));
+            self.meters.update(&key, *peak, rms(first + i), dt);
+        }
     }
 
     fn cancel_ask(&mut self) {
@@ -518,11 +798,15 @@ impl Studio {
         let _ = self.file.send(command);
     }
     fn edit(&mut self, base: &Arc<Document>, project: Project) {
-        if !self.pending && project != base.project {
+        if project == base.project {
+            self.send(Command::Restore);
+        } else if self.pending {
+            // Show it now and save it once the edit in flight has landed.
+            self.queued = true;
+            self.doc = Some(Arc::new(base.with_project(project)));
+        } else {
             self.pending = true;
             self.send(Command::Edit(base.clone(), Box::new(project)));
-        } else {
-            self.send(Command::Restore);
         }
         self.preview_at = None;
     }
@@ -559,6 +843,22 @@ impl Studio {
             Some(Channel::Track(name)) => Some(name.clone()),
             _ => None,
         }));
+        let dynamics = self
+            .doc
+            .as_ref()
+            .zip(self.track.as_ref())
+            .map(|(doc, channel)| {
+                channel
+                    .fx(&doc.project)
+                    .iter()
+                    .filter(|d| matches!(d.kind.as_str(), "compressor" | "limiter"))
+                    .map(|d| d.name.clone().unwrap_or_else(|| d.kind.clone()))
+                    .collect::<Vec<_>>()
+            });
+        self.audio(AudioCommand::Watch(
+            self.track.clone().filter(|_| dynamics.is_some()),
+            dynamics.unwrap_or_default(),
+        ));
     }
     fn play(&mut self, on: bool) {
         self.running = on;
@@ -587,14 +887,14 @@ impl Studio {
         ));
     }
     fn beat(&self, b: f64) -> f64 {
-        if self.snap {
+        if self.snap && self.pulse {
             (b * 4.).round() * 0.25
         } else {
             b
         }
     }
     fn grid_min(&self) -> f64 {
-        if self.snap { 0.25 } else { 0.001 }
+        if self.snap && self.pulse { 0.25 } else { 0.001 }
     }
     fn peak(&self, channel: &Channel) -> [f32; 2] {
         match channel {
@@ -763,13 +1063,15 @@ impl Studio {
             && let Some(Clip::Notes(clip)) = track.clips.get_mut(index)
             && clip.loop_beats.is_none()
         {
-            let mut notes = parse_notes(&clip.notes).unwrap_or_default();
+            let (mut notes, mut cents) = model::tuned_notes(&clip.notes);
+            cents.resize(notes.len(), 0.);
             for mut note in take.notes {
                 note.start_beats = (note.start_beats - clip.start_beats).max(0.);
                 clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
                 notes.push(note);
+                cents.push(0.);
             }
-            clip.notes = note_text(&notes);
+            clip.notes = model::tuned_text(&notes, &cents);
         } else {
             let bar = bar_beats(&doc.project);
             let first = take
@@ -832,6 +1134,12 @@ impl Studio {
         self.automation_drag = None;
         self.knob = None;
         self.rack_drag = None;
+        self.fade_drag = None;
+        self.track_drag = None;
+        if let Some(pitch) = self.piano.dragged_pitch() {
+            self.audio(AudioCommand::Key(pitch, None));
+            self.audio(AudioCommand::Bend(0.));
+        }
         self.piano.cancel();
         self.preview_at = None;
         self.send(Command::Restore);
@@ -871,6 +1179,12 @@ impl Studio {
             }
             if pressed(Key::G) {
                 self.snap = !self.snap;
+            }
+            if pressed(Key::M) {
+                self.view = match self.view {
+                    View::Arrangement => View::Mixer,
+                    View::Mixer => View::Arrangement,
+                };
             }
             if pressed(Key::L) {
                 self.looping = !self.looping;
@@ -975,7 +1289,11 @@ impl eframe::App for Studio {
             .frame(frame(PANEL, 14, 0))
             .show(ui, |ui| self.transport(ui));
         Panel::bottom("prompt")
-            .exact_size(76.)
+            .exact_size(if self.pending_change.is_some() {
+                118.
+            } else {
+                76.
+            })
             .frame(frame(PANEL, 16, 0))
             .show(ui, |ui| self.prompt_panel(ui));
         if let Some(doc) = self.doc.clone() {
@@ -1003,7 +1321,8 @@ impl eframe::App for Studio {
                 .show(ui, |ui| self.editor(ui, &doc));
             egui::CentralPanel::default()
                 .frame(frame(INK, 0, 0))
-                .show(ui, |ui| self.arrangement(ui, &doc));
+                .show(ui, |ui| self.studio_view(ui, &doc));
+            self.dropped_files(&ctx);
         } else {
             egui::CentralPanel::default()
                 .frame(frame(INK, 0, 0))
@@ -1029,16 +1348,61 @@ impl eframe::App for Studio {
             }
         }
         self.shortcuts(&ctx);
+        let metronome = self
+            .doc
+            .as_ref()
+            .filter(|_| self.pulse && self.metronome)
+            .map(|doc| bar_beats(&doc.project));
+        if self.sent_metronome != Some(metronome) {
+            self.sent_metronome = Some(metronome);
+            self.audio(AudioCommand::Metronome(metronome));
+        }
         if let Some(count) = self.take.as_ref().and_then(|take| take.count.as_ref()) {
             ctx.request_repaint_after(count.next.saturating_duration_since(Instant::now()));
         }
         if self.ask_job.is_some()
-            || self.sound_job.is_some()
+            || self.stage_job.is_some()
+            || self.export_job.is_some()
             || self.audio_capture.is_some()
             || self.audition.is_some()
+            || self.monitoring
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+    }
+}
+
+impl Studio {
+    /// WAV files dropped on the window join the project; over a track they become clips there.
+    fn dropped_files(&mut self, ctx: &Context) {
+        let (files, at) = ctx.input(|i| {
+            (
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .collect::<Vec<_>>(),
+                i.pointer.latest_pos(),
+            )
+        });
+        if files.is_empty() {
+            return;
+        }
+        let (wavs, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        });
+        if !other.is_empty() {
+            self.error("Nada takes WAV files. Convert other audio to WAV first.");
+        }
+        if wavs.is_empty() {
+            return;
+        }
+        let place = at
+            .zip(self.drop_zone.as_ref())
+            .and_then(|(at, zone)| zone.place(at))
+            .map(|(track, beat)| (track, self.beat(beat).max(0.)));
+        self.send(Command::Import(wavs, place));
     }
 }
 

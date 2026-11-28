@@ -429,9 +429,9 @@ pub fn draw_mixer(
             ui.spacing_mut().item_spacing = vec2(4., 0.);
             ui.horizontal_top(|ui| {
                 ui.add_space(8.);
-                for (i, name) in project.order.iter().enumerate() {
+                for name in &project.order {
                     if project.tracks.contains_key(name) {
-                        let color = COLORS[i % COLORS.len()];
+                        let color = track_color(name);
                         console.strip(ui, &Channel::Track(name.clone()), color, STRIP_WIDTH);
                     }
                 }
