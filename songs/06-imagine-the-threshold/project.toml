@@ -612,7 +612,7 @@ gain_db = [
 ]
 
 [tracks.imagine_pad]
-gain_db = -5.5
+gain_db = 1.5
 pan = 0.04
 mute = false
 solo = false
@@ -651,8 +651,8 @@ kind = "eq"
 [tracks.imagine_pad.fx.params]
 high_db = 1.6
 high_shelf_hz = 8500.0
-low_cut_hz = 125.0
-mid_db = -1.5
+low_cut_hz = 85.0
+mid_db = -0.8
 mid_hz = 380.0
 mid_q = 0.85
 
@@ -663,13 +663,13 @@ kind = "compressor"
 
 [tracks.imagine_pad.fx.params]
 attack_ms = 2.0
-knee_db = 4.0
-makeup_db = 2.2
-mix = 1.0
-ratio = 7.0
-release_ms = 115.0
+knee_db = 6.0
+makeup_db = 2.8
+mix = 0.5
+ratio = 3.0
+release_ms = 60.0
 sc_hp_hz = 0.0
-threshold_db = -26.0
+threshold_db = -14.0
 
 [[tracks.imagine_pad.fx]]
 name = "pad_memory"
@@ -876,31 +876,31 @@ notes = """
 gain_db = [
     [
     32.0,
-    -9.0,
+    -0.5,
 ],
     [
     48.0,
-    -5.5,
+    1.5,
 ],
     [
     192.0,
-    -16.0,
+    -3.5,
 ],
     [
     222.0,
-    -5.0,
+    1.5,
 ],
     [
     224.0,
-    -4.8,
+    2.2,
 ],
     [
     320.0,
-    -5.5,
+    1.0,
 ],
     [
     356.0,
-    -24.0,
+    -22.0,
 ],
 ]
 "instrument.cutoff_hz" = [
@@ -1005,7 +1005,7 @@ gain_db = [
 ]
 
 [tracks.imagine_pluck]
-gain_db = -6.0
+gain_db = -1.2
 pan = -0.06
 mute = false
 solo = false
@@ -1055,13 +1055,13 @@ kind = "compressor"
 
 [tracks.imagine_pluck.fx.params]
 attack_ms = 2.0
-knee_db = 4.0
-makeup_db = 1.0
-mix = 1.0
-ratio = 5.0
-release_ms = 115.0
+knee_db = 6.0
+makeup_db = 1.8
+mix = 0.4
+ratio = 2.4
+release_ms = 55.0
 sc_hp_hz = 0.0
-threshold_db = -26.0
+threshold_db = -14.0
 
 [[tracks.imagine_pluck.fx]]
 name = "pluck_memory"
@@ -1617,23 +1617,27 @@ notes = """
 gain_db = [
     [
     0.0,
-    -6.0,
+    -1.5,
+],
+    [
+    32.0,
+    -1.0,
 ],
     [
     224.0,
-    -4.8,
+    -0.5,
 ],
     [
     268.0,
-    -4.8,
+    -0.5,
 ],
     [
     272.0,
-    -11.5,
+    -5.0,
 ],
     [
     320.0,
-    -8.5,
+    -4.5,
 ],
 ]
 "instrument.cutoff_hz" = [
@@ -2306,24 +2310,24 @@ notes = """
 gain_db = [
     [
     160.0,
-    -4.0,
+    0.5,
 ],
     [
     192.0,
-    -5.0,
+    -0.5,
 ],
     [
     214.0,
-    -8.5,
+    -2.0,
 ],
     [
     222.0,
-    -14.0,
+    -4.5,
 ],
 ]
 
 [tracks.trance_bass]
-gain_db = -5.5
+gain_db = -2.0
 pan = 0.0
 mute = false
 solo = false
@@ -2374,13 +2378,13 @@ kind = "compressor"
 
 [tracks.trance_bass.fx.params]
 attack_ms = 1.5
-knee_db = 4.0
-makeup_db = 1.5
-mix = 1.0
-ratio = 8.0
-release_ms = 105.0
+knee_db = 6.0
+makeup_db = 2.2
+mix = 0.68
+ratio = 3.6
+release_ms = 65.0
 sc_hp_hz = 0.0
-threshold_db = -28.0
+threshold_db = -15.5
 
 [tracks.trance_bass.sends]
 
@@ -3095,74 +3099,74 @@ notes = """
 gain_db = [
     [
     0.0,
-    -10.5,
+    -5.5,
 ],
     [
     32.0,
-    -5.5,
+    -1.8,
 ],
     [
     192.0,
-    -13.0,
+    -6.5,
 ],
     [
     216.0,
-    -5.5,
+    -2.0,
 ],
     [
     224.0,
-    -5.0,
+    -1.2,
 ],
     [
     320.0,
-    -5.5,
+    -2.0,
 ],
     [
     344.0,
-    -24.0,
+    -22.0,
 ],
 ]
 "instrument.cutoff_hz" = [
     [
     0.0,
-    200.0,
+    340.0,
 ],
     [
     32.0,
-    440.0,
+    580.0,
 ],
     [
     94.0,
-    660.0,
-],
-    [
-    192.0,
-    170.0,
-],
-    [
-    222.0,
-    760.0,
-],
-    [
-    224.0,
-    680.0,
-],
-    [
-    288.0,
     820.0,
 ],
     [
+    192.0,
+    260.0,
+],
+    [
+    222.0,
+    920.0,
+],
+    [
+    224.0,
+    860.0,
+],
+    [
+    288.0,
+    980.0,
+],
+    [
     320.0,
-    640.0,
+    760.0,
 ],
     [
     344.0,
-    150.0,
+    180.0,
 ],
 ]
 
 [tracks.trance_kit]
-gain_db = -1.0
+gain_db = -4.8
 pan = 0.0
 mute = false
 solo = false
@@ -3707,27 +3711,27 @@ notes = """
 gain_db = [
     [
     32.0,
-    -1.0,
+    -4.8,
 ],
     [
     191.5,
-    -1.0,
+    -4.8,
 ],
     [
     192.0,
-    -7.5,
+    -10.0,
 ],
     [
     216.0,
-    -1.5,
+    -5.2,
 ],
     [
     224.0,
-    -0.5,
+    -4.2,
 ],
     [
     320.0,
-    -0.5,
+    -4.2,
 ],
     [
     336.0,
@@ -3735,7 +3739,7 @@ gain_db = [
 ],
     [
     336.5,
-    -1.0,
+    -4.8,
 ],
 ]
 
@@ -3840,12 +3844,12 @@ name = "ai_master_eq"
 kind = "eq"
 
 [master.fx.params]
-high_db = -0.15
+high_db = 0.36
 high_shelf_hz = 7500.0
-low_cut_hz = 30.0
-low_db = -0.93
+low_cut_hz = 26.0
+low_db = -0.97
 low_shelf_hz = 110.0
-mid_db = -1.36
+mid_db = 0.07
 mid_hz = 280.0
 mid_q = 0.85
 
@@ -3854,31 +3858,31 @@ name = "ai_master_glue"
 kind = "compressor"
 
 [master.fx.params]
-attack_ms = 22.0
-knee_db = 6.0
-makeup_db = 1.69
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = -2.15
 mix = 1.0
-ratio = 2.8
-release_ms = 125.0
-sc_hp_hz = 115.0
-threshold_db = -6.92
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -4.38
 
 [[master.fx]]
 name = "ai_master_color"
 kind = "saturation"
 
 [master.fx.params]
-character = "tube"
-drive_db = 4.2
-mix = 0.28
-tone_hz = 18000.0
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
 
 [[master.fx]]
 name = "ai_master_width"
 kind = "width"
 
 [master.fx.params]
-mono_below_hz = 125.0
+mono_below_hz = 115.0
 width = 1.3
 
 [[master.fx]]
@@ -3887,6 +3891,6 @@ kind = "limiter"
 
 [master.fx.params]
 ceiling_db = -1.0
-release_ms = 85.0
+release_ms = 115.0
 
 [master.automation]
