@@ -544,6 +544,11 @@ impl Studio {
                 if resp.clicked() {
                     self.piano_focus = false;
                     self.select(channel.clone(), None);
+                    if !self.draw_tool
+                        && let Some(pointer) = resp.interact_pointer_pos()
+                    {
+                        self.locate(self.beat(chart.beat(pointer.x)).max(0.));
+                    }
                 }
                 if resp.drag_started()
                     && self.arrange_gesture.is_none()
@@ -721,7 +726,18 @@ impl Studio {
             (body.top() + total - self.timeline_scroll.y).clamp(body.top(), body.bottom());
         let empty = Rect::from_min_max(pos2(grid.left(), content_end), grid.max);
         if empty.is_positive() {
-            let resp = body_ui.interact(empty, Id::unique("empty_arrangement"), Sense::drag());
+            let resp = body_ui.interact(
+                empty,
+                Id::unique("empty_arrangement"),
+                Sense::click_and_drag(),
+            );
+            if resp.clicked()
+                && !self.hand_pan
+                && let Some(pointer) = resp.interact_pointer_pos()
+            {
+                self.piano_focus = false;
+                self.locate(self.beat(chart.beat(pointer.x)).max(0.));
+            }
             if resp.drag_started()
                 && self.arrange_gesture.is_none()
                 && !self.draw_tool

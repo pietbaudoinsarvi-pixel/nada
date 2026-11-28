@@ -330,3 +330,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 62
 
 > hoe beweeg ik de time indicator terug of vooruit>
+
+### 63
+
+> nee hij stottert weer het is telkens als ik er even ben geweest en dan terug kom nadat ik een ander venster heb geopend er staat een hoge xrun waarde weet niet of dat ermee te maken heeft

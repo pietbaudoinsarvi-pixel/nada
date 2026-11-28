@@ -1332,6 +1332,39 @@ impl Studio {
                 self.locate(0.);
                 self.timeline_scroll.x = 0.;
             }
+            // Move time indicator backward / forward with Left / Right arrows when not in Piano roll.
+            if !(self.piano_focus && self.editor == Editor::Notes)
+                && let Some(doc) = self.doc.clone()
+            {
+                let base_step = if self.pulse {
+                    1.0
+                } else {
+                    doc.project.tempo_bpm / 60.0
+                };
+                let delta = if combo(Modifiers::SHIFT, Key::ArrowLeft) {
+                    -4.0 * base_step
+                } else if combo(Modifiers::SHIFT, Key::ArrowRight) {
+                    4.0 * base_step
+                } else if combo(Modifiers::COMMAND, Key::ArrowLeft) {
+                    -0.25 * base_step
+                } else if combo(Modifiers::COMMAND, Key::ArrowRight) {
+                    0.25 * base_step
+                } else if pressed(Key::ArrowLeft) {
+                    -base_step
+                } else if pressed(Key::ArrowRight) {
+                    base_step
+                } else {
+                    0.0
+                };
+                if delta != 0.0 {
+                    let cur = if self.running {
+                        self.position.beat
+                    } else {
+                        self.cue
+                    };
+                    self.locate((cur + delta).max(0.0));
+                }
+            }
             if pressed(Key::G) || combo(Modifiers::COMMAND, Key::Num4) {
                 self.snap = !self.snap;
             }

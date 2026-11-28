@@ -61,14 +61,24 @@ impl Counters {
 }
 
 #[derive(Default)]
-struct Fault(AtomicU8);
+struct Fault {
+    code: AtomicU8,
+    /// Burst tracking (epoch ms + count) to break out of backend XRUN death spirals
+    /// by rebuilding the stream cleanly when dropouts repeat rapidly.
+    burst_start_ms: AtomicU64,
+    burst_count: AtomicU64,
+}
 
 impl Fault {
     fn report(&self, kind: ErrorKind, counters: &Counters) {
         let code = match kind {
             ErrorKind::Xrun => {
                 counters.dropouts.fetch_add(1, Relaxed);
-                return;
+                if self.record_xrun_burst() {
+                    3 // StreamInvalidated -> trigger clean off-callback rebuild
+                } else {
+                    return;
+                }
             }
             ErrorKind::RealtimeDenied => {
                 counters.realtime_denials.fetch_add(1, Relaxed);
@@ -80,10 +90,24 @@ impl Fault {
             ErrorKind::HostUnavailable => 4,
             _ => 5,
         };
-        self.0.fetch_max(code, Relaxed);
+        self.code.fetch_max(code, Relaxed);
+    }
+    fn record_xrun_burst(&self) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let start = self.burst_start_ms.load(Relaxed);
+        if start == 0 || now_ms.saturating_sub(start) > 2_000 {
+            self.burst_start_ms.store(now_ms, Relaxed);
+            self.burst_count.store(1, Relaxed);
+            false
+        } else {
+            let count = self.burst_count.fetch_add(1, Relaxed) + 1;
+            count >= 5
+        }
     }
     fn reason(&self) -> Option<&'static str> {
-        match self.0.load(Relaxed) {
+        match self.code.load(Relaxed) {
             0 => None,
             1 => Some("the output route changed"),
             2 => Some("the output device disappeared"),
@@ -169,12 +193,11 @@ impl<S> Connection<S> {
 
 /// Default period size on Linux when the user leaves Buffer on "Auto".
 ///
-/// CPAL 0.18's ALSA `BufferSize::Default` constrains the ring to `2 * period_size`
-/// using whatever tiny period `alsa-plugins-pulse` initially advertises, which causes
-/// constant XRUN stuttering on PulseAudio + USB audio interfaces. 1024 frames (~21 ms
-/// per period) gives ample headroom while staying responsive for live playing.
+/// Paired with 4 periods in our native blocking ALSA output (`4 × 512 = 2048` frames,
+/// ~42 ms total ring cushion with 10.6 ms callback cadence), this stays responsive for
+/// live playing while absorbing PulseAudio sink rewinds and window-switch jitter.
 #[cfg(target_os = "linux")]
-const LINUX_AUTO_BUFFER_FRAMES: u32 = 1024;
+const LINUX_AUTO_BUFFER_FRAMES: u32 = 512;
 
 fn effective_buffer(buffer: Option<u32>) -> Option<u32> {
     #[cfg(target_os = "linux")]
@@ -187,10 +210,20 @@ fn effective_buffer(buffer: Option<u32>) -> Option<u32> {
     }
 }
 
+enum OutputStream {
+    Cpal {
+        _stream: Stream,
+    },
+    #[cfg(target_os = "linux")]
+    Alsa {
+        _stream: LinuxAlsaStream,
+    },
+}
+
 pub(super) struct Hardware {
     name: Option<String>,
     buffer: Option<u32>,
-    output: Connection<Stream>,
+    output: Connection<OutputStream>,
 }
 impl Hardware {
     pub(super) fn open(
@@ -461,13 +494,249 @@ fn stream<T: SizedSample + FromSample<f32>>(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
+struct LinuxAlsaStream {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxAlsaStream {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum AlsaFmt {
+    F32,
+    S32,
+    S16,
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_alsa_pcm_id(name: Option<&str>) -> Option<String> {
+    match name {
+        None => Some("default".into()),
+        Some(s) => {
+            if let Some(id) = s.strip_prefix("alsa:") {
+                return Some(id.to_owned());
+            }
+            let dev = output_device(Some(s)).ok()?;
+            let id = dev.id().ok()?.to_string();
+            id.strip_prefix("alsa:").map(str::to_owned)
+        }
+    }
+}
+
+/// Native blocking ALSA output with 4-period ring buffering and `snd_pcm_recover`.
+///
+/// Avoids CPAL 0.18's non-blocking 2-period ALSA loop, which turns partial `writei` +
+/// `EAGAIN` on PulseAudio (`alsa-plugins-pulse`) into an unrecoverable XRUN death spiral
+/// whenever the PulseAudio sink rewinds (e.g. on window switches or other app audio).
+#[cfg(target_os = "linux")]
+fn open_linux_alsa(
+    mut lease: Lease,
+    fault: Arc<Fault>,
+    counters: Arc<Counters>,
+    pcm_id: &str,
+    buffer: Option<u32>,
+) -> Result<LinuxAlsaStream, String> {
+    use alsa::{
+        Direction, ValueOr,
+        pcm::{Access, Format, HwParams, PCM},
+    };
+    use cpal::Sample;
+    use std::sync::atomic::{AtomicBool, Ordering::Acquire};
+
+    const EINTR: i32 = 4;
+    const EPIPE: i32 = 32;
+    const ESTRPIPE: i32 = 86;
+
+    let pcm = PCM::new(pcm_id, Direction::Playback, false)
+        .map_err(|e| format!("ALSA open {pcm_id:?}: {e}"))?;
+    let (fmt, channels, rate, period) = {
+        let hwp = HwParams::any(&pcm).map_err(|e| format!("ALSA hw_params: {e}"))?;
+        hwp.set_access(Access::RWInterleaved)
+            .map_err(|e| format!("ALSA access: {e}"))?;
+        let fmt = if hwp.set_format(Format::float()).is_ok() {
+            AlsaFmt::F32
+        } else if hwp.set_format(Format::s32()).is_ok() {
+            AlsaFmt::S32
+        } else if hwp.set_format(Format::s16()).is_ok() {
+            AlsaFmt::S16
+        } else {
+            return Err("ALSA output supports none of F32/S32/S16".into());
+        };
+        let channels = hwp
+            .set_channels_near(2)
+            .map_err(|e| format!("ALSA channels: {e}"))?;
+        if channels == 0 {
+            return Err("ALSA output reported 0 channels".into());
+        }
+        let rate = hwp
+            .set_rate_near(SAMPLE_RATE, ValueOr::Nearest)
+            .map_err(|e| format!("ALSA rate: {e}"))?;
+        let target_period = buffer.unwrap_or(LINUX_AUTO_BUFFER_FRAMES).max(64) as alsa::pcm::Frames;
+        let period = hwp
+            .set_period_size_near(target_period, ValueOr::Nearest)
+            .map_err(|e| format!("ALSA period_size: {e}"))?;
+        let _ = hwp.set_periods_near(4, ValueOr::Nearest);
+        pcm.hw_params(&hwp)
+            .map_err(|e| format!("ALSA apply hw_params: {e}"))?;
+        (fmt, channels as usize, rate, period.max(1) as usize)
+    };
+    if let Ok((buf_frames, per_frames)) = pcm.get_params()
+        && let Ok(swp) = pcm.sw_params_current()
+    {
+        let start_at = (per_frames as alsa::pcm::Frames * 2)
+            .min(buf_frames as alsa::pcm::Frames)
+            .max(1);
+        let _ = swp.set_start_threshold(start_at);
+        let _ = swp.set_avail_min(per_frames as alsa::pcm::Frames);
+        let _ = pcm.sw_params(&swp);
+    }
+
+    let output = lease.output.as_mut().unwrap();
+    output.step = SAMPLE_RATE as f64 / rate as f64;
+    output.startup = 0;
+    output.ftz_set = false;
+    output.pre_lpf1.reset();
+    output.pre_lpf2.reset();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let handle = thread::Builder::new()
+        .name("nada-alsa-out".into())
+        .spawn(move || {
+            enable_ftz_daz();
+            let output = lease.output.as_mut().unwrap();
+            output.ftz_set = true;
+
+            let samples = period * channels;
+            let mut buf_f32 = match fmt {
+                AlsaFmt::F32 => vec![0.0_f32; samples],
+                _ => Vec::new(),
+            };
+            let mut buf_i32 = match fmt {
+                AlsaFmt::S32 => vec![0_i32; samples],
+                _ => Vec::new(),
+            };
+            let mut buf_i16 = match fmt {
+                AlsaFmt::S16 => vec![0_i16; samples],
+                _ => Vec::new(),
+            };
+
+            while !worker_stop.load(Acquire) {
+                match fmt {
+                    AlsaFmt::F32 => {
+                        for frame in buf_f32.chunks_exact_mut(channels) {
+                            let [l, r] = output.sample();
+                            if channels == 1 {
+                                frame[0] = ((l + r) * 0.5).clamp(-1.0, 1.0_f32.next_down());
+                            } else {
+                                frame[0] = l.clamp(-1.0, 1.0_f32.next_down());
+                                frame[1] = r.clamp(-1.0, 1.0_f32.next_down());
+                                frame[2..].fill(0.0);
+                            }
+                        }
+                    }
+                    AlsaFmt::S32 => {
+                        for frame in buf_i32.chunks_exact_mut(channels) {
+                            let [l, r] = output.sample();
+                            if channels == 1 {
+                                frame[0] = i32::from_sample(
+                                    ((l + r) * 0.5).clamp(-1.0, 1.0_f32.next_down()),
+                                );
+                            } else {
+                                frame[0] = i32::from_sample(l.clamp(-1.0, 1.0_f32.next_down()));
+                                frame[1] = i32::from_sample(r.clamp(-1.0, 1.0_f32.next_down()));
+                                frame[2..].fill(0);
+                            }
+                        }
+                    }
+                    AlsaFmt::S16 => {
+                        for frame in buf_i16.chunks_exact_mut(channels) {
+                            let [l, r] = output.sample();
+                            if channels == 1 {
+                                frame[0] = i16::from_sample(
+                                    ((l + r) * 0.5).clamp(-1.0, 1.0_f32.next_down()),
+                                );
+                            } else {
+                                frame[0] = i16::from_sample(l.clamp(-1.0, 1.0_f32.next_down()));
+                                frame[1] = i16::from_sample(r.clamp(-1.0, 1.0_f32.next_down()));
+                                frame[2..].fill(0);
+                            }
+                        }
+                    }
+                }
+
+                let mut written = 0;
+                while written < period && !worker_stop.load(Acquire) {
+                    let res = match fmt {
+                        AlsaFmt::F32 => pcm
+                            .io_f32()
+                            .and_then(|io| io.writei(&buf_f32[written * channels..])),
+                        AlsaFmt::S32 => pcm
+                            .io_i32()
+                            .and_then(|io| io.writei(&buf_i32[written * channels..])),
+                        AlsaFmt::S16 => pcm
+                            .io_i16()
+                            .and_then(|io| io.writei(&buf_i16[written * channels..])),
+                    };
+                    match res {
+                        Ok(n) => written += n,
+                        Err(err) => {
+                            let errno = err.errno();
+                            if errno == EPIPE || errno == ESTRPIPE || errno == EINTR {
+                                if errno == EPIPE {
+                                    fault.report(ErrorKind::Xrun, &counters);
+                                    if fault.reason().is_some() {
+                                        let _ = pcm.drop();
+                                        return;
+                                    }
+                                }
+                                if pcm.recover(errno, true).is_err() {
+                                    fault.report(ErrorKind::StreamInvalidated, &counters);
+                                    let _ = pcm.drop();
+                                    return;
+                                }
+                                break;
+                            }
+                            fault.report(ErrorKind::DeviceNotAvailable, &counters);
+                            let _ = pcm.drop();
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = pcm.drop();
+        })
+        .map_err(|e| format!("ALSA worker thread: {e}"))?;
+
+    Ok(LinuxAlsaStream {
+        stop,
+        thread: Some(handle),
+    })
+}
+
 fn open_device(
     lease: Lease,
     fault: Arc<Fault>,
     counters: Arc<Counters>,
     name: Option<&str>,
     buffer: Option<u32>,
-) -> Result<Stream, String> {
+) -> Result<OutputStream, String> {
+    #[cfg(target_os = "linux")]
+    if let Some(pcm_id) = resolve_alsa_pcm_id(name) {
+        return open_linux_alsa(lease, fault, counters, &pcm_id, buffer)
+            .map(|_stream| OutputStream::Alsa { _stream });
+    }
+
     let device = output_device(name)?;
     let native = device
         .supported_output_configs()
@@ -510,7 +779,7 @@ fn open_device(
         _ => Err(format!("unsupported audio output format {format}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    Ok(OutputStream::Cpal { _stream: stream })
 }
 
 #[cfg(test)]

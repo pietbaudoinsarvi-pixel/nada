@@ -388,8 +388,20 @@ impl Studio {
                 if glyph_button(ui, Glyph::Play, self.running, "Play · Space").clicked() {
                     self.play(!self.running);
                 }
-                if glyph_button(ui, Glyph::Stop, false, "Stop").clicked() {
-                    self.play(false);
+                if glyph_button(
+                    ui,
+                    Glyph::Stop,
+                    false,
+                    "Stop · press again to return to 0:00",
+                )
+                .clicked()
+                {
+                    if self.running {
+                        self.play(false);
+                    } else {
+                        self.locate(0.);
+                        self.timeline_scroll.x = 0.;
+                    }
                 }
                 let recording = self.take.is_some() || self.audio_capture == Some(false);
                 if glyph_button(
@@ -1813,7 +1825,7 @@ impl Studio {
                             }
                         });
                     let auto_buffer_label = if cfg!(target_os = "linux") {
-                        "Auto (1024 frames)"
+                        "Auto (4 × 512 frames)"
                     } else {
                         "System default"
                     };
