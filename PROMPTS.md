@@ -435,3 +435,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 87
 
 > als optie
+
+### 88
+
+> kunnen we ook instrumenten en sporen in elkaars sound en kadans laten warpen hebben we een totaal nieuw soort interface nodig anders dan een traditionele tijdlijn met sporen?
+> als extra ik wil ook de traditionele tijdlijn zien
