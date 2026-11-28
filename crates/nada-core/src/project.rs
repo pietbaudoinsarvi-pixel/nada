@@ -1,0 +1,400 @@
+//! The document a person, a model, and the renderer share.
+use serde::Serialize;
+use std::collections::BTreeMap;
+use toml::Value;
+
+use crate::devices::spec;
+
+mod decode;
+mod reference;
+mod validate;
+use decode::{Decode, Fields};
+pub use reference::describe;
+
+/// Declare the readable and writable field names, their types, and their defaults together.
+/// Each field is decoded independently so a model gets all corrections in one response.
+macro_rules! record {
+    ($name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty = $default:expr, $required:literal;)* }) => {
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        pub struct $name { $($(#[$attr])* pub $field: $ty,)* }
+        impl Default for $name {
+            fn default() -> Self { Self { $($field: $default,)* } }
+        }
+        impl Decode for $name {
+            fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+                let fields = Fields::new(value, path, errors)?;
+                fields.check_names(&[$(stringify!($field)),*], errors);
+                let mut result = Self::default();
+                $(if let Some(v) = fields.read(stringify!($field), $required, errors) {
+                    result.$field = v;
+                })*
+                Some(result)
+            }
+        }
+    }
+}
+
+pub type Automation = BTreeMap<String, Vec<[f64; 2]>>;
+
+record!(Project {
+    tempo_bpm: f64 = 120.0, false;
+    time_signature: [u8;2] = [4,4], false;
+    key: String = String::new(), false;
+    order: Vec<String> = Vec::new(), false;
+    sounds: BTreeMap<String, Sound> = BTreeMap::new(), false;
+    tracks: BTreeMap<String, Track> = BTreeMap::new(), false;
+    returns: BTreeMap<String, Bus> = BTreeMap::new(), false;
+    master: Bus = Bus::default(), false;
+});
+
+record!(Sound {
+    file: String = String::new(), true;
+    prompt: Option<String> = None, false;
+    provider: Option<String> = None, false;
+    model: Option<String> = None, false;
+    date: Option<String> = None, false;
+    root_note: Option<u8> = None, false;
+    source_tempo_bpm: Option<f64> = None, false;
+    key: Option<String> = None, false;
+});
+
+fn knob_default(device: &str, knob: &str) -> f64 {
+    spec(device)
+        .expect("built-in device")
+        .params
+        .iter()
+        .find(|param| param.name == knob)
+        .expect("built-in parameter")
+        .default
+}
+
+record!(Track {
+    gain_db: f64 = knob_default("mixer","gain_db"), false;
+    pan: f64 = knob_default("mixer","pan"), false;
+    mute: bool = knob_default("mixer","mute") != 0.0, false;
+    solo: bool = knob_default("mixer","solo") != 0.0, false;
+    instrument: Option<Device> = None, false;
+    fx: Vec<Device> = Vec::new(), false;
+    sends: BTreeMap<String,f64> = BTreeMap::new(), false;
+    clips: Vec<Clip> = Vec::new(), false;
+    automation: Automation = BTreeMap::new(), false;
+});
+
+record!(Bus {
+    gain_db: f64 = knob_default("mixer","gain_db"), false;
+    pan: f64 = knob_default("mixer","pan"), false;
+    mute: bool = knob_default("mixer","mute") != 0.0, false;
+    solo: bool = knob_default("mixer","solo") != 0.0, false;
+    fx: Vec<Device> = Vec::new(), false;
+    automation: Automation = BTreeMap::new(), false;
+});
+
+record!(Device {
+    kind: String = String::new(), true;
+    sound: Option<String> = None, false;
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pads: BTreeMap<String,Pad> = BTreeMap::new(), false;
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    params: BTreeMap<String,f64> = BTreeMap::new(), false;
+});
+
+record!(Pad {
+    sound: String = String::new(), true;
+    gain_db: f64 = knob_default("pad","gain_db"), false;
+    pitch_semitones: f64 = knob_default("pad","pitch_semitones"), false;
+    pan: f64 = knob_default("pad","pan"), false;
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Clip {
+    Audio {
+        start_beats: f64,
+        length_beats: f64,
+        sound: String,
+    },
+    Notes {
+        start_beats: f64,
+        length_beats: f64,
+        notes: String,
+    },
+}
+
+impl Decode for Clip {
+    fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        let fields = Fields::new(value, path, errors)?;
+        let start_beats = fields.read("start_beats", true, errors).unwrap_or(0.);
+        let length_beats = fields.read("length_beats", true, errors).unwrap_or(0.);
+        match fields.read::<String>("kind", true, errors).as_deref() {
+            Some("audio") => {
+                fields.check_names(&["kind", "start_beats", "length_beats", "sound"], errors);
+                Some(Self::Audio {
+                    start_beats,
+                    length_beats,
+                    sound: fields.read("sound", true, errors).unwrap_or_default(),
+                })
+            }
+            Some("notes") => {
+                fields.check_names(&["kind", "start_beats", "length_beats", "notes"], errors);
+                Some(Self::Notes {
+                    start_beats,
+                    length_beats,
+                    notes: fields.read("notes", true, errors).unwrap_or_default(),
+                })
+            }
+            Some(other) => {
+                errors.push(format!(
+                    "{path}.kind: {other:?} must be \"audio\" or \"notes\""
+                ));
+                None
+            }
+            None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    pub start_beats: f64,
+    pub pitch: u8,
+    pub length_beats: f64,
+    pub velocity: f64,
+}
+
+/// MIDI 60 = C4; a single sharp or flat may follow a letter.
+pub fn pitch(text: &str) -> Option<u8> {
+    if let Ok(n) = text.parse::<u8>() {
+        return (n <= 127).then_some(n);
+    }
+    let bytes = text.as_bytes();
+    let semitone = match bytes.first()?.to_ascii_uppercase() {
+        b'C' => 0,
+        b'D' => 2,
+        b'E' => 4,
+        b'F' => 5,
+        b'G' => 7,
+        b'A' => 9,
+        b'B' => 11,
+        _ => return None,
+    };
+    let (accidental, skip) = match bytes.get(1) {
+        Some(b'#') => (1, 2),
+        Some(b'b') => (-1, 2),
+        _ => (0, 1),
+    };
+    let octave: i8 = text.get(skip..)?.parse().ok()?;
+    let midi = (i16::from(octave) + 1) * 12 + semitone + accidental;
+    (0..128).contains(&midi).then_some(midi as u8)
+}
+
+fn read_notes(
+    text: &str,
+    path: &str,
+    errors: &mut Vec<String>,
+    mut visit: impl FnMut(usize, Note, &mut Vec<String>),
+) {
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let line_nr = i + 1;
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts.len() != 4 {
+            errors.push(format!("{path}[line {line_nr}]: expected four fields: start_beats pitch length_beats velocity"));
+            continue;
+        }
+        let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
+        let start = number(parts[0]).filter(|v| *v >= 0.);
+        let key = pitch(parts[1]);
+        let length = number(parts[2]).filter(|v| *v > 0.);
+        let velocity = number(parts[3]).filter(|v| (0.0..=1.0).contains(v));
+        for (invalid, name, allowed, token) in [
+            (
+                start.is_none(),
+                "start_beats",
+                "a finite number >= 0",
+                parts[0],
+            ),
+            (
+                key.is_none(),
+                "pitch",
+                "a note name (C4 = 60) or MIDI 0..127",
+                parts[1],
+            ),
+            (
+                length.is_none(),
+                "length_beats",
+                "a finite number > 0",
+                parts[2],
+            ),
+            (
+                velocity.is_none(),
+                "velocity",
+                "a finite number in 0..1",
+                parts[3],
+            ),
+        ] {
+            if invalid {
+                errors.push(format!(
+                    "{path}[line {line_nr}].{name}: {token:?} must be {allowed}"
+                ));
+            }
+        }
+        if let (Some(start_beats), Some(pitch), Some(length_beats), Some(velocity)) =
+            (start, key, length, velocity)
+        {
+            visit(
+                line_nr,
+                Note {
+                    start_beats,
+                    pitch,
+                    length_beats,
+                    velocity,
+                },
+                errors,
+            );
+        }
+    }
+}
+
+pub fn parse_notes(text: &str) -> Result<Vec<Note>, String> {
+    let mut notes = Vec::new();
+    let mut errors = Vec::new();
+    read_notes(text, "notes", &mut errors, |_, n, _| notes.push(n));
+    if errors.is_empty() {
+        Ok(notes)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+impl Project {
+    /// Recover as many independent diagnostics as possible from well-formed TOML.
+    /// Only use the partial model for further diagnostics when errors are present.
+    pub(crate) fn inspect(text: &str) -> Result<(Self, Vec<String>), String> {
+        let table: toml::Table = toml::from_str(text).map_err(|e| format!("project.toml: {e}"))?;
+        let mut errors = Vec::new();
+        let p = Self::decode(&Value::Table(table), "", &mut errors).expect("root is a table");
+        p.problems(&mut errors);
+        Ok((p, errors))
+    }
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (p, errors) = Self::inspect(text)?;
+        if errors.is_empty() {
+            Ok(p)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        self.problems(&mut errors);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+    pub fn to_text(&self) -> Result<String, String> {
+        self.validate()?;
+        toml::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+}
+
+pub use validate::{Target, resolve_target};
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self::Audio {
+            start_beats: 0.,
+            length_beats: 1.,
+            sound: String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reference_example_is_complete_and_canonical_round_trip_is_exact() {
+        let reference = describe();
+        let text = reference
+            .split_once("COMPLETE SYNTH EXAMPLE\n")
+            .unwrap()
+            .1
+            .split_once("\nKNOB TABLES")
+            .unwrap()
+            .0;
+        let p = Project::parse(text).unwrap();
+        let once = p.to_text().unwrap();
+        assert_eq!(Project::parse(&once).unwrap().to_text().unwrap(), once);
+        assert!(once.contains("0 D3 1 0.8\n2 A3 1.5 0.65"));
+        assert_eq!(pitch("Db4"), Some(61));
+        assert_eq!(pitch("C-1"), Some(0));
+        assert_eq!(pitch("G9"), Some(127));
+    }
+    #[test]
+    fn aggregates_types_names_knob_ranges_and_multiple_note_errors() {
+        let text = r#"
+order = ["riff"]
+time_signature = [4, "x"]
+bogus = false
+[tracks.riff]
+pan = 2
+mute = "yes"
+[tracks.riff.instrument]
+kind = "sampler"
+sound = "missing"
+params = { voices = 3.5, unknowable = 6 }
+[[tracks.riff.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = '''
+0 R2 1 3
+2 C4 1 0.5
+'''
+[tracks.riff.automation]
+"fx.0.mix" = [[0, 1]]
+"#;
+        let errors = Project::parse(text).unwrap_err();
+        for expected in [
+            "time_signature[1]",
+            "bogus:",
+            "tracks.riff.pan:",
+            "tracks.riff.mute:",
+            "tracks.riff.instrument.sound: no sound named",
+            "tracks.riff.instrument.params.voices:",
+            "tracks.riff.instrument.params.unknowable:",
+            "tracks.riff.clips[0].notes[line 1].pitch:",
+            "tracks.riff.clips[0].notes[line 1].velocity:",
+            "tracks.riff.clips[0].notes[line 2].length_beats:",
+            "tracks.riff.automation.\"fx.0.mix\":",
+        ] {
+            assert!(
+                errors.contains(expected),
+                "{expected} missing from {errors}"
+            )
+        }
+    }
+    #[test]
+    fn sampler_region_constraints_include_automation_breakpoints() {
+        let text = r#"
+order = ["lead"]
+[sounds.pluck]
+file = "sounds/pluck.wav"
+[tracks.lead.instrument]
+kind = "sampler"
+sound = "pluck"
+[tracks.lead.automation]
+"instrument.start" = [[2, 0.8]]
+"instrument.end" = [[0, 1], [4, 0.5]]
+"#;
+        let errors = Project::parse(text).unwrap_err();
+        assert!(
+            errors.contains("near beat 4, start must be below end"),
+            "{errors}"
+        );
+    }
+}

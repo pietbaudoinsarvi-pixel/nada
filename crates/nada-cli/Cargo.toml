@@ -1,0 +1,15 @@
+[package]
+name = "nada-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nada"
+path = "src/main.rs"
+
+[dependencies]
+nada-core = { path = "../nada-core" }
+cpal = "0.18.2"
+rtrb = "0.4"
+hound = "3.5"

@@ -5,3 +5,10 @@
 
 # Build output
 /target
+
+# Local build coordination and project revisions
+/.foreman/
+.nada/
+.nada-render-*.tmp
+/first.wav
+project.nada-*.tmp

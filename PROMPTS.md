@@ -93,3 +93,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 13
 
 > ok
+
+### 14
+
+> i bougt some extra credits

@@ -1,0 +1,467 @@
+use super::decode::child;
+use super::*;
+use crate::devices::{Param, Spec, specs};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Mixer(usize),
+    Instrument(usize),
+    Effect(usize, usize),
+    Send(usize),
+    Pad(u8, usize),
+}
+
+fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let list = names.into_iter().collect::<Vec<_>>().join(", ");
+    if list.is_empty() {
+        "(none)".into()
+    } else {
+        list
+    }
+}
+fn knob(kind: &str, field: &str) -> Result<(usize, &'static Param), String> {
+    let s = spec(kind).ok_or_else(|| format!("unknown device {kind:?}"))?;
+    s.params
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.name == field)
+        .ok_or_else(|| {
+            format!(
+                "no {kind} knob named {field:?}; knobs are: {}",
+                names(s.params.iter().map(|p| p.name))
+            )
+        })
+}
+
+pub fn resolve_target(
+    path: &str,
+    instrument: Option<&Device>,
+    fx: &[Device],
+    sends: &BTreeMap<String, f64>,
+) -> Result<(Target, &'static Param), String> {
+    let parts: Vec<_> = path.split('.').collect();
+    let instrument = || instrument.ok_or_else(|| "this channel needs an instrument".to_string());
+    match parts.as_slice(){
+        [field]=>knob("mixer",field).map(|(i,p)|(Target::Mixer(i),p)),
+        ["instrument",field]=>knob(&instrument()?.kind,field).map(|(i,p)|(Target::Instrument(i),p)),
+        ["fx",index,field]=>{
+            let i=index.parse::<usize>().ok().filter(|i|i.to_string()==*index && *i<fx.len())
+                .ok_or_else(||format!("expected an existing zero-based FX index; chain has {} effects",fx.len()))?;
+            knob(&fx[i].kind,field).map(|(j,p)|(Target::Effect(i,j),p))
+        }
+        ["sends",name,"gain_db"]=>{
+            let i=sends.keys().position(|key|key==name).ok_or_else(||format!("no send named {name:?}; sends are: {}",names(sends.keys().map(String::as_str))))?;
+            knob("send","gain_db").map(|(_,p)|(Target::Send(i),p))
+        }
+        ["instrument","pads",key,field]=>{
+            let d=instrument()?;
+            if d.kind!="drums" || !d.pads.contains_key(*key) {return Err(format!("expected a mapped drum pad; pads are: {}",names(d.pads.keys().map(String::as_str))))}
+            let pitch=key.parse::<u8>().map_err(|_|"pad must be a MIDI number".to_string())?;
+            knob("pad",field).map(|(i,p)|(Target::Pad(pitch,i),p))
+        }
+        _=>Err("expected a mixer knob, instrument.KNOB, instrument.pads.NOTE.KNOB, fx.INDEX.KNOB or sends.NAME.gain_db".into()),
+    }
+}
+
+fn value_at(path: &str, v: f64, p: &Param, errors: &mut Vec<String>) {
+    if p.accepts(v) {
+        return;
+    }
+    let reason = if !v.is_finite() {
+        format!("expected a finite number in {}..{}", p.min, p.max)
+    } else if v < p.min {
+        format!("{v} is below the minimum {}", p.min)
+    } else if v > p.max {
+        format!("{v} is above the maximum {}", p.max)
+    } else {
+        format!("{v} must be an integer in {}..{}", p.min, p.max)
+    };
+    errors.push(format!("{path}: {reason}"))
+}
+
+fn fixed_knobs(path: &str, kind: &str, values: &[(&str, f64)], errors: &mut Vec<String>) {
+    for &(field, v) in values {
+        value_at(
+            &child(path, field),
+            v,
+            knob(kind, field).expect("built-in knob").1,
+            errors,
+        );
+    }
+}
+fn check_name(path: &str, errors: &mut Vec<String>, name: &str) {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        errors.push(format!(
+            "{path}: names use one or more ASCII letters, digits, underscores or hyphens"
+        ))
+    }
+}
+
+impl Project {
+    fn check_sound(&self, path: &str, name: &str, errors: &mut Vec<String>) {
+        if !self.sounds.contains_key(name) {
+            errors.push(format!(
+                "{path}: no sound named {name:?}; sounds are: {}",
+                names(self.sounds.keys().map(String::as_str))
+            ))
+        }
+    }
+    fn check_device(&self, path: &str, d: &Device, is_instrument: bool, errors: &mut Vec<String>) {
+        let allowed = |s: &&Spec| {
+            if is_instrument {
+                s.is_instrument()
+            } else {
+                s.is_effect()
+            }
+        };
+        if !spec(&d.kind).is_some_and(|s| allowed(&s)) {
+            errors.push(format!(
+                "{path}.kind: {:?} must be one of: {}",
+                d.kind,
+                names(specs().iter().filter(allowed).map(|s| s.name))
+            ));
+        }
+        for (field, v) in &d.params {
+            let path = child(&format!("{path}.params"), field);
+            match knob(&d.kind, field) {
+                Ok((_, p)) => value_at(&path, *v, p, errors),
+                Err(e) => errors.push(format!("{path}: {e}")),
+            }
+        }
+        let needs_sound = matches!(d.kind.as_str(), "sampler" | "texture");
+        match &d.sound {
+            Some(name) if needs_sound => self.check_sound(&format!("{path}.sound"), name, errors),
+            Some(_) => errors.push(format!(
+                "{path}.sound: only sampler and texture take a sound"
+            )),
+            None if needs_sound => errors.push(format!(
+                "{path}.sound: choose a sound from: {}",
+                names(self.sounds.keys().map(String::as_str))
+            )),
+            None => {}
+        }
+        if !d.pads.is_empty() && d.kind != "drums" {
+            errors.push(format!("{path}.pads: only drums have pads"))
+        }
+        for (key, pad) in &d.pads {
+            let path = child(&format!("{path}.pads"), key);
+            if !key
+                .parse::<u8>()
+                .is_ok_and(|n| n < 128 && n.to_string() == *key)
+            {
+                errors.push(format!(
+                    "{path}: pad keys must be decimal MIDI numbers 0..127 without leading zeros"
+                ))
+            }
+            self.check_sound(&format!("{path}.sound"), &pad.sound, errors);
+            fixed_knobs(
+                &path,
+                "pad",
+                &[
+                    ("gain_db", pad.gain_db),
+                    ("pan", pad.pan),
+                    ("pitch_semitones", pad.pitch_semitones),
+                ],
+                errors,
+            );
+        }
+    }
+    fn frame_at(&self, beat: f64) -> u64 {
+        (beat * (60. * f64::from(crate::SAMPLE_RATE) / self.tempo_bpm)).round() as u64
+    }
+
+    fn beat_valid(&self, beat: f64) -> bool {
+        // The frame index must survive conversion to f64 in time-varying DSP.
+        beat.is_finite()
+            && beat >= 0.
+            && beat * (60. * f64::from(crate::SAMPLE_RATE) / self.tempo_bpm) < (1u64 << 53) as f64
+    }
+    fn check_clip(&self, path: &str, clip: &Clip, inst: Option<&Device>, errors: &mut Vec<String>) {
+        let (start, len) = match clip {
+            Clip::Audio {
+                start_beats,
+                length_beats,
+                sound,
+            } => {
+                self.check_sound(&format!("{path}.sound"), sound, errors);
+                (*start_beats, *length_beats)
+            }
+            Clip::Notes {
+                start_beats,
+                length_beats,
+                notes,
+            } => {
+                if inst.is_none() {
+                    errors.push(format!(
+                        "{path}.kind: a notes clip requires an instrument on its track"
+                    ))
+                }
+                read_notes(notes, &format!("{path}.notes"), errors, |i, n, errors| {
+                    if n.start_beats + n.length_beats
+                        > *length_beats + f64::EPSILON * length_beats.abs().max(1.) * 4.
+                    {
+                        errors.push(format!("{path}.notes[line {i}].length_beats: note must end within the clip ({length_beats} beats)"));
+                    }
+                    if self.frame_at(start_beats + n.start_beats + n.length_beats)
+                        <= self.frame_at(start_beats + n.start_beats)
+                    {
+                        errors.push(format!("{path}.notes[line {i}].length_beats: note must last at least one frame after rounding"));
+                    }
+                    if let Some(d) = inst
+                        && d.kind == "drums"
+                        && !d.pads.contains_key(&n.pitch.to_string())
+                    {
+                        errors.push(format!(
+                            "{path}.notes[line {i}].pitch: {} needs a mapped pad; pads are: {}",
+                            n.pitch,
+                            names(d.pads.keys().map(String::as_str))
+                        ))
+                    }
+                });
+                (*start_beats, *length_beats)
+            }
+        };
+        if !self.beat_valid(start) {
+            errors.push(format!(
+                "{path}.start_beats: expected a nonnegative beat within the 2^53-frame timeline"
+            ))
+        }
+        if !(len > 0.
+            && self.beat_valid(len)
+            && self.beat_valid(start + len)
+            && self.frame_at(start + len) > self.frame_at(start))
+        {
+            errors.push(format!("{path}.length_beats: expected at least one frame after rounding, ending below frame 2^53"))
+        }
+    }
+    fn check_channel(
+        &self,
+        path: &str,
+        fx: &[Device],
+        inst: Option<&Device>,
+        sends: &BTreeMap<String, f64>,
+        automation: &Automation,
+        errors: &mut Vec<String>,
+    ) {
+        for (i, e) in fx.iter().enumerate() {
+            self.check_device(&format!("{path}.fx[{i}]"), e, false, errors);
+        }
+        if let Some(d) = inst {
+            self.check_device(&format!("{path}.instrument"), d, true, errors);
+        }
+        for (target, points) in automation {
+            let p = child(&format!("{path}.automation"), target);
+            let param = match resolve_target(target, inst, fx, sends) {
+                Ok((_, param)) => Some(param),
+                Err(e) => {
+                    errors.push(format!("{p}: {e}"));
+                    None
+                }
+            };
+            if path == "master" && target == "solo" {
+                errors.push(format!("{p}: solo applies to tracks and returns"))
+            }
+            if points.is_empty() {
+                errors.push(format!("{p}: expected at least one [beat, value] point"))
+            }
+            for (i, &[t, v]) in points.iter().enumerate() {
+                if !self.beat_valid(t)
+                    || i > 0 && self.frame_at(t) <= self.frame_at(points[i - 1][0])
+                {
+                    errors.push(format!("{p}[{i}][0]: points must fall on strictly increasing nonnegative frames below 2^53"))
+                }
+                if let Some(param) = param {
+                    value_at(&format!("{p}[{i}][1]"), v, param, errors);
+                }
+            }
+        }
+        if let Some(d) = inst
+            && d.kind == "sampler"
+        {
+            sampler_regions(path, d, automation, |beat| self.frame_at(beat), errors)
+        }
+    }
+
+    pub(super) fn problems(&self, errors: &mut Vec<String>) {
+        if !(1.0..=999.).contains(&self.tempo_bpm) {
+            errors.push("tempo_bpm: expected a number in 1..999 BPM".into());
+        }
+        if self.time_signature[0] == 0 {
+            errors.push("time_signature[0]: expected a numerator in 1..255".into());
+        }
+        if !self.time_signature[1].is_power_of_two() {
+            errors.push("time_signature[1]: expected a power of two in 1..128".into());
+        }
+        for (name, s) in &self.sounds {
+            let p = child("sounds", name);
+            check_name(&p, errors, name);
+            if s.file.is_empty()
+                || s.file.contains(['\\', ':', '\0'])
+                || s.file.starts_with('/')
+                || s.file.split('/').any(|c| matches!(c, "" | "." | ".."))
+            {
+                errors.push(format!("{p}.file: expected a project-relative WAV path using / separators and no . or .. components"));
+            }
+            if s.root_note.is_some_and(|n| n > 127) {
+                errors.push(format!("{p}.root_note: expected MIDI 0..127"));
+            }
+            if s.source_tempo_bpm
+                .is_some_and(|n| !(1.0..=999.).contains(&n))
+            {
+                errors.push(format!(
+                    "{p}.source_tempo_bpm: expected a number in 1..999 BPM"
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (i, name) in self.order.iter().enumerate() {
+            if !self.tracks.contains_key(name) {
+                errors.push(format!(
+                    "order[{i}]: no track named {name:?}; tracks are: {}",
+                    names(self.tracks.keys().map(String::as_str))
+                ));
+            }
+            if !seen.insert(name) {
+                errors.push(format!(
+                    "order[{i}]: repeated track {name:?}; list each track exactly once"
+                ));
+            }
+        }
+        for (name, t) in &self.tracks {
+            let p = child("tracks", name);
+            check_name(&p, errors, name);
+            if !seen.contains(name) {
+                errors.push(format!("order: include track {name:?} exactly once"));
+            }
+            for (r, v) in &t.sends {
+                let path = child(&format!("{p}.sends"), r);
+                if !self.returns.contains_key(r) {
+                    errors.push(format!(
+                        "{path}: no return named {r:?}; returns are: {}",
+                        names(self.returns.keys().map(String::as_str))
+                    ));
+                }
+                value_at(&path, *v, knob("send", "gain_db").expect("send").1, errors);
+            }
+            fixed_knobs(
+                &p,
+                "mixer",
+                &[("gain_db", t.gain_db), ("pan", t.pan)],
+                errors,
+            );
+            self.check_channel(
+                &p,
+                &t.fx,
+                t.instrument.as_ref(),
+                &t.sends,
+                &t.automation,
+                errors,
+            );
+            for (i, c) in t.clips.iter().enumerate() {
+                self.check_clip(&format!("{p}.clips[{i}]"), c, t.instrument.as_ref(), errors);
+            }
+        }
+        let empty = BTreeMap::new();
+        let check_bus = |path: &str, b: &Bus, errors: &mut Vec<String>| {
+            fixed_knobs(
+                path,
+                "mixer",
+                &[("gain_db", b.gain_db), ("pan", b.pan)],
+                errors,
+            );
+            self.check_channel(path, &b.fx, None, &empty, &b.automation, errors);
+        };
+        for (name, b) in &self.returns {
+            let path = child("returns", name);
+            check_name(&path, errors, name);
+            check_bus(&path, b, errors);
+        }
+        if self.master.solo {
+            errors.push("master.solo: solo applies to tracks and returns; use false".into());
+        }
+        check_bus("master", &self.master, errors);
+    }
+}
+
+// Piecewise-linear bounds need checking only at their breakpoints, including
+// the left side of a first-point jump or a stepped loop switch.
+fn sampler_regions(
+    path: &str,
+    device: &Device,
+    automation: &Automation,
+    frame_at: impl Fn(f64) -> u64,
+    errors: &mut Vec<String>,
+) {
+    let fields = ["start", "end", "loop_on", "loop_start", "loop_end"];
+    let base = fields.map(|k| {
+        device
+            .params
+            .get(k)
+            .copied()
+            .unwrap_or_else(|| knob_default("sampler", k))
+    });
+    let check = |[start, end, on, a, b]: [f64; 5]| {
+        if start >= end {
+            Some(("end", "start must be below end"))
+        } else if on == 1. && !(start <= a && a < b && b <= end) {
+            Some((
+                "loop_end",
+                "looping needs start <= loop_start < loop_end <= end",
+            ))
+        } else {
+            None
+        }
+    };
+    if let Some((field, why)) = check(base) {
+        errors.push(format!("{path}.instrument.params.{field}: {why}"));
+    }
+    let curves = fields.map(|field| {
+        automation
+            .get(&format!("instrument.{field}"))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    });
+    let mut breaks = Vec::new();
+    for (slot, points) in curves.iter().enumerate() {
+        for (index, &[beat, _]) in points.iter().enumerate() {
+            breaks.push((frame_at(beat), slot, index));
+        }
+    }
+    breaks.sort_unstable();
+    breaks.dedup_by_key(|b| b.0);
+    for (frame, slot, index) in breaks {
+        for f in [frame.saturating_sub(1), frame] {
+            let values = std::array::from_fn(|i| {
+                let ps = curves[i];
+                let j = ps.partition_point(|p| frame_at(p[0]) <= f);
+                if j == 0 {
+                    return base[i];
+                }
+                let [a, v] = ps[j - 1];
+                if j == ps.len() || fields[i] == "loop_on" {
+                    return v;
+                }
+                let [b, w] = ps[j];
+                // Unsorted and coincident points are diagnosed by the lane checker.
+                let (a, b) = (frame_at(a), frame_at(b));
+                if b <= a || f < a {
+                    return v;
+                }
+                v + (w - v) * ((f - a) as f64 / (b - a) as f64)
+            });
+            if let Some((_, why)) = check(values) {
+                let beat = curves[slot][index][0];
+                errors.push(format!(
+                    "{path}.automation.\"instrument.{}\"[{index}][1]: near beat {beat}, {why}",
+                    fields[slot]
+                ));
+                break;
+            }
+        }
+    }
+}

@@ -1,0 +1,105 @@
+use crate::devices::specs;
+use std::fmt::Write;
+
+/// A self-contained editing reference, including the same parameter rows used by DSP.
+pub fn describe() -> String {
+    let mut out = r#"NADA PROJECT REFERENCE
+
+Edit project.toml as one TOML document. A commit validates the entire candidate and saves one revision. Core commits preserve comments and spelling. Project::to_text writes canonical TOML in stable order. An unknown field is an error. All positions and lengths use quarter-note beats. Beat zero is the first sample. Beat positions round to the nearest frame at 48000 Hz.
+
+ROOT
+tempo_bpm = 120.0       # 1..999
+time_signature = [4, 4] # numerator 1..255, denominator a power of two in 1..128
+key = ""                # free text, e.g. "D minor", for musical context
+order = []              # every track name exactly once, in playback/display order
+sounds, tracks and returns are tables keyed by unique names within each table. Names use ASCII letters, digits, _ and -. master is a single bus table. An empty project may omit every root field. Unless marked required, a collection defaults to empty, an optional field to absent, and a knob to its listed default.
+
+SOUNDS
+[sounds.NAME] needs file = "sounds/pluck.wav". Use a path under the project folder with / separators and no . or .. components. Symlinks must resolve inside the project. Mono/stereo integer PCM (8, 16, 24, 32 bit) or 32-bit float WAV, resampled on load. Optional string fields are prompt, provider, model, date and key. Optional root_note is MIDI 0..127 (playback default 60). Optional source_tempo_bpm is 1..999. Source tempo and key are descriptive.
+
+TRACKS AND CLIPS
+[tracks.NAME] accepts gain_db, pan, mute, solo, instrument, clips, fx, sends, automation. Static mute and solo are TOML booleans. Other mixer controls are numbers. Omit instrument for an audio-only track. Clips can overlap and are mixed. Each [[tracks.NAME.clips]] needs kind, start_beats >= 0 and length_beats > 0. Clips and notes must span at least one frame after rounding. The end must fit below 2^53 frames.
+  kind = "audio" needs sound = "NAME". Plays from the start of the WAV until its end or the clip end.
+  kind = "notes" needs an instrument and notes as a multiline TOML string. Each nonblank line contains four whitespace-separated fields:
+    start_beats pitch length_beats velocity
+  Note starts are relative to the clip. Notes must end within the clip and have positive length. Releases may ring past the clip. Pitch is MIDI 0..127 or a name with optional # or b and an octave (C4 = 60, Db4 = 61). Velocity is 0..1.
+
+DEVICES AND ROUTING
+[tracks.NAME.instrument] needs kind = "sampler", "drums", "texture" or "synth". Sampler and texture also need sound = "NAME". In [tracks.NAME.instrument.params], set any numeric knob listed for that kind. For sampler, start < end; when loop_on = 1 keep start <= loop_start < loop_end <= end, including during automation. Drums map decimal MIDI numbers in [tracks.NAME.instrument.pads."36"] with required sound and optional pad knobs; each note must use a mapped pad.
+[[tracks.NAME.fx]] needs kind = an effect name. Put its knobs in params = { ... } within that entry. Insert effects process in listed order. The mixer follows inserts. Pan is stereo balance: center preserves level and either extreme silences the opposite channel. [tracks.NAME.sends] maps return names to gain in dB, e.g. hall = -14.0. Sends follow the track mixer. Omit a send to disconnect it.
+[returns.NAME] accepts gain_db, pan, mute, solo, fx and automation. The dry tracks and processed returns feed [master], with the same fields except solo must stay false. Muted tracks silence dry output and sends. Track solos isolate source tracks. A solo return suppresses dry tracks and other returns. A single-track render isolates the chosen source, honors mute, and includes its sends and the master. Default render duration is the last clip end plus two seconds for tails; an empty arrangement has zero frames. Set an explicit end for longer tails.
+
+AUTOMATION
+[tracks.NAME.automation], [returns.NAME.automation] and [master.automation] hold lanes. Each key is one target string. Quote dotted keys. A lane needs one or more [absolute_beat, value] pairs in strictly increasing nonnegative beat order, on distinct frames. Values obey the knob range. The static knob value holds until the first point, the final value holds afterward. Continuous values interpolate linearly between points. Switches, modes and other integer knobs step at points. Automation of mute and solo uses numbers 0 or 1. Valid targets:
+  "gain_db", "pan", "mute", "solo" (solo on tracks/returns only)
+  "instrument.KNOB", "instrument.pads.MIDI.KNOB" (mapped drum pad)
+  "fx.0.KNOB" (insert index starts at zero)
+  "sends.RETURN.gain_db" (the track must already send to RETURN)
+Buses support only their own mixer and insert targets.
+
+COMPLETE SYNTH EXAMPLE
+tempo_bpm = 112
+key = "D minor"
+order = ["riff"]
+[tracks.riff]
+gain_db = -8
+[tracks.riff.instrument]
+kind = "synth"
+params = { cutoff_hz = 1200 }
+[[tracks.riff.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = '''
+0 D3 1 0.8
+2 A3 1.5 0.65
+'''
+[[tracks.riff.fx]]
+kind = "delay"
+params = { mix = 0.2 }
+[tracks.riff.sends]
+hall = -14
+[returns.hall]
+[[returns.hall.fx]]
+kind = "reverb"
+params = { mix = 1 }
+[tracks.riff.automation]
+"instrument.cutoff_hz" = [[0, 1200], [4, 2500]]
+"fx.0.mix" = [[2, 0.2], [4, 0.4]]
+[[master.fx]]
+kind = "limiter"
+
+KNOB TABLES
+Numeric limits are inclusive. Defaults apply to omitted knobs.
+"#.to_string();
+    for s in specs() {
+        writeln!(
+            out,
+            "\n{} ({})",
+            s.name,
+            if s.is_instrument() {
+                "instrument"
+            } else if s.is_effect() {
+                "effect"
+            } else {
+                "routing"
+            }
+        )
+        .unwrap();
+        for p in s.params {
+            writeln!(
+                out,
+                "  {} [{}{}] {}..{}, default {}. {}",
+                p.name,
+                p.unit,
+                if p.is_discrete() { ", integer" } else { "" },
+                p.min,
+                p.max,
+                p.default,
+                p.description
+            )
+            .unwrap();
+        }
+    }
+    out
+}
