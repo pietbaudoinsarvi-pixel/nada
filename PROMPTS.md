@@ -129,3 +129,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 22
 
 > ok als het goed is heb ik fable nu afgesloten je kan de claude code en codex clis aanroepen om werk te verdelen jij mag het weten maak de app zo goed als hij kan zijn analyseer eerst inderdaad mar dat heb je al gedaan stel me eventueel vragen om de specs nog beter te krijgen
+
+### 23
+
+> je kan evt afkijken bij allerlei open source projecten die al bestaan DAW's en AI integrated DAW's maar onze word natuurlijk een stuk beter
