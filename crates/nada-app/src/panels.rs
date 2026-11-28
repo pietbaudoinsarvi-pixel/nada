@@ -526,6 +526,9 @@ impl Studio {
                     {
                         self.audio(AudioCommand::CaptureRemainder(4.0));
                     }
+                    if crate::stillness::moon_button(ui, self.doc.is_some()).clicked() {
+                        self.enter_stillness();
+                    }
                 });
             },
         );

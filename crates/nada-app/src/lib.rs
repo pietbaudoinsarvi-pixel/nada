@@ -9,6 +9,7 @@ mod panels;
 mod piano;
 mod project_io;
 mod rack;
+mod stillness;
 mod theme;
 mod timeline;
 
@@ -194,6 +195,8 @@ struct Studio {
     sent_metronome: Option<Option<f64>>,
     monitoring: bool,
     view: View,
+    stillness: bool,
+    stillness_state: stillness::StillnessState,
     meters: mixer::MixerMeterState,
     meter_clock: Instant,
     boldness: Boldness,
@@ -288,6 +291,8 @@ impl Studio {
             sent_metronome: None,
             monitoring: false,
             view: View::Arrangement,
+            stillness: false,
+            stillness_state: stillness::StillnessState::default(),
             meters: mixer::MixerMeterState::default(),
             meter_clock: Instant::now(),
             boldness: Boldness::default(),
@@ -1301,7 +1306,7 @@ impl Studio {
 
     fn shortcuts(&mut self, ctx: &Context) {
         let enabled = self.editor_keys(ctx);
-        if enabled && self.doc.is_some() {
+        if enabled && self.doc.is_some() && !self.stillness {
             let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             if pressed(Key::Space) {
                 self.play(!self.running);
@@ -1406,6 +1411,9 @@ impl eframe::App for Studio {
         self.poll();
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
+        if self.stillness_frame(ui) {
+            return;
+        }
         if self.editor_keys(&ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.cancel_gestures();
