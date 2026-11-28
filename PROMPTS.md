@@ -362,3 +362,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 70
 
 > ok krijg ik bij mijn ultra abo die gemini api key voor lyria en tegoed? Heb je daar een link voor
+
+### 71
+
+> zet de wavs eens op het bureeablad
