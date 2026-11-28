@@ -152,3 +152,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > nogmaals het word echt experimenteel dus denk out of the box met pitch enzo
 > dont forget to use a lot of codex and claude code
+
+### 26
+
+> JA ok maar je denkt nogsteeds in theoretische frameworks om in te werken: Ik denk dat we het hele timing en pitch verhaal gewoon totaal los moeten laten dus lekker minimalistisch in de opties maar juist paradoxaal gezien veel vrijer en unieker in de uitkomst.

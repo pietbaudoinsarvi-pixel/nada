@@ -5,8 +5,8 @@ Status: 28 November 2026. Decided in an interview; the first version was built t
 ## What it is
 
 - An all-round studio with a focus on music, sound invention and room for experiment.
-- Experimental and free by design: no rigid time-signature or meter-map bureaucracy. Grids and snapping are optional aids, not cages — Nada is built to invent new music, not repeat the same formulas.
-- Pitch is liberated from 12-TET: project-level microtonal tunings (`12-tet`, `19-tet`, `24-tet`, `31-tet`, `just`, `pythagorean`, `bohlen-pierce`, custom cent tables, custom reference Hz), per-note cent offsets (`D4+35c`), free/unquantized sound generation, and experimental pitch/timbre DSP (Hilbert frequency shifter, ring modulator, granular/delay/reverb freeze, reverb shimmer, Lyria multi-prompt morphing).
+- Experimental and free by design: **minimalist in options, paradoxically freer and more unique in outcome.** Let go of rigid timing and pitch theory frameworks — no time-signature clutter, no academic tuning/scale menus, no mandatory grids.
+- Pitch and time are continuous, tactile spaces: place notes and sounds anywhere in time, bend/drift/nudge pitch continuously by ear (`cents` on notes, free pitch-warping, unquantized sound generation), and bend timbre with tactile experimental DSP (frequency shifting, ring modulation, granular/delay/reverb freeze, reverb shimmer, sound blending, Lyria multi-prompt morphing). Keep `project.toml` backwards-compatible with existing pieces, while keeping the studio calm, uncluttered, and free.
 - It does not generate whole songs. It generates single instrument lines ("a guitar riff", "a sitar drone") and sounds that do not exist yet: unique colors and textures.
 - The music is built from those samples and MIDI, the way a person builds a track.
 - Person and AI both build, per track. Everything the AI does stays editable by hand.
