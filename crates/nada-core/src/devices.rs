@@ -1,10 +1,12 @@
 //! The public parameter registry. A row defines both its TOML name and its DSP slot.
 mod effects;
 mod instruments;
+mod sinc;
 pub(crate) use effects::Effect;
 pub(crate) use instruments::Instrument;
 pub(crate) use mixer::Slot as MixerSlot;
 pub(crate) use pad::Slot as PadSlot;
+pub(crate) use sinc::{SamplerWave, Sinc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -262,7 +264,7 @@ fn lowpass(hz: f64) -> f64 {
     -(-std::f64::consts::TAU * hz / RATE).exp_m1()
 }
 fn blend(dry: [f32; 2], wet: [f32; 2], mix: f64) -> [f32; 2] {
-    std::array::from_fn(|c| dry[c] + (wet[c] - dry[c]) * mix as f32)
+    crate::dsp::mix(dry, wet, mix as f32)
 }
 
 #[cfg(test)]
@@ -280,8 +282,8 @@ impl Svf {
         std::array::from_fn(|c| {
             let band = a * (self.first[c] + g * (x[c] - self.second[c]));
             let low = self.second[c] + g * band;
-            self.first[c] = 2. * band - self.first[c];
-            self.second[c] = 2. * low - self.second[c];
+            self.first[c] = crate::dsp::zap(2. * band - self.first[c]);
+            self.second[c] = crate::dsp::zap(2. * low - self.second[c]);
             x[c] * m[0] + band * m[1] + low * m[2]
         })
     }

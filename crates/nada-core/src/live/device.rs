@@ -1,13 +1,174 @@
 use super::{BLOCK, Player};
-use crate::SAMPLE_RATE;
+use crate::{
+    Frame, SAMPLE_RATE,
+    dsp::{TRANSITION, fade},
+};
 use cpal::{
     Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
-    traits::{DeviceTrait, HostTrait},
+    traits::{DeviceTrait, HostTrait, StreamTrait},
 };
+use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
+
+/// Counts reported by the audio backend and successful stream rebuilds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutputStatus {
+    pub dropouts: u64,
+    pub rebuilds: u64,
+    pub realtime_denials: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Counters {
+    dropouts: AtomicU64,
+    rebuilds: AtomicU64,
+    realtime_denials: AtomicU64,
+}
+impl Counters {
+    pub(super) fn status(&self) -> OutputStatus {
+        OutputStatus {
+            dropouts: self.dropouts.load(Relaxed),
+            rebuilds: self.rebuilds.load(Relaxed),
+            realtime_denials: self.realtime_denials.load(Relaxed),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Fault(AtomicU8);
+
+impl Fault {
+    fn report(&self, kind: ErrorKind, counters: &Counters) {
+        let code = match kind {
+            ErrorKind::Xrun => {
+                counters.dropouts.fetch_add(1, Relaxed);
+                return;
+            }
+            ErrorKind::RealtimeDenied => {
+                counters.realtime_denials.fetch_add(1, Relaxed);
+                return;
+            }
+            ErrorKind::DeviceChanged => 1,
+            ErrorKind::DeviceNotAvailable => 2,
+            ErrorKind::StreamInvalidated | ErrorKind::UnsupportedConfig => 3,
+            ErrorKind::HostUnavailable => 4,
+            _ => 5,
+        };
+        self.0.fetch_max(code, Relaxed);
+    }
+    fn reason(&self) -> Option<&'static str> {
+        match self.0.load(Relaxed) {
+            0 => None,
+            1 => Some("the output route changed"),
+            2 => Some("the output device disappeared"),
+            3 => Some("the output configuration changed"),
+            4 => Some("the audio host became unavailable"),
+            _ => Some("the audio backend reported a stream error"),
+        }
+    }
+}
+
+// The callback returns the player and any unread cached audio when its stream is
+// dropped. CPAL joins the ALSA/WASAPI worker before returning from stream drop.
+struct Lease {
+    output: Option<Output>,
+    returned: Producer<Output>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let output = self.output.take().expect("owned audio player");
+        // There is exactly one writer for the single empty return slot.
+        self.returned.push(output).expect("free player return slot");
+    }
+}
+
+struct Connection<S> {
+    stream: Option<S>,
+    returned: Consumer<Output>,
+    fault: Arc<Fault>,
+    recovering: Option<&'static str>,
+}
+impl<S> Connection<S> {
+    fn start(
+        output: Output,
+        open: impl FnOnce(Lease, Arc<Fault>) -> Result<S, String>,
+    ) -> (Self, Result<(), String>) {
+        let (send, returned) = RingBuffer::new(1);
+        let fault = Arc::new(Fault::default());
+        let lease = Lease {
+            output: Some(output),
+            returned: send,
+        };
+        let (stream, result) = match open(lease, fault.clone()) {
+            Ok(stream) => (Some(stream), Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        (
+            Self {
+                stream,
+                returned,
+                fault,
+                recovering: None,
+            },
+            result,
+        )
+    }
+
+    fn check(
+        &mut self,
+        counters: &Counters,
+        open: impl FnOnce(Lease, Arc<Fault>) -> Result<S, String>,
+    ) -> Result<(), String> {
+        let Some(reason) = self.recovering.or_else(|| self.fault.reason()) else {
+            return Ok(());
+        };
+        drop(self.stream.take());
+        self.recovering = Some(reason);
+        let output = self.returned.pop().map_err(|_| {
+            format!(
+                "Could not rebuild audio after {reason}: the backend still owns the output callback"
+            )
+        })?;
+        let (next, result) = Self::start(output, open);
+        *self = next;
+        if let Err(error) = result {
+            self.recovering = Some(reason);
+            return Err(format!("Could not rebuild audio after {reason}: {error}"));
+        }
+        counters.rebuilds.fetch_add(1, Relaxed);
+        Ok(())
+    }
+}
+
+pub(super) struct Hardware {
+    name: Option<String>,
+    output: Connection<Stream>,
+}
+impl Hardware {
+    pub(super) fn open(
+        player: Player,
+        name: Option<&str>,
+        counters: &Arc<Counters>,
+    ) -> Result<Self, String> {
+        let (output, started) = Connection::start(Output::new(player), |lease, fault| {
+            open_device(lease, fault, counters.clone(), name)
+        });
+        started?;
+        Ok(Self {
+            name: name.map(str::to_owned),
+            output,
+        })
+    }
+
+    pub(super) fn check(&mut self, counters: &Arc<Counters>) -> Result<(), String> {
+        self.output.check(counters, |lease, fault| {
+            open_device(lease, fault, counters.clone(), self.name.as_deref())
+        })
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct DeviceInfo {
@@ -58,10 +219,24 @@ struct Output {
     b: [f32; 2],
     phase: f64,
     step: f64,
+    startup: u64,
 }
 
 impl Output {
-    fn frame(&mut self) -> [f32; 2] {
+    fn new(player: Player) -> Self {
+        Self {
+            player,
+            cache: [[0.; 2]; BLOCK],
+            cursor: BLOCK,
+            a: [0.; 2],
+            b: [0.; 2],
+            phase: 2.,
+            step: 1.,
+            startup: 0,
+        }
+    }
+
+    fn frame(&mut self) -> Frame {
         if self.cursor == self.cache.len() {
             self.player.render(&mut self.cache);
             self.cursor = 0;
@@ -71,42 +246,36 @@ impl Output {
         result
     }
 
-    fn sample(&mut self) -> [f32; 2] {
-        if self.step == 1.0 {
-            return self.frame();
-        }
+    fn sample(&mut self) -> Frame {
         while self.phase >= 1.0 {
             self.a = self.b;
             self.b = self.frame();
             self.phase -= 1.0;
         }
-        let sample =
-            std::array::from_fn(|ch| self.a[ch] + (self.b[ch] - self.a[ch]) * self.phase as f32);
+        let sample = crate::dsp::mix(self.a, self.b, self.phase as f32);
         self.phase += self.step;
-        sample
+        let gain = fade(self.startup as f64, TRANSITION as f64);
+        self.startup = (self.startup + 1).min(TRANSITION);
+        sample.map(|x| x * gain)
     }
 }
 
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &Device,
     config: StreamConfig,
-    player: Player,
-    failed: Arc<AtomicBool>,
+    mut lease: Lease,
+    fault: Arc<Fault>,
+    counters: Arc<Counters>,
 ) -> Result<Stream, String> {
     let channels = config.channels as usize;
-    let mut output = Output {
-        player,
-        cache: [[0.0; 2]; BLOCK],
-        cursor: BLOCK,
-        a: [0.0; 2],
-        b: [0.0; 2],
-        phase: 2.0,
-        step: SAMPLE_RATE as f64 / config.sample_rate as f64,
-    };
+    let output = lease.output.as_mut().unwrap();
+    output.step = SAMPLE_RATE as f64 / config.sample_rate as f64;
+    output.startup = 0;
     device
         .build_output_stream(
             config,
             move |samples: &mut [T], _| {
+                let output = lease.output.as_mut().unwrap();
                 for frame in samples.chunks_exact_mut(channels) {
                     let [l, r] = output.sample();
                     if channels == 1 {
@@ -118,18 +287,16 @@ fn stream<T: SizedSample + FromSample<f32>>(
                     }
                 }
             },
-            move |err| match err.kind() {
-                ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => {}
-                _ => failed.store(true, Relaxed),
-            },
+            move |err| fault.report(err.kind(), &counters),
             None,
         )
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn open_device(
-    player: Player,
-    failed: Arc<AtomicBool>,
+fn open_device(
+    lease: Lease,
+    fault: Arc<Fault>,
+    counters: Arc<Counters>,
     name: Option<&str>,
 ) -> Result<Stream, String> {
     let host = cpal::default_host();
@@ -161,19 +328,80 @@ pub(super) fn open_device(
     };
     let format = config.sample_format();
     let config = config.into();
-    match format {
-        SampleFormat::F32 => stream::<f32>(&device, config, player, failed),
-        SampleFormat::F64 => stream::<f64>(&device, config, player, failed),
-        SampleFormat::I8 => stream::<i8>(&device, config, player, failed),
-        SampleFormat::I16 => stream::<i16>(&device, config, player, failed),
-        SampleFormat::I24 => stream::<cpal::I24>(&device, config, player, failed),
-        SampleFormat::I32 => stream::<i32>(&device, config, player, failed),
-        SampleFormat::I64 => stream::<i64>(&device, config, player, failed),
-        SampleFormat::U8 => stream::<u8>(&device, config, player, failed),
-        SampleFormat::U16 => stream::<u16>(&device, config, player, failed),
-        SampleFormat::U24 => stream::<cpal::U24>(&device, config, player, failed),
-        SampleFormat::U32 => stream::<u32>(&device, config, player, failed),
-        SampleFormat::U64 => stream::<u64>(&device, config, player, failed),
+    let stream = match format {
+        SampleFormat::F32 => stream::<f32>(&device, config, lease, fault, counters),
+        SampleFormat::F64 => stream::<f64>(&device, config, lease, fault, counters),
+        SampleFormat::I8 => stream::<i8>(&device, config, lease, fault, counters),
+        SampleFormat::I16 => stream::<i16>(&device, config, lease, fault, counters),
+        SampleFormat::I24 => stream::<cpal::I24>(&device, config, lease, fault, counters),
+        SampleFormat::I32 => stream::<i32>(&device, config, lease, fault, counters),
+        SampleFormat::I64 => stream::<i64>(&device, config, lease, fault, counters),
+        SampleFormat::U8 => stream::<u8>(&device, config, lease, fault, counters),
+        SampleFormat::U16 => stream::<u16>(&device, config, lease, fault, counters),
+        SampleFormat::U24 => stream::<cpal::U24>(&device, config, lease, fault, counters),
+        SampleFormat::U32 => stream::<u32>(&device, config, lease, fault, counters),
+        SampleFormat::U64 => stream::<u64>(&device, config, lease, fault, counters),
         _ => Err(format!("unsupported audio output format {format}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, Project, live::Live};
+    use std::path::Path;
+
+    #[test]
+    fn invalid_device_retries_off_callback_and_preserves_the_player() {
+        let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+        let (mut live, output) = Live::null(engine);
+        let counters = &live.counters;
+        let (mut conn, started) = Connection::start(Output::new(output.0), |lease, _| Ok(lease));
+        started.unwrap();
+        let tick = |conn: &mut Connection<Lease>| {
+            let output = conn.stream.as_mut().unwrap().output.as_mut().unwrap();
+            for _ in 0..257 {
+                output.sample();
+            }
+        };
+
+        conn.fault.report(ErrorKind::Xrun, counters);
+        conn.fault.report(ErrorKind::Xrun, counters);
+        conn.check(counters, |_, _| panic!("an xrun leaves the stream usable"))
+            .unwrap();
+        assert_eq!(live.output_status().dropouts, 2);
+        live.play().unwrap();
+        tick(&mut conn);
+        let before = live.position();
+
+        conn.fault
+            .report(ErrorKind::DeviceNotAvailable, &live.counters);
+        let error = conn
+            .check(
+                &live.counters,
+                |_, _| Err("test device is unplugged".into()),
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("device disappeared") && error.contains("test device is unplugged"),
+            "{error}"
+        );
+        assert_eq!(live.position(), before);
+        conn.check(&live.counters, |mut lease, _| {
+            lease.output.as_mut().unwrap().step = 48_000. / 44_100.;
+            Ok(lease)
+        })
+        .unwrap();
+        tick(&mut conn);
+        assert!(live.position() > before);
+        assert_eq!(live.output_status().rebuilds, 1);
+        assert_eq!(live.output_status().dropouts, 2);
+
+        conn.fault
+            .report(ErrorKind::StreamInvalidated, &live.counters);
+        conn.check(&live.counters, |lease, _| Ok(lease)).unwrap();
+        assert_eq!(live.output_status().rebuilds, 2);
     }
 }

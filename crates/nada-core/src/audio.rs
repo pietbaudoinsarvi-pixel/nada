@@ -12,7 +12,10 @@ use rubato::{
     sinc_interpolator::{SincInterpolator, make_interpolator},
 };
 
-use crate::{Project, SAMPLE_RATE};
+use crate::{
+    Project, SAMPLE_RATE,
+    devices::{SamplerWave, Sinc},
+};
 
 pub type Frame = [f32; 2];
 
@@ -37,6 +40,8 @@ fn tape_fit(input: &[Frame], stretch: f64, semitones: f64) -> Result<Vec<Frame>,
     Ok(out)
 }
 
+type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
+
 /// Immutable stereo audio shared by transport instances for the same project.
 #[derive(Clone)]
 pub struct Assets {
@@ -44,6 +49,7 @@ pub struct Assets {
     pub(crate) fit: Fit,
     fitted: FitCache,
     waves: Arc<Vec<Waveform>>,
+    samplers: SamplerCache,
     // Bind numeric sample indices to the exact names and files used at preparation.
     files: Arc<BTreeMap<String, String>>,
 }
@@ -83,8 +89,17 @@ impl Assets {
             samples: Arc::new(samples),
             fit: tape_fit,
             fitted: Default::default(),
+            samplers: Default::default(),
             files: Arc::new(files),
         })
+    }
+
+    pub(crate) fn sampler(&self, id: usize) -> (Arc<SamplerWave>, &'static Sinc) {
+        let mut cache = self.samplers.lock().expect("sampler cache poisoned");
+        let wave = cache
+            .entry(id)
+            .or_insert_with(|| Arc::new(SamplerWave::new(self.samples[id].clone())));
+        (wave.clone(), Sinc::prepared())
     }
 
     /// Install a fitter on the preparation thread. A new algorithm starts a fresh cache.

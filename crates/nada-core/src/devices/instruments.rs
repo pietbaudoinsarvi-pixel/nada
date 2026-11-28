@@ -1,5 +1,7 @@
-use super::{RATE, Svf, amp, drums, pad, sampler, synth, texture};
+use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, pad, sampler, synth, texture};
+use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 type Frame = [f32; 2];
 
 #[derive(Clone, Default)]
@@ -16,10 +18,23 @@ struct Voice {
     sub_phase: f64,
     rng: u32,
     initial_ratio: f64,
-    live: bool,
+    event: Option<(usize, u64)>,
+    wrapped: bool,
+    last: Frame,
+    cut: Frame,
+    cut_left: u64,
     last_level: f64,
     release_level: f64,
     filter: Svf,
+}
+impl Voice {
+    fn cut(&mut self) {
+        if self.active {
+            self.active = false;
+            self.cut = self.last;
+            self.cut_left = TRANSITION;
+        }
+    }
 }
 #[derive(Clone, Copy, Default)]
 struct Grain {
@@ -54,15 +69,17 @@ impl Cloud {
     }
 }
 enum Kind {
-    Sampler,
+    Sampler(Arc<SamplerWave>, &'static Sinc),
     Drums,
     Texture(Vec<Cloud>),
     Synth,
 }
+pub(crate) type Pad = Option<(usize, [Ramp; 5])>;
+
 pub(crate) struct Instrument {
     kind: Kind,
     sound: Option<usize>,
-    pads: Vec<Option<(usize, [f64; 5])>>,
+    pads: Vec<Pad>,
     voices: Vec<Voice>,
     serial: u32,
     previous_ratio: Option<f64>,
@@ -72,7 +89,8 @@ impl Instrument {
     pub(crate) fn new(
         kind: &str,
         sound: Option<usize>,
-        pads: Vec<Option<(usize, [f64; 5])>>,
+        pads: Vec<Pad>,
+        sample: Option<(Arc<SamplerWave>, &'static Sinc)>,
     ) -> Self {
         let count = match kind {
             "texture" => 8,
@@ -80,7 +98,10 @@ impl Instrument {
             _ => 32,
         };
         let kind = match kind {
-            "sampler" => Kind::Sampler,
+            "sampler" => {
+                let (wave, sinc) = sample.expect("prepared sampler");
+                Kind::Sampler(wave, sinc)
+            }
             "synth" => Kind::Synth,
             "drums" => Kind::Drums,
             "texture" => Kind::Texture(vec![Cloud::default(); count]),
@@ -96,11 +117,11 @@ impl Instrument {
         }
     }
     pub(crate) fn pad_value(&self, pitch: u8, index: usize) -> f64 {
-        self.pads[pitch as usize].unwrap().1[index]
+        self.pads[pitch as usize].unwrap().1[index].target()
     }
-    pub(crate) fn set_pad(&mut self, pitch: u8, index: usize, value: f64) {
+    pub(crate) fn set_pad(&mut self, pitch: u8, index: usize, value: f64, how: Update) {
         if let Some(Some((_, p))) = self.pads.get_mut(pitch as usize) {
-            p[index] = value;
+            how.apply(&mut p[index], value);
         }
     }
     pub(crate) fn note_on(
@@ -110,7 +131,11 @@ impl Instrument {
         duration: u64,
         p: &[f64],
         roots: &[u8],
+        event: Option<(usize, u64)>,
     ) {
+        if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
+            return;
+        }
         let sound = match self.kind {
             Kind::Drums => self
                 .pads
@@ -123,17 +148,19 @@ impl Instrument {
             return;
         }
         let count = match self.kind {
-            Kind::Sampler => p[sampler::Slot::voices as usize] as usize,
+            Kind::Sampler(..) => p[sampler::Slot::voices as usize] as usize,
             _ => self.voices.len(),
         };
         if matches!(self.kind, Kind::Drums) {
-            let group = self.pads[pitch as usize].unwrap().1[pad::Slot::choke_group as usize];
+            let group =
+                self.pads[pitch as usize].unwrap().1[pad::Slot::choke_group as usize].target();
             if group != 0. {
                 for v in self.voices.iter_mut().filter(|v| v.active) {
                     if self.pads[v.pitch as usize].unwrap().1[pad::Slot::choke_group as usize]
+                        .target()
                         == group
                     {
-                        v.active = false;
+                        v.cut();
                     }
                 }
             }
@@ -150,19 +177,24 @@ impl Instrument {
         let root = sound.and_then(|s| roots.get(s)).copied().unwrap_or(60);
         let ratio = 2f64.powf((pitch as f64 - f64::from(root)) / 12.);
         self.serial = self.serial.wrapping_add(0x9e3779b9);
+        self.voices[index].cut();
+        let Voice { cut, cut_left, .. } = self.voices[index];
         self.voices[index] = Voice {
+            cut,
+            cut_left,
             active: true,
             pitch,
             velocity,
             ratio,
-            gate: if matches!(self.kind, Kind::Sampler) && p[sampler::Slot::one_shot as usize] != 0.
+            gate: if matches!(self.kind, Kind::Sampler(..))
+                && p[sampler::Slot::one_shot as usize] != 0.
             {
                 u64::MAX
             } else {
                 duration
             },
             initial_ratio: self.previous_ratio.unwrap_or(ratio),
-            live: duration == u64::MAX,
+            event,
             rng: self.serial.max(1),
             phases: std::array::from_fn(|i| {
                 [(i as f64 * 0.371).fract(), (i as f64 * 0.627).fract()]
@@ -181,60 +213,132 @@ impl Instrument {
     pub(crate) fn held_keys(&self) -> impl Iterator<Item = (u8, f64)> + '_ {
         self.voices
             .iter()
-            .filter(|v| v.live && v.active && v.age < v.gate && !matches!(self.kind, Kind::Drums))
+            .filter(|v| {
+                v.event.is_none() && v.active && v.age < v.gate && !matches!(self.kind, Kind::Drums)
+            })
             .map(|v| (v.pitch, v.velocity))
     }
 
     pub(crate) fn release(&mut self, pitch: u8, p: &[f64]) {
         if matches!(self.kind, Kind::Drums)
-            || matches!(self.kind, Kind::Sampler) && p[sampler::Slot::one_shot as usize] != 0.
+            || matches!(self.kind, Kind::Sampler(..)) && p[sampler::Slot::one_shot as usize] != 0.
         {
             return;
         }
         for v in self
             .voices
             .iter_mut()
-            .filter(|v| v.live && v.pitch == pitch && v.active)
+            .filter(|v| v.event.is_none() && v.pitch == pitch && v.active)
         {
             v.gate = v.gate.min(v.age);
         }
     }
+    pub(crate) fn sounding(&self) -> bool {
+        self.voices.iter().any(|v| v.active || v.cut_left != 0)
+    }
+
     pub(crate) fn end_sequence(&mut self) {
-        for v in self.voices.iter_mut().filter(|v| !v.live) {
-            v.active = false;
+        for v in self.voices.iter_mut().filter(|v| v.event.is_some()) {
+            v.cut();
         }
     }
+
+    pub(crate) fn inherit(&mut self, old: &mut Self) {
+        // The prepared instrument owns the new sample indices and pad targets.
+        if let (Kind::Texture(a), Kind::Texture(b)) = (&mut self.kind, &mut old.kind) {
+            std::mem::swap(a, b);
+        }
+        std::mem::swap(&mut self.voices, &mut old.voices);
+        self.serial = old.serial;
+        self.previous_ratio = old.previous_ratio;
+        for (next, before) in self.pads.iter_mut().zip(&old.pads) {
+            if let (Some((_, next)), Some((_, before))) = (next, before) {
+                for (next, before) in next.iter_mut().zip(before) {
+                    next.inherit(*before);
+                }
+            }
+        }
+        for v in &mut self.voices {
+            v.sound = self
+                .sound
+                .or_else(|| self.pads[v.pitch as usize].map(|p| p.0))
+                .unwrap_or(0);
+        }
+    }
+
+    pub(crate) fn map_sequence(
+        &mut self,
+        notes: &[Option<usize>],
+        mut remaining: impl FnMut(usize, u64) -> Option<u64>,
+    ) {
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let Some((old, lap)) = v.event else { continue };
+            let Some((index, new_remaining)) =
+                notes[old].and_then(|index| remaining(index, lap).map(|left| (index, left)))
+            else {
+                v.cut();
+                continue;
+            };
+            v.event = Some((index, lap));
+            if v.age < v.gate && v.gate != u64::MAX {
+                v.gate = v.age + new_remaining;
+            }
+        }
+    }
+
     pub(crate) fn process(&mut self, p: &[f64], sounds: &[impl AsRef<[Frame]>]) -> Frame {
         let mut output = [0.; 2];
-        for (i, v) in self.voices.iter_mut().enumerate() {
-            if !v.active {
-                continue;
+        // Use a single pad control value per frame, even for overlapping hits.
+        let mut ticked = 0u128;
+        for (i, slot) in self.voices.iter_mut().enumerate() {
+            if matches!(&self.kind, Kind::Sampler(..))
+                && i >= p[sampler::Slot::voices as usize] as usize
+            {
+                slot.cut();
             }
-            let frame = match &mut self.kind {
-                Kind::Sampler => {
-                    if i >= p[sampler::Slot::voices as usize] as usize {
-                        v.active = false;
-                        continue;
+            let mut frame = [0.; 2];
+            if slot.active {
+                let signal = match &mut self.kind {
+                    Kind::Sampler(wave, sinc) => {
+                        sampler_frame(slot, p, sounds[slot.sound].as_ref().len(), wave, sinc)
                     }
-                    sampler_frame(v, p, sounds[v.sound].as_ref())
-                }
-                Kind::Drums => {
-                    let (_, knobs) = self.pads[v.pitch as usize].unwrap();
-                    drum_frame(v, p, sounds[v.sound].as_ref(), knobs)
-                }
-                Kind::Texture(clouds) => {
-                    texture_frame(v, p, sounds[v.sound].as_ref(), &mut clouds[i])
-                }
-                Kind::Synth => synth_frame(v, p),
-            };
-            v.age += 1;
-            for c in 0..2 {
-                let velocity = if matches!(self.kind, Kind::Sampler) {
-                    1. - (1. - v.velocity) * p[sampler::Slot::velocity_level as usize]
-                } else {
-                    v.velocity
+                    Kind::Drums => {
+                        let pad = &mut self.pads[slot.pitch as usize].as_mut().unwrap().1;
+                        let bit = 1u128 << slot.pitch;
+                        let knobs = if ticked & bit == 0 {
+                            ticked |= bit;
+                            pad.each_mut().map(Ramp::next)
+                        } else {
+                            pad.each_ref().map(Ramp::value)
+                        };
+                        drum_frame(slot, p, sounds[slot.sound].as_ref(), knobs)
+                    }
+                    Kind::Texture(clouds) => {
+                        texture_frame(slot, p, sounds[slot.sound].as_ref(), &mut clouds[i])
+                    }
+                    Kind::Synth => synth_frame(slot, p),
                 };
-                output[c] += frame[c] * velocity as f32;
+                if slot.active {
+                    let velocity = if matches!(self.kind, Kind::Sampler(..)) {
+                        1. - (1. - slot.velocity) * p[sampler::Slot::velocity_level as usize]
+                    } else {
+                        slot.velocity
+                    };
+                    let gain = fade(slot.age as f64, EDGE as f64) * velocity as f32;
+                    frame = signal.map(|x| x * gain);
+                    slot.age += 1;
+                }
+            }
+            if slot.cut_left > 0 {
+                let gain = fade(slot.cut_left as f64, TRANSITION as f64);
+                for (sample, previous) in frame.iter_mut().zip(slot.cut) {
+                    *sample += previous * gain;
+                }
+                slot.cut_left -= 1;
+            }
+            slot.last = frame;
+            for c in 0..2 {
+                output[c] += frame[c];
             }
         }
         output
@@ -258,7 +362,7 @@ fn envelope(v: &mut Voice, attack_ms: f64, decay_ms: f64, sustain: f64, release_
             v.release_level = v.last_level;
         }
         let elapsed = (v.age - v.gate) as f64;
-        let length = release_ms * (RATE / 1000.);
+        let length = (release_ms * (RATE / 1000.)).max(EDGE as f64);
         if elapsed >= length {
             v.active = false;
             return 0.;
@@ -274,9 +378,15 @@ fn interp(sound: &[Frame], position: f64, next: usize) -> Frame {
     let fraction = (position - i as f64) as f32;
     std::array::from_fn(|c| sound[i][c] + (sound[next][c] - sound[i][c]) * fraction)
 }
-fn sampler_frame(v: &mut Voice, p: &[f64], sample: &[Frame]) -> Frame {
+fn sampler_frame(
+    v: &mut Voice,
+    p: &[f64],
+    length: usize,
+    wave: &SamplerWave,
+    sinc: &Sinc,
+) -> Frame {
     use sampler::Slot::*;
-    let n = sample.len() as f64;
+    let n = length as f64;
     let begin = p[start as usize] * n;
     let finish = p[end as usize] * n;
     let backwards = p[reverse as usize] != 0.;
@@ -289,21 +399,41 @@ fn sampler_frame(v: &mut Voice, p: &[f64], sample: &[Frame]) -> Frame {
     }
     let loop_a = (p[loop_start as usize] * n).max(begin);
     let loop_b = (p[loop_end as usize] * n).min(finish);
-    let looping = p[loop_on as usize] != 0. && p[one_shot as usize] == 0. && loop_b - loop_a >= 1.;
+    let span = loop_b - loop_a;
+    let looping = p[loop_on as usize] != 0. && p[one_shot as usize] == 0. && span >= 1.;
     if looping && ((!backwards && v.cursor >= loop_b) || (backwards && v.cursor < loop_a)) {
-        v.cursor = loop_a + (v.cursor - loop_a).rem_euclid(loop_b - loop_a);
+        v.cursor = loop_a + (v.cursor - loop_a).rem_euclid(span);
+        v.wrapped = true;
     }
     if v.cursor < begin || v.cursor >= finish || v.cursor >= n {
-        v.active = false;
+        v.cut();
         return [0.; 2];
     }
-    let mut next = (v.cursor as usize + 1).min(sample.len() - 1);
-    if looping && (next as f64) >= loop_b && v.cursor < loop_b {
-        next = loop_a as usize;
-    }
-    let x = interp(sample, v.cursor, next);
     let speed = gliding(v, p[glide_ms as usize])
         * 2f64.powf((p[tune_semitones as usize] + 0.01 * p[fine_cents as usize]) / 12.);
+    let seam = (EDGE as f64 * speed).min(span * 0.25);
+    let mut x = wave.read(sinc, v.cursor, speed);
+    if looping {
+        let to_end = loop_b - v.cursor;
+        let from_start = v.cursor - loop_a;
+        if to_end < seam && to_end >= 0. && (!backwards || v.wrapped) {
+            let head = wave.read(sinc, v.cursor - span, speed);
+            x = mix(x, head, fade(seam - to_end, 2. * seam));
+        } else if from_start < seam && from_start >= 0. && (backwards || v.wrapped) {
+            let tail = wave.read(sinc, v.cursor + span, speed);
+            x = mix(tail, x, fade(seam + from_start, 2. * seam));
+        }
+    }
+    let to_edge = if backwards {
+        v.cursor - begin
+    } else {
+        finish - v.cursor
+    };
+    let edge_gain = if looping {
+        1.
+    } else {
+        fade(to_edge / speed, EDGE as f64)
+    };
     v.cursor += if backwards { -speed } else { speed };
     let env = envelope(
         v,
@@ -325,7 +455,7 @@ fn sampler_frame(v: &mut Voice, p: &[f64], sample: &[Frame]) -> Frame {
         );
     v.filter
         .filter(x, hz, p[resonance as usize], p[filter_mode as usize] as u8)
-        .map(|y| y * env)
+        .map(|y| y * env * edge_gain)
 }
 fn gliding(v: &Voice, ms: f64) -> f64 {
     if ms == 0. {
@@ -361,7 +491,9 @@ fn drum_frame(v: &mut Voice, p: &[f64], sample: &[Frame], pad: [f64; 5]) -> Fram
         v.cursor,
         (v.cursor as usize + 1).min(sample.len() - 1),
     );
-    v.cursor += 2f64.powf(pad[pitch_semitones as usize] / 12.);
+    let speed = 2f64.powf(pad[pitch_semitones as usize] / 12.);
+    let edge = fade((sample.len() as f64 - v.cursor) / speed, EDGE as f64);
+    v.cursor += speed;
     let gain = amp(p[drums::Slot::gain_db as usize] + pad[gain_db as usize]) as f32;
     let decay = pad[decay_ms as usize];
     let envelope = if decay > 0. {
@@ -369,7 +501,7 @@ fn drum_frame(v: &mut Voice, p: &[f64], sample: &[Frame], pad: [f64; 5]) -> Fram
     } else {
         1.
     };
-    balance(x.map(|s| s * gain * envelope), pad[pan as usize])
+    balance(x.map(|s| s * gain * envelope * edge), pad[pan as usize])
 }
 fn texture_frame(v: &mut Voice, p: &[f64], sample: &[Frame], cloud: &mut Cloud) -> Frame {
     use texture::Slot::*;

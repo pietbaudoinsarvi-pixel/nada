@@ -98,7 +98,7 @@ fn null_keyboard_meters_and_transport_share_an_allocation_free_callback() {
     live.stop().unwrap();
     callback(&mut null, &mut frames);
     assert_eq!(live.position(), 7412);
-    assert_eq!(level(&frames), 0.);
+    assert_eq!(level(&frames[240..]), 0.);
     live.loop_range(None).unwrap();
     live.seek(18000).unwrap();
     live.play().unwrap();
@@ -107,7 +107,7 @@ fn null_keyboard_meters_and_transport_share_an_allocation_free_callback() {
     assert_eq!(live.position(), 18512);
     assert!(level(&frames) > 0.03);
     assert!(
-        frames.iter().all(|f| f[0] == 0.),
+        frames[240..].iter().all(|f| f[0] == 0.),
         "held pan automation follows the seek"
     );
     live.note_off("keys", 69).unwrap();
@@ -118,29 +118,23 @@ fn null_keyboard_meters_and_transport_share_an_allocation_free_callback() {
 }
 
 #[test]
-fn prepared_swap_crossfades_each_sample_and_keeps_beat_across_a_tempo_change() {
+fn tempo_edit_preserves_beat_and_the_phase_of_a_held_note() {
     let mut first = keys(120., 0.);
-    let mut second = keys(240., -18.);
     let mut reference = [[0.; 2]; 1500];
-    let mut replacement = reference;
     first.render(&mut reference);
-    second.render(&mut replacement);
     let (mut live, mut null) = nada_core::live::Live::null(keys(120., 0.));
     live.play().unwrap();
     let mut intro = [[0.; 2]; 600];
     callback(&mut null, &mut intro);
-    let mut next = keys(240., -18.);
-    next.render(&mut intro[..300]);
-    live.swap(next).unwrap();
+    live.swap(keys(240., -18.)).unwrap();
     let mut result = [[0.; 2]; 800];
     callback(&mut null, &mut result);
     assert_eq!(live.position(), 1100);
-    for (n, f) in result.iter().enumerate() {
-        let t = (n as f32 / 480.).min(1.);
-        for ch in 0..2 {
-            let want =
-                reference[600 + n][ch] + (replacement[300 + n][ch] - reference[600 + n][ch]) * t;
-            assert!((want - f[ch]).abs() < 1e-6, "frame {n}");
+    assert!((result[0][0] - intro[599][0]).abs() < 1e-7);
+    let gain = 10f32.powf(-18. / 20.);
+    for (n, f) in result.iter().enumerate().skip(240) {
+        for (actual, before) in f.iter().zip(reference[600 + n]) {
+            assert!((before * gain - actual).abs() < 1e-6, "frame {n}");
         }
     }
 }
@@ -172,4 +166,53 @@ fn stopping_and_changing_tempo_at_the_loop_boundary_preserves_its_first_beat() {
     live.play().unwrap();
     callback(&mut null, &mut [[0.; 2]; 30]);
     assert_eq!(live.position(), 130);
+}
+
+#[test]
+fn structural_edit_retains_the_arrangement_note_without_allocating() {
+    fn engine(edited: bool, inserted: bool) -> Engine {
+        let mut text = String::from(
+            "order=['keys']
+[tracks.keys.instrument]
+kind='synth'
+params={wave_a='sine',osc_mix=0}
+[[tracks.keys.clips]]
+kind='notes'
+start_beats=0
+length_beats=1
+notes='''0 C4 0.5 0.6
+",
+        );
+        if edited {
+            text.push_str("0.15 G4 0.2 0.3\n");
+        }
+        text.push_str(
+            "'''
+[[tracks.keys.fx]]
+name='echo'
+kind='delay'
+params={sync=false,time_ms=18,mix=0.4}
+",
+        );
+        if inserted {
+            text.push_str(
+                "[[tracks.keys.fx]]
+name='new'
+kind='saturation'
+params={mix=0}
+",
+            );
+        }
+        Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
+    }
+    let mut reference = [[0.; 2]; 8000];
+    engine(true, false).render(&mut reference);
+    let (mut live, mut null) = nada_core::live::Live::null(engine(false, false));
+    live.play().unwrap();
+    let mut actual = [[0.; 2]; 8000];
+    callback(&mut null, &mut actual[..1500]);
+    live.swap(engine(true, true)).unwrap();
+    callback(&mut null, &mut actual[1500..]);
+    assert_eq!(&actual[1740..], &reference[1740..]);
+    live.check().unwrap();
 }

@@ -37,10 +37,25 @@ pub(super) fn play(dir: &Path, device: Option<&str>) -> Result<(), String> {
         path.display()
     );
     let mut pending = false;
+    let mut status = nada_core::live::OutputStatus::default();
     let mut last_error = None;
     loop {
         thread::sleep(Duration::from_millis(40));
         live.check()?;
+        let next_status = live.output_status();
+        if next_status.dropouts != status.dropouts {
+            eprintln!(
+                "Audio dropouts reported by the device: {}",
+                next_status.dropouts
+            );
+        }
+        if next_status.rebuilds != status.rebuilds {
+            eprintln!("Audio output reopened.");
+        }
+        if next_status.realtime_denials != status.realtime_denials {
+            eprintln!("The audio backend could not enable real-time scheduling.");
+        }
+        status = next_status;
         match Snapshot::read(&path) {
             Ok(next) => {
                 last_error = None;
@@ -53,7 +68,7 @@ pub(super) fn play(dir: &Path, device: Option<&str>) -> Result<(), String> {
                     match prepare(&previous) {
                         Ok(engine) => {
                             let end = engine.duration();
-                            live.swap_with_history(engine)?;
+                            live.swap(engine)?;
                             set_loop(&mut live, end)?;
                             eprintln!("Playing updated project.");
                         }
