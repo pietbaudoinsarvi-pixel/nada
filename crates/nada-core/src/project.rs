@@ -95,8 +95,12 @@ record!(Project {
     warp: f64 = 0.0, false;
     #[serde(default, skip_serializing_if = "is_default_warp_bars")]
     warp_bars: f64 = 16.0, false;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    field_gravity: f64 = 0.0, false;
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tide: Vec<TidePoint> = Vec::new(), false;
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<WarpLink> = Vec::new(), false;
     order: Vec<String> = Vec::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<String, Section> = BTreeMap::new(), false;
@@ -113,6 +117,17 @@ record!(TidePoint {
     value: f64 = 0.5, true;
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     snap: bool = false, false;
+});
+
+record!(WarpLink {
+    from: String = String::new(), true;
+    to: String = String::new(), true;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    sound_warp: f64 = 0.5, false;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    cadence_warp: f64 = 0.0, false;
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bidirectional: bool = false, false;
 });
 
 record!(Section {
@@ -151,6 +166,12 @@ record!(Track {
     chaos: Option<f64> = None, false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tide_follow: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field_x: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field_y: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    field_orbit: f64 = 0.0, false;
     instrument: Option<Device> = None, false;
     fx: Vec<Device> = Vec::new(), false;
     sends: BTreeMap<String,f64> = BTreeMap::new(), false;
@@ -167,6 +188,62 @@ impl Project {
     /// True whenever Order ↔ Chaos modulation is active via manual `[[tide]]` or continuous `warp`.
     pub fn has_tide_or_warp(&self) -> bool {
         !self.tide.is_empty() || self.warp > 0.0
+    }
+
+    /// True whenever cross-track Spectral/Cadence Field warping is active.
+    pub fn has_field_warp(&self) -> bool {
+        !self.links.is_empty() || self.field_gravity > 0.0
+    }
+
+    /// Base static `(x, y)` in `0..=1` for a track in the `Field` view (Structure↔Chaos × Ground↔Ether).
+    pub fn track_field_base(&self, track_idx: usize, track: &Track) -> (f64, f64) {
+        let count = self.order.len().max(1);
+        let default_x = track.chaos.unwrap_or_else(|| {
+            if count == 1 {
+                0.5
+            } else {
+                0.18 + 0.64 * (track_idx as f64 / (count - 1) as f64)
+            }
+        });
+        let default_y = match track.instrument.as_ref().map(|d| d.kind.as_str()) {
+            Some("kit" | "drums" | "kala") => 0.22,
+            Some("guitar" | "synth") => 0.48,
+            Some("bansuri" | "chimera" | "texture") => 0.76,
+            _ => 0.62,
+        };
+        // Gentle staggered spiral offset when multiple tracks share a default band.
+        let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
+        let spread = ((track_idx as f64 * phi).fract() - 0.5) * 0.16;
+        (
+            track.field_x.unwrap_or(default_x).clamp(0.05, 0.95),
+            track
+                .field_y
+                .unwrap_or((default_y + spread).clamp(0.10, 0.90))
+                .clamp(0.05, 0.95),
+        )
+    }
+
+    /// Live `(x, y)` in `0..=1` for a track including any autonomous neural-attractor orbit motion.
+    pub fn track_field_pos(
+        &self,
+        track_idx: usize,
+        track: &Track,
+        beat: f64,
+        attractor_x: f64,
+        attractor_y: f64,
+    ) -> (f64, f64) {
+        let (bx, by) = self.track_field_base(track_idx, track);
+        let orb = track.field_orbit.clamp(0.0, 1.0);
+        if orb <= 0.0 {
+            return (bx, by);
+        }
+        let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
+        let seed = (track_idx as f64 + 1.0) * 1.37;
+        let radius = 0.22 * orb;
+        let speed = 0.14 + 0.05 * ((track_idx as f64 * phi).fract());
+        let ox = (beat * speed + seed).cos() * radius + attractor_x * 0.12 * orb;
+        let oy = (beat * speed * phi + seed * 0.7).sin() * radius + attractor_y * 0.12 * orb;
+        ((bx + ox).clamp(0.05, 0.95), (by + oy).clamp(0.05, 0.95))
     }
 
     /// Evaluate the global Order↔Chaos Tide curve at `beat` (`0.0` grounded ↔ `1.0` alien),

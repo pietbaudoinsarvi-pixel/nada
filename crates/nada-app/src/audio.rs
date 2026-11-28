@@ -67,6 +67,8 @@ pub struct Position {
     pub dropouts: u64,
     /// The live pool of the selected track, when it is a Kala.
     pub kala: Option<Box<KalaSnapshot>>,
+    /// Live neural attractor telemetry (`flux`, `predictability`, `pause_depth`, `chaos_pull`, `phase_x`, `phase_y`).
+    pub field: nada_core::field_warp::FieldTelemetry,
 }
 
 pub enum Event {
@@ -608,6 +610,7 @@ impl Audio {
                     .as_ref()
                     .and_then(|track| live.take_kala_snapshot(track))
                     .map(Box::new),
+                field: live.field_telemetry(),
             };
             let decay = |next: &mut Frame, before: Frame| {
                 for (value, old) in next.iter_mut().zip(before) {

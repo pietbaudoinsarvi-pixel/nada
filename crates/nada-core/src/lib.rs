@@ -5,6 +5,7 @@ pub mod devices;
 mod dsp;
 mod engine;
 pub mod export;
+pub mod field_warp;
 mod history;
 pub mod live;
 pub mod master;

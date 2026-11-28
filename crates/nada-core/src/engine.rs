@@ -10,6 +10,7 @@ use std::{
 use crate::audio::Frame;
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
 use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
+use crate::field_warp::{FieldTelemetry, FieldWarpMatrix, NeuralAttractor};
 use crate::project::{
     Bus, Clip, Device, Target, TidePoint, Track, parse_tuned_notes, resolve_target, tide_with_warp,
 };
@@ -1230,6 +1231,9 @@ pub struct Engine {
     tide: Vec<TidePoint>,
     last_tide: f32,
     source_chaos: Vec<Option<f64>>,
+    attractor: NeuralAttractor,
+    field_warp: FieldWarpMatrix,
+    post_signals: Vec<Frame>,
     position: u64,
     dsp_position: u64,
     duration: u64,
@@ -1389,6 +1393,9 @@ impl Engine {
             last_tide: project.tide_at_beat(0.0) as f32,
             tide: project.tide.clone(),
             source_chaos: vec![None; track_count],
+            attractor: NeuralAttractor::new(),
+            field_warp: FieldWarpMatrix::from_project(project),
+            post_signals: vec![[0.; 2]; track_count],
             position: 0,
             dsp_position: 0,
             duration: end.map_or(0, |n| n.saturating_add(2 * u64::from(SAMPLE_RATE))),
@@ -1501,6 +1508,10 @@ impl Engine {
     }
     pub fn track_names(&self) -> &[String] {
         &self.track_names
+    }
+    /// Live perceptual & Echo-State neural attractor telemetry (`flux`, `predictability`, `pause_depth`, `chaos_pull`, `phase_x`, `phase_y`).
+    pub fn field_telemetry(&self) -> FieldTelemetry {
+        self.attractor.telemetry()
     }
     pub fn meter_peaks(&self) -> (&[Frame], Frame) {
         (&self.peaks, self.master_peak)
@@ -1682,15 +1693,25 @@ impl Engine {
     fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
         let pos = self.dsp_position;
         let beat = pos as f64 * self.tempo / (60.0 * f64::from(SAMPLE_RATE));
+        let telemetry = self.attractor.telemetry();
         let tide_active = !self.tide.is_empty() || self.warp > 0.0;
         let global_tide = if tide_active {
-            tide_with_warp(
+            let base = tide_with_warp(
                 &self.tide,
                 beat,
                 self.warp,
                 self.warp_bars,
                 self.beats_per_bar,
-            )
+            );
+            if self.warp > 0.0 {
+                // Blend base Tide/Warp curve with the live self-listening Neural Attractor:
+                // repetition builds organic chaos_pull; Osho pauses crystallize back to Structure.
+                let neural = f64::from(telemetry.chaos_pull);
+                let neural_w = 0.58 * self.warp;
+                (base * (1.0 - neural_w) + neural * neural_w).clamp(0.0, 1.0)
+            } else {
+                base
+            }
         } else {
             0.5
         };
@@ -1747,11 +1768,21 @@ impl Engine {
                 chaos,
                 self.warp,
             );
-            let signal = pdc.process(raw_sig);
+            self.post_signals[i] = pdc.process(raw_sig);
+            if meter {
+                self.gr_db[i] = self.gr_db[i].min(gr);
+            }
+        }
+        // Live cross-track STFT Spectral/Cepstral Morph & Cadence/Pause Gravity across Field links & proximity!
+        if self.field_warp.is_active() {
+            self.field_warp
+                .process_tracks(&mut self.post_signals, beat, telemetry);
+        }
+        for (i, source) in self.sources.iter_mut().enumerate() {
+            let signal = self.post_signals[i];
             if meter {
                 accumulate_peak(&mut self.peaks[i], signal);
                 accumulate_rms(&mut self.rms_sq[i], signal);
-                self.gr_db[i] = self.gr_db[i].min(gr);
             }
             let direct = source.strip.direct.next(!return_solo);
             add(&mut direct_mix, signal.map(|x| x * direct));
@@ -1789,6 +1820,10 @@ impl Engine {
         let (out, master_gr) = self
             .master
             .process(mix, self.tempo, &self.dry, true, None, 0.0);
+        // Feed the live finished mix into the self-listening 12-neuron Echo-State Attractor.
+        if running {
+            self.attractor.observe(out, self.tempo);
+        }
         if meter {
             accumulate_peak(&mut self.master_peak, out);
             accumulate_rms(&mut self.master_rms_sq, out);

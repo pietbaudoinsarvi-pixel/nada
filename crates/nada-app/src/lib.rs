@@ -2,6 +2,7 @@
 mod audio;
 mod cloud;
 pub mod dialogs;
+mod field;
 pub mod mixer;
 mod model;
 mod paint;
@@ -89,6 +90,7 @@ enum Editor {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Arrangement,
+    Field,
     Mixer,
 }
 
@@ -203,6 +205,7 @@ struct Studio {
     sent_metronome: Option<Option<f64>>,
     monitoring: bool,
     view: View,
+    field: field::FieldState,
     stillness: bool,
     stillness_state: stillness::StillnessState,
     meters: mixer::MixerMeterState,
@@ -307,6 +310,7 @@ impl Studio {
             sent_metronome: None,
             monitoring: false,
             view: View::Arrangement,
+            field: field::FieldState::default(),
             stillness: false,
             stillness_state: stillness::StillnessState::default(),
             meters: mixer::MixerMeterState::default(),
@@ -1432,7 +1436,8 @@ impl Studio {
             }
             if pressed(Key::M) {
                 self.view = match self.view {
-                    View::Arrangement => View::Mixer,
+                    View::Arrangement => View::Field,
+                    View::Field => View::Mixer,
                     View::Mixer => View::Arrangement,
                 };
             }

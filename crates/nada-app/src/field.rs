@@ -1,0 +1,798 @@
+//! The `Field` view: an extra cosmic 2D cross-warp interface alongside the traditional `Canvas`
+//! timeline and `Mixer`.
+//!
+//! Tracks appear as living audio-reactive nodes in Structure↔Chaos × Ground↔Ether space.
+//! Musicians can drag nodes to sculpt proximity gravity, draw explicit Sound-Warp (STFT timbre
+//! transfer) and Cadence-Warp (groove/pause gravity) threads between any two tracks, enable
+//! autonomous neural-attractor orbits, and watch the live 12-neuron Echo-State reservoir listen.
+
+use super::*;
+use eframe::egui::{
+    Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, UiBuilder, pos2,
+};
+use nada_core::project::WarpLink;
+
+const FIELD_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
+const FIELD_GOLD: Color32 = Color32::from_rgb(235, 190, 88);
+const FIELD_BG: Color32 = Color32::from_rgb(13, 15, 21);
+const GRAVITY_RADIUS: f64 = 0.42;
+
+#[derive(Default)]
+pub struct FieldState {
+    pub link_mode: bool,
+    pub selected_link: Option<usize>,
+    pub drag_node: Option<String>,
+    pub drag_link_from: Option<String>,
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgb(
+        (a.r() as f32 * (1.0 - t) + b.r() as f32 * t) as u8,
+        (a.g() as f32 * (1.0 - t) + b.g() as f32 * t) as u8,
+        (a.b() as f32 * (1.0 - t) + b.b() as f32 * t) as u8,
+    )
+}
+
+fn quad_bezier(a: Pos2, c: Pos2, b: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    pos2(
+        u * u * a.x + 2.0 * u * t * c.x + t * t * b.x,
+        u * u * a.y + 2.0 * u * t * c.y + t * t * b.y,
+    )
+}
+
+fn control_point(a: Pos2, b: Pos2) -> Pos2 {
+    let mid = pos2(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let lift = (len * 0.16).clamp(18.0, 72.0);
+    pos2(mid.x - dy / len * lift, mid.y + dx / len * lift)
+}
+
+fn dist_to_bezier(pt: Pos2, a: Pos2, c: Pos2, b: Pos2) -> f32 {
+    let mut best = f32::INFINITY;
+    for s in 0..=16 {
+        let q = quad_bezier(a, c, b, s as f32 / 16.0);
+        best = best.min(pt.distance(q));
+    }
+    best
+}
+
+fn instrument_kind_label(track: &nada_core::project::Track) -> &'static str {
+    match track.instrument.as_ref().map(|d| d.kind.as_str()) {
+        Some("chimera") => "chimera",
+        Some("kala") => "kala",
+        Some("guitar") => "guitar",
+        Some("bansuri") => "bansuri",
+        Some("kit") => "kit",
+        Some("synth") => "synth",
+        Some("sampler") => "sampler",
+        Some("texture") => "texture",
+        Some("drums") => "drums",
+        _ => "audio",
+    }
+}
+
+impl Studio {
+    pub(crate) fn field_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        // Ensure continuous repainting while transport runs so orbits, pulses and neural meters flow.
+        if self.running || doc.project.has_field_warp() || doc.project.warp > 0.0 {
+            ui.ctx().request_repaint();
+        }
+        let full = ui.available_rect_before_wrap();
+        if full.width() < 260.0 || full.height() < 180.0 {
+            return;
+        }
+        let top_h = 38.0;
+        let bot_h = 46.0;
+        let top_bar = Rect::from_min_max(full.min, pos2(full.right(), full.top() + top_h));
+        let bot_bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bot_h), full.max);
+        let canvas = Rect::from_min_max(
+            pos2(full.left(), top_bar.bottom()),
+            pos2(full.right(), bot_bar.top()),
+        );
+
+        // --- Top HUD: Mode, Gravity, Orbit, and Live Neural Attractor telemetry ---
+        ui.painter().rect_filled(top_bar, 0.0, PANEL);
+        ui.painter().hline(
+            top_bar.x_range(),
+            top_bar.bottom(),
+            Stroke::new(1.0, LINE),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("field_top_bar")
+                .max_rect(top_bar.shrink2(vec2(14.0, 5.0))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if action(ui, "Move", !self.field.link_mode)
+                        .on_hover_text("Drag track nodes to sculpt proximity and Structure ↔ Chaos position")
+                        .clicked()
+                    {
+                        self.field.link_mode = false;
+                        self.field.drag_link_from = None;
+                    }
+                    if action(ui, "Link A → B", self.field.link_mode)
+                        .on_hover_text("Drag from one track node to another to wire live Sound & Cadence warp (or Shift+drag anytime)")
+                        .clicked()
+                    {
+                        self.field.link_mode = true;
+                        self.field.drag_node = None;
+                    }
+
+                    ui.separator();
+
+                    // Gravity drag-pill (project.field_gravity)
+                    let gid = Id::unique("field_gravity_pill");
+                    let held = ui.data(|d| d.get_temp::<[f64; 2]>(gid));
+                    let grav = held.map_or(doc.project.field_gravity, |[_, now]| now);
+                    let gpct = (grav * 100.0).round() as u32;
+                    let (gtext, gcol) = if gpct > 0 {
+                        (format!("Gravity {gpct}%"), FIELD_CYAN)
+                    } else {
+                        ("Gravity".into(), FAINT)
+                    };
+                    let gr = ui
+                        .add(
+                            egui::Button::new(strong(gtext, 12.0).color(gcol))
+                                .fill(if gpct > 0 { RAISED } else { FIELD })
+                                .stroke(Stroke::new(1.0, if gpct > 0 { FIELD_CYAN } else { LINE }))
+                                .sense(Sense::click_and_drag()),
+                        )
+                        .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                        .on_hover_text(
+                            "Proximity magnetism · nearby tracks automatically warp into each other's timbre & cadence · click or drag 0–100% · double-click off",
+                        );
+                    let set_grav = |g: f64| {
+                        let mut p = doc.project.clone();
+                        p.field_gravity = (g.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                        p
+                    };
+                    if gr.double_clicked() && doc.project.field_gravity != 0.0 {
+                        ui.data_mut(|d| d.remove::<[f64; 2]>(gid));
+                        self.edit(doc, set_grav(0.0));
+                    } else if gr.clicked() && doc.project.field_gravity == 0.0 {
+                        self.edit(doc, set_grav(0.65));
+                    } else if gr.dragged()
+                        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                        && let Some(ptr) = gr.interact_pointer_pos()
+                    {
+                        let from = held.map_or(doc.project.field_gravity, |[f, _]| f);
+                        let now = (from + f64::from(ptr.x - origin.x) / 180.0).clamp(0.0, 1.0);
+                        ui.data_mut(|d| d.insert_temp(gid, [from, now]));
+                        if (now * 100.0).round() as u32 != gpct {
+                            self.preview(doc, || set_grav(now));
+                        }
+                    } else if gr.drag_stopped() {
+                        ui.data_mut(|d| d.remove::<[f64; 2]>(gid));
+                        let snapped = (grav * 100.0).round() / 100.0;
+                        if (snapped - doc.project.field_gravity).abs() > 1e-9 {
+                            self.edit(doc, set_grav(snapped));
+                        }
+                    }
+
+                    // Autonomous Orbit toggle across tracks
+                    let any_orbit = doc.project.tracks.values().any(|t| t.field_orbit > 0.01);
+                    if action(ui, if any_orbit { "Orbits On" } else { "Orbits" }, any_orbit)
+                        .on_hover_text("Let tracks drift on neural-attractor orbits so they organically meet, fuse and separate")
+                        .clicked()
+                    {
+                        let mut p = doc.project.clone();
+                        let next_orb = if any_orbit { 0.0 } else { 0.55 };
+                        for t in p.tracks.values_mut() {
+                            t.field_orbit = next_orb;
+                        }
+                        if next_orb > 0.0 && p.field_gravity == 0.0 {
+                            p.field_gravity = 0.60;
+                        }
+                        self.edit(doc, p);
+                    }
+
+                    // Right side: Live 12-neuron Echo-State Attractor telemetry
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ft = self.position.field;
+                        let mini_bar = |ui: &mut Ui, title: &str, val: f32, col: Color32| {
+                            let v = val.clamp(0.0, 1.0);
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(46.0, 10.0), Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(rect, 3.0, FIELD);
+                            p.rect_filled(
+                                Rect::from_min_size(rect.min, vec2(rect.width() * v, rect.height())),
+                                3.0,
+                                col,
+                            );
+                            p.rect_stroke(rect, 3.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                            ui.label(RichText::new(title).size(10.5).color(MUTED));
+                        };
+                        mini_bar(ui, "Chaos", ft.chaos_pull, FIELD_CYAN);
+                        mini_bar(ui, "Loop", ft.predictability, SAFFRON);
+                        mini_bar(ui, "Flux", ft.flux, FIELD_GOLD);
+                        if ft.pause_depth > 0.35 {
+                            ui.label(
+                                RichText::new("PAUSE")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(FIELD_GOLD),
+                            );
+                        }
+                        ui.label(
+                            RichText::new("ATTRACTOR")
+                                .size(10.0)
+                                .color(FAINT),
+                        )
+                        .on_hover_text(
+                            "Live 12-neuron Echo-State reservoir listening to spectral flux, loop repetition and Osho pauses",
+                        );
+                    });
+                });
+            },
+        );
+
+        // --- Main Obsidian Cosmic Field Canvas ---
+        let p = ui.painter_at(canvas);
+        p.rect_filled(canvas, 0.0, FIELD_BG);
+
+        let pad = 42.0;
+        let inner = canvas.shrink(pad);
+        let to_screen = |x: f64, y: f64| -> Pos2 {
+            pos2(
+                inner.left() + x.clamp(0.0, 1.0) as f32 * inner.width(),
+                inner.bottom() - y.clamp(0.0, 1.0) as f32 * inner.height(),
+            )
+        };
+        let from_screen = |pt: Pos2| -> (f64, f64) {
+            let x = f64::from(((pt.x - inner.left()) / inner.width().max(1.0)).clamp(0.04, 0.96));
+            let y =
+                f64::from(((inner.bottom() - pt.y) / inner.height().max(1.0)).clamp(0.04, 0.96));
+            ((x * 1000.0).round() / 1000.0, (y * 1000.0).round() / 1000.0)
+        };
+
+        // Concentric subtle cosmos rings & crosshairs
+        let center = inner.center();
+        let max_r = inner.width().min(inner.height()) * 0.48;
+        for frac in [0.33_f32, 0.66, 1.0] {
+            p.circle_stroke(
+                center,
+                max_r * frac,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 24)),
+            );
+        }
+        p.hline(
+            inner.x_range(),
+            center.y,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 28)),
+        );
+        p.vline(
+            center.x,
+            inner.y_range(),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 28)),
+        );
+        // Quadrant axis labels
+        let axis_font = FontId::proportional(10.5);
+        p.text(
+            pos2(canvas.left() + 14.0, center.y),
+            Align2::LEFT_CENTER,
+            "STRUCTURE",
+            axis_font.clone(),
+            Color32::from_rgba_unmultiplied(SAFFRON.r(), SAFFRON.g(), SAFFRON.b(), 155),
+        );
+        p.text(
+            pos2(canvas.right() - 14.0, center.y),
+            Align2::RIGHT_CENTER,
+            "CHAOS",
+            axis_font.clone(),
+            Color32::from_rgba_unmultiplied(FIELD_CYAN.r(), FIELD_CYAN.g(), FIELD_CYAN.b(), 165),
+        );
+        p.text(
+            pos2(center.x, canvas.top() + 14.0),
+            Align2::CENTER_TOP,
+            "ETHER · VOICE",
+            axis_font.clone(),
+            Color32::from_rgba_unmultiplied(200, 210, 225, 110),
+        );
+        p.text(
+            pos2(center.x, canvas.bottom() - 14.0),
+            Align2::CENTER_BOTTOM,
+            "GROUND · RHYTHM",
+            axis_font,
+            Color32::from_rgba_unmultiplied(200, 210, 225, 110),
+        );
+
+        // Compute live node positions for every track
+        let ft = self.position.field;
+        let beat = self.position.beat;
+        let nodes: Vec<(String, (f64, f64), Pos2, f32)> = doc
+            .project
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                let track = doc.project.tracks.get(name)?;
+                let norm = doc.project.track_field_pos(
+                    i,
+                    track,
+                    beat,
+                    f64::from(ft.phase_x),
+                    f64::from(ft.phase_y),
+                );
+                let pos = to_screen(norm.0, norm.1);
+                let peak = self
+                    .position
+                    .track_names
+                    .iter()
+                    .position(|n| n == name)
+                    .and_then(|pi| self.position.tracks.get(pi))
+                    .map_or(0.0_f32, |f| f[0].abs().max(f[1].abs()));
+                Some((name.clone(), norm, pos, peak))
+            })
+            .collect();
+
+        // Draw proximity gravity shimmer arcs when field_gravity > 0
+        if doc.project.field_gravity > 0.0 {
+            let g = doc.project.field_gravity;
+            for i in 0..nodes.len() {
+                for j in (i + 1)..nodes.len() {
+                    let (ax, ay) = nodes[i].1;
+                    let (bx, by) = nodes[j].1;
+                    let dist = ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt();
+                    if dist < GRAVITY_RADIUS {
+                        let t = (1.0 - dist / GRAVITY_RADIUS).clamp(0.0, 1.0);
+                        let strength = (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) * g;
+                        let alpha = (strength * 145.0).round() as u8;
+                        let col = Color32::from_rgba_unmultiplied(150, 220, 238, alpha);
+                        p.line_segment(
+                            [nodes[i].2, nodes[j].2],
+                            Stroke::new(1.0 + (strength * 2.5) as f32, col),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Draw explicit [[links]] as glowing curved Bezier warp threads with directional flow pulses
+        let time_s = ui.ctx().input(|i| i.time) as f32;
+        let mut link_geoms: Vec<(usize, Pos2, Pos2, Pos2)> = Vec::new();
+        for (li, link) in doc.project.links.iter().enumerate() {
+            let Some((_, _, a, _)) = nodes.iter().find(|n| n.0 == link.from) else {
+                continue;
+            };
+            let Some((_, _, b, _)) = nodes.iter().find(|n| n.0 == link.to) else {
+                continue;
+            };
+            let ctrl = control_point(*a, *b);
+            link_geoms.push((li, *a, ctrl, *b));
+            let s = link.sound_warp as f32;
+            let c = link.cadence_warp as f32;
+            let total = (s + c).max(0.01);
+            let tint = lerp_color(FIELD_GOLD, FIELD_CYAN, c / total);
+            let selected = self.field.selected_link == Some(li);
+            let width = if selected {
+                3.4
+            } else {
+                1.5 + (s.max(c)) * 2.4
+            };
+            let stroke_col = if selected {
+                Color32::WHITE
+            } else {
+                Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 210)
+            };
+            let mut prev = *a;
+            for step in 1..=20 {
+                let pt = quad_bezier(*a, ctrl, *b, step as f32 / 20.0);
+                p.line_segment([prev, pt], Stroke::new(width, stroke_col));
+                prev = pt;
+            }
+            // Flowing pulse beads showing warp direction
+            for k in 0..3 {
+                let phase = (time_s * 0.42 + k as f32 / 3.0).fract();
+                let bead = quad_bezier(*a, ctrl, *b, phase);
+                p.circle_filled(bead, if selected { 4.2 } else { 3.2 }, tint);
+                if link.bidirectional {
+                    let rev = quad_bezier(*a, ctrl, *b, 1.0 - phase);
+                    p.circle_filled(rev, 2.8, tint);
+                }
+            }
+            // Label at curve apex
+            let apex = quad_bezier(*a, ctrl, *b, 0.5);
+            let tag = format!(
+                "{}S{} · C{}",
+                if link.bidirectional { "⇄ " } else { "" },
+                (s * 100.0).round() as u32,
+                (c * 100.0).round() as u32
+            );
+            p.text(
+                pos2(apex.x, apex.y - 10.0),
+                Align2::CENTER_BOTTOM,
+                tag,
+                FontId::proportional(10.0),
+                if selected { INK } else { tint },
+            );
+        }
+
+        // Draw active drag-link preview line if drawing a thread
+        let pointer_pos = ui.ctx().pointer_latest_pos();
+        if let Some(from_name) = &self.field.drag_link_from
+            && let Some((_, _, a, _)) = nodes.iter().find(|n| &n.0 == from_name)
+            && let Some(ptr) = pointer_pos
+        {
+            let ctrl = control_point(*a, ptr);
+            let mut prev = *a;
+            for step in 1..=16 {
+                let pt = quad_bezier(*a, ctrl, ptr, step as f32 / 16.0);
+                p.line_segment([prev, pt], Stroke::new(2.2, FIELD_GOLD));
+                prev = pt;
+            }
+        }
+
+        // Draw living track nodes & handle interactions
+        let shift_down = ui.input(|i| i.modifiers.shift);
+        let linking_active = self.field.link_mode || shift_down;
+        let mut node_interacted = false;
+        let mut pending_link: Option<(String, String, f64, f64)> = None;
+        let mut pending_orbit: Option<(String, f64)> = None;
+        let mut pending_reset: Option<String> = None;
+
+        for (name, norm, pos, peak) in &nodes {
+            let Some(track) = doc.project.tracks.get(name) else {
+                continue;
+            };
+            let selected = self.track.as_ref() == Some(&Channel::Track(name.clone()));
+            let radius = 21.0 + peak.clamp(0.0, 1.0) * 10.0;
+            let base_col = lerp_color(SAFFRON, FIELD_CYAN, norm.0 as f32);
+
+            // Orbit halo ring when autonomous orbit is enabled
+            if track.field_orbit > 0.01 {
+                p.circle_stroke(
+                    *pos,
+                    radius + 9.0,
+                    Stroke::new(
+                        1.2,
+                        Color32::from_rgba_unmultiplied(
+                            FIELD_CYAN.r(),
+                            FIELD_CYAN.g(),
+                            FIELD_CYAN.b(),
+                            110,
+                        ),
+                    ),
+                );
+            }
+            // Live audio breathing outer glow
+            let glow_r = radius + 6.0 + peak.clamp(0.0, 1.0) * 18.0;
+            p.circle_filled(
+                *pos,
+                glow_r,
+                Color32::from_rgba_unmultiplied(
+                    base_col.r(),
+                    base_col.g(),
+                    base_col.b(),
+                    (28.0 + peak.clamp(0.0, 1.0) * 95.0) as u8,
+                ),
+            );
+            // Core orb
+            p.circle_filled(
+                *pos,
+                radius,
+                Color32::from_rgb(
+                    (20 + (base_col.r() as u16 / 5)) as u8,
+                    (22 + (base_col.g() as u16 / 5)) as u8,
+                    (28 + (base_col.b() as u16 / 5)) as u8,
+                ),
+            );
+            p.circle_stroke(
+                *pos,
+                radius,
+                Stroke::new(if selected { 2.5 } else { 1.6 }, if selected { INK } else { base_col }),
+            );
+            p.text(
+                pos2(pos.x, pos.y - 4.0),
+                Align2::CENTER_CENTER,
+                name,
+                FontId::proportional(11.5),
+                INK,
+            );
+            p.text(
+                pos2(pos.x, pos.y + 9.0),
+                Align2::CENTER_CENTER,
+                instrument_kind_label(track),
+                FontId::proportional(9.5),
+                MUTED,
+            );
+
+            let hit = Rect::from_center_size(*pos, vec2(radius * 2.4, radius * 2.4));
+            let r = ui
+                .interact(hit, Id::unique(("field_node", name)), Sense::click_and_drag())
+                .on_hover_cursor(if linking_active {
+                    CursorIcon::Crosshair
+                } else {
+                    CursorIcon::Grab
+                })
+                .on_hover_text(format!(
+                    "{name} ({}) · Drag to move · Shift+drag (or Link mode) to warp into another track · Right-click for links & orbit",
+                    instrument_kind_label(track)
+                ));
+
+            if r.clicked() {
+                node_interacted = true;
+                self.field.selected_link = None;
+                self.select(Channel::Track(name.clone()), None);
+            }
+            if r.drag_started() {
+                node_interacted = true;
+                self.select(Channel::Track(name.clone()), None);
+                if linking_active {
+                    self.field.drag_link_from = Some(name.clone());
+                } else {
+                    self.field.drag_node = Some(name.clone());
+                }
+            }
+            if r.dragged() {
+                node_interacted = true;
+                if self.field.drag_node.as_deref() == Some(name.as_str())
+                    && let Some(ptr) = r.interact_pointer_pos()
+                {
+                    let (nx, ny) = from_screen(ptr);
+                    let mut p = doc.project.clone();
+                    if let Some(t) = p.tracks.get_mut(name) {
+                        t.field_x = Some(nx);
+                        t.field_y = Some(ny);
+                        // Moving horizontally in Field also guides the track's Structure ↔ Chaos base!
+                        t.chaos = Some(nx);
+                        if t.tide_follow.is_none() {
+                            t.tide_follow = Some(0.45);
+                        }
+                    }
+                    self.preview(doc, || p);
+                }
+            }
+            if r.drag_stopped() {
+                node_interacted = true;
+                if self.field.drag_node.as_deref() == Some(name.as_str()) {
+                    self.field.drag_node = None;
+                    if let Some(ptr) = r.interact_pointer_pos() {
+                        let (nx, ny) = from_screen(ptr);
+                        let mut p = doc.project.clone();
+                        if let Some(t) = p.tracks.get_mut(name) {
+                            t.field_x = Some(nx);
+                            t.field_y = Some(ny);
+                            t.chaos = Some(nx);
+                            if t.tide_follow.is_none() {
+                                t.tide_follow = Some(0.45);
+                            }
+                        }
+                        self.edit(doc, p);
+                    }
+                } else if let Some(from) = self.field.drag_link_from.take()
+                    && let Some(ptr) = r.interact_pointer_pos()
+                    && let Some((target, _, _, _)) =
+                        nodes.iter().find(|n| n.0 != from && n.2.distance(ptr) <= 44.0)
+                {
+                    pending_link = Some((from, target.clone(), 0.60, 0.35));
+                }
+            }
+
+            r.context_menu(|ui| {
+                ui.label(label(format!("WARP FROM {name}")));
+                for (other, _, _, _) in &nodes {
+                    if other == name {
+                        continue;
+                    }
+                    if ui.button(format!("Sound Warp → {other}")).clicked() {
+                        pending_link = Some((name.clone(), other.clone(), 0.72, 0.15));
+                        ui.close();
+                    }
+                    if ui.button(format!("Cadence / Pause Warp → {other}")).clicked() {
+                        pending_link = Some((name.clone(), other.clone(), 0.20, 0.78));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.label(label("AUTONOMOUS ORBIT"));
+                for (lbl, orb) in [
+                    ("Orbit Off", 0.0),
+                    ("Gentle Orbit (35%)", 0.35),
+                    ("Wide Orbit (75%)", 0.75),
+                ] {
+                    if ui.button(lbl).clicked() {
+                        pending_orbit = Some((name.clone(), orb));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Reset position").clicked() {
+                    pending_reset = Some(name.clone());
+                    ui.close();
+                }
+            });
+        }
+
+        // Apply deferred context-menu / drag-link edits
+        if let Some((from, to, sw, cw)) = pending_link {
+            let mut p = doc.project.clone();
+            if let Some(idx) = p.links.iter().position(|l| l.from == from && l.to == to) {
+                p.links[idx].sound_warp = sw;
+                p.links[idx].cadence_warp = cw;
+                self.field.selected_link = Some(idx);
+            } else {
+                p.links.push(WarpLink {
+                    from: from.clone(),
+                    to: to.clone(),
+                    sound_warp: sw,
+                    cadence_warp: cw,
+                    bidirectional: false,
+                });
+                self.field.selected_link = Some(p.links.len() - 1);
+            }
+            self.edit(doc, p);
+            self.notice(format!("Linked {from} → {to} (STFT Sound & Cadence warp)"));
+            return;
+        }
+        if let Some((name, orb)) = pending_orbit {
+            let mut p = doc.project.clone();
+            if let Some(t) = p.tracks.get_mut(&name) {
+                t.field_orbit = orb;
+            }
+            self.edit(doc, p);
+            return;
+        }
+        if let Some(name) = pending_reset {
+            let mut p = doc.project.clone();
+            if let Some(t) = p.tracks.get_mut(&name) {
+                t.field_x = None;
+                t.field_y = None;
+                t.field_orbit = 0.0;
+            }
+            self.edit(doc, p);
+            return;
+        }
+
+        // Click on background to select a warp thread (or clear selection)
+        let bg = ui.interact(canvas, Id::unique("field_bg"), Sense::click());
+        if !node_interacted
+            && bg.clicked()
+            && let Some(ptr) = bg.interact_pointer_pos()
+        {
+            let hit_link = link_geoms
+                .iter()
+                .filter_map(|&(li, a, c, b)| {
+                    let d = dist_to_bezier(ptr, a, c, b);
+                    (d < 16.0).then_some((li, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(li, _)| li);
+            self.field.selected_link = hit_link;
+        }
+
+        // --- Bottom Contextual Inspector Strip ---
+        ui.painter().rect_filled(bot_bar, 0.0, PANEL);
+        ui.painter()
+            .hline(bot_bar.x_range(), bot_bar.top(), Stroke::new(1.0, LINE));
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("field_bot_bar")
+                .max_rect(bot_bar.shrink2(vec2(14.0, 6.0))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if let Some(li) = self.field.selected_link
+                        && let Some(link) = doc.project.links.get(li).cloned()
+                    {
+                        ui.label(
+                            strong(
+                                format!(
+                                    "{} {} {}",
+                                    link.from,
+                                    if link.bidirectional { "⇄" } else { "→" },
+                                    link.to
+                                ),
+                                12.5,
+                            )
+                            .color(FIELD_GOLD),
+                        );
+                        let mut sw = link.sound_warp;
+                        let mut cw = link.cadence_warp;
+                        ui.label(RichText::new("Sound Warp").size(11.5).color(FIELD_GOLD));
+                        ui.spacing_mut().slider_width = 110.0;
+                        let sr = ui.add(
+                            egui::Slider::new(&mut sw, 0.0..=1.0)
+                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        );
+                        ui.label(RichText::new("Cadence Warp").size(11.5).color(FIELD_CYAN));
+                        let cr = ui.add(
+                            egui::Slider::new(&mut cw, 0.0..=1.0)
+                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        );
+                        if sr.changed() || cr.changed() {
+                            let mut p = doc.project.clone();
+                            if let Some(l) = p.links.get_mut(li) {
+                                l.sound_warp = (sw * 100.0).round() / 100.0;
+                                l.cadence_warp = (cw * 100.0).round() / 100.0;
+                            }
+                            if sr.dragged() || cr.dragged() {
+                                self.preview(doc, || p);
+                            } else {
+                                self.edit(doc, p);
+                            }
+                        }
+                        if action(ui, "⇄ Both", link.bidirectional)
+                            .on_hover_text("Fuse timbre & cadence in both directions")
+                            .clicked()
+                        {
+                            let mut p = doc.project.clone();
+                            if let Some(l) = p.links.get_mut(li) {
+                                l.bidirectional = !l.bidirectional;
+                            }
+                            self.edit(doc, p);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Delete Link").clicked() {
+                                let mut p = doc.project.clone();
+                                if li < p.links.len() {
+                                    p.links.remove(li);
+                                    self.field.selected_link = None;
+                                    self.edit(doc, p);
+                                }
+                            }
+                        });
+                    } else if let Some(Channel::Track(name)) = &self.track
+                        && let Some(track) = doc.project.tracks.get(name)
+                    {
+                        let name = name.clone();
+                        ui.label(strong(&name, 12.5).color(INK));
+                        let mut orb = track.field_orbit;
+                        ui.label(RichText::new("Orbit").size(11.5).color(FIELD_CYAN));
+                        ui.spacing_mut().slider_width = 100.0;
+                        let or = ui.add(
+                            egui::Slider::new(&mut orb, 0.0..=1.0)
+                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        );
+                        if or.changed() {
+                            let mut p = doc.project.clone();
+                            if let Some(t) = p.tracks.get_mut(&name) {
+                                t.field_orbit = (orb * 100.0).round() / 100.0;
+                            }
+                            if or.dragged() {
+                                self.preview(doc, || p);
+                            } else {
+                                self.edit(doc, p);
+                            }
+                        }
+                        ui.menu_button("+ Warp Link →", |ui| {
+                            for other in &doc.project.order {
+                                if other == &name {
+                                    continue;
+                                }
+                                if ui.button(format!("{name} → {other}")).clicked() {
+                                    let mut p = doc.project.clone();
+                                    p.links.push(WarpLink {
+                                        from: name.clone(),
+                                        to: other.clone(),
+                                        sound_warp: 0.60,
+                                        cadence_warp: 0.35,
+                                        bidirectional: false,
+                                    });
+                                    self.field.selected_link = Some(p.links.len() - 1);
+                                    self.edit(doc, p);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Open in Canvas").clicked() {
+                                self.view = View::Arrangement;
+                            }
+                        });
+                    } else {
+                        ui.label(small(
+                            "Drag nodes to shape proximity gravity · Switch to Link A → B (or Shift+drag) to wire live STFT Sound & Cadence warps between tracks · Canvas timeline stays 1 click away",
+                        ));
+                    }
+                });
+            },
+        );
+    }
+}

@@ -401,6 +401,39 @@ impl Project {
         if !(1.0..=256.).contains(&self.warp_bars) {
             errors.push("warp_bars: expected a number in 1..256 bars".into());
         }
+        if !(0.0..=1.).contains(&self.field_gravity) {
+            errors.push("field_gravity: expected a number in 0..1".into());
+        }
+        for (i, link) in self.links.iter().enumerate() {
+            if !self.tracks.contains_key(&link.from) {
+                errors.push(format!(
+                    "links[{i}].from: no track named {:?}; tracks are: {}",
+                    link.from,
+                    names(self.tracks.keys().map(String::as_str))
+                ));
+            }
+            if !self.tracks.contains_key(&link.to) {
+                errors.push(format!(
+                    "links[{i}].to: no track named {:?}; tracks are: {}",
+                    link.to,
+                    names(self.tracks.keys().map(String::as_str))
+                ));
+            }
+            if !link.from.is_empty() && link.from == link.to {
+                errors.push(format!(
+                    "links[{i}]: cannot warp a track into itself ({:?})",
+                    link.from
+                ));
+            }
+            if !(0.0..=1.0).contains(&link.sound_warp) {
+                errors.push(format!("links[{i}].sound_warp: expected a number in 0..1"));
+            }
+            if !(0.0..=1.0).contains(&link.cadence_warp) {
+                errors.push(format!(
+                    "links[{i}].cadence_warp: expected a number in 0..1"
+                ));
+            }
+        }
         for (i, pt) in self.tide.iter().enumerate() {
             if !self.beat_valid(pt.beat)
                 || i > 0 && self.frame_at(pt.beat) <= self.frame_at(self.tide[i - 1].beat)
@@ -499,6 +532,19 @@ impl Project {
                 && !(-1.0..=1.0).contains(&f)
             {
                 errors.push(format!("{p}.tide_follow: expected a number in -1..1"));
+            }
+            if let Some(x) = t.field_x
+                && !(0.0..=1.0).contains(&x)
+            {
+                errors.push(format!("{p}.field_x: expected a number in 0..1"));
+            }
+            if let Some(y) = t.field_y
+                && !(0.0..=1.0).contains(&y)
+            {
+                errors.push(format!("{p}.field_y: expected a number in 0..1"));
+            }
+            if !(0.0..=1.0).contains(&t.field_orbit) {
+                errors.push(format!("{p}.field_orbit: expected a number in 0..1"));
             }
             fixed_knobs(
                 &p,

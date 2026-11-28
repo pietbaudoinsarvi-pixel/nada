@@ -109,6 +109,8 @@ const AWAKEN_VIBES: &[&str] = &[
     "let a ghost mycelium Kala breathe underneath the groove",
     "let structure continuously warp into chaos and crystallize back",
     "invert the underlayer so chaos and structure trade places",
+    "melt two tracks into each other's spectrum and cadence in the Field",
+    "set the instruments into slow neural orbits so they meet and fuse",
 ];
 
 /// Deterministic splitmix64 PRNG so every seed is reproducible in tests and unique in use.

@@ -141,6 +141,11 @@ impl Studio {
     pub fn studio_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         match self.view {
             View::Arrangement => self.arrangement(ui, doc),
+            View::Field => {
+                self.drop_zone = None;
+                self.view_header(ui, doc, None);
+                self.field_view(ui, doc);
+            }
             View::Mixer => {
                 self.drop_zone = None;
                 self.view_header(ui, doc, None);
@@ -194,7 +199,11 @@ impl Studio {
                     ui.spacing_mut().item_spacing.x = 7.;
                     ui.label(strong(title(doc), 20.));
                     ui.add_space(9.);
-                    for (text, view) in [("Canvas", View::Arrangement), ("Mixer", View::Mixer)] {
+                    for (text, view) in [
+                        ("Canvas", View::Arrangement),
+                        ("Field", View::Field),
+                        ("Mixer", View::Mixer),
+                    ] {
                         if tab(ui, text, self.view == view)
                             .on_hover_text("Switch view · M")
                             .clicked()

@@ -6,6 +6,7 @@ use crate::{
     devices::kala::KalaSnapshot,
     dsp::{Declick, EDGE, TRANSITION, fade},
     engine::{ChannelMeter, Edit, EditLayout, FxOwner},
+    field_warp::FieldTelemetry,
 };
 pub use device::{DeviceInfo, Devices, OutputStatus, devices};
 pub use input::{Input, InputChannels};
@@ -337,6 +338,7 @@ struct Player {
     monitor_gain: Arc<AtomicU32>,
     remainder: Arc<RemainderTape>,
     kala: Arc<KalaSlot>,
+    field_telemetry: Arc<[AtomicU32; 6]>,
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
@@ -492,6 +494,18 @@ impl Player {
                 self.remainder.push(out);
             }
             self.current.publish(master, master_rms_sq, block.len());
+            let ft = self.current.engine.field_telemetry();
+            let vals = [
+                ft.flux,
+                ft.predictability,
+                ft.pause_depth,
+                ft.chaos_pull,
+                ft.phase_x,
+                ft.phase_y,
+            ];
+            for (slot, v) in self.field_telemetry.iter().zip(vals) {
+                slot.store(v.to_bits(), Relaxed);
+            }
             let watch = self.kala.watch.load(Relaxed);
             if let Some(snapshot) = watch
                 .checked_sub(1)
@@ -565,6 +579,7 @@ pub struct Live {
     monitor_gain: Arc<AtomicU32>,
     remainder: Arc<RemainderTape>,
     kala: Arc<KalaSlot>,
+    field_telemetry: Arc<[AtomicU32; 6]>,
     counters: Arc<device::Counters>,
     quit: Arc<AtomicBool>,
     hardware: Option<device::Hardware>,
@@ -590,6 +605,8 @@ impl Live {
         let monitor_gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let remainder = Arc::new(RemainderTape::new());
         let kala = Arc::new(KalaSlot::new());
+        let field_telemetry: Arc<[AtomicU32; 6]> =
+            Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let live = Self {
             commands,
             retired,
@@ -607,6 +624,7 @@ impl Live {
             monitor_gain: monitor_gain.clone(),
             remainder: remainder.clone(),
             kala: kala.clone(),
+            field_telemetry: field_telemetry.clone(),
             counters: Default::default(),
             quit: Default::default(),
             hardware: None,
@@ -626,6 +644,7 @@ impl Live {
             monitor_gain,
             remainder,
             kala,
+            field_telemetry,
             position,
             running: false,
             range: None,
@@ -870,6 +889,18 @@ impl Live {
         let slot = i as u32 + 1;
         self.kala.watch.store(slot, Relaxed);
         self.kala.read(kala_tag(self.kala_gen, slot))
+    }
+    /// Wait-free snapshot of the live Echo-State neural attractor telemetry.
+    pub fn field_telemetry(&self) -> FieldTelemetry {
+        let get = |i: usize| f32::from_bits(self.field_telemetry[i].load(Relaxed));
+        FieldTelemetry {
+            flux: get(0),
+            predictability: get(1),
+            pause_depth: get(2),
+            chaos_pull: get(3),
+            phase_x: get(4),
+            phase_y: get(5),
+        }
     }
     /// Stereo peaks since the previous reading. None reads the master.
     pub fn take_peak(&self, track: Option<&str>) -> Option<Frame> {

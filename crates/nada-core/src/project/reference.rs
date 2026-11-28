@@ -12,10 +12,13 @@ tempo_bpm = 120.0       # 1..999
 time_signature = [4, 4] # numerator 1..255, denominator a power of two in 1..128
 key = ""                # free text, e.g. "D minor", for musical context
 alive = 0.0             # 0..1 living loops: each loop repeat after the first breathes a little differently
-warp = 0.0              # optional 0..1 continuous Structure ↔ Chaos warping wave (0 = off)
+warp = 0.0              # optional 0..1 audio-reactive neural-attractor Structure ↔ Chaos warp (0 = off)
 warp_bars = 16.0        # optional 1..256 bars per primary Structure ↔ Chaos warp cycle
+field_gravity = 0.0     # optional 0..1 proximity magnetism in the 2D Field view (nearby tracks warp into each other)
 # Optional [[tide]] array: global Order (0.0 grounded) ↔ Chaos (1.0 Nada Shesha) fluctuation wave
 # Each entry: beat >= 0, value in 0..1, optional snap = true for a sharp threshold jump on that beat.
+# Optional [[links]] array: cross-track STFT spectral sound-warp & cadence/pause gravity links
+# Each entry: from = "TRACK_A", to = "TRACK_B", sound_warp = 0..1, cadence_warp = 0..1, bidirectional = false|true.
 order = []              # every track name exactly once, in playback/display order
 return_order = []       # optional display order, every return once or alphabetical when empty
 sounds, tracks and returns are tables keyed by unique names within each table. Names use ASCII letters, digits, _ and -. master is a single bus table. An empty project may omit every root field. Unless marked required, a collection defaults to empty, an optional field to absent, and a knob to its listed default.
@@ -27,7 +30,7 @@ SECTIONS
 [sections.NAME] marks a named range such as verse or chorus. Set start_beats >= 0 and length_beats > 0 within the timeline, and optionally key = "F minor". Omit key to inherit the project key. Where ranges overlap, the latest starting section applies, with equal starts resolved by alphabetical last name.
 
 TRACKS AND CLIPS
-[tracks.NAME] accepts gain_db, pan, mute, solo, chaos (optional 0..1 base world position), tide_follow (optional -1..1 blend toward project [[tide]]/warp; negative values counter-warp Chaos ↔ Order inversely), instrument, clips, fx, sends, automation. Static mute and solo are TOML booleans. Other mixer controls are numbers. Omit instrument for an audio-only track. Clips can overlap and are mixed. Each [[tracks.NAME.clips]] needs kind, start_beats >= 0 and length_beats > 0. Clips and notes must span at least one frame after rounding. The end must fit below 2^53 frames.
+[tracks.NAME] accepts gain_db, pan, mute, solo, chaos (optional 0..1 base world position), tide_follow (optional -1..1 blend toward project [[tide]]/warp; negative values counter-warp Chaos ↔ Order inversely), field_x (0..1 Structure↔Chaos position in Field), field_y (0..1 Ground↔Ether position in Field), field_orbit (0..1 autonomous orbital drift in Field), instrument, clips, fx, sends, automation. Static mute and solo are TOML booleans. Other mixer controls are numbers. Omit instrument for an audio-only track. Clips can overlap and are mixed. Each [[tracks.NAME.clips]] needs kind, start_beats >= 0 and length_beats > 0. Clips and notes must span at least one frame after rounding. The end must fit below 2^53 frames.
   kind = "audio" needs sound = "NAME". Optional offset_s skips source seconds (nearest frame, must be inside the WAV), reverse plays that remaining region backwards, and loop_on repeats it to fill length_beats. gain_db (-96..24), fade_in_ms and fade_out_ms (0..600000) shape the audible region, with linear fades to/from zero. transpose_semitones (-48..48) raises or lowers pitch. tempo_fit uses source_tempo_bpm / tempo_bpm as a duration multiplier. Tempo fitting preserves pitch, and transposing preserves the resulting length. Optional audio clip numbers default to zero and booleans to false.
   kind = "notes" needs an instrument and notes as a multiline TOML string. Each nonblank line contains four whitespace-separated fields:
     start_beats pitch length_beats velocity

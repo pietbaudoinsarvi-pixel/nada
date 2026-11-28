@@ -30,6 +30,8 @@ nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
 nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kala|bansuri|guitar|drone|bed|ghost-kala>]
 nada warp <dir> <0..1|off> [--bars <1..256>] [--invert <track>] [--follow <track>]
+nada link <dir> <from> <to> [--sound <0..1>] [--cadence <0..1>] [--both] [--remove]
+nada field <dir> [--gravity <0..1>] [--orbit <track|all> <0..1>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -315,7 +317,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             return Ok(());
         }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
-        | "warp" | "undo" | "redo" | "ask" | "sound" => {}
+        | "warp" | "link" | "field" | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -337,6 +339,157 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "link" {
+        let from = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("link requires <from> <to> track names")?;
+        let to = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("link requires <from> <to> track names")?;
+        let mut sound = 0.65_f64;
+        let mut cadence = 0.35_f64;
+        let mut bidirectional = false;
+        let mut remove = false;
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or("expected a link option")?;
+            match flag {
+                "--both" => bidirectional = true,
+                "--remove" => remove = true,
+                "--sound" | "--cadence" => {
+                    let raw = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or_else(|| format!("missing value for {flag}"))?;
+                    let v = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .ok_or_else(|| format!("{flag} requires a number in 0..1"))?;
+                    if flag == "--sound" {
+                        sound = v;
+                    } else {
+                        cadence = v;
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown link option {flag}; use --sound, --cadence, --both, or --remove"
+                    ));
+                }
+            }
+        }
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        if remove {
+            let before = project.links.len();
+            project.links.retain(|l| !(l.from == from && l.to == to));
+            if project.links.len() == before {
+                return Err(format!("no link from {from:?} to {to:?}"));
+            }
+            let text = project.to_text()?;
+            nada_core::commit(&dir, &text)?;
+            println!("Removed warp link {from} → {to}.");
+            return Ok(());
+        }
+        if let Some(existing) = project
+            .links
+            .iter_mut()
+            .find(|l| l.from == from && l.to == to)
+        {
+            existing.sound_warp = sound;
+            existing.cadence_warp = cadence;
+            existing.bidirectional = bidirectional;
+        } else {
+            project.links.push(nada_core::project::WarpLink {
+                from: from.clone(),
+                to: to.clone(),
+                sound_warp: sound,
+                cadence_warp: cadence,
+                bidirectional,
+            });
+        }
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!(
+            "Linked {from} {} {to} (sound {}%, cadence {}%).",
+            if bidirectional { "⇄" } else { "→" },
+            (sound * 100.0).round() as u32,
+            (cadence * 100.0).round() as u32
+        );
+        return Ok(());
+    }
+    if command == "field" {
+        let mut gravity: Option<f64> = None;
+        let mut orbits: Vec<(String, f64)> = Vec::new();
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or("expected a field option")?;
+            match flag {
+                "--gravity" => {
+                    let raw = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("missing value for --gravity")?;
+                    let v = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .ok_or("--gravity requires a number in 0..1")?;
+                    gravity = Some(v);
+                }
+                "--orbit" => {
+                    let track = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("--orbit requires <track|all> <0..1>")?;
+                    let raw = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("--orbit requires <track|all> <0..1>")?;
+                    let v = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .ok_or("--orbit amount requires a number in 0..1")?;
+                    orbits.push((track, v));
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown field option {flag}; use --gravity <0..1> or --orbit <track|all> <0..1>"
+                    ));
+                }
+            }
+        }
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        if let Some(g) = gravity {
+            project.field_gravity = g;
+        }
+        for (target, orb) in &orbits {
+            if target == "all" {
+                for t in project.tracks.values_mut() {
+                    t.field_orbit = *orb;
+                }
+            } else {
+                let t = project
+                    .tracks
+                    .get_mut(target)
+                    .ok_or_else(|| format!("no track named {target:?} in project"))?;
+                t.field_orbit = *orb;
+            }
+        }
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!(
+            "Updated Field: gravity {}%, {} orbit updates.",
+            (project.field_gravity * 100.0).round() as u32,
+            orbits.len()
+        );
+        return Ok(());
     }
     if command == "warp" {
         let raw_amount = args
