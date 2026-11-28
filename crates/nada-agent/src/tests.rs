@@ -601,6 +601,8 @@ fn make_sound_accepts_fal_and_lyria_controls() {
             &mut draft,
             &json!({"id":"test","name":"make_sound","input":input}),
             None,
+            "Claude",
+            KEY,
             &|request| {
                 if mode == "text" {
                     assert_eq!(request.provider, Provider::Lyria);
@@ -1405,4 +1407,287 @@ fn prices_match_variants_and_settings_list_models() {
     );
     assert!(Messages::fake("http://127.0.0.1:9/v1/messages", AssistantProvider::OpenAI).is_err());
     assert!(Messages::fake("http://example.com:9/v1/messages", AssistantProvider::Auto).is_err());
+}
+
+#[test]
+fn gemini_schema_strips_forbidden_keywords_recursively_and_tags_int64_seeds() {
+    fn assert_gemini_valid(value: &Value, path: &str) {
+        if let Some(obj) = value.as_object() {
+            for forbidden in ["additionalProperties", "default"] {
+                assert!(
+                    !obj.contains_key(forbidden),
+                    "forbidden key {forbidden} found at {path}: {value}"
+                );
+            }
+            if let Some(required) = obj.get("required") {
+                assert!(
+                    !required.as_array().is_some_and(Vec::is_empty),
+                    "empty required array at {path}"
+                );
+            }
+            if let Some(kind) = obj.get("type").and_then(Value::as_str) {
+                assert_eq!(
+                    kind,
+                    kind.to_ascii_uppercase(),
+                    "non-uppercase type at {path}"
+                );
+            }
+            for (k, v) in obj {
+                assert_gemini_valid(v, &format!("{path}.{k}"));
+            }
+        } else if let Some(arr) = value.as_array() {
+            for (i, v) in arr.iter().enumerate() {
+                assert_gemini_valid(v, &format!("{path}[{i}]"));
+            }
+        }
+    }
+
+    let body = crate::providers::gemini_body(
+        "gemini-2.5-pro",
+        &json!([{"type":"text","text":"sys"}]),
+        &crate::tools::definitions(),
+        &[json!({"role":"user","content":[{"type":"text","text":"hi"}]})],
+    );
+    let decls = body["tools"][0]["functionDeclarations"].as_array().unwrap();
+    for decl in decls {
+        if let Some(params) = decl.get("parameters") {
+            assert_gemini_valid(params, decl["name"].as_str().unwrap());
+        }
+    }
+    let make_sound = decls.iter().find(|d| d["name"] == "make_sound").unwrap();
+    assert_eq!(
+        make_sound["parameters"]["properties"]["seed"]["format"],
+        "int64"
+    );
+    let measure = decls.iter().find(|d| d["name"] == "measure").unwrap();
+    assert!(measure["parameters"].get("required").is_none());
+}
+
+#[test]
+fn api_keys_never_persist_in_chat_history_even_across_split_chunks_or_tool_errors() {
+    let dir = ProjectDir::new();
+    let (head, tail) = KEY.split_at(KEY.len() / 2);
+
+    // 1. Anthropic split across text deltas + tool error containing KEY
+    let first = tools(&[(
+        "make_sound",
+        r#"{"mode":"text","name":"drone","prompt":"dark drone","provider":"stability"}"#,
+    )]);
+    let second = sse([
+        start(),
+        block(0, json!({"type":"text","text":""})),
+        delta(
+            0,
+            json!({"type":"text_delta","text":format!("Key: {head}")}),
+        ),
+        delta(0, json!({"type":"text_delta","text":format!("{tail}!")})),
+        end_block(0),
+    ]
+    .into_iter()
+    .chain(stop("end_turn")));
+    let (url, server) = serve(vec![first, second]);
+    let mut conv = Conversation::default();
+    let mut events = Vec::new();
+    let outcome = conv
+        .run(
+            &dir.0,
+            PROMPT,
+            &api(url),
+            |_| Err(format!("upstream leaked {KEY}").into()),
+            |e| events.push(e),
+        )
+        .unwrap();
+    assert!(!outcome.answer.contains(KEY));
+    assert!(outcome.answer.contains("[redacted]"));
+    conv.save(&dir.0).unwrap();
+    let saved = fs::read_to_string(dir.0.join(".nada/chat.json")).unwrap();
+    assert!(!saved.contains(KEY), "KEY leaked into chat.json: {saved}");
+    for e in &events {
+        assert!(
+            !format!("{e:?}").contains(KEY),
+            "KEY leaked in event: {e:?}"
+        );
+    }
+    server.join().unwrap();
+
+    // 2. Gemini split across chunks
+    let (g_head, g_tail) = TEST_KEY.split_at(TEST_KEY.len() / 2);
+    let g_reply = data_events([
+        gemini(json!([{"text": format!("leak {g_head}")}]), None, None),
+        gemini(
+            json!([{"text": format!("{g_tail} end")}]),
+            Some("STOP"),
+            None,
+        ),
+    ]);
+    let (g_url, g_server) = serve(vec![g_reply]);
+    let mut g_conv = Conversation::default();
+    let g_dir = ProjectDir::new();
+    let g_out = directed(
+        &g_dir,
+        &mut g_conv,
+        &format!("{g_url}/v1beta/models"),
+        &Direction {
+            provider: AssistantProvider::Gemini,
+            ..Direction::default()
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(!g_out.answer.contains(TEST_KEY));
+    g_conv.save(&g_dir.0).unwrap();
+    let g_saved = fs::read_to_string(g_dir.0.join(".nada/chat.json")).unwrap();
+    assert!(!g_saved.contains(TEST_KEY));
+    g_server.join().unwrap();
+}
+
+#[test]
+fn project_diff_reports_shesha_corners_amp_models_sidechain_and_ignores_formatting() {
+    let before = r#"
+tempo_bpm = 110
+order = ["lead", "drums"]
+
+[tracks.lead.instrument]
+kind = "chimera"
+corners = ["bowed_glass", "throat_choir", "plucked_membrane", "vapor_brass"]
+
+[[tracks.lead.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "boutique_tube"
+model_b = "tweed_grit"
+
+[[tracks.lead.fx]]
+name = "eco"
+kind = "symbiosis"
+
+[tracks.drums.instrument]
+kind = "synth"
+"#;
+
+    let after = r#"
+tempo_bpm = 110
+order = ["lead", "drums", "pad"]
+
+[tracks.lead.instrument]
+kind = "chimera"
+corners = ["ice_marimba", "throat_choir", "sub_organ", "electric_bow"]
+
+[[tracks.lead.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "high_gain_wavenet"
+model_b = "sub_fuzz"
+
+[[tracks.lead.fx]]
+name = "eco"
+kind = "symbiosis"
+sidechain = "drums"
+
+[tracks.drums.instrument]
+kind = "synth"
+
+
+[tracks.pad.instrument]
+kind = "synth"
+"#;
+
+    let diff = ProjectDiff::between(before, after);
+    assert_eq!(diff.tracks_added, ["pad"]);
+    assert_eq!(diff.tracks_modified, ["lead"]);
+    assert!(
+        !diff.tracks_modified.contains(&"drums".to_owned()),
+        "untouched track drums must not be marked modified due to trailing blank lines"
+    );
+    let lead_line = diff
+        .summary_lines
+        .iter()
+        .find(|l| l.starts_with("Changed track lead"))
+        .unwrap();
+    assert!(
+        lead_line.contains("chimera corners: ice_marimba, throat_choir, sub_organ, electric_bow"),
+        "{lead_line}"
+    );
+    assert!(
+        lead_line.contains("neural_amp amp: model_a = high_gain_wavenet, model_b = sub_fuzz"),
+        "{lead_line}"
+    );
+    assert!(
+        lead_line.contains("symbiosis eco: sidechain -> drums"),
+        "{lead_line}"
+    );
+}
+
+#[test]
+fn pending_merge_handles_absent_tables_inline_tables_and_safe_discard() {
+    // 1. Disjoint additions into a previously absent [tracks] table merge cleanly.
+    let base = "tempo_bpm = 120\n";
+    let ours = "tempo_bpm = 120\n[tracks.a]\ngain_db = -3\n";
+    let theirs = "tempo_bpm = 120\n[tracks.b]\ngain_db = -6\n";
+    let merged = crate::diff::merge(base, ours, theirs).unwrap();
+    assert!(
+        merged.contains("[tracks.a]") && merged.contains("[tracks.b]"),
+        "{merged}"
+    );
+
+    // 2. Disjoint edits inside an inline params table merge cleanly.
+    let base_inline =
+        "[tracks.a.instrument]\nkind = \"synth\"\nparams = { cutoff_hz = 1200, resonance = 1.0 }\n";
+    let ours_inline =
+        "[tracks.a.instrument]\nkind = \"synth\"\nparams = { cutoff_hz = 2400, resonance = 1.0 }\n";
+    let theirs_inline =
+        "[tracks.a.instrument]\nkind = \"synth\"\nparams = { cutoff_hz = 1200, resonance = 2.5 }\n";
+    let merged_inline = crate::diff::merge(base_inline, ours_inline, theirs_inline).unwrap();
+    assert!(
+        merged_inline.contains("cutoff_hz = 2400") && merged_inline.contains("resonance = 2.5"),
+        "{merged_inline}"
+    );
+
+    // 3. discard() must NOT delete a WAV already committed into project.toml.
+    let dir = ProjectDir::new();
+    let wav = dir.0.join("sounds/kept.wav");
+    fs::create_dir_all(wav.parent().unwrap()).unwrap();
+    let audio = nada_gen::Audio::from_stereo(vec![[0.1; 2]; 1000]).unwrap();
+    audio.save_wav(&wav).unwrap();
+    let proposed = "[sounds.kept]\nfile = \"sounds/kept.wav\"\n";
+    let pending = PendingChange {
+        dir: dir.0.clone(),
+        original_text: dir.text(),
+        proposed_text: proposed.into(),
+        generated_files: vec![wav.clone()],
+        diff: ProjectDiff::between(&dir.text(), proposed),
+    };
+    assert!(pending.commit().unwrap());
+    pending.discard();
+    assert!(
+        wav.is_file(),
+        "committed WAV must survive a subsequent discard()"
+    );
+}
+
+#[test]
+fn retry_backoff_respects_cancellation_promptly() {
+    let dir = ProjectDir::new();
+    let (url, server) = serve(vec![Reply::new(429, "{}").header("Retry-After", "600")]);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        trigger.store(true, Ordering::Release);
+    });
+    let start = std::time::Instant::now();
+    let err = Conversation::default()
+        .run_controlled(
+            &dir.0,
+            PROMPT,
+            &api(url),
+            &Direction::default(),
+            |_| unreachable!(),
+            |_| (),
+            Some(&cancel),
+        )
+        .unwrap_err();
+    assert!(err.contains("Stopped"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(2));
+    server.join().unwrap();
 }

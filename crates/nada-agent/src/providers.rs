@@ -1,6 +1,6 @@
 //! Gemini and OpenAI behind the same turn as Claude. The conversation stays in the
 //! Messages format; each provider translates it on the way out and back.
-use crate::messages::{Messages, Tokens, Turn, api_error, read_sse};
+use crate::messages::{Messages, Tokens, Turn, api_error, read_sse, redact};
 use crate::{Event, Result, Update, Usage};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, io::BufReader, sync::atomic::AtomicBool};
@@ -182,11 +182,17 @@ fn result_text(block: &Value) -> String {
     }
 }
 
-fn finish(text: String, calls: Vec<Value>, errors: Vec<Option<String>>, reason: &str) -> Turn {
+fn finish(
+    text: String,
+    calls: Vec<Value>,
+    errors: Vec<Option<String>>,
+    reason: &str,
+    key: &str,
+) -> Turn {
     let mut content = Vec::new();
     let mut input_errors = Vec::new();
     if !text.is_empty() {
-        content.push(json!({"type":"text","text":text}));
+        content.push(json!({"type":"text","text":redact(&text, key)}));
         input_errors.push(None);
     }
     content.extend(calls);
@@ -200,7 +206,8 @@ fn finish(text: String, calls: Vec<Value>, errors: Vec<Option<String>>, reason: 
 
 // Gemini
 
-/// Gemini takes an OpenAPI subset: no additionalProperties, upper-case types.
+/// Gemini takes an OpenAPI subset: no additionalProperties or default, upper-case types,
+/// no empty `required` arrays, and `int64` format for integers exceeding 32-bit signed range.
 fn gemini_schema(schema: &Value) -> Value {
     const KEPT: &[&str] = &[
         "type",
@@ -222,25 +229,45 @@ fn gemini_schema(schema: &Value) -> Value {
     let Some(fields) = schema.as_object() else {
         return schema.clone();
     };
-    fields
-        .iter()
-        .filter(|(key, _)| KEPT.contains(&key.as_str()))
-        .map(|(key, value)| {
-            let value = match (key.as_str(), value) {
-                ("type", Value::String(kind)) => Value::String(kind.to_ascii_uppercase()),
-                ("items", item) => gemini_schema(item),
-                ("properties", Value::Object(properties)) => Value::Object(
-                    properties
-                        .iter()
-                        .map(|(name, property)| (name.clone(), gemini_schema(property)))
-                        .collect(),
-                ),
-                _ => value.clone(),
-            };
-            (key.clone(), value)
-        })
-        .collect::<Map<_, _>>()
-        .into()
+    let mut out = Map::new();
+    for (key, value) in fields {
+        if !KEPT.contains(&key.as_str()) {
+            continue;
+        }
+        if key == "required" && value.as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        let converted = match (key.as_str(), value) {
+            ("type", Value::String(kind)) => Value::String(kind.to_ascii_uppercase()),
+            ("items", item) => gemini_schema(item),
+            ("properties", Value::Object(properties)) => Value::Object(
+                properties
+                    .iter()
+                    .map(|(name, property)| (name.clone(), gemini_schema(property)))
+                    .collect(),
+            ),
+            _ => value.clone(),
+        };
+        out.insert(key.clone(), converted);
+    }
+    if out.get("type").and_then(Value::as_str) == Some("INTEGER") && !out.contains_key("format") {
+        let exceeds_i32 = out
+            .get("maximum")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| v > i64::from(i32::MAX))
+            || out
+                .get("maximum")
+                .and_then(Value::as_u64)
+                .is_some_and(|v| v > i32::MAX as u64)
+            || out
+                .get("minimum")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v < i64::from(i32::MIN));
+        if exceeds_i32 {
+            out.insert("format".into(), Value::String("int64".into()));
+        }
+    }
+    Value::Object(out)
 }
 
 pub(crate) fn gemini_body(model: &str, system: &Value, tools: &Value, messages: &[Value]) -> Value {
@@ -380,7 +407,7 @@ pub(crate) fn gemini_turn(
                 }
                 calls.push(block);
             } else if let Some(part_text) = part["text"].as_str().filter(|t| !t.is_empty()) {
-                let shown = part_text.replace(key, "[redacted]");
+                let shown = redact(part_text, key);
                 if part["thought"] == true {
                     emit(Update::Thinking(shown));
                 } else {
@@ -406,7 +433,7 @@ pub(crate) fn gemini_turn(
         None => return Err("Gemini's response ended before the final event.".into()),
     };
     let errors = vec![None; calls.len()];
-    Ok(finish(text, calls, errors, reason))
+    Ok(finish(text, calls, errors, reason, key))
 }
 
 // OpenAI
@@ -532,21 +559,25 @@ pub(crate) fn openai_turn(
         let delta = &choice["delta"];
         if let Some(part) = delta["content"].as_str().filter(|t| !t.is_empty()) {
             text.push_str(part);
-            emit(Event::Text(part.replace(key, "[redacted]")).into());
+            emit(Event::Text(redact(part, key)).into());
         }
         for field in ["reasoning_content", "reasoning"] {
             if let Some(part) = delta[field].as_str().filter(|t| !t.is_empty()) {
-                emit(Update::Thinking(part.replace(key, "[redacted]")));
+                emit(Update::Thinking(redact(part, key)));
             }
         }
         if let Some(part) = delta["refusal"].as_str() {
             refusal.push_str(part);
         }
         for fragment in delta["tool_calls"].as_array().into_iter().flatten() {
-            let index = fragment["index"].as_u64().unwrap_or(0) as usize;
-            if index > 255 {
-                return Err("OpenAI sent an out-of-range tool call.".into());
-            }
+            let index = match fragment.get("index") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|&i| i <= 255)
+                    .ok_or("OpenAI sent an out-of-range tool call.")?
+                    as usize,
+            };
             if calls.len() <= index {
                 calls.resize_with(index + 1, Default::default);
             }
@@ -555,7 +586,9 @@ pub(crate) fn openai_turn(
                 .into_iter()
                 .enumerate()
             {
-                if let Some(value) = value.as_str() {
+                if let Some(value) = value.as_str().filter(|v| !v.is_empty())
+                    && call[slot] != value
+                {
                     call[slot].push_str(value);
                 }
             }
@@ -575,6 +608,7 @@ pub(crate) fn openai_turn(
     }
     let (blocks, errors): (Vec<Value>, Vec<Option<String>>) = calls
         .into_iter()
+        .filter(|[id, name, arguments]| !id.is_empty() || !name.is_empty() || !arguments.is_empty())
         .map(|[id, name, arguments]| {
             let parsed = if arguments.trim().is_empty() {
                 Ok(json!({}))
@@ -601,5 +635,5 @@ pub(crate) fn openai_turn(
         Some(other) if other != "stop" => other,
         _ => "end_turn",
     };
-    Ok(finish(text, blocks, errors, reason))
+    Ok(finish(text, blocks, errors, reason, key))
 }

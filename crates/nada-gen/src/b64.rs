@@ -37,16 +37,20 @@ pub(crate) fn decode(input: &str) -> std::result::Result<Vec<u8>, &'static str> 
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
-    let mut saw_pad = false;
+    let mut data_chars: usize = 0;
+    let mut pad_chars: usize = 0;
     for byte in input.bytes() {
         if byte.is_ascii_whitespace() {
             continue;
         }
         if byte == b'=' {
-            saw_pad = true;
+            pad_chars += 1;
+            if pad_chars > 2 {
+                return Err("Invalid base64 padding");
+            }
             continue;
         }
-        if saw_pad {
+        if pad_chars > 0 {
             return Err("Invalid base64 padding");
         }
         let val = match byte {
@@ -57,12 +61,16 @@ pub(crate) fn decode(input: &str) -> std::result::Result<Vec<u8>, &'static str> 
             b'/' | b'_' => 63,
             _ => return Err("Invalid base64 character"),
         };
+        data_chars += 1;
         buf = (buf << 6) | u32::from(val);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
             out.push(((buf >> bits) & 0xff) as u8);
         }
+    }
+    if bits == 6 || (pad_chars > 0 && !(data_chars + pad_chars).is_multiple_of(4)) {
+        return Err("Invalid base64 length");
     }
     Ok(out)
 }
@@ -87,5 +95,10 @@ mod tests {
         }
         assert!(decode("@@@").is_err());
         assert!(decode("Zm==8=").is_err());
+        assert!(decode("A").is_err());
+        assert!(decode("Zg===").is_err());
+        assert!(decode("Zg=").is_err());
+        // Unpadded base64url remains supported.
+        assert_eq!(decode("Zm9vYg").unwrap(), b"foob");
     }
 }

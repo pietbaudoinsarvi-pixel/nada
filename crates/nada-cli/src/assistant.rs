@@ -83,7 +83,10 @@ fn parse_args<T: Parser>(
 }
 
 #[derive(Parser)]
-#[command(override_usage = "nada ask <dir> <prompt> [options]")]
+#[command(
+    about = "Direct the Nada Shesha AI creative director on a project",
+    override_usage = "nada ask <dir> <prompt> [options]"
+)]
 struct AskArgs {
     prompt: String,
     #[arg(
@@ -134,7 +137,7 @@ pub(super) fn sound(dir: &Path, args: impl Iterator<Item = OsString>) -> Result<
 
 #[derive(Parser)]
 #[command(
-    about = "Generate sounds and add them to the project as one revision",
+    about = "Generate sounds for Nada Shesha and add them to the project as one revision",
     override_usage = "nada sound <dir> <mode> <name> <prompt> [options]"
 )]
 struct SoundArgs {
@@ -202,5 +205,13 @@ mod tests {
         assert_eq!(args.boldness, Boldness::Strange);
         assert_eq!(args.model.as_deref(), Some("gemini-2.5-flash"));
         assert!(args.preview);
+    }
+
+    #[test]
+    fn ask_rejects_empty_prompt_and_accepts_help() {
+        let err = ask(Path::new("."), ["   ".into()].into_iter()).unwrap_err();
+        assert!(err.contains("nonempty UTF-8 prompt"), "{err}");
+        ask(Path::new("."), ["--help".into()].into_iter()).unwrap();
+        sound(Path::new("."), ["--help".into()].into_iter()).unwrap();
     }
 }

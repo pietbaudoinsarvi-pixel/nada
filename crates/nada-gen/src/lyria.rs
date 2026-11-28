@@ -72,10 +72,11 @@ pub(crate) fn lyria_realtime(
     if is_cancelled(cancel) {
         return Err("Generation cancelled".into());
     }
+    let encoded_key = encode_query_component(key);
     let url = if base.contains('?') {
-        format!("{base}&key={key}")
+        format!("{base}&key={encoded_key}")
     } else {
-        format!("{base}?key={key}")
+        format!("{base}?key={encoded_key}")
     };
     on_progress("Connecting to Lyria RealTime", Some(0.0));
     let mut ws = WsClient::connect(&url, key)?;
@@ -84,7 +85,7 @@ pub(crate) fn lyria_realtime(
     ws.send_text(&json!({ "setup": { "model": LYRIA_MODEL } }).to_string())?;
     let setup_deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let Some(msg) = ws.recv_message(cancel, setup_deadline)? else {
+        let Some(msg) = ws.recv_message(cancel, setup_deadline, key)? else {
             return Err("Lyria RealTime closed before setup completed".into());
         };
         let value = parse_ws_json(msg, key)?;
@@ -140,6 +141,7 @@ pub(crate) fn lyria_realtime(
 
     let target_frames = ((request.seconds * f64::from(SAMPLE_RATE)).round() as usize).max(1);
     let mut frames: Vec<[f32; 2]> = Vec::with_capacity(target_frames);
+    let mut pcm_remainder = Vec::<u8>::with_capacity(4);
     let stream_timeout =
         Duration::from_secs((request.seconds.ceil() as u64).saturating_mul(4) + 30);
     let deadline = Instant::now() + stream_timeout;
@@ -150,7 +152,7 @@ pub(crate) fn lyria_realtime(
             let _ = ws.send_close();
             return Err("Generation cancelled".into());
         }
-        let Some(msg) = ws.recv_message(cancel, deadline)? else {
+        let Some(msg) = ws.recv_message(cancel, deadline, key)? else {
             break;
         };
         let value = parse_ws_json(msg, key)?;
@@ -166,7 +168,7 @@ pub(crate) fn lyria_realtime(
                 };
                 let pcm = b64::decode(encoded)
                     .map_err(|_| "Lyria RealTime returned invalid base64 audio data")?;
-                decode_pcm16_stereo(&pcm, &mut frames, target_frames);
+                decode_pcm16_stereo(&pcm, &mut pcm_remainder, &mut frames, target_frames);
             }
             let frac = (frames.len() as f32 / target_frames as f32).clamp(0.0, 1.0);
             on_progress("Streaming Lyria audio", Some(frac));
@@ -188,15 +190,46 @@ pub(crate) fn lyria_realtime(
     Audio::from_stereo(frames)
 }
 
-fn decode_pcm16_stereo(pcm: &[u8], out: &mut Vec<[f32; 2]>, limit: usize) {
-    for sample in pcm.as_chunks::<4>().0 {
+fn decode_pcm16_stereo(pcm: &[u8], remainder: &mut Vec<u8>, out: &mut Vec<[f32; 2]>, limit: usize) {
+    let mut slice = pcm;
+    if !remainder.is_empty() {
+        let need = (4 - remainder.len()).min(slice.len());
+        remainder.extend_from_slice(&slice[..need]);
+        slice = &slice[need..];
+        if remainder.len() == 4 {
+            if out.len() < limit {
+                let left = i16::from_le_bytes([remainder[0], remainder[1]]) as f32 / 32_768.0;
+                let right = i16::from_le_bytes([remainder[2], remainder[3]]) as f32 / 32_768.0;
+                out.push([left, right]);
+            }
+            remainder.clear();
+        }
+    }
+    let (chunks, tail) = slice.as_chunks::<4>();
+    for sample in chunks {
         if out.len() >= limit {
-            break;
+            return;
         }
         let left = i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32_768.0;
         let right = i16::from_le_bytes([sample[2], sample[3]]) as f32 / 32_768.0;
         out.push([left, right]);
     }
+    if out.len() < limit && !tail.is_empty() {
+        remainder.extend_from_slice(tail);
+    }
+}
+
+fn encode_query_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 fn parse_ws_json(msg: WsMessage, key: &str) -> Result<Value> {
@@ -412,16 +445,39 @@ impl WsClient {
         &mut self,
         cancel: Option<&AtomicBool>,
         deadline: Instant,
+        secret: &str,
     ) -> Result<Option<WsMessage>> {
         let mut fragmented_opcode: Option<u8> = None;
         let mut message = Vec::new();
         loop {
             let Some((fin, opcode, payload)) = self.read_frame(cancel, deadline)? else {
+                if fragmented_opcode.is_some() {
+                    return Err("Lyria RealTime connection closed mid-message".into());
+                }
                 return Ok(None);
             };
+            if opcode >= 0x8 && (!fin || payload.len() > 125) {
+                return Err("Lyria RealTime sent an invalid WebSocket control frame".into());
+            }
             match opcode {
                 0x8 => {
                     let _ = self.send_close();
+                    if payload.len() == 1 {
+                        return Err("Lyria RealTime sent an invalid WebSocket close frame".into());
+                    }
+                    if payload.len() >= 2 {
+                        let code = u16::from_be_bytes([payload[0], payload[1]]);
+                        if !matches!(code, 1000 | 1001) {
+                            let reason = String::from_utf8_lossy(&payload[2..]);
+                            let cleaned = sanitize(&reason, secret);
+                            return Err(if cleaned.is_empty() {
+                                format!("Lyria RealTime closed connection (code {code})").into()
+                            } else {
+                                format!("Lyria RealTime closed connection (code {code}: {cleaned})")
+                                    .into()
+                            });
+                        }
+                    }
                     return Ok(None);
                 }
                 0x9 => {
@@ -480,6 +536,9 @@ impl WsClient {
         if !self.read_exact_interruptible(&mut head, cancel, deadline)? {
             return Ok(None);
         }
+        if (head[0] & 0x70) != 0 {
+            return Err("Lyria RealTime sent unsupported WebSocket extension flags".into());
+        }
         let fin = (head[0] & 0x80) != 0;
         let opcode = head[0] & 0x0f;
         let masked = (head[1] & 0x80) != 0;
@@ -496,6 +555,9 @@ impl WsClient {
                 return Ok(None);
             }
             len = u64::from_be_bytes(ext);
+            if (len & (1 << 63)) != 0 {
+                return Err("Lyria RealTime sent an invalid 64-bit WebSocket frame length".into());
+            }
         }
         if len > MAX_WS_MESSAGE as u64 {
             return Err("Lyria RealTime WebSocket frame exceeded size limit".into());
@@ -559,6 +621,9 @@ impl WsClient {
 }
 
 fn parse_ws_url(url: &str) -> Result<(bool, String, u16, String)> {
+    if url.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err("Lyria endpoint contains invalid characters".into());
+    }
     let (tls, rest) = if let Some(rest) = url.strip_prefix("wss://") {
         (true, rest)
     } else if let Some(rest) = url.strip_prefix("ws://") {
@@ -566,10 +631,14 @@ fn parse_ws_url(url: &str) -> Result<(bool, String, u16, String)> {
     } else {
         return Err("Lyria endpoint must use ws:// or wss://".into());
     };
-    let (authority, target) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_owned()),
+    let (authority, target) = match rest.find(['/', '?']) {
+        Some(idx) if rest.as_bytes()[idx] == b'/' => (&rest[..idx], rest[idx..].to_owned()),
+        Some(idx) => (&rest[..idx], format!("/{}", &rest[idx..])),
         None => (rest, "/".to_owned()),
     };
+    if authority.contains('@') || authority.contains('\\') {
+        return Err("Lyria endpoint contains an invalid host".into());
+    }
     let default_port = if tls { 443 } else { 80 };
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let (h, after) = rest.split_once(']').ok_or("Invalid IPv6 host")?;
@@ -785,5 +854,112 @@ mod tests {
             .map(|v| v.abs())
             .fold(0.0_f32, f32::max);
         assert!((mid_peak - 0.5).abs() < 0.02, "mid_peak={mid_peak}");
+    }
+
+    #[test]
+    fn lyria_handles_64bit_frames_abnormal_close_redaction_cancel_and_query_urls() {
+        // 1. parse_ws_url with query directly after host:port (no slash)
+        let (tls, host, port, target) = parse_ws_url("ws://127.0.0.1:8080?key=abc").unwrap();
+        assert!(!tls);
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 8080);
+        assert_eq!(target, "/?key=abc");
+
+        // 2. Abnormal close frame (code 1008) surfaces sanitized error without leaking secret
+        let secret = "lyria-secret-key-xyz";
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut b = [0_u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut b).unwrap();
+                req.push(b[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+            let _ = read_client_ws_frame(&mut stream);
+            let mut close_payload = 1008_u16.to_be_bytes().to_vec();
+            close_payload.extend_from_slice(format!("API key {secret} invalid").as_bytes());
+            write_server_ws_frame(&mut stream, true, 0x8, &close_payload);
+        });
+        let err = lyria_realtime(
+            &format!("ws://{addr}"),
+            secret,
+            &LyriaRequest {
+                prompt: "drone",
+                weighted_prompts: &[],
+                seconds: 0.5,
+                bpm: None,
+                scale: "SCALE_UNSPECIFIED",
+                density: None,
+                brightness: None,
+                guidance: None,
+            },
+            None,
+            |_, _| {},
+        )
+        .unwrap_err()
+        .to_string();
+        server.join().unwrap();
+        assert!(err.contains("1008"), "{err}");
+        assert!(!err.contains(secret), "secret leaked in close error: {err}");
+
+        // 3. 64-bit extended payload length (> 65535 bytes) decodes cleanly
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut b = [0_u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut b).unwrap();
+                req.push(b[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+            let _ = read_client_ws_frame(&mut stream);
+            write_server_ws_frame(&mut stream, true, 0x1, br#"{"setupComplete":{}}"#);
+            let _ = read_client_ws_frame(&mut stream);
+            let _ = read_client_ws_frame(&mut stream);
+            let _ = read_client_ws_frame(&mut stream);
+
+            // 20,000 stereo frames = 80,000 raw bytes -> >106,000 bytes base64 -> triggers 64-bit length (127)!
+            let mut pcm = Vec::with_capacity(20_000 * 4);
+            for i in 0..20_000 {
+                let s = ((i % 100) as i16) * 100;
+                pcm.extend_from_slice(&s.to_le_bytes());
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            let payload =
+                json!({"serverContent":{"audioChunks":[{"data":b64::encode(&pcm)}]}}).to_string();
+            assert!(payload.len() > usize::from(u16::MAX));
+            write_server_ws_frame(&mut stream, true, 0x1, payload.as_bytes());
+            let _ = read_client_ws_frame(&mut stream);
+        });
+        let audio = lyria_realtime(
+            &format!("ws://{addr}/ws"),
+            "ok-key",
+            &LyriaRequest {
+                prompt: "big frame",
+                weighted_prompts: &[],
+                seconds: 20_000.0 / f64::from(SAMPLE_RATE),
+                bpm: None,
+                scale: "SCALE_UNSPECIFIED",
+                density: None,
+                brightness: None,
+                guidance: None,
+            },
+            None,
+            |_, _| {},
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(audio.frames().len(), 20_000);
     }
 }

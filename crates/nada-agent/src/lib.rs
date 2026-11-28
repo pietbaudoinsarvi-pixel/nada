@@ -273,10 +273,14 @@ impl Conversation {
         let folder = dir.join(".nada");
         fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let text = serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())?;
-        let temporary = folder.join(format!("{CHAT_FILE}.tmp"));
-        fs::write(&temporary, text)
+        let temporary = folder.join(format!("{CHAT_FILE}.tmp-{}", std::process::id()));
+        if let Err(e) = fs::write(&temporary, text)
             .and_then(|()| fs::rename(&temporary, folder.join(CHAT_FILE)))
-            .map_err(|e| format!("Could not save the chat ({e})."))
+        {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Could not save the chat ({e})."));
+        }
+        Ok(())
     }
 
     /// The chat saved for this project, or an empty one when there is none.
@@ -375,6 +379,8 @@ impl Conversation {
                                     &mut draft,
                                     block,
                                     error.as_deref(),
+                                    label,
+                                    &api.key,
                                     &generate,
                                     &mut emit,
                                 )?);
@@ -390,14 +396,16 @@ impl Conversation {
                     }
                     "end_turn" => {
                         check_cancel(cancel)?;
-                        let answer = turn
-                            .content
-                            .iter()
-                            .filter(|block| block["type"] == "text")
-                            .filter_map(|block| block["text"].as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            .replace(&api.key, "[redacted]");
+                        let answer = messages::redact(
+                            &turn
+                                .content
+                                .iter()
+                                .filter(|block| block["type"] == "text")
+                                .filter_map(|block| block["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            &api.key,
+                        );
                         let (committed, pending) = if direction.preview_only && draft.changed() {
                             (false, Some(Box::new(draft.pending())))
                         } else {
@@ -424,7 +432,7 @@ impl Conversation {
             }
             Err(error) => {
                 emit(Event::Usage(usage).into());
-                Err(draft.failure(error))
+                Err(messages::redact(&draft.failure(error), &api.key))
             }
         }
     }

@@ -492,3 +492,29 @@ fn fal_cancel_sends_put_cancel_url_and_rejects_cross_origin_queue_urls() {
     q2_server.join().unwrap();
     cdn_server.join().unwrap();
 }
+
+#[test]
+fn same_origin_blocks_userinfo_and_normalizes_default_ports() {
+    assert!(same_origin(
+        "https://queue.fal.run",
+        "https://queue.fal.run:443/requests/1"
+    ));
+    assert!(!same_origin(
+        "https://queue.fal.run",
+        "https://queue.fal.run@evil.example/requests/1"
+    ));
+    assert!(!same_origin(
+        "https://queue.fal.run",
+        "https://queue.fal.run\\@evil.example/requests/1"
+    ));
+    assert!(!same_origin(
+        "https://queue.fal.run",
+        "http://queue.fal.run/requests/1"
+    ));
+
+    // FastAPI/Pydantic array error details are extracted cleanly and sanitized.
+    let body = json!({"detail": [{"loc": ["body", "seconds_total"], "msg": "must be <= 47"}]});
+    assert_eq!(extract_error_text(&body, KEY), "must be <= 47");
+    let leaked = json!({"detail": [{"msg": format!("invalid key {KEY}")}]});
+    assert_eq!(extract_error_text(&leaked, KEY), "");
+}
