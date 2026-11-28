@@ -469,3 +469,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 93
 
 > Ik denk dat je gewoon telkens maar 1 element voor je moet zien of een promptbox met vragen en opties of een aantal settings waar je aan kan draaien en aan kan zetten of een simpel arrangement view waar je dingen aan kan passen etc. Altijd met erbij staat wat je nu aan het doen bent en hoe dat in het grotere plaatje past. De prompt die alles start trouwens vraagt wat voor nummer je wil maken en maakt een bouwplan en richt afhankelijk daarvan de hele volgorde van de flow in en als je tussendoor zegt tegen de agent van ik wil eigenlijk nu even daar en daar aan tweaken dan pakt hij die opties erbij en legt hij uit wat je allemaal kan doen voor verschillende effecten enzo het is echt comprehensive guidance
+
+### 94
+
+> Heb je nog meer suggesties denk eerst eens mee met me
