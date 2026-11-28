@@ -1,6 +1,8 @@
-# Nada: spec
+# Nada Shesha: spec
 
-Status: 28 November 2026. Decided in an interview; the first version was built the same night. The README says what works and what has not been checked.
+*Sounds from another universe.*
+
+Status: 28 November 2026. Decided in interviews; built the same day. The README says what works and what still needs ears and hardware.
 
 ## What it is
 

@@ -1,8 +1,10 @@
-# Nada
+# Nada Shesha
+
+*Sounds from another universe.*
 
 ![Sound appearing out of stillness](artwork/hero.png)
 
-Nada is an AI-native studio for making music from sounds that did not exist before you asked for them.
+Nada Shesha is an AI-native experimental studio for making music from sounds that did not exist before you asked for them.
 
 You describe a sound: a guitar riff, a sitar drone, a texture nobody has heard. Nada generates it through the best cloud audio models and hands it to you as a clip or a playable instrument. Then you build the track, by hand, by prompt, or both. One prompt can change any setting in the project, as deeply as you ask.
 

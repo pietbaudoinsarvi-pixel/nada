@@ -225,3 +225,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 38
 
 > ja zet daarna verchillende neon instances in om alles nog eens goed na te kijken en te verbeteren
+
+### 39
+
+> We noemen hem Nada shesha : Tagline: Sounds from another universe
