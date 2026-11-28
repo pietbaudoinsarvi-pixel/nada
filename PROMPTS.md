@@ -342,3 +342,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 65
 
 > waarom lijkt er de hele tijd dezelfde midi sequence te komen als ik op chimera druk trouwens moet er niet bij iedere grote stap ook om een prompt gevraagd worden? Of een aantal suggesties gegeven worden qua woordensoep ofzo niet te precies maar meer vibes?
+
+### 66
+
+> ja bouw maar en maak een tutorial video voor alle functies

@@ -185,7 +185,7 @@ pub enum Command {
     Open(PathBuf),
     New(PathBuf),
     Example,
-    SeedChimera,
+    SeedChimera(Option<String>),
     NewPaint,
     NewVoid,
     SaveAs(PathBuf),
@@ -409,9 +409,13 @@ impl Worker {
                 self.open(path, LaunchMode::Normal, emit)
             }
             Command::Example => self.open(example()?, LaunchMode::Normal, emit),
-            Command::SeedChimera => {
-                let path = unique_studio_folder("Chimera")?;
-                let project = chimera_seed_project();
+            Command::SeedChimera(vibe) => {
+                let title = crate::vibes::folder_name_for_vibe(vibe.as_deref());
+                let path = unique_studio_folder(&title)?;
+                let project = crate::vibes::seed_chimera_universe(
+                    vibe.as_deref(),
+                    crate::vibes::fresh_salt(),
+                );
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Chimera, emit)
             }
@@ -778,122 +782,10 @@ fn unique_studio_folder(base: &str) -> Result<PathBuf, String> {
     Ok(root.join(name))
 }
 
-/// A living alien starter universe in Free time: Chimera with Lissajous orbit, Memory, Gravity,
-/// a shimmer Reverb return, and spacious haunting notes so pressing Space sounds otherworldly.
-/// The phrase loops four times and `alive` lets each repeat breathe a little differently.
+/// A living alien starter universe in Free time, newly generated on every call.
+#[cfg(test)]
 pub fn chimera_seed_project() -> Project {
-    use nada_core::project::{Bus, Device, NoteClip, Setting, Track};
-
-    let num = |v: f64| Setting::Number(v);
-    let choice = |v: &str| Setting::Choice(v.into());
-
-    let chimera = Device {
-        kind: "chimera".into(),
-        params: BTreeMap::from([
-            ("morph_x".into(), num(0.42)),
-            ("morph_y".into(), num(0.36)),
-            ("orbit_shape".into(), choice("lissajous")),
-            ("orbit_depth".into(), num(0.42)),
-            ("orbit_rate_hz".into(), num(0.14)),
-            ("body_warp".into(), num(0.08)),
-            ("breath".into(), num(0.42)),
-            ("stereo_spread".into(), num(0.72)),
-            ("attack_ms".into(), num(180.)),
-            ("release_ms".into(), num(1400.)),
-        ]),
-        ..Device::default()
-    };
-    let memory = Device {
-        name: Some("memory".into()),
-        kind: "memory".into(),
-        params: BTreeMap::from([
-            ("forgetting".into(), num(0.52)),
-            ("vividness".into(), num(0.72)),
-            ("drift_cents".into(), num(16.)),
-            ("span_ms".into(), num(820.)),
-            ("mix".into(), num(0.42)),
-        ]),
-        ..Device::default()
-    };
-    let gravity = Device {
-        name: Some("gravity".into()),
-        kind: "gravity".into(),
-        params: BTreeMap::from([
-            ("mass".into(), num(0.55)),
-            ("orbit".into(), num(0.52)),
-            ("doppler".into(), num(0.44)),
-            ("damping".into(), num(0.30)),
-            ("mix".into(), num(0.48)),
-        ]),
-        ..Device::default()
-    };
-    let reverb = Device {
-        name: Some("reverb".into()),
-        kind: "reverb".into(),
-        params: BTreeMap::from([
-            ("size".into(), num(0.88)),
-            ("decay_s".into(), num(6.2)),
-            ("damping".into(), num(0.38)),
-            ("shimmer".into(), num(0.34)),
-            ("mix".into(), num(1.0)),
-        ]),
-        ..Device::default()
-    };
-    let limiter = Device {
-        name: Some("limiter".into()),
-        kind: "limiter".into(),
-        params: BTreeMap::from([
-            ("ceiling_db".into(), num(-1.0)),
-            ("release_ms".into(), num(120.)),
-        ]),
-        ..Device::default()
-    };
-
-    let mut project = Project {
-        tempo_bpm: 72.,
-        key: "D Dorian".into(),
-        alive: 0.35,
-        order: vec!["chimera".into()],
-        return_order: vec!["room".into()],
-        ..Project::default()
-    };
-    project.tracks.insert(
-        "chimera".into(),
-        Track {
-            gain_db: -4.,
-            instrument: Some(chimera),
-            fx: vec![memory, gravity],
-            sends: BTreeMap::from([("room".into(), -7.)]),
-            clips: vec![Clip::Notes(NoteClip {
-                start_beats: 0.,
-                length_beats: 64.,
-                loop_beats: Some(16.),
-                notes: "\
-0    D3  5.5  0.62
-0.5  A3  5.0  0.54
-2    F4  4.5  0.58
-4.5  C5  4.0  0.46
-6.5  E4  4.5  0.52
-8    C3  6.0  0.60
-8.5  G3  5.5  0.50
-10   A4  4.5  0.54
-12.5 D4  3.2  0.48
-"
-                .into(),
-            })],
-            ..Track::default()
-        },
-    );
-    project.returns.insert(
-        "room".into(),
-        Bus {
-            gain_db: -2.,
-            fx: vec![reverb],
-            ..Bus::default()
-        },
-    );
-    project.master.fx.push(limiter);
-    project
+    crate::vibes::seed_chimera_universe(None, crate::vibes::fresh_salt())
 }
 
 fn example() -> Result<PathBuf, String> {
@@ -987,9 +879,10 @@ mod tests {
             "chimera"
         );
         assert_eq!(parsed.tracks["chimera"].fx.len(), 2);
-        assert_eq!(
-            parsed.alive, 0.35,
-            "the summoned phrase breathes on every repeat"
+        assert!(
+            parsed.alive > 0.0 && parsed.alive <= 1.0,
+            "the summoned phrase breathes on every repeat (alive = {})",
+            parsed.alive
         );
         assert!(parsed.returns.contains_key("room"));
         assert!(parsed.sections.is_empty());

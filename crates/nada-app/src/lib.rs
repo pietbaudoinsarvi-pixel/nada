@@ -13,6 +13,7 @@ mod rack;
 mod stillness;
 mod theme;
 mod timeline;
+mod vibes;
 
 use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
@@ -215,6 +216,8 @@ struct Studio {
     dialog: Option<Dialog>,
     icon: egui::TextureHandle,
     prompt: String,
+    vibe_seed: String,
+    vibe_salt: u64,
     messages: Vec<Message>,
     conversation: Conversation,
     ask_job: Option<(Receiver<cloud::Reply>, Arc<AtomicBool>)>,
@@ -313,6 +316,8 @@ impl Studio {
             dialog: None,
             icon,
             prompt: String::new(),
+            vibe_seed: String::new(),
+            vibe_salt: vibes::fresh_salt(),
             messages: Vec::new(),
             conversation: Conversation::default(),
             ask_job: None,

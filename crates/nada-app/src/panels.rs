@@ -358,7 +358,9 @@ impl Studio {
                         ui.close();
                     }
                     if ui.button("Summon a Chimera").clicked() {
-                        self.send(Command::SeedChimera);
+                        let vibe = (!self.vibe_seed.trim().is_empty())
+                            .then(|| self.vibe_seed.trim().to_owned());
+                        self.send(Command::SeedChimera(vibe));
                         ui.close();
                     }
                     if !self.prefs.recent.is_empty() {
@@ -680,6 +682,43 @@ impl Studio {
             if self.pending {
                 ui.label(small("Saving…"));
             }
+            // Whisper-quiet vibe word-soup chips when the prompt bar is ready for a spark.
+            if self.doc.is_some()
+                && self.ask_job.is_none()
+                && self.pending_change.is_none()
+                && self.prompt.trim().is_empty()
+            {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("shuffle").size(10.5).color(FAINT))
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(0.8, SOFT_LINE)),
+                        )
+                        .on_hover_text("Deal fresh vibe sparks")
+                        .clicked()
+                    {
+                        self.vibe_salt = crate::vibes::fresh_salt();
+                    }
+                    let sparks = crate::vibes::awaken_vibe_chips(self.vibe_salt, 3);
+                    for spark in sparks {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(&spark).size(10.5).color(MUTED))
+                                    .fill(DARK)
+                                    .stroke(Stroke::new(0.8, SOFT_LINE)),
+                            )
+                            .on_hover_text("Click to seed the assistant with this vibe")
+                            .clicked()
+                        {
+                            self.prompt = spark;
+                            ui.ctx()
+                                .memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -926,18 +965,69 @@ impl Studio {
         painter.circle_filled(center, 4., SAFFRON);
         let at = pos2(
             area.left() + (area.width() * 0.095).max(32.),
-            area.center().y - 146.,
+            area.center().y - 186.,
         );
         ui.scope_builder(
-            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(area.width() * 0.54, 320.))),
+            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(area.width() * 0.56, 400.))),
             |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 9.);
                 ui.label(strong("Nada Shesha", 46.).color(BONE));
                 ui.label(strong("Sounds from another universe.", 18.).color(GOLD));
                 ui.label(small(
-                    "Summon a morphing instrument, paint light into audio, or shape a piece by hand or with the assistant.",
+                    "Summon a unique morphing creature, paint light into audio, or drop a few loose words to shape a world.",
                 ));
-                ui.add_space(16.);
+                ui.add_space(12.);
+                // Quiet vibe seed bar + poetic word-soup chips so every summon births a new world.
+                let mut summon_now = false;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    let vibe_box = ui.add(
+                        TextEdit::singleline(&mut self.vibe_seed)
+                            .desired_width((ui.available_width() - 86.).clamp(180., 360.))
+                            .margin(vec2(10., 7.))
+                            .hint_text("Optional vibe or word-soup… (e.g. thawing obsidian)"),
+                    );
+                    if vibe_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        summon_now = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Shuffle").size(11.5).color(MUTED))
+                                .fill(RAISED)
+                                .stroke(Stroke::new(0.8, LINE)),
+                        )
+                        .on_hover_text("Stir fresh word-soup vibes")
+                        .clicked()
+                    {
+                        self.vibe_salt = crate::vibes::fresh_salt();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6., 5.);
+                    for chip in crate::vibes::world_vibe_chips(self.vibe_salt, 4) {
+                        let chosen = self.vibe_seed.eq_ignore_ascii_case(&chip);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(&chip)
+                                        .size(11.5)
+                                        .color(if chosen { GOLD } else { MUTED }),
+                                )
+                                .fill(if chosen { RAISED } else { DARK })
+                                .stroke(Stroke::new(
+                                    0.9,
+                                    if chosen { SAFFRON } else { SOFT_LINE },
+                                )),
+                            )
+                            .on_hover_text("Click to summon a Chimera universe in this mood")
+                            .clicked()
+                        {
+                            self.vibe_seed = chip;
+                            summon_now = true;
+                        }
+                    }
+                });
+                ui.add_space(10.);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
                     if action(ui, "Open First Light", true)
@@ -953,11 +1043,14 @@ impl Studio {
                                 .stroke(Stroke::new(1.0_f32, SAFFRON)),
                         )
                         .on_hover_text(
-                            "Seed a living alien starter universe in Free mode with Chimera, Memory, Gravity and shimmer reverb",
+                            "Every summon births a distinct Chimera creature, FX chain, and phrase — shaped by your vibe if entered",
                         )
                         .clicked()
+                        || summon_now
                     {
-                        self.send(Command::SeedChimera);
+                        let vibe = (!self.vibe_seed.trim().is_empty())
+                            .then(|| self.vibe_seed.trim().to_owned());
+                        self.send(Command::SeedChimera(vibe));
                     }
                     if action(ui, "Paint a Sound", false)
                         .on_hover_text("Open straight into a blank spectral canvas or load an image")
