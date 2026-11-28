@@ -1,6 +1,6 @@
 # Nada: spec
 
-Status: 28 November 2026. Decided in an interview, nothing built yet.
+Status: 28 November 2026. Decided in an interview; the first version was built the same night. The README says what works and what has not been checked.
 
 ## What it is
 
@@ -51,11 +51,10 @@ All permissive, checked on 28 November 2026.
 | MIDI in | midir |
 | Screen | egui with our own theme, one language and one program |
 | Resampling | rubato |
-| Stretch and tune | Signalsmith Stretch |
-| Tempo and key | stratum-dsp |
+| Stretch and tune | The pure Rust `timestretch` crate. Signalsmith Stretch needs a C++ toolchain and libclang to build |
+| Tempo and key | Our own analysis. stratum-dsp pulls in an MPL dependency |
 | Assistant | Claude through the Messages API, each maker's own key |
 
-Build order: 1 project file, engine and command line. 2 cloud generation. 3 the assistant. 4 the screen, MIDI and recording.
 
 ## Providers
 
@@ -79,6 +78,8 @@ How the five ways of shaping map onto this:
 
 ## Open
 
-- **The built-in set.** First version: four instruments (sampler, drums, texture, synth) and eight effects (EQ, filter, compressor, saturation, delay, reverb, modulation, limiter).
+- **Listening.** Everything was proven by measuring rendered audio. Nobody has heard it yet, so the reverb, the stretch and the instruments still need ears.
+- **Real hardware.** Sound card, MIDI keyboard, recording and latency are untested. So is opening the window on Windows.
 - **Vocals.** Left out of the first version.
+- **Later, from reading the mature DAWs:** tempo and time signature changes within a piece, sends before the fader, true peak metering, latency compensation, takes when recording a loop.
 - **The mark.** Four directions are in `artwork/`. Number 1 is in use until one is chosen.
