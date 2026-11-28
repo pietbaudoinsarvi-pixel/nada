@@ -305,3 +305,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 56
 
 > wat is een chimera
+
+### 57
+
+> waar is nada shesha nu?
