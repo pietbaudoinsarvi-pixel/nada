@@ -77,3 +77,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 9
 
 > give me links to make acounts on those websites
+
+### 10
+
+> Are they pro rata?
