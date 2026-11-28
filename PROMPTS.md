@@ -81,3 +81,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 10
 
 > Are they pro rata?
+
+### 11
+
+> ok i have the stability api key on my clipboard give me a place to paste it
