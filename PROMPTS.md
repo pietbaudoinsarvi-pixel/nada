@@ -156,3 +156,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 26
 
 > JA ok maar je denkt nogsteeds in theoretische frameworks om in te werken: Ik denk dat we het hele timing en pitch verhaal gewoon totaal los moeten laten dus lekker minimalistisch in de opties maar juist paradoxaal gezien veel vrijer en unieker in de uitkomst.
+
+### 27
+
+> ok infereer mijn intentie verder en stel nog meer vragen
