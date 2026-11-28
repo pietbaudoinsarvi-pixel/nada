@@ -1,10 +1,11 @@
 use super::*;
 use crate::model::{device, pitch_name, unique};
 use eframe::egui::{
-    Align, ComboBox, CursorIcon, FontId, Frame, Id, Layout, Rect, ScrollArea, Sense, Stroke,
-    UiBuilder, pos2, vec2,
+    Align, Align2, ComboBox, CursorIcon, FontId, Frame, Id, Layout, Pos2, Rect, Response,
+    ScrollArea, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2,
 };
 use nada_core::{
+    SAMPLE_RATE,
     devices::{Control, Param, Scale, spec, specs},
     project::{Device, Pad, Setting},
 };
@@ -15,6 +16,26 @@ pub struct KnobDrag {
     last_delta_y: f32,
     value: f64,
 }
+
+pub(super) struct RackDrag {
+    id: Id,
+    origin: Pos2,
+    previewed: Vec2,
+}
+
+const EQ_BANDS: [(&str, &str, &str); 4] = [
+    ("Low", "low_shelf_hz", "low_db"),
+    ("Mid A", "mid_hz", "mid_db"),
+    ("Mid B", "bell2_hz", "bell2_db"),
+    ("High", "high_shelf_hz", "high_db"),
+];
+
+const SAMPLE_MARKERS: [(&str, &str); 4] = [
+    ("Start", "start"),
+    ("End", "end"),
+    ("Loop start", "loop_start"),
+    ("Loop end", "loop_end"),
+];
 
 #[derive(Clone, Copy)]
 enum Slot<'a> {
@@ -187,7 +208,11 @@ impl Studio {
         let kind = instrument.map_or("None", |d| d.kind.as_str());
         let count = spec(kind).map_or(0, |s| s.params.len());
         let columns = count.clamp(3, 8);
-        let width = (columns as f32 * 74.).max(248.);
+        let width = if kind == "drums" {
+            488.
+        } else {
+            (columns as f32 * 74.).max(248.)
+        };
         card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
@@ -267,7 +292,20 @@ impl Studio {
                 if d.sound.is_some() {
                     self.sound_selector(ui, doc, channel, None, d.sound.as_deref().unwrap_or(""));
                 }
-                self.knobs(ui, doc, channel, Slot::Instrument, d, "instrument", columns);
+                let shown = if matches!(d.kind.as_str(), "sampler" | "texture") {
+                    self.sample_display(ui, doc, channel, d)
+                } else {
+                    std::borrow::Cow::Borrowed(d)
+                };
+                self.knobs(
+                    ui,
+                    doc,
+                    channel,
+                    Slot::Instrument,
+                    &shown,
+                    "instrument",
+                    columns,
+                );
                 if d.kind == "drums" {
                     self.drum_pads(ui, doc, channel, d);
                 }
@@ -305,83 +343,194 @@ impl Studio {
                 .show_ui(ui, |ui| {
                     for name in doc.project.sounds.keys() {
                         if ui.selectable_label(name == current, name).clicked() {
-                            let mut project = doc.project.clone();
-                            let d = channel
-                                .track_mut(&mut project)
-                                .unwrap()
-                                .instrument
-                                .as_mut()
-                                .unwrap();
-                            if let Some(key) = pad {
-                                d.pads.entry(key.into()).or_default().sound = name.clone();
-                            } else {
-                                d.sound = Some(name.clone());
-                            }
-                            self.edit(doc, project);
+                            self.assign_rack_sound(doc, channel, pad, name);
                         }
                     }
                 });
         });
     }
 
+    fn assign_rack_sound(
+        &mut self,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        pad: Option<&str>,
+        sound: &str,
+    ) {
+        let mut project = doc.project.clone();
+        let d = channel
+            .track_mut(&mut project)
+            .unwrap()
+            .instrument
+            .as_mut()
+            .unwrap();
+        if let Some(key) = pad {
+            d.pads.entry(key.into()).or_default().sound = sound.into();
+        } else {
+            d.sound = Some(sound.into());
+        }
+        self.edit(doc, project);
+    }
+
     fn drum_pads(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel, d: &Device) {
-        let id = ui.scope_id().with(("drum_pad", channel));
-        let mut pitch = ui.data(|data| data.get_temp::<u8>(id)).unwrap_or_else(|| {
-            d.pads
-                .keys()
-                .next()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(36)
-        });
-        ui.horizontal(|ui| {
-            ui.label(label("PAD"));
-            ui.add(egui::DragValue::new(&mut pitch).range(0..=127));
-            ui.data_mut(|data| data.insert_temp(id, pitch));
-            ui.label(small(pitch_name(pitch)));
-            ComboBox::from_id_salt("mapped_pads")
-                .selected_text("Mapped pads")
-                .show_ui(ui, |ui| {
-                    for key in d.pads.keys() {
-                        if let Ok(n) = key.parse::<u8>()
-                            && ui
-                                .button(format!("{} · {}", pitch_name(n), d.pads[key].sound))
-                                .clicked()
+        let id = ui.make_persistent_id(("drum_pad", channel));
+        let mut pitch = ui.data(|data| data.get_temp::<u8>(id)).unwrap_or(36);
+        let dragging_sound =
+            egui::DragAndDrop::has_payload_of_type::<crate::panels::SoundDrag>(ui.ctx());
+        ui.horizontal_top(|ui| {
+            egui::Grid::new(id.with("grid"))
+                .spacing(vec2(4., 4.))
+                .show(ui, |ui| {
+                    for row in (0..4).rev() {
+                        for n in (36 + row * 4)..(40 + row * 4) {
+                            let key = n.to_string();
+                            let pad = d.pads.get(&key);
+                            let label = pad.map_or_else(
+                                || format!("{n} · —"),
+                                |pad| format!("{n} · {}", pad.sound),
+                            );
+                            let active = n == pitch;
+                            let fill = if active {
+                                RAISED
+                            } else if pad.is_some() {
+                                INK
+                            } else {
+                                DARK
+                            };
+                            let response = ui.add_sized(
+                                [62., 30.],
+                                egui::Button::new(egui::RichText::new(&label).size(10.5).color(
+                                    if active {
+                                        BONE
+                                    } else if pad.is_some() {
+                                        MUTED
+                                    } else {
+                                        FAINT
+                                    },
+                                ))
+                                .fill(fill)
+                                .stroke(Stroke::new(1., if active { GOLD } else { LINE }))
+                                .selected(active)
+                                .truncate(),
+                            );
+                            if response.clicked() {
+                                pitch = n;
+                                if pad.is_some() {
+                                    self.hear_note(n);
+                                }
+                            }
+                            if dragging_sound && response.contains_pointer() {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    3.,
+                                    Stroke::new(1., GOLD),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            if let Some(sound) =
+                                response.dnd_release_payload::<crate::panels::SoundDrag>()
+                            {
+                                pitch = n;
+                                self.assign_rack_sound(doc, channel, Some(&key), &sound.0);
+                            }
+                            response.on_hover_text(if pad.is_some() {
+                                format!(
+                                    "{label}
+Click to audition · Drop a sound to replace"
+                                )
+                            } else {
+                                format!("Pad {n} · Drop a sound to assign")
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+
+            ui.vertical(|ui| {
+                let other: Vec<_> = d
+                    .pads
+                    .iter()
+                    .filter_map(|(key, pad)| {
+                        let n = key.parse::<u8>().ok()?;
+                        (!(36..=51).contains(&n)).then_some((n, pad))
+                    })
+                    .collect();
+                if !other.is_empty() {
+                    ComboBox::from_id_salt("other_pads")
+                        .selected_text(if (36..=51).contains(&pitch) {
+                            "Other pads".into()
+                        } else {
+                            format!("{pitch} · {}", pitch_name(pitch))
+                        })
+                        .show_ui(ui, |ui| {
+                            for (n, pad) in other {
+                                if ui
+                                    .selectable_label(pitch == n, format!("{n} · {}", pad.sound))
+                                    .clicked()
+                                {
+                                    pitch = n;
+                                }
+                            }
+                        });
+                }
+                let key = pitch.to_string();
+                let pad = d.pads.get(&key);
+                ui.horizontal(|ui| {
+                    ui.label(label(format!("PAD {pitch}")));
+                    if pad.is_some() {
+                        let used = doc
+                            .notes
+                            .get(channel.name())
+                            .into_iter()
+                            .flatten()
+                            .any(|clip| clip.notes.iter().any(|note| note.pitch == pitch));
+                        if ui
+                            .add_enabled(!used, egui::Button::new("Clear pad").small())
+                            .on_disabled_hover_text("This pad is used by notes in the track")
+                            .clicked()
                         {
-                            pitch = n;
-                            ui.data_mut(|data| data.insert_temp(id, n));
-                            ui.close();
+                            let mut project = doc.project.clone();
+                            let track = channel.track_mut(&mut project).unwrap();
+                            track.instrument.as_mut().unwrap().pads.remove(&key);
+                            track.automation.retain(|path, _| {
+                                !path.starts_with(&format!("instrument.pads.{key}."))
+                            });
+                            self.edit(doc, project);
                         }
                     }
                 });
-        });
-        let key = pitch.to_string();
-        let pad = d.pads.get(&key);
-        self.sound_selector(ui, doc, channel, Some(&key), pad.map_or("", |p| &p.sound));
-        if let Some(pad) = pad {
-            ui.horizontal(|ui| {
-                for param in spec("pad").unwrap().params {
-                    let value = match param.name {
-                        "gain_db" => pad.gain_db,
-                        "pan" => pad.pan,
-                        "pitch_semitones" => pad.pitch_semitones,
-                        "decay_ms" => pad.decay_ms,
-                        "choke_group" => f64::from(pad.choke_group),
-                        _ => param.default,
-                    };
-                    self.knob(
-                        ui,
-                        doc,
-                        Knob {
-                            channel,
-                            slot: Slot::Pad(&key),
-                            path: &format!("instrument.pads.{key}.{}", param.name),
-                            param,
-                        },
-                        value,
-                    );
+                self.sound_selector(ui, doc, channel, Some(&key), pad.map_or("", |p| &p.sound));
+                if let Some(pad) = pad {
+                    for row in spec("pad").unwrap().params.chunks(3) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.;
+                            for param in row {
+                                let value = match param.name {
+                                    "gain_db" => pad.gain_db,
+                                    "pan" => pad.pan,
+                                    "pitch_semitones" => pad.pitch_semitones,
+                                    "decay_ms" => pad.decay_ms,
+                                    "choke_group" => f64::from(pad.choke_group),
+                                    _ => param.default,
+                                };
+                                self.knob(
+                                    ui,
+                                    doc,
+                                    Knob {
+                                        channel,
+                                        slot: Slot::Pad(&key),
+                                        path: &format!("instrument.pads.{key}.{}", param.name),
+                                        param,
+                                    },
+                                    value,
+                                );
+                            }
+                        });
+                    }
                 }
             });
-        }
+        });
+        ui.data_mut(|data| data.insert_temp(id, pitch));
     }
 
     fn effect(
@@ -395,40 +544,29 @@ impl Studio {
         let name = effect.name.as_deref().unwrap_or(&effect.kind);
         let count = spec(&effect.kind).map_or(0, |s| s.params.len());
         let cols = count.clamp(3, 5);
-        let width = cols as f32 * 74.;
+        let width = if effect.kind == "limiter" {
+            260.
+        } else {
+            cols as f32 * 74.
+        };
+        let path = format!("fx.{name}");
         card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(label(pretty(&effect.kind).to_uppercase()));
-                    ui.label(strong(pretty(name), 16.));
-                });
+                ui.label(strong(pretty(name), 16.));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.menu_button("•••", |ui| {
-                        let list = channel.fx(&doc.project);
-                        for (label, target) in [
-                            ("Move left", i.checked_sub(1)),
-                            ("Move right", (i + 1 < list.len()).then_some(i + 1)),
-                        ] {
-                            if let Some(to) = target
-                                && ui.button(label).clicked()
-                            {
-                                let mut project = doc.project.clone();
-                                channel.fx_mut(&mut project).swap(i, to);
-                                self.edit(doc, project);
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Remove effect").clicked() {
-                            let mut project = doc.project.clone();
-                            channel.fx_mut(&mut project).remove(i);
-                            channel
-                                .automation_mut(&mut project)
-                                .retain(|key, _| !key.starts_with(&format!("fx.{name}.")));
-                            self.edit(doc, project);
-                            ui.close();
-                        }
-                    });
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove effect")
+                        .clicked()
+                    {
+                        let mut project = doc.project.clone();
+                        channel.fx_mut(&mut project).remove(i);
+                        channel
+                            .automation_mut(&mut project)
+                            .retain(|key, _| !key.starts_with(&format!("{path}.")));
+                        self.edit(doc, project);
+                    }
                     if action(
                         ui,
                         if effect.bypass { "Bypassed" } else { "On" },
@@ -441,18 +579,434 @@ impl Studio {
                         channel.fx_mut(&mut project)[i].bypass = !effect.bypass;
                         self.edit(doc, project);
                     }
+                    for (symbol, help, target) in [
+                        (
+                            ">",
+                            "Move right",
+                            (i + 1 < channel.fx(&doc.project).len()).then_some(i + 1),
+                        ),
+                        ("<", "Move left", i.checked_sub(1)),
+                    ] {
+                        if ui
+                            .add_enabled(target.is_some(), egui::Button::new(symbol).small())
+                            .on_hover_text(help)
+                            .clicked()
+                            && let Some(to) = target
+                        {
+                            let mut project = doc.project.clone();
+                            channel.fx_mut(&mut project).swap(i, to);
+                            self.edit(doc, project);
+                        }
+                    }
                 });
             });
-            self.knobs(
-                ui,
-                doc,
-                channel,
-                Slot::Effect(i),
-                effect,
-                &format!("fx.{name}"),
-                cols,
-            );
+            if effect.kind == "compressor" {
+                self.sidechain(ui, doc, channel, i, effect.sidechain.as_deref());
+            }
+            let slot = Slot::Effect(i);
+            let shown = match effect.kind.as_str() {
+                "eq" => self.eq_display(ui, doc, channel, i, effect, &path),
+                "compressor" | "limiter" => {
+                    let shown = self.device_with_drag(channel, &path, effect);
+                    dynamics_display(ui, &shown, None);
+                    shown
+                }
+                _ => std::borrow::Cow::Borrowed(effect),
+            };
+            self.knobs(ui, doc, channel, slot, &shown, &path, cols);
         });
+    }
+
+    fn sidechain(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        index: usize,
+        current: Option<&str>,
+    ) {
+        let mut next = current;
+        ui.horizontal(|ui| {
+            ui.label(small("Sidechain"));
+            ComboBox::from_id_salt((channel, index, "sidechain"))
+                .width(126.)
+                .truncate()
+                .selected_text(current.unwrap_or("None"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut next, None, "None");
+                    for track in &doc.project.order {
+                        if !matches!(channel, Channel::Track(name) if name == track) {
+                            ui.selectable_value(&mut next, Some(track.as_str()), track);
+                        }
+                    }
+                });
+        });
+        if next != current {
+            let mut project = doc.project.clone();
+            channel.fx_mut(&mut project)[index].sidechain = next.map(str::to_owned);
+            self.edit(doc, project);
+        }
+    }
+
+    fn device_with_drag<'a>(
+        &self,
+        channel: &Channel,
+        path: &str,
+        device: &'a Device,
+    ) -> std::borrow::Cow<'a, Device> {
+        let Some(drag) = &self.knob else {
+            return std::borrow::Cow::Borrowed(device);
+        };
+        if let Some(param) = spec(&device.kind)
+            .into_iter()
+            .flat_map(|s| s.params)
+            .find(|p| knob_id(channel, &format!("{path}.{}", p.name)) == drag.id)
+        {
+            let mut shown = device.clone();
+            shown
+                .params
+                .insert(param.name.into(), setting(param, drag.value));
+            std::borrow::Cow::Owned(shown)
+        } else {
+            std::borrow::Cow::Borrowed(device)
+        }
+    }
+
+    fn graph_drag(&mut self, r: &Response) -> Option<(Vec2, GraphEdit)> {
+        if r.drag_started()
+            && !self.pending
+            && let Some(origin) = r.ctx.input(|i| i.pointer.press_origin())
+        {
+            self.rack_drag = Some(RackDrag {
+                id: r.id,
+                origin,
+                previewed: Vec2::ZERO,
+            });
+        }
+        let due = self.preview_due();
+        let drag = self.rack_drag.as_mut().filter(|drag| drag.id == r.id)?;
+        let pointer = r
+            .ctx
+            .pointer_interact_pos()
+            .or_else(|| r.ctx.pointer_latest_pos())?;
+        let delta = pointer - drag.origin;
+        let edit = if r.drag_stopped() {
+            self.rack_drag = None;
+            GraphEdit::Commit
+        } else if due && delta != drag.previewed {
+            drag.previewed = delta;
+            GraphEdit::Preview
+        } else {
+            GraphEdit::Paint
+        };
+        Some((delta, edit))
+    }
+
+    fn graph_edit(
+        &mut self,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        slot: Slot<'_>,
+        device: &Device,
+        edit: GraphEdit,
+    ) {
+        let project = || {
+            let mut project = doc.project.clone();
+            match slot {
+                Slot::Instrument => {
+                    channel.track_mut(&mut project).unwrap().instrument = Some(device.clone())
+                }
+                Slot::Effect(i) => channel.fx_mut(&mut project)[i] = device.clone(),
+                _ => unreachable!(),
+            }
+            project
+        };
+        match edit {
+            GraphEdit::Commit => self.edit(doc, project()),
+            GraphEdit::Preview => self.preview(doc, project),
+            GraphEdit::Paint => {}
+        }
+    }
+
+    fn eq_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        index: usize,
+        d: &'a Device,
+        path: &str,
+    ) -> std::borrow::Cow<'a, Device> {
+        let area = display(ui, 112.);
+        let plot = area.shrink2(vec2(13., 16.)).translate(vec2(0., -3.));
+        let hz_to_x =
+            |hz: f64| plot.left() + plot.width() * (hz.clamp(20., 20000.) / 20.).log(1000.) as f32;
+        let db_to_y =
+            |db: f64| plot.center().y - plot.height() * (db.clamp(-18., 18.) / 36.) as f32;
+        let x_to_hz = |x: f32| 20. * 1000_f64.powf(f64::from((x - plot.left()) / plot.width()));
+        let mut shown = self.device_with_drag(channel, path, d);
+        let committed = EqResponse::new(&shown);
+        let handles = eq_handle_x(
+            plot,
+            EQ_BANDS.map(|(_, hz, _)| hz_to_x(param_value(&shown, hz))),
+        );
+        let mut active = None;
+        for (i, (name, hz, gain)) in EQ_BANDS.into_iter().enumerate() {
+            let x = handles[i];
+            let at = pos2(x, db_to_y(committed.db(x_to_hz(x))));
+            let response = ui
+                .interact(
+                    Rect::from_center_size(at, vec2(17., 20.)),
+                    ui.make_persistent_id((channel, path, name)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text(format!(
+                    "{name} · {:.0} Hz · {:+.1} dB",
+                    param_value(&shown, hz),
+                    param_value(&shown, gain),
+                ));
+            if let Some((delta, edit)) = self.graph_drag(&response) {
+                active = Some(i);
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                let next = shown.to_mut();
+                let frequency = param_value(d, hz);
+                let db = param_value(d, gain);
+                let gain_scale = if matches!(i, 0 | 3) { 2. } else { 1. };
+                if delta.x != 0. {
+                    let frequency = (frequency * 1000_f64.powf(f64::from(delta.x / plot.width())))
+                        .clamp(20., 20000.);
+                    write_visual_param(next, hz, frequency);
+                }
+                if delta.y != 0. {
+                    write_visual_param(
+                        next,
+                        gain,
+                        db - f64::from(delta.y / plot.height()) * 36. * gain_scale,
+                    );
+                }
+                self.graph_edit(doc, channel, Slot::Effect(index), next, edit);
+            } else if response.hovered() {
+                active = Some(i);
+            }
+        }
+
+        let painter = ui.painter_at(area);
+        let eq = EqResponse::new(&shown);
+        for (hz, label) in [
+            (20., "20 Hz"),
+            (100., "100"),
+            (1000., "1k"),
+            (10000., "10k"),
+            (20000., "20k"),
+        ] {
+            let x = hz_to_x(hz);
+            painter.vline(x, plot.y_range(), Stroke::new(1., SOFT_LINE));
+            painter.text(
+                pos2(x, area.bottom() - 4.),
+                if hz == 20. {
+                    Align2::LEFT_BOTTOM
+                } else if hz == 20000. {
+                    Align2::RIGHT_BOTTOM
+                } else {
+                    Align2::CENTER_BOTTOM
+                },
+                label,
+                FontId::proportional(9.),
+                FAINT,
+            );
+        }
+        for (step, label) in [(18., "+18"), (0., "0"), (-18., "−18")] {
+            let y = db_to_y(step);
+            painter.hline(
+                plot.x_range(),
+                y,
+                Stroke::new(1., if step == 0. { LINE } else { SOFT_LINE }),
+            );
+            painter.text(
+                pos2(plot.left(), y - 2.),
+                Align2::LEFT_BOTTOM,
+                label,
+                FontId::proportional(9.),
+                FAINT,
+            );
+        }
+        let curve = (0..=200)
+            .map(|i| {
+                let x = plot.left() + plot.width() * (i as f32 / 200.);
+                pos2(x, db_to_y(eq.db(x_to_hz(x))))
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            curve,
+            Stroke::new(1.7, if d.bypass { FAINT } else { GOLD }),
+        ));
+        let actual = EQ_BANDS.map(|(_, hz, _)| hz_to_x(param_value(&shown, hz)));
+        let handles = eq_handle_x(plot, actual);
+        for (i, x) in handles.into_iter().enumerate() {
+            let at = pos2(x, db_to_y(eq.db(x_to_hz(x))));
+            if (x - actual[i]).abs() > 1. {
+                painter.line_segment(
+                    [at, pos2(actual[i], db_to_y(eq.db(x_to_hz(actual[i]))))],
+                    Stroke::new(1., SAFFRON),
+                );
+            }
+            painter.circle(
+                at,
+                7.,
+                if active == Some(i) { GOLD } else { PANEL },
+                Stroke::new(1.2, GOLD),
+            );
+            painter.text(
+                at,
+                Align2::CENTER_CENTER,
+                ["L", "A", "B", "H"][i],
+                FontId::proportional(9.),
+                if active == Some(i) { DARK } else { BONE },
+            );
+        }
+        shown
+    }
+
+    fn sample_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        device: &'a Device,
+    ) -> std::borrow::Cow<'a, Device> {
+        let area = display(ui, 85.);
+        let painter = ui.painter_at(area);
+        let mut shown = self.device_with_drag(channel, "instrument", device);
+        let Some(wave) = device
+            .sound
+            .as_deref()
+            .and_then(|name| doc.assets.waveform(name))
+            .filter(|wave| wave.frames() > 0)
+        else {
+            painter.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "No waveform available",
+                FontId::proportional(11.),
+                FAINT,
+            );
+            return shown;
+        };
+        let plot = area.shrink2(vec2(9., 8.));
+        let x = |fraction: f64| plot.left() + fraction as f32 * plot.width();
+        let region = |a: f64, b: f64| Rect::from_x_y_ranges(x(a)..=x(b), plot.y_range());
+        let sampler = device.kind == "sampler";
+        let mut markers = [0.; 4];
+        let mut active = None;
+        let looping = sampler && param_value(&shown, "loop_on") != 0.;
+        if sampler {
+            markers = SAMPLE_MARKERS.map(|(_, key)| param_value(&shown, key));
+            for (i, (label, key)) in
+                SAMPLE_MARKERS
+                    .into_iter()
+                    .enumerate()
+                    .take(if looping { 4 } else { 2 })
+            {
+                let y = if i < 2 { plot.top() } else { plot.bottom() };
+                let response = ui
+                    .interact(
+                        Rect::from_center_size(pos2(x(markers[i]), y), vec2(17., 16.)),
+                        ui.make_persistent_id((channel, key, "sample_marker")),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                    .on_hover_text(format!("{label} · {:.1}%", markers[i] * 100.));
+                if let Some((delta, edit)) = self.graph_drag(&response) {
+                    active = Some(i);
+                    let committed = SAMPLE_MARKERS.map(|(_, key)| param_value(device, key));
+                    markers = sampler_markers(
+                        committed,
+                        i,
+                        committed[i] + f64::from(delta.x / plot.width()),
+                        looping,
+                    );
+                    let next = shown.to_mut();
+                    for (marker, (_, key)) in markers.into_iter().zip(SAMPLE_MARKERS) {
+                        write_visual_param(next, key, marker);
+                    }
+                    self.graph_edit(doc, channel, Slot::Instrument, next, edit);
+                } else if response.hovered() {
+                    active = Some(i);
+                }
+            }
+            painter.rect_filled(
+                region(markers[0], markers[1]),
+                0.,
+                SAFFRON.gamma_multiply(0.12),
+            );
+            if looping {
+                painter.rect_filled(
+                    region(markers[2], markers[3]),
+                    0.,
+                    SAFFRON.gamma_multiply(0.19),
+                );
+            }
+        } else {
+            let position = param_value(&shown, "position");
+            let reach = 0.5 * (param_value(&shown, "randomness") + param_value(&shown, "drift"));
+            let window = region((position - reach).max(0.), (position + reach).min(1.));
+            painter.rect_filled(window, 0., SAFFRON.gamma_multiply(0.14));
+            let spread = param_value(&shown, "spread") as f32 * plot.height() * 0.5;
+            let stereo = Rect::from_x_y_ranges(
+                window.x_range(),
+                plot.center().y - spread..=plot.center().y + spread,
+            );
+            painter.rect_filled(stereo, 0., SAFFRON.gamma_multiply(0.20));
+            painter.vline(x(position), plot.y_range(), Stroke::new(1.2, GOLD));
+            ui.interact(
+                plot,
+                ui.make_persistent_id((channel, "grain_window")),
+                Sense::hover(),
+            )
+            .on_hover_text(
+                "Grain source window · Position, randomness and drift
+Inner tint · Stereo spread",
+            );
+        }
+
+        painter.hline(plot.x_range(), plot.center().y, Stroke::new(1., LINE));
+        let columns = (plot.width().ceil() as usize).min(wave.frames()).max(1);
+        for i in 0..columns {
+            let start = i * wave.frames() / columns;
+            let end = (i + 1) * wave.frames() / columns;
+            if let Some(peak) = wave.peaks(start..end) {
+                let y = |amplitude: f32| {
+                    plot.center().y - amplitude.clamp(-1., 1.) * plot.height() * 0.44
+                };
+                let at = x((i as f64 + 0.5) / columns as f64);
+                let lo = y(peak.min[0].min(peak.min[1]));
+                let hi = y(peak.max[0].max(peak.max[1]));
+                painter.vline(at, hi..=lo.max(hi + 1.), Stroke::new(1., SAFFRON));
+            }
+        }
+        if sampler {
+            for (i, fraction) in markers
+                .into_iter()
+                .enumerate()
+                .take(if looping { 4 } else { 2 })
+            {
+                let x = x(fraction);
+                let color = if active == Some(i) || i < 2 {
+                    GOLD
+                } else {
+                    SAFFRON
+                };
+                let mark = if i < 2 { plot.top() } else { plot.bottom() };
+                painter.vline(x, plot.y_range(), Stroke::new(1.2, color));
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(x, mark), vec2(9., 7.)),
+                    2.,
+                    color,
+                );
+            }
+        }
+        shown
     }
 
     fn add_effect(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
@@ -573,7 +1127,7 @@ impl Studio {
 
     fn knob(&mut self, ui: &mut Ui, doc: &Arc<Document>, knob: Knob<'_>, value: f64) {
         let p = knob.param;
-        let id = Id::unique(("parameter", knob.channel, knob.path));
+        let id = knob_id(knob.channel, knob.path);
         let mut updated = None;
         let mut select_lane = false;
         let (rect, _) = ui.allocate_exact_size(vec2(70., 62.), Sense::hover());
@@ -588,6 +1142,18 @@ impl Studio {
             ui.spacing_mut().interact_size = vec2(12., 14.);
             ui.spacing_mut().button_padding = vec2(4., 2.);
             let (title_rect, title) = ui.allocate_exact_size(vec2(69., 20.), Sense::click());
+            if knob
+                .channel
+                .automation(&doc.project)
+                .get(knob.path)
+                .is_some_and(|lane| !lane.is_empty())
+            {
+                ui.painter().circle_filled(
+                    pos2(title_rect.right() - 3., title_rect.top() + 3.),
+                    2.3,
+                    GOLD,
+                );
+            }
             let mut job = egui::text::LayoutJob::simple(
                 param_name(p),
                 FontId::proportional(10.5),
@@ -749,6 +1315,255 @@ impl Studio {
     }
 }
 
+#[derive(Clone, Copy)]
+enum GraphEdit {
+    Paint,
+    Preview,
+    Commit,
+}
+
+fn knob_id(channel: &Channel, path: &str) -> Id {
+    Id::unique(("parameter", channel, path))
+}
+
+fn param_value(d: &Device, key: &str) -> f64 {
+    let param = spec(&d.kind)
+        .unwrap()
+        .params
+        .iter()
+        .find(|p| p.name == key)
+        .unwrap();
+    d.params
+        .get(key)
+        .and_then(|s| s.value(param).ok())
+        .unwrap_or(param.default)
+}
+
+fn write_visual_param(d: &mut Device, key: &str, value: f64) {
+    let param = spec(&d.kind)
+        .unwrap()
+        .params
+        .iter()
+        .find(|p| p.name == key)
+        .unwrap();
+    let value = value.clamp(param.min, param.max);
+    if value != param_value(d, key) {
+        d.params.insert(key.into(), setting(param, value));
+    }
+}
+
+fn display(ui: &mut Ui, height: f32) -> Rect {
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(100.), height), Sense::hover());
+    ui.painter()
+        .rect(rect, 4., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
+    rect
+}
+
+fn eq_handle_x(plot: Rect, anchors: [f32; 4]) -> [f32; 4] {
+    const GAP: f32 = 17.;
+    let mut ordered = [0, 1, 2, 3];
+    ordered.sort_by(|&a, &b| anchors[a].total_cmp(&anchors[b]));
+    let mut result = anchors;
+    let mut left = plot.left();
+    for (i, index) in ordered.into_iter().enumerate() {
+        let right = plot.right() - GAP * (3 - i) as f32;
+        result[index] = anchors[index].clamp(left.min(right), right);
+        left = result[index] + GAP;
+    }
+    result
+}
+
+struct EqResponse(Vec<(f64, f64, [f64; 3])>);
+
+impl EqResponse {
+    fn new(d: &Device) -> Self {
+        let value = |key| param_value(d, key);
+        let mut stages = Vec::with_capacity(6);
+        let k = 1. / 0.707;
+        if value("low_cut_hz") > 0. {
+            stages.push((prewarp(value("low_cut_hz")), k, [1., -k, -1.]));
+        }
+        if value("high_cut_hz") < 22000. {
+            stages.push((prewarp(value("high_cut_hz")), k, [0., 0., 1.]));
+        }
+        for (i, (_, frequency, gain)) in EQ_BANDS.into_iter().enumerate() {
+            let db = value(gain);
+            if db == 0. {
+                continue;
+            }
+            // Same prewarp, damping and output mix as the engine's TPT SVF.
+            let a = 10_f64.powf(db / 40.);
+            let g = prewarp(value(frequency));
+            let (g, k, mix) = match i {
+                0 => (g / a.sqrt(), k, [1., k * (a - 1.), a * a - 1.]),
+                3 => (g * a.sqrt(), k, [a * a, k * (1. - a) * a, 1. - a * a]),
+                _ => {
+                    let q = value(if i == 1 { "mid_q" } else { "bell2_q" });
+                    let k = 1. / (q * a);
+                    (g, k, [1., k * (a * a - 1.), 0.])
+                }
+            };
+            stages.push((g, k, mix));
+        }
+        Self(stages)
+    }
+
+    fn db(&self, hz: f64) -> f64 {
+        let warped = prewarp(hz);
+        self.0
+            .iter()
+            .map(|&(g, k, [dry, band, low])| {
+                // Evaluate (dry * D + band * s + low) / D at s = j * warped / g.
+                let r = warped / g;
+                let real = 1. - r * r;
+                let denominator = real.hypot(k * r);
+                let numerator = (dry * real + low).hypot((dry * k + band) * r);
+                20. * (numerator / denominator).log10()
+            })
+            .sum()
+    }
+}
+
+fn prewarp(hz: f64) -> f64 {
+    (std::f64::consts::PI * hz / f64::from(SAMPLE_RATE)).tan()
+}
+
+fn sampler_markers(mut markers: [f64; 4], index: usize, next: f64, looping: bool) -> [f64; 4] {
+    let [start, end, loop_start, loop_end] = markers;
+    let gap = 0.000_001_f64.min((end - start) * 0.5);
+    markers[index] = match index {
+        0 => next.clamp(0., end - gap),
+        1 => next.clamp(start + gap, 1.),
+        2 => next.clamp(start, (loop_end - gap).max(loop_start)),
+        _ => next.clamp((loop_start + gap).min(loop_end), end),
+    };
+    if looping && index < 2 {
+        let gap = gap.min((loop_end - loop_start) * 0.5);
+        markers[2] = loop_start.clamp(markers[0], markers[1] - gap);
+        markers[3] = loop_end.clamp(markers[2] + gap, markers[1]);
+    }
+    markers
+}
+
+fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
+    let area = display(ui, 101.);
+    let plot = Rect::from_min_max(area.min + vec2(25., 9.), area.max - vec2(67., 19.));
+    let painter = ui.painter_at(area);
+    let x = |db: f64| plot.left() + (plot.width() * ((db + 60.) / 72.) as f32);
+    let y = |db: f64| plot.bottom() - (plot.height() * ((db + 60.) / 72.) as f32);
+    let compressor = d.kind == "compressor";
+    let threshold = param_value(
+        d,
+        if compressor {
+            "threshold_db"
+        } else {
+            "ceiling_db"
+        },
+    );
+    let (ratio, knee, mix, makeup) = if compressor {
+        (
+            param_value(d, "ratio"),
+            param_value(d, "knee_db"),
+            param_value(d, "mix"),
+            param_value(d, "makeup_db"),
+        )
+    } else {
+        (f64::INFINITY, 0., 1., 0.)
+    };
+    for db in [-60., -30., 0.] {
+        painter.hline(plot.x_range(), y(db), Stroke::new(1., SOFT_LINE));
+        painter.vline(x(db), plot.y_range(), Stroke::new(1., SOFT_LINE));
+        painter.text(
+            pos2(plot.left() - 4., y(db)),
+            Align2::RIGHT_CENTER,
+            format!("{db:.0}"),
+            FontId::proportional(9.),
+            FAINT,
+        );
+    }
+    painter.line_segment(
+        [plot.left_bottom(), plot.right_top()],
+        Stroke::new(1., LINE),
+    );
+    painter.vline(
+        x(threshold),
+        plot.y_range(),
+        Stroke::new(1., SAFFRON.gamma_multiply(0.40)),
+    );
+    let points = (0..=144)
+        .map(|i| {
+            let input = -60. + i as f64 * 0.5;
+            let over = input - threshold;
+            let excess = if knee > 0. && over.abs() < knee * 0.5 {
+                (over + knee * 0.5).powi(2) / (2. * knee)
+            } else {
+                over.max(0.)
+            };
+            let wet = 10_f64.powf((excess * (ratio.recip() - 1.) + makeup) / 20.);
+            let out = input + 20. * (1. - mix + mix * wet).log10();
+            pos2(
+                x(input),
+                y(if d.bypass {
+                    input
+                } else {
+                    out.clamp(-60., 12.)
+                }),
+            )
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new(1.7, if d.bypass { FAINT } else { GOLD }),
+    ));
+    painter.text(
+        pos2(plot.left(), area.bottom() - 4.),
+        Align2::LEFT_BOTTOM,
+        "Input →  dB",
+        FontId::proportional(9.),
+        FAINT,
+    );
+    painter.text(
+        pos2(plot.left(), area.top() + 2.),
+        Align2::LEFT_TOP,
+        "Output",
+        FontId::proportional(9.),
+        FAINT,
+    );
+    let meter = Rect::from_min_max(
+        pos2(area.right() - 43., plot.top()),
+        pos2(area.right() - 34., plot.bottom()),
+    );
+    painter.rect(meter, 2., FIELD, Stroke::new(1., LINE), StrokeKind::Inside);
+    if let Some(db) = gr_db.filter(|db| db.is_finite() && !d.bypass) {
+        let height = meter.height() * (db.abs() / 24.).clamp(0., 1.);
+        if height > 0. {
+            painter.rect_filled(
+                Rect::from_min_size(meter.min, vec2(meter.width(), height)),
+                2.,
+                GOLD,
+            );
+        }
+    }
+    for db in [0, 12, 24] {
+        let y = meter.top() + meter.height() * (db as f32 / 24.);
+        painter.text(
+            pos2(meter.right() + 4., y),
+            Align2::LEFT_CENTER,
+            format!("{}", -db),
+            FontId::proportional(9.),
+            FAINT,
+        );
+    }
+    painter.text(
+        pos2(meter.center().x, area.bottom() - 4.),
+        Align2::CENTER_BOTTOM,
+        "GR",
+        FontId::proportional(9.),
+        MUTED,
+    );
+}
+
 fn knob_menu(r: egui::Response, p: &Param, lane: &mut bool, next: &mut Option<f64>) {
     r.on_hover_text(format!(
         "{}\nDouble-click to reset · right-click for automation",
@@ -851,5 +1666,44 @@ fn display_value(param: &Param, value: f64) -> String {
         "semitones" => format!("{value} st"),
         "octaves" => format!("{value} oct"),
         _ => format!("{value} {}", param.unit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eq() -> Device {
+        Device {
+            kind: "eq".into(),
+            ..Device::default()
+        }
+    }
+
+    #[test]
+    fn default_eq_is_flat_across_the_plot() {
+        let eq = EqResponse::new(&eq());
+        for hz in [20., 100., 1000., 5000., 20000.] {
+            assert!(eq.db(hz).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn bell_reaches_its_gain_at_the_center() {
+        let mut d = eq();
+        d.params.insert("mid_db".into(), Setting::Number(6.));
+        d.params.insert("mid_q".into(), Setting::Number(3.));
+        let eq = EqResponse::new(&d);
+        assert!((eq.db(1000.) - 6.).abs() < 1e-9);
+        assert!(eq.db(2000.) < 1.);
+    }
+
+    #[test]
+    fn cuts_are_three_db_down_at_their_corner() {
+        for (name, hz) in [("low_cut_hz", 100.), ("high_cut_hz", 12000.)] {
+            let mut d = eq();
+            d.params.insert(name.into(), Setting::Number(hz));
+            assert!((EqResponse::new(&d).db(hz) + 3.01).abs() < 0.01);
+        }
     }
 }

@@ -5,24 +5,135 @@ use eframe::egui::{
 };
 
 const KEYBOARD: f32 = 68.;
-const ROW: f32 = 12.;
+const MIN_NOTE: f64 = 0.001;
 const RULER: f32 = 23.;
 const VELOCITY: f32 = 48.;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Grid {
+    #[default]
+    Free,
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    Triplet,
+}
+
+impl Grid {
+    const CHOICES: [(Self, &'static str); 6] = [
+        (Self::Free, "Free"),
+        (Self::Quarter, "1/4"),
+        (Self::Eighth, "1/8"),
+        (Self::Sixteenth, "1/16"),
+        (Self::ThirtySecond, "1/32"),
+        (Self::Triplet, "1/8T"),
+    ];
+
+    fn step(self) -> Option<f64> {
+        match self {
+            Self::Free => None,
+            Self::Quarter => Some(1.),
+            Self::Eighth => Some(0.5),
+            Self::Sixteenth => Some(0.25),
+            Self::ThirtySecond => Some(0.125),
+            Self::Triplet => Some(1. / 3.),
+        }
+    }
+
+    fn snap(self, beat: f64) -> f64 {
+        self.step()
+            .map_or(beat, |step| (beat / step).round() * step)
+    }
+}
+
 pub struct Piano {
     initialized: bool,
     pitch: f32,
     scroll_x: f32,
+    zoom: f32,
+    row_height: f32,
+    guide: bool,
+    grid: Grid,
+    drag_pitch: Option<u8>,
+    paste_key_down: bool,
     selected: BTreeSet<usize>,
     selection_box: Option<Pos2>,
     gesture: Option<Gesture>,
     key: Option<u8>,
 }
+impl Default for Piano {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            pitch: 0.,
+            scroll_x: 0.,
+            zoom: 49.,
+            row_height: 14.,
+            guide: true,
+            grid: Grid::Free,
+            drag_pitch: None,
+            paste_key_down: false,
+            selected: BTreeSet::new(),
+            selection_box: None,
+            gesture: None,
+            key: None,
+        }
+    }
+}
+
 impl Piano {
+    pub(super) fn change_clip(&mut self) {
+        *self = Self {
+            zoom: self.zoom,
+            row_height: self.row_height,
+            guide: self.guide,
+            grid: self.grid,
+            paste_key_down: self.paste_key_down,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn paste_shortcut(&mut self, ctx: &Context) -> bool {
+        let mut paste = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed,
+                        modifiers,
+                        ..
+                    } => {
+                        // Winit handles Ctrl+V before egui sees the key press,
+                        // even with an empty system clipboard. It forwards
+                        // the release regardless of which key came up first.
+                        if *pressed {
+                            self.paste_key_down = true;
+                            paste |= modifiers.command_only();
+                        } else {
+                            paste |= !std::mem::take(&mut self.paste_key_down);
+                        }
+                    }
+                    egui::Event::WindowFocused(false) => {
+                        self.paste_key_down = false;
+                        paste = false;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        paste
+    }
+
+    fn snap(&self, beat: f64, alt: bool) -> f64 {
+        if alt { beat } else { self.grid.snap(beat) }
+    }
+
     pub fn cancel(&mut self) {
         self.selection_box = None;
         self.gesture = None;
+        self.drag_pitch = None;
     }
     pub fn pressed_key(&self) -> Option<u8> {
         self.key
@@ -50,6 +161,7 @@ struct Roll {
     zero: f32,
     zoom: f32,
     highest: f32,
+    row_height: f32,
     length: f64,
 }
 
@@ -58,13 +170,13 @@ impl Roll {
         self.zero + beat as f32 * self.zoom
     }
     fn y(&self, pitch: u8) -> f32 {
-        self.grid.top() + (self.highest - f32::from(pitch)) * ROW
+        self.grid.top() + (self.highest - f32::from(pitch)) * self.row_height
     }
     fn beat(&self, x: f32) -> f64 {
         f64::from((x - self.zero) / self.zoom).max(0.)
     }
     fn pitch(&self, y: f32) -> u8 {
-        (self.highest - ((y - self.grid.top()) / ROW).floor()).clamp(0., 127.) as u8
+        (self.highest - ((y - self.grid.top()) / self.row_height).floor()).clamp(0., 127.) as u8
     }
     fn note_rect(&self, note: Note) -> Rect {
         let x = self.x(note.start_beats);
@@ -73,7 +185,7 @@ impl Roll {
             pos2(x, y),
             pos2(
                 self.x(note.start_beats + note.length_beats).max(x + 3.),
-                y + ROW - 2.,
+                y + self.row_height - 2.,
             ),
         )
     }
@@ -102,25 +214,38 @@ impl Studio {
             });
             return;
         };
-        let (quantise, constrain) = self.piano_toolbar(ui, doc, clip, selection.is_some());
+        let drums = doc.project.tracks[track]
+            .instrument
+            .as_ref()
+            .filter(|instrument| instrument.kind == "drums")
+            .map(|instrument| &instrument.pads);
+        let (quantise, constrain) =
+            self.piano_toolbar(ui, doc, clip, selection.is_some(), drums.is_some());
         self.pitch_constraint ^= constrain;
-        if quantise && let Some((track, index, clip, notes)) = &selection {
+        if quantise
+            && let Some((track, index, clip, notes)) = &selection
+            && let Some(step) = self.piano.grid.step()
+        {
             let mut draft = notes.notes.clone();
             for &i in &self.piano.selected {
                 if let Some(note) = draft.get_mut(i) {
                     let end = clip.loop_beats.unwrap_or(clip.length_beats);
-                    let latest = ((end - note.length_beats) * 4.).floor().max(0.);
-                    note.start_beats = (note.start_beats * 4.).round().min(latest) * 0.25;
+                    let latest = ((end - note.length_beats) / step).floor().max(0.);
+                    note.start_beats = ((note.start_beats / step).round().min(latest)) * step;
                 }
             }
+            self.piano_focus = true;
             self.save_notes(doc, (track, *index), clip, &draft);
         }
         let area = ui.available_rect_before_wrap();
-        if area.height() < RULER + VELOCITY + ROW * 2. || area.width() < KEYBOARD + 50. {
+        let key_width = if drums.is_some() { 130. } else { KEYBOARD };
+        if area.height() < RULER + VELOCITY + self.piano.row_height * 2.
+            || area.width() < key_width + 50.
+        {
             return;
         }
         let grid = Rect::from_min_max(
-            pos2(area.left() + KEYBOARD, area.top() + RULER),
+            pos2(area.left() + key_width, area.top() + RULER),
             pos2(area.right() - 12., area.bottom() - VELOCITY),
         );
         let keys = Rect::from_min_max(
@@ -132,34 +257,52 @@ impl Studio {
             pos2(grid.right(), area.bottom() - 8.),
         );
         if !self.piano.initialized {
-            let (low, high) = if notes.notes.is_empty() {
+            let (low, high) = if let Some(pads) = drums {
+                let pitches = pads.keys().filter_map(|key| key.parse::<u8>().ok());
+                (
+                    pitches.clone().min().unwrap_or(36),
+                    pitches.max().unwrap_or(51),
+                )
+            } else if notes.notes.is_empty() {
                 (60, 72)
             } else {
                 (notes.low, notes.high)
             };
             let center = (f32::from(low) + f32::from(high)) * 0.5;
-            self.piano.pitch = (center + grid.height() / (ROW * 2.)).ceil();
+            self.piano.pitch = (center + grid.height() / (self.piano.row_height * 2.)).ceil();
             self.piano.initialized = true;
         }
         let length = clip.loop_beats.unwrap_or(clip.length_beats);
-        let zoom = self.zoom.max(32.);
-        if ui
-            .ctx()
-            .pointer_hover_pos()
-            .is_some_and(|p| area.contains(p))
+        if let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
+            && self.piano.gesture.is_none()
+            && self.piano.selection_box.is_none()
         {
-            let (scroll, shift) = ui.input(|i| (i.smooth_scroll_delta(), i.modifiers.shift));
-            if shift {
+            let (scroll, modifiers, zoom_delta) =
+                ui.input(|i| (i.smooth_scroll_delta(), i.modifiers, i.zoom_delta()));
+            if modifiers.ctrl || modifiers.command {
+                let before = self.piano.zoom;
+                self.piano.zoom = (before * zoom_delta).clamp(12., 600.);
+                let pivot = (pointer.x - grid.left()).clamp(0., grid.width());
+                self.piano.scroll_x =
+                    (self.piano.scroll_x + pivot) * self.piano.zoom / before - pivot;
+            } else if modifiers.alt {
+                let before = self.piano.row_height;
+                self.piano.row_height = (before * (scroll.y * 0.004).exp()).clamp(8., 28.);
+                let pivot = (pointer.y - grid.top()).clamp(0., grid.height());
+                self.piano.pitch += pivot / self.piano.row_height - pivot / before;
+            } else if modifiers.shift {
                 self.piano.scroll_x -= scroll.y + scroll.x;
             } else {
                 self.piano.scroll_x -= scroll.x;
-                self.piano.pitch += scroll.y / (ROW * 2.);
+                self.piano.pitch += scroll.y / (self.piano.row_height * 2.);
             }
         }
-        self.piano.pitch = self
-            .piano
-            .pitch
-            .clamp((grid.height() / ROW).ceil() - 1., 127.);
+        let zoom = self.piano.zoom;
+        let row_height = self.piano.row_height;
+        self.piano.pitch = self.piano.pitch.clamp(
+            (grid.height() / row_height - 1.).clamp(0., 127.).ceil(),
+            127.,
+        );
         let max_scroll = (length as f32 * zoom - grid.width()).max(0.);
         self.piano.scroll_x = self.piano.scroll_x.clamp(0., max_scroll);
         let zero = grid.left() - self.piano.scroll_x;
@@ -170,10 +313,11 @@ impl Studio {
             zero,
             zoom,
             highest: self.piano.pitch.floor(),
+            row_height,
             length,
         };
         let cursor_beat = self.position.beat - clip.start_beats;
-        self.paint_roll(ui, doc, clip, &roll, area, cursor_beat);
+        self.paint_roll(ui, doc, clip, &roll, area, cursor_beat, drums);
         if max_scroll > 0. {
             let bar = Rect::from_min_max(
                 pos2(grid.left(), velocity.bottom() + 2.),
@@ -231,7 +375,9 @@ impl Studio {
                 && let Some(p) = r.interact_pointer_pos()
             {
                 self.piano_focus = true;
-                self.locate(clip.start_beats + self.beat(roll.beat(p.x)));
+                let alt = ui.input(|i| i.modifiers.alt);
+                let local = self.piano.snap(roll.beat(p.x), alt).min(roll.length);
+                self.locate(clip.start_beats + local);
             }
             if r.drag_stopped()
                 && let Some(p) = r.interact_pointer_pos()
@@ -286,6 +432,7 @@ impl Studio {
         doc: &Document,
         clip: &NoteClip,
         editable: bool,
+        drums: bool,
     ) -> (bool, bool) {
         let mut quantise = false;
         let mut constrain = false;
@@ -307,19 +454,53 @@ impl Studio {
                     self.draw_tool = true;
                     self.piano_focus = true;
                 }
+                if !drums
+                    && ui
+                        .add(egui::Button::selectable(self.piano.guide, "Guide"))
+                        .on_hover_text("Show the keyboard and pitch guide")
+                        .clicked()
+                {
+                    self.piano.guide = !self.piano.guide;
+                    self.piano_focus = true;
+                }
+                let grid_name = Grid::CHOICES
+                    .iter()
+                    .find(|(grid, _)| *grid == self.piano.grid)
+                    .unwrap()
+                    .1;
+                egui::ComboBox::from_id_salt("piano_grid_step")
+                    .width(52.)
+                    .selected_text(grid_name)
+                    .show_ui(ui, |ui| {
+                        for (grid, name) in Grid::CHOICES {
+                            if ui
+                                .selectable_value(&mut self.piano.grid, grid, name)
+                                .clicked()
+                            {
+                                self.piano_focus = true;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Timing grid · Alt bypasses snap while editing");
                 quantise = ui
                     .add_enabled(
-                        editable && !self.piano.selected.is_empty(),
+                        editable
+                            && !self.piano.selected.is_empty()
+                            && self.piano.grid.step().is_some(),
                         egui::Button::new("Quantise"),
                     )
-                    .on_hover_text("Snap selected starts to the quarter-beat grid")
+                    .on_hover_text("Snap selected starts to the chosen grid")
+                    .on_disabled_hover_text("Select notes and a timing grid to quantise")
                     .clicked();
-                let key = doc.project.key_at(clip.start_beats);
-                constrain = action(ui, "In key", self.pitch_constraint)
-                    .on_hover_text("Keep new or moved notes in the section key")
-                    .clicked();
-                if !key.is_empty() {
-                    ui.label(small(key));
+                if !drums {
+                    let key = doc.project.key_at(clip.start_beats);
+                    constrain = action(ui, "In key", self.pitch_constraint)
+                        .on_hover_text("Keep new or moved notes in the section key")
+                        .clicked();
+                    if !key.is_empty() {
+                        ui.label(small(key));
+                    }
                 }
                 if clip.loop_beats.is_some() {
                     ui.label(small("Loop pattern"));
@@ -329,6 +510,7 @@ impl Studio {
         (quantise, constrain)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_roll(
         &self,
         ui: &Ui,
@@ -337,6 +519,7 @@ impl Studio {
         roll: &Roll,
         area: Rect,
         beat: f64,
+        drums: Option<&BTreeMap<String, nada_core::project::Pad>>,
     ) {
         let p = ui.painter_at(area);
         p.rect_filled(area, 0., DARK);
@@ -346,113 +529,125 @@ impl Studio {
         let keyboard = ui.painter_at(roll.keys);
         let left = roll.beat(roll.grid.left()).max(0.);
         let right = roll.beat(roll.grid.right()).min(roll.length);
-        let mut boundaries = vec![left, right];
-        for section in doc.project.sections.values() {
-            let start = section.start_beats - clip.start_beats;
-            let end = start + section.length_beats;
-            if left < start && start < right {
-                boundaries.push(start);
+        let ranges = if self.piano.guide && drums.is_none() && self.pitch_constraint {
+            let mut boundaries = vec![left, right];
+            for section in doc.project.sections.values() {
+                let start = section.start_beats - clip.start_beats;
+                let end = start + section.length_beats;
+                boundaries.extend([start, end].into_iter().filter(|b| left < *b && *b < right));
             }
-            if left < end && end < right {
-                boundaries.push(end);
-            }
-        }
-        boundaries.sort_by(f64::total_cmp);
-        let ranges: Vec<_> = boundaries
-            .windows(2)
-            .map(|pair| {
-                (
-                    pair[0],
-                    pair[1],
-                    pitch_scale(
-                        doc.project
-                            .key_at(clip.start_beats + (pair[0] + pair[1]) * 0.5),
-                    ),
-                )
-            })
-            .collect();
+            boundaries.sort_by(f64::total_cmp);
+            boundaries
+                .windows(2)
+                .filter_map(|pair| {
+                    let key = doc
+                        .project
+                        .key_at(clip.start_beats + (pair[0] + pair[1]) * 0.5);
+                    Some((pair[0], pair[1], pitch_scale(key)?))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let bottom = roll.pitch(roll.grid.bottom());
         for pitch in bottom..=roll.highest as u8 {
             let y = roll.y(pitch);
             let pc = pitch % 12;
             let black = matches!(pc, 1 | 3 | 6 | 8 | 10);
-            let key = Rect::from_min_size(pos2(roll.keys.left(), y), vec2(KEYBOARD, ROW));
-            let pressed = self.piano.key == Some(pitch) || self.held_keys.contains(&pitch);
-            keyboard.rect_filled(
-                key,
-                0.,
-                if pressed {
+            let key = Rect::from_min_size(
+                pos2(roll.keys.left(), y),
+                vec2(roll.keys.width(), roll.row_height),
+            );
+            let row = Rect::from_min_size(
+                pos2(roll.grid.left(), y),
+                vec2(roll.grid.width(), roll.row_height),
+            );
+            let pressed = self.piano.key == Some(pitch)
+                || self.held_keys.contains(&pitch)
+                || self.audition_note.is_some_and(|(note, _)| note == pitch);
+            if let Some(pads) = drums {
+                let pad = pads.get(&pitch.to_string());
+                if pad.is_some() {
+                    notes_area.rect_filled(row, 0., SAFFRON.gamma_multiply(0.10));
+                }
+                keyboard.rect_filled(key, 0., if pressed { RAISED } else { DARK });
+                let text = pad.map_or_else(
+                    || pitch.to_string(),
+                    |pad| format!("{pitch} · {}", pad.sound),
+                );
+                keyboard
+                    .with_clip_rect(key.intersect(roll.keys).shrink2(vec2(5., 0.)))
+                    .text(
+                        pos2(key.left() + 7., key.center().y),
+                        Align2::LEFT_CENTER,
+                        text,
+                        FontId::proportional(roll.row_height.clamp(8., 11.)),
+                        if pressed {
+                            BONE
+                        } else if pad.is_some() {
+                            GOLD
+                        } else {
+                            LINE
+                        },
+                    );
+                continue;
+            }
+            if pressed || self.piano.guide {
+                let color = if pressed {
                     SAFFRON
                 } else if black {
-                    RAISED
+                    FIELD
                 } else {
-                    Color32::from_rgb(116, 104, 88)
-                },
-            );
-            if black {
-                keyboard.rect_filled(
-                    Rect::from_min_size(key.min, vec2(KEYBOARD * 0.60, ROW - 1.)),
-                    0.,
-                    DARK,
-                );
+                    PANEL
+                };
+                keyboard.rect_filled(key, 0., color);
+            }
+            if self.piano.guide && !black {
+                notes_area.rect_filled(row, 0., PANEL.gamma_multiply(0.43));
+            }
+            for (start, end, (tonic, steps)) in &ranges {
+                let interval = (pc + 12 - tonic) % 12;
+                if steps.contains(&interval) {
+                    let r = Rect::from_min_max(
+                        pos2(roll.x(*start), y),
+                        pos2(roll.x(*end), y + roll.row_height),
+                    );
+                    notes_area.rect_filled(
+                        r,
+                        0.,
+                        SAFFRON.gamma_multiply(if interval == 0 { 0.18 } else { 0.09 }),
+                    );
+                }
             }
             if pc == 0 || pressed {
                 keyboard.text(
                     pos2(key.right() - 7., key.center().y),
                     Align2::RIGHT_CENTER,
                     pitch_name(pitch),
-                    FontId::proportional(10.),
-                    BONE,
+                    FontId::proportional(roll.row_height.clamp(8., 10.)),
+                    if pressed { BONE } else { FAINT },
                 );
             }
-            keyboard.hline(key.x_range(), key.bottom(), Stroke::new(1.0_f32, DARK));
-            let base = if black { FIELD } else { PANEL };
-            notes_area.rect_filled(
-                Rect::from_min_max(pos2(roll.grid.left(), y), pos2(roll.grid.right(), y + ROW)),
-                0.,
-                base,
-            );
-            for (start, end, key) in &ranges {
-                if let Some((tonic, notes)) = key {
-                    let interval = (pc + 12 - tonic) % 12;
-                    if notes.contains(&interval) {
-                        let r = Rect::from_min_max(
-                            pos2(roll.x(*start), y),
-                            pos2(roll.x(*end), y + ROW),
-                        );
-                        notes_area.rect_filled(
-                            r,
-                            0.,
-                            if interval == 0 {
-                                Color32::from_rgb(66, 52, 36)
-                            } else {
-                                Color32::from_rgb(48, 42, 34)
-                            },
-                        );
-                    }
-                }
+            if pc == 0 && self.piano.guide {
+                notes_area.hline(roll.grid.x_range(), y, Stroke::new(1., SOFT_LINE));
             }
-            notes_area.hline(
-                roll.grid.x_range(),
-                y,
-                Stroke::new(1.0_f32, if pc == 0 { LINE } else { SOFT_LINE }),
-            );
         }
         let tempo_grid = ui.painter_at(Rect::from_min_max(
             pos2(roll.grid.left(), area.top()),
             pos2(roll.grid.right(), roll.velocity.bottom()),
         ));
         let bar = bar_beats(&doc.project);
-        let spacing = if roll.zoom > 85. { 0.25 } else { 1. };
-        let start = (left / spacing).floor();
-        let end = (right / spacing).ceil();
-        for i in (start as i64)..=(end as i64) {
-            let b = i as f64 * spacing;
-            tempo_grid.vline(
-                roll.x(b),
-                roll.grid.top()..=roll.velocity.bottom(),
-                Stroke::new(1.0_f32, SOFT_LINE),
-            );
+        if let Some(step) = self.piano.grid.step() {
+            let spacing = step * (10. / (roll.zoom * step as f32)).ceil().max(1.) as f64;
+            let start = (left / spacing).ceil();
+            let end = (right / spacing).floor();
+            for i in (start as i64)..=(end as i64) {
+                tempo_grid.vline(
+                    roll.x(i as f64 * spacing),
+                    roll.grid.top()..=roll.velocity.bottom(),
+                    Stroke::new(1., SOFT_LINE),
+                );
+            }
         }
         let bar_step = (28. / (roll.zoom * bar as f32)).ceil().max(1.) as f64;
         let mut bar_number = (left / bar / bar_step).ceil() * bar_step;
@@ -512,7 +707,7 @@ impl Studio {
         };
         let resp = ui
             .interact(roll.keys, Id::unique("piano_keys"), Sense::drag())
-            .on_hover_text("Play these keys · computer keys A W C E D F T B Y H U J K");
+            .on_hover_text("Audition pitches · Shift-click to select notes on a row");
         if resp.is_pointer_button_down_on() {
             self.piano_focus = true;
             if ui.input(|i| i.modifiers.shift && i.pointer.primary_pressed())
@@ -597,7 +792,7 @@ impl Studio {
             let cursor = pos
                 .and_then(|p| choice(p, false).map(|(_, n)| (p, roll.note_rect(n))))
                 .map_or(CursorIcon::Crosshair, |(p, rect)| {
-                    if p.x >= rect.right() - 6. {
+                    if p.x >= resize_edge(rect) {
                         CursorIcon::ResizeHorizontal
                     } else {
                         CursorIcon::Grab
@@ -619,7 +814,7 @@ impl Studio {
             if let Some((index, note)) = choice(origin, velocity) {
                 let mode = if velocity {
                     Mode::Velocity
-                } else if origin.x >= roll.note_rect(note).right() - 6. {
+                } else if origin.x >= resize_edge(roll.note_rect(note)) {
                     Mode::Resize
                 } else {
                     Mode::Move
@@ -634,7 +829,8 @@ impl Studio {
                     mode,
                 });
             } else if !velocity && this.draw_tool {
-                let start = this.beat(roll.beat(origin.x)).max(0.);
+                let alt = ui.input(|i| i.modifiers.alt);
+                let start = this.piano.snap(roll.beat(origin.x), alt).max(0.);
                 let pitch = roll.pitch(origin.y);
                 if start < roll.length && allowed(pitch, start) {
                     let note = Note {
@@ -689,47 +885,63 @@ impl Studio {
         } else {
             false
         };
-        let ghost = self.piano.gesture.zip(pos).map(|(g, pos)| {
-            let mut n = g.note;
+        let gesture = self.piano.gesture.zip(pos);
+        let (ghost, change) = gesture.map_or((None, None), |(g, pos)| {
             let dx = f64::from((pos.x - g.origin.x) / roll.zoom);
-            let free = ui.input(|i| i.modifiers.alt);
-            let snap = |beat| if free { beat } else { self.beat(beat) };
-            let min = (if free { 0.001 } else { self.grid_min() }).min(roll.length);
-            match g.mode {
-                Mode::Draw | Mode::Resize => {
-                    let duration = if matches!(g.mode, Mode::Draw) && dx.abs() <= 0.05 {
-                        n.length_beats
-                    } else {
-                        let end = if matches!(g.mode, Mode::Draw) {
-                            n.start_beats + dx
-                        } else {
-                            n.start_beats + n.length_beats + dx
-                        };
-                        snap(end) - n.start_beats
-                    };
-                    n.length_beats = duration.clamp(
-                        min.min(roll.length - n.start_beats),
-                        roll.length - n.start_beats,
-                    );
+            let alt = ui.input(|i| i.modifiers.alt);
+            let snap = |beat| self.piano.snap(beat, alt);
+            let mut n = g.note;
+            let change = match g.mode {
+                Mode::Draw => {
+                    if dx.abs() > 0.05 {
+                        let available = roll.length - n.start_beats;
+                        n.length_beats = (snap(n.start_beats + dx) - n.start_beats)
+                            .clamp(MIN_NOTE.min(available), available);
+                    }
+                    return (Some(n), None);
+                }
+                Mode::Resize => {
+                    let end = n.start_beats + n.length_beats;
+                    let delta = if dx == 0. { 0. } else { snap(end + dx) - end };
+                    group_resize(notes, &self.piano.selected, roll.length, delta, MIN_NOTE)
                 }
                 Mode::Move => {
-                    n.start_beats =
-                        snap(n.start_beats + dx).clamp(0., (roll.length - n.length_beats).max(0.));
-                    let pitch = (i16::from(n.pitch) - ((pos.y - g.origin.y) / ROW).round() as i16)
-                        .clamp(0, 127) as u8;
-                    if allowed(pitch, n.start_beats) {
-                        n.pitch = pitch;
-                    }
-                }
-                Mode::Velocity => {
-                    n.velocity = f64::from(
-                        ((roll.velocity.bottom() - 3. - pos.y) / (roll.velocity.height() - 7.))
-                            .clamp(0., 1.),
+                    let delta = if dx == 0. {
+                        0.
+                    } else {
+                        snap(n.start_beats + dx) - n.start_beats
+                    };
+                    let pitch = ((g.origin.y - pos.y) / roll.row_height).round();
+                    group_move(
+                        notes,
+                        &self.piano.selected,
+                        roll.length,
+                        delta,
+                        pitch,
+                        allowed,
                     )
                 }
-            }
-            (g.index, n)
+                Mode::Velocity => {
+                    let velocity = ((roll.velocity.bottom() - 3. - pos.y)
+                        / (roll.velocity.height() - 7.))
+                        .clamp(0., 1.);
+                    Change::Velocity(f64::from(velocity) - n.velocity)
+                }
+            };
+            (Some(moved(n, change)), Some(change))
         });
+        if let Some(((g, _), note)) = gesture.zip(ghost)
+            && matches!(g.mode, Mode::Move)
+        {
+            let previous = self
+                .piano
+                .drag_pitch
+                .replace(note.pitch)
+                .unwrap_or(g.note.pitch);
+            if note.pitch != previous {
+                self.hear_note(note.pitch);
+            }
+        }
         let p = ui.painter_at(roll.grid);
         let lane = ui.painter_at(roll.velocity);
         let draw = |note, selected| {
@@ -762,66 +974,47 @@ impl Studio {
                 lane.circle_filled(xy, if selected { 3.4 } else { 2.5 }, color);
             }
         };
-        let moved = |i: usize, note: Note| {
-            let Some((Some(index), changed)) = ghost else {
-                return note;
-            };
-            if i == index {
-                return changed;
-            }
-            if matches!(self.piano.gesture.map(|g| g.mode), Some(Mode::Velocity))
-                && self.piano.selected.contains(&i)
-            {
-                return Note {
-                    velocity: (note.velocity + changed.velocity - notes[index].velocity)
-                        .clamp(0., 1.),
-                    ..note
-                };
-            }
-            note
-        };
         let left = roll.beat(roll.grid.left() - 8.);
         let right = roll.beat(roll.grid.right());
-        let dragged = ghost.and_then(|(i, _)| i);
         for (i, note) in cached.visible(left, right) {
-            if dragged != Some(i) {
-                draw(moved(i, note), self.piano.selected.contains(&i));
+            if change.is_none() || !self.piano.selected.contains(&i) {
+                draw(note, self.piano.selected.contains(&i));
             }
         }
-        if let Some((Some(i), note)) = ghost {
-            draw(note, self.piano.selected.contains(&i));
-        }
-        if let Some((None, note)) = ghost {
+        if let Some(change) = change {
+            for n in selected_notes(notes, &self.piano.selected) {
+                draw(moved(*n, change), true);
+            }
+        } else if let Some(note) = ghost {
             draw(note, true);
         }
-        if let Some((index, note)) = ghost
+        if let Some(((g, _), note)) = gesture.zip(ghost)
             && note.length_beats > 0.
             && (commit_pointer
                 || (self.preview_due() && ui.input(|i| i.pointer.delta() != Vec2::ZERO)))
         {
-            let mut draft: Vec<_> = notes
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, n)| moved(i, n))
-                .collect();
-            if index.is_none() {
+            let mut draft = notes.to_vec();
+            if let Some(change) = change {
+                for &i in &self.piano.selected {
+                    if let Some(n) = draft.get_mut(i) {
+                        *n = moved(*n, change);
+                    }
+                }
+            } else {
                 draft.push(note);
             }
-            let project = note_project(doc, selection, clip, &draft);
             if commit_pointer {
-                if index.is_none() {
+                if g.index.is_none() {
                     self.piano.selected = BTreeSet::from([draft.len() - 1]);
                 }
-                if matches!(
-                    self.piano.gesture.map(|g| g.mode),
-                    Some(Mode::Draw | Mode::Resize)
-                ) {
+                if matches!(g.mode, Mode::Draw | Mode::Resize) {
                     self.note_length = note.length_beats;
                 }
-                self.edit(doc, project);
+                self.save_notes(doc, selection, clip, &draft);
             } else if draft != notes {
-                self.preview(doc, || project);
+                self.preview(doc, || note_project(doc, selection, clip, &draft));
+            } else if self.preview_at.take().is_some() {
+                self.send(Command::Restore);
             }
         }
         if let Some(rect) = self
@@ -843,7 +1036,7 @@ impl Studio {
             }
         }
         if commit_pointer {
-            self.piano.gesture = None;
+            self.piano.cancel();
         }
 
         if r.secondary_clicked()
@@ -856,7 +1049,7 @@ impl Studio {
         }
     }
 
-    pub fn piano_keys(&mut self, ctx: &Context, doc: &Arc<Document>) {
+    pub fn piano_keys(&mut self, ctx: &Context, doc: &Arc<Document>, paste: bool) {
         if self.piano.gesture.is_some() {
             return;
         }
@@ -876,6 +1069,60 @@ impl Studio {
             )
         };
         let pressed = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        if pressed(Modifiers::COMMAND, Key::A) {
+            self.piano.selected = (0..notes.len()).collect();
+            ctx.request_repaint();
+            return;
+        }
+        let copy = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy))
+        });
+        if copy || pressed(Modifiers::COMMAND, Key::C) {
+            let copied: Vec<_> = selected_notes(notes, &self.piano.selected)
+                .copied()
+                .collect();
+            if !copied.is_empty() {
+                self.note_clipboard = copied;
+            }
+            return;
+        }
+        if paste {
+            if let Some(start) = self
+                .note_clipboard
+                .iter()
+                .map(|n| n.start_beats)
+                .reduce(f64::min)
+            {
+                let beat = if self.running {
+                    self.position.beat
+                } else {
+                    self.cue
+                } - clip.start_beats;
+                let at = if clip.loop_beats.is_some() && (0. ..clip.length_beats).contains(&beat) {
+                    beat.rem_euclid(length)
+                } else {
+                    beat.clamp(0., length)
+                };
+                let mut draft = notes.to_vec();
+                draft.extend(self.note_clipboard.iter().filter_map(|n| {
+                    let start_beats = at + (n.start_beats - start);
+                    let length_beats = n.length_beats.min(length - start_beats);
+                    (length_beats >= MIN_NOTE.min(n.length_beats) && allowed(n.pitch, start_beats))
+                        .then_some(Note {
+                            start_beats,
+                            length_beats,
+                            ..*n
+                        })
+                }));
+                if draft.len() > notes.len() {
+                    self.piano.selected = (notes.len()..draft.len()).collect();
+                    self.save_notes(doc, selection, clip, &draft);
+                }
+            }
+            return;
+        }
         if !ctx.input(|i| {
             i.events.iter().any(|event| {
                 matches!(
@@ -945,13 +1192,26 @@ impl Studio {
                 0
             };
             if step != 0 {
+                let change = group_move(
+                    notes,
+                    &self.piano.selected,
+                    length,
+                    0.,
+                    step as f32,
+                    allowed,
+                );
+                let mut pitch = None;
                 for &i in &self.piano.selected {
                     if let Some(n) = draft.get_mut(i) {
-                        let pitch = (i16::from(n.pitch) + step).clamp(0, 127) as u8;
-                        if allowed(pitch, n.start_beats) {
-                            n.pitch = pitch;
+                        let next = moved(*n, change);
+                        if next.pitch != n.pitch {
+                            pitch = Some(pitch.map_or(next.pitch, |p: u8| p.min(next.pitch)));
+                            *n = next;
                         }
                     }
+                }
+                if let Some(pitch) = pitch {
+                    self.hear_note(pitch);
                 }
             }
             if pressed(Modifiers::NONE, Key::S) {
@@ -1001,14 +1261,131 @@ fn note_project(
 }
 
 fn allows_pitch(doc: &Document, track: &str, beat: f64, pitch: u8, in_key: bool) -> bool {
-    if in_key
-        && let Some((tonic, steps)) = pitch_scale(doc.project.key_at(beat))
-        && !steps.contains(&((pitch % 12 + 12 - tonic) % 12))
-    {
+    let Some(instrument) = &doc.project.tracks[track].instrument else {
         return false;
+    };
+    if instrument.kind == "drums" {
+        return instrument.pads.contains_key(&pitch.to_string());
     }
-    doc.project.tracks[track]
-        .instrument
-        .as_ref()
-        .is_some_and(|d| d.kind != "drums" || d.pads.contains_key(&pitch.to_string()))
+    !in_key
+        || pitch_scale(doc.project.key_at(beat))
+            .is_none_or(|(tonic, steps)| steps.contains(&((pitch % 12 + 12 - tonic) % 12)))
+}
+
+fn resize_edge(rect: Rect) -> f32 {
+    rect.right() - 6_f32.min(rect.width() * 0.35)
+}
+
+fn selected_notes<'a>(
+    notes: &'a [Note],
+    selected: &'a BTreeSet<usize>,
+) -> impl Iterator<Item = &'a Note> {
+    selected.iter().filter_map(|&i| notes.get(i))
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Move { beats: f64, pitch: i16 },
+    Resize(f64),
+    Velocity(f64),
+}
+
+fn moved(mut note: Note, change: Change) -> Note {
+    match change {
+        Change::Move { beats, pitch } => {
+            note.start_beats += beats;
+            note.pitch = (i16::from(note.pitch) + pitch) as u8;
+        }
+        Change::Resize(beats) => note.length_beats += beats,
+        Change::Velocity(delta) => note.velocity = (note.velocity + delta).clamp(0., 1.),
+    }
+    note
+}
+
+fn group_move(
+    notes: &[Note],
+    selected: &BTreeSet<usize>,
+    length: f64,
+    beats: f64,
+    pitch: f32,
+    allowed: impl Fn(u8, f64) -> bool,
+) -> Change {
+    let (mut left, mut right, mut low, mut high) = (-length, length, -127i16, 127i16);
+    for n in selected_notes(notes, selected) {
+        left = left.max(-n.start_beats);
+        right = right.min((length - n.start_beats - n.length_beats).max(0.));
+        low = low.max(-i16::from(n.pitch));
+        high = high.min(127 - i16::from(n.pitch));
+    }
+    let beats = beats.clamp(left, right);
+    let mut pitch = (pitch as i16).clamp(low, high);
+    if pitch != 0
+        && !selected_notes(notes, selected)
+            .all(|n| allowed((i16::from(n.pitch) + pitch) as u8, n.start_beats + beats))
+    {
+        pitch = 0;
+    }
+    Change::Move { beats, pitch }
+}
+
+fn group_resize(
+    notes: &[Note],
+    selected: &BTreeSet<usize>,
+    length: f64,
+    beats: f64,
+    min: f64,
+) -> Change {
+    let (mut low, mut high) = (-length, length);
+    for n in selected_notes(notes, selected) {
+        low = low.max(min.min(n.length_beats) - n.length_beats);
+        high = high.min((length - n.start_beats - n.length_beats).max(0.));
+    }
+    Change::Resize(beats.clamp(low, high))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> [Note; 2] {
+        [
+            Note {
+                start_beats: 0.5,
+                pitch: 120,
+                length_beats: 1.,
+                velocity: 0.8,
+            },
+            Note {
+                start_beats: 1.5,
+                pitch: 126,
+                length_beats: 2.,
+                velocity: 0.6,
+            },
+        ]
+    }
+
+    #[test]
+    fn moving_a_selection_clamps_one_delta_for_the_whole_group() {
+        let notes = pair();
+        let selected = BTreeSet::from([0, 1]);
+        let change = group_move(&notes, &selected, 4., 2., 5., |_, _| true);
+        let [a, b] = notes.map(|n| moved(n, change));
+        assert_eq!((a.start_beats, b.start_beats), (1., 2.));
+        assert_eq!((a.pitch, b.pitch), (121, 127));
+
+        let change = group_move(&notes, &selected, 4., -2., -127., |_, _| true);
+        let [a, b] = notes.map(|n| moved(n, change));
+        assert_eq!((a.start_beats, b.start_beats), (0., 1.));
+        assert_eq!((a.pitch, b.pitch), (0, 6));
+    }
+
+    #[test]
+    fn resizing_a_selection_clamps_one_delta_for_the_whole_group() {
+        let notes = pair();
+        let selected = BTreeSet::from([0, 1]);
+        let change = group_resize(&notes, &selected, 4., 2., 0.25);
+        assert_eq!(notes.map(|n| moved(n, change).length_beats), [1.5, 2.5]);
+        let change = group_resize(&notes, &selected, 4., -2., 0.25);
+        assert_eq!(notes.map(|n| moved(n, change).length_beats), [0.25, 1.25]);
+    }
 }
