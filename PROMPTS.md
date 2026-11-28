@@ -85,3 +85,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 11
 
 > ok i have the stability api key on my clipboard give me a place to paste it
+
+### 12
+
+> to run that i have to copy it taking the key out of my clipboard
