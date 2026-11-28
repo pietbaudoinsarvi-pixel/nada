@@ -438,7 +438,10 @@ fn write_wav_atomic(
         writer
             .finalize()
             .map_err(|e| format!("WAV finalize: {e}"))?;
-        let sync_file = File::open(&tmp_path).map_err(|e| format!("WAV sync open: {e}"))?;
+        let sync_file = fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("WAV sync open: {e}"))?;
         sync_file.sync_all().map_err(|e| format!("WAV sync: {e}"))?;
         Ok(())
     })();
