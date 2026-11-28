@@ -125,3 +125,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 21
 
 > hi were going to work on nada my ai daw you can find it yourself i think this is the first time i work with gemini and antigravity
+
+### 22
+
+> ok als het goed is heb ik fable nu afgesloten je kan de claude code en codex clis aanroepen om werk te verdelen jij mag het weten maak de app zo goed als hij kan zijn analyseer eerst inderdaad mar dat heb je al gedaan stel me eventueel vragen om de specs nog beter te krijgen
