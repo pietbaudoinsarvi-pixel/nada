@@ -16,7 +16,7 @@ use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
     model::{Channel, bar_beats, note_text},
     panels::{Dialog, Preferences, SoundForm},
-    project_io::{Command, Document, Event},
+    project_io::{Command, Document, Event, LaunchMode},
     theme::*,
 };
 use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuilder, vec2};
@@ -37,9 +37,13 @@ use std::{
 };
 
 pub fn launch() -> Result<(), String> {
-    let icon = image::load_from_memory(include_bytes!("../../../artwork/icon-1.png"))
+    let icon = image::load_from_memory(include_bytes!("../../../artwork/icon-3.png"))
         .map_err(|e| e.to_string())?
         .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let mark = image::load_from_memory(include_bytes!("../../../artwork/mark-3.png"))
+        .map_err(|e| e.to_string())?
+        .resize_exact(128, 128, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
     let window_icon = egui::IconData {
         width: 64,
@@ -55,17 +59,17 @@ pub fn launch() -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "Nada",
+        "Nada Shesha",
         options,
         Box::new(move |creation| {
             let ctx = &creation.egui_ctx;
             install(ctx);
-            let icon = ctx.load_texture(
-                "Nada mark",
-                egui::ColorImage::from_rgba_unmultiplied([64, 64], icon.as_raw()),
+            let mark = ctx.load_texture(
+                "Nada Shesha mark",
+                egui::ColorImage::from_rgba_unmultiplied([128, 128], mark.as_raw()),
                 egui::TextureOptions::LINEAR,
             );
-            Ok(Box::new(Studio::new(ctx, icon)))
+            Ok(Box::new(Studio::new(ctx, mark)))
         }),
     )
     .map_err(|e| e.to_string())
@@ -166,6 +170,7 @@ struct Studio {
     editor: Editor,
     knob: Option<rack::KnobDrag>,
     rack_drag: Option<rack::RackDrag>,
+    deep_open: BTreeSet<String>,
     automation: Vec<(Channel, String)>,
     automation_drag: Option<timeline::AutomationDrag>,
     fade_drag: Option<timeline::FadeDrag>,
@@ -259,6 +264,7 @@ impl Studio {
             editor: Editor::Devices,
             knob: None,
             rack_drag: None,
+            deep_open: BTreeSet::new(),
             automation: Vec::new(),
             automation_drag: None,
             fade_drag: None,
@@ -312,7 +318,7 @@ impl Studio {
         }
     }
 
-    fn loaded(&mut self, doc: Arc<Document>, reset: bool) {
+    fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
             self.cancel_ask();
@@ -347,6 +353,7 @@ impl Studio {
             self.section = None;
             self.clips_selected.clear();
             self.automation.clear();
+            self.deep_open.clear();
             self.view = View::Arrangement;
             self.piano = piano::Piano::default();
             self.editor = Editor::Devices;
@@ -356,7 +363,32 @@ impl Studio {
             self.prefs.recent.insert(0, doc.dir.clone());
             self.prefs.recent.truncate(8);
             self.send(Command::SavePreferences(self.prefs.clone()));
-            self.notice(format!("Opened {}", title(&doc)));
+            match mode {
+                LaunchMode::Chimera => {
+                    self.pulse = false;
+                    self.snap = false;
+                    self.editor = Editor::Devices;
+                    self.notice(
+                        "Summoned a Chimera · press Space to listen, drag the XY pad to morph",
+                    );
+                }
+                LaunchMode::Paint => {
+                    self.pulse = false;
+                    self.snap = false;
+                    self.editor = Editor::Paint;
+                    self.paint.blank(8.);
+                    self.notice("Paint with light, or load an image to hear it");
+                }
+                LaunchMode::Void => {
+                    self.pulse = false;
+                    self.snap = false;
+                    self.editor = Editor::Devices;
+                    self.notice("Opened an empty void");
+                }
+                LaunchMode::Normal => {
+                    self.notice(format!("Opened {}", title(&doc)));
+                }
+            }
         } else if let Some(track) = &self.track {
             if track.track(&doc.project).is_none() && track.bus(&doc.project).is_none() {
                 self.track = doc.project.order.first().cloned().map(Channel::Track);
@@ -413,7 +445,7 @@ impl Studio {
     fn poll(&mut self) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
-                Event::Loaded(doc, reset) => self.loaded(doc, reset),
+                Event::Loaded(doc, reset, mode) => self.loaded(doc, reset, mode),
                 Event::Status(text) => {
                     self.notice(text);
                     self.pending = false;
@@ -1130,6 +1162,78 @@ impl Studio {
             && !ctx.any_popup_open()
             && !self.settings
             && self.dialog.is_none()
+            && self.export.is_none()
+    }
+
+    /// Put `sound` into the selected Chimera track's first built-in archetype corner (or corner A),
+    /// or summon a fresh Chimera track with `sound` in corner A if the active track isn't Chimera.
+    pub(crate) fn assign_to_chimera(
+        &mut self,
+        doc: &Arc<Document>,
+        mut project: Project,
+        sound: &str,
+    ) {
+        use nada_core::devices::chimera::{Archetype, DEFAULT_CORNERS};
+        use nada_core::project::Device;
+
+        let active_chimera = match &self.track {
+            Some(Channel::Track(track))
+                if project
+                    .tracks
+                    .get(track)
+                    .and_then(|t| t.instrument.as_ref())
+                    .is_some_and(|d| d.kind == "chimera") =>
+            {
+                Some(track.clone())
+            }
+            _ => None,
+        };
+        let (track, corner_idx) = if let Some(track) = active_chimera {
+            let device = project
+                .tracks
+                .get_mut(&track)
+                .unwrap()
+                .instrument
+                .as_mut()
+                .unwrap();
+            let mut corners: Vec<String> = (0..4)
+                .map(|i| {
+                    device
+                        .corners
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| DEFAULT_CORNERS[i].key().into())
+                })
+                .collect();
+            let i = corners
+                .iter()
+                .position(|c| Archetype::from_key(c).is_some())
+                .unwrap_or(0);
+            corners[i] = sound.to_owned();
+            device.corners = corners;
+            (track, i)
+        } else {
+            let mut corners: Vec<String> = DEFAULT_CORNERS
+                .into_iter()
+                .map(|a| a.key().to_owned())
+                .collect();
+            corners[0] = sound.to_owned();
+            let device = Device {
+                kind: "chimera".into(),
+                corners,
+                ..Device::default()
+            };
+            let track = model::add_track(&mut project, "chimera", Some(device));
+            (track, 0)
+        };
+        let letter = ["A", "B", "C", "D"][corner_idx];
+        self.select(Channel::Track(track.clone()), None);
+        self.editor = Editor::Devices;
+        self.piano_focus = false;
+        self.edit(doc, project);
+        self.notice(format!(
+            "Loaded {sound} into {track} Chimera corner {letter} · one undo step"
+        ));
     }
 
     fn cancel_gestures(&mut self) {
@@ -1249,14 +1353,7 @@ impl Studio {
         let down = ctx.input(|i| {
             keyboard
                 .iter()
-                .filter(|(key, _)| {
-                    enabled
-                        && i.focused
-                        && !i.modifiers.any()
-                        && i.key_down(*key)
-                        && !self.settings
-                        && self.dialog.is_none()
-                })
+                .filter(|(key, _)| enabled && i.focused && !i.modifiers.any() && i.key_down(*key))
                 .map(|(_, note)| *note)
                 .collect::<BTreeSet<_>>()
         });
@@ -1411,7 +1508,7 @@ impl Studio {
                 .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
         });
         if !other.is_empty() {
-            self.error("Nada takes WAV files, and PNG or JPEG pictures for Paint.");
+            self.error("Nada Shesha takes WAV files, and PNG or JPEG pictures for Paint.");
         }
         if wavs.is_empty() {
             return;

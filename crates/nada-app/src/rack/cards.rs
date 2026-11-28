@@ -178,16 +178,16 @@ impl Studio {
     ) -> Cow<'a, Device> {
         let shown = self.device_with_drag(channel, path, d);
         let models = amp_models(d);
-        for (field, current) in ["model_a", "model_b"].into_iter().zip(&models) {
-            let mut chosen = None;
-            ui.horizontal(|ui| {
-                ui.label(small(if field == "model_a" {
-                    "Model A"
-                } else {
-                    "Model B"
-                }));
+        let mut updates: [Option<String>; 2] = [None, None];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            for (slot_idx, (field, current)) in
+                ["model_a", "model_b"].into_iter().zip(&models).enumerate()
+            {
+                let mut chosen = None;
+                ui.label(small(if slot_idx == 0 { "A" } else { "B" }));
                 ComboBox::from_id_salt((channel, index, field))
-                    .width(150.)
+                    .width(182.)
                     .truncate()
                     .selected_text(rig_label(current))
                     .show_ui(ui, |ui| {
@@ -208,11 +208,16 @@ impl Studio {
                         }
                     });
                 if let Some(problem) = doc.assets.rig_error(current) {
-                    ui.label(egui::RichText::new("missing").size(10.).color(CLIP))
+                    ui.label(egui::RichText::new("!").size(11.).color(CLIP))
                         .on_hover_text(problem);
                 }
-            });
-            if let Some(key) = chosen.filter(|key| key != current) {
+                if let Some(key) = chosen.filter(|key| key != current) {
+                    updates[slot_idx] = Some(key);
+                }
+            }
+        });
+        for (slot_idx, field) in ["model_a", "model_b"].into_iter().enumerate() {
+            if let Some(key) = updates[slot_idx].take() {
                 let mut project = doc.project.clone();
                 let fx = &mut channel.fx_mut(&mut project)[index];
                 let slot = if field == "model_a" {

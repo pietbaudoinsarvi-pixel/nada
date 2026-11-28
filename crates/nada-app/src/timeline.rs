@@ -165,6 +165,9 @@ impl Studio {
                 mixer::MixerAction::SelectTrack(name) => {
                     self.select(Channel::Track(name.clone()), None);
                 }
+                mixer::MixerAction::SelectChannel(channel) => {
+                    self.select(channel.clone(), None);
+                }
                 _ => {
                     let mut project = doc.project.clone();
                     if action.apply(&mut project) {
@@ -190,8 +193,7 @@ impl Studio {
                     ui.spacing_mut().item_spacing.x = 7.;
                     ui.label(strong(title(doc), 20.));
                     ui.add_space(9.);
-                    for (text, view) in [("Arrangement", View::Arrangement), ("Mixer", View::Mixer)]
-                    {
+                    for (text, view) in [("Canvas", View::Arrangement), ("Mixer", View::Mixer)] {
                         if tab(ui, text, self.view == view)
                             .on_hover_text("Switch view · M")
                             .clicked()
@@ -289,9 +291,11 @@ impl Studio {
                 |ui| self.clip_inspector(ui, doc, &audio_selected),
             );
         }
+        let show_sections = self.pulse || !doc.project.sections.is_empty();
+        let section_h = if show_sections { SECTION } else { 0. };
         let w = area.width();
         let h = area.height();
-        if w < HEADER + 55. || h < SECTION + RULER + 30. {
+        if w < HEADER + 55. || h < section_h + RULER + 30. {
             return;
         }
         let channels: Vec<_> = doc
@@ -322,7 +326,7 @@ impl Studio {
             total += height + automation as f32 * LANE;
         }
         let body = Rect::from_min_max(
-            pos2(area.left(), area.top() + SECTION + RULER),
+            pos2(area.left(), area.top() + section_h + RULER),
             area.max - vec2(10., 16.),
         );
         let grid = Rect::from_min_max(pos2(body.left() + HEADER, body.top()), body.max);
@@ -393,8 +397,20 @@ impl Studio {
                 ui.input(|i| i.modifiers.alt),
             ))
         });
-        self.sections(ui, doc, &chart, grid, target);
-        self.ruler(ui, &chart, grid, bar, doc.project.tempo_bpm, target);
+        if show_sections {
+            self.sections(ui, doc, &chart, grid, target);
+        } else {
+            self.tracks_corner(ui, &chart);
+        }
+        self.ruler(
+            ui,
+            &chart,
+            grid,
+            bar,
+            doc.project.tempo_bpm,
+            target,
+            section_h,
+        );
 
         let mut clip_hits = Vec::new();
         let mut drop_rows = Vec::new();
@@ -621,14 +637,14 @@ impl Studio {
             let x = chart.x(self.position.beat);
             p.vline(
                 x,
-                (area.top() + SECTION)..=body.bottom(),
+                (area.top() + section_h)..=body.bottom(),
                 Stroke::new(1.35_f32, SAFFRON),
             );
             p.add(egui::Shape::convex_polygon(
                 vec![
-                    pos2(x - 4., area.top() + SECTION),
-                    pos2(x + 4., area.top() + SECTION),
-                    pos2(x, area.top() + SECTION + 7.),
+                    pos2(x - 4., area.top() + section_h),
+                    pos2(x + 4., area.top() + section_h),
+                    pos2(x, area.top() + section_h + 7.),
                 ],
                 SAFFRON,
                 Stroke::NONE,
@@ -835,6 +851,7 @@ impl Studio {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ruler(
         &mut self,
         ui: &mut Ui,
@@ -843,9 +860,10 @@ impl Studio {
         bar: f64,
         tempo: f64,
         ghost: Option<(f64, f64, Option<usize>)>,
+        section_h: f32,
     ) {
         let rect = Rect::from_min_max(
-            pos2(grid.left(), chart.area.top() + SECTION),
+            pos2(grid.left(), chart.area.top() + section_h),
             pos2(grid.right(), chart.body.top()),
         );
         let p = ui.painter_at(rect);
@@ -933,6 +951,23 @@ impl Studio {
         }
     }
 
+    fn tracks_corner(&self, ui: &mut Ui, chart: &Chart) {
+        let corner = Rect::from_min_size(chart.area.min, vec2(HEADER, RULER));
+        ui.painter().hline(
+            corner.x_range(),
+            corner.bottom(),
+            Stroke::new(1.0_f32, LINE),
+        );
+        ui.scope_builder(
+            UiBuilder::new().max_rect(corner.shrink2(vec2(12., 4.))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(label("TRACKS"));
+                });
+            },
+        );
+    }
+
     fn sections(
         &mut self,
         ui: &mut Ui,
@@ -946,6 +981,11 @@ impl Studio {
             vec2(grid.width(), SECTION),
         );
         let label_rect = Rect::from_min_size(chart.area.min, vec2(HEADER, SECTION + RULER));
+        ui.painter().hline(
+            label_rect.x_range(),
+            label_rect.bottom(),
+            Stroke::new(1.0_f32, LINE),
+        );
         ui.scope_builder(
             UiBuilder::new().max_rect(label_rect.shrink2(vec2(12., 4.))),
             |ui| {
@@ -959,7 +999,7 @@ impl Studio {
                         self.add_section(doc, self.position.beat);
                     }
                 });
-                ui.label(small("TRACK / MIXER"));
+                ui.label(label("TRACKS"));
             },
         );
         let response = ui.interact(band, Id::unique("sections_band"), Sense::click());
@@ -1106,6 +1146,10 @@ impl Studio {
     }
     fn update_section(&mut self, doc: &Arc<Document>, original: &str, new: &str, value: Section) {
         let new = new.trim();
+        if new.is_empty() {
+            self.error("Section name cannot be empty.");
+            return;
+        }
         let mut project = doc.project.clone();
         if original != new && project.sections.contains_key(new) {
             self.error("A section already has that name.");
@@ -1178,29 +1222,37 @@ impl Studio {
                 ui.horizontal(|ui| {
                     if self.rename.as_ref() == Some(channel) {
                         let name_id = id.with("rename");
-                        if !ui
-                            .data(|d| d.get_temp::<bool>(name_id.with("focused")).unwrap_or(false))
-                        {
+                        let focus_key = name_id.with("focused");
+                        let was_focused =
+                            ui.data(|d| d.get_temp::<bool>(focus_key).unwrap_or(false));
+                        if !was_focused {
                             ui.memory_mut(|m| m.request_focus(name_id));
-                            ui.data_mut(|d| d.insert_temp(name_id.with("focused"), true));
+                            ui.data_mut(|d| d.insert_temp(focus_key, true));
                         }
                         if let Some(name) =
                             text_field(ui, name_id, channel.name(), 90., "Track name")
                         {
-                            let mut project = doc.project.clone();
-                            if let Some(renamed) =
-                                rename_channel(&mut project, channel, name.trim())
-                            {
-                                self.select(renamed, self.clip);
-                                self.edit(doc, project);
+                            let trimmed = name.trim();
+                            if trimmed.is_empty() {
+                                self.error("Track name cannot be empty.");
                             } else {
-                                self.error("A track already has that name.");
+                                let mut project = doc.project.clone();
+                                if let Some(renamed) =
+                                    rename_channel(&mut project, channel, trimmed)
+                                {
+                                    self.select(renamed, self.clip);
+                                    self.edit(doc, project);
+                                } else {
+                                    self.error("A track already has that name.");
+                                }
                             }
                             self.rename = None;
-                        }
-                        if ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+                            ui.data_mut(|d| d.remove::<bool>(focus_key));
+                        } else if (was_focused && !ui.memory(|m| m.has_focus(name_id)))
+                            || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
+                        {
                             self.rename = None;
-                            ui.data_mut(|d| d.remove::<bool>(name_id.with("focused")));
+                            ui.data_mut(|d| d.remove::<bool>(focus_key));
                         }
                     } else {
                         let response = ui.add(
@@ -1575,6 +1627,10 @@ impl Studio {
                 }
                 if ui.button("Edit in Paint").clicked() {
                     self.paint_sound(doc, &audio.sound);
+                    ui.close();
+                }
+                if ui.button("Morph in Chimera").clicked() {
+                    self.assign_to_chimera(doc, doc.project.clone(), &audio.sound);
                     ui.close();
                 }
                 ui.separator();

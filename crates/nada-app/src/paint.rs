@@ -41,6 +41,7 @@ pub enum Then {
     Play,
     Save,
     Place,
+    Chimera,
     Reimagine,
 }
 
@@ -130,7 +131,7 @@ impl Paint {
         self.due = Some(Instant::now());
     }
 
-    fn blank(&mut self, seconds: f32) {
+    pub(crate) fn blank(&mut self, seconds: f32) {
         self.open(Opened {
             name: "painting".into(),
             canvas: SpectralCanvas::blank(seconds),
@@ -591,6 +592,9 @@ impl Studio {
                 self.select(Channel::Track(track.clone()), Some(index));
                 self.notice(format!("Placed {name} on {track} · one undo step"));
             }
+            Then::Chimera => {
+                self.assign_to_chimera(&doc, project, &name);
+            }
             Then::Reimagine => {
                 self.edit(&doc, project);
                 self.alchemy(panels::Mode::Transform, [name.clone(), String::new()]);
@@ -644,8 +648,8 @@ impl Studio {
             .response
             .on_hover_text("A silent canvas to paint on");
             if ui
-                .add_enabled(self.paint.picker.is_none(), egui::Button::new("Image…"))
-                .on_hover_text("Hear a PNG or JPEG · or drop one anywhere on Nada")
+                .add_enabled(self.paint.picker.is_none(), egui::Button::new("Load image…"))
+                .on_hover_text("Hear a PNG or JPEG · or drop one anywhere on Nada Shesha")
                 .clicked()
             {
                 self.paint_pick_image(ui.ctx());
@@ -717,6 +721,19 @@ impl Studio {
                         .clicked()
                     {
                         self.paint.then = Some(Then::Reimagine);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(strong("→ Chimera", 12.).color(GOLD))
+                                .fill(RAISED)
+                                .stroke(Stroke::new(1.0_f32, SAFFRON)),
+                        )
+                        .on_hover_text(
+                            "Save into sounds/ and load straight into a Chimera corner to morph and play",
+                        )
+                        .clicked()
+                    {
+                        self.paint.then = Some(Then::Chimera);
                     }
                     if ui
                         .button("Place on track")
@@ -1162,16 +1179,31 @@ mod tests {
         let mut paint = Paint::default();
         paint.synth.fgla_iters = 2;
         paint.blank(1.);
+        paint.due = None;
+        let first = paint.version;
+        let (send, reply) = mpsc::channel();
+        paint.job = Some(Job {
+            version: first,
+            reply,
+        });
         let now = Instant::now();
-        paint.poll_synthesis(now);
-        assert!(paint.job.is_some());
-        let first = paint.job.as_ref().unwrap().version;
         paint.retune();
-        paint.poll_synthesis(now + SETTLE);
+        // While the first job is still in flight, polling past SETTLE must not replace it.
+        paint.poll_synthesis(now + SETTLE + Duration::from_secs(1));
         assert_eq!(
             paint.job.as_ref().unwrap().version,
             first,
             "waits for the running job"
+        );
+        assert!(paint.due.is_some(), "keeps the newer render queued");
+        // Completing the stale first job drops it and starts the newest version on the same poll.
+        send.send(vec![[0.; 2]; 4].into()).unwrap();
+        paint.poll_synthesis(now + SETTLE + Duration::from_secs(1));
+        assert!(paint.rendered.is_none(), "stale job result is dropped");
+        assert_eq!(
+            paint.job.as_ref().map(|job| job.version),
+            Some(paint.version),
+            "starts the queued newer version once the first finishes"
         );
         wait(&mut paint);
         assert_eq!(paint.rendered.as_ref().unwrap().0, paint.version);

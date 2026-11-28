@@ -172,10 +172,22 @@ impl Document {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LaunchMode {
+    #[default]
+    Normal,
+    Chimera,
+    Paint,
+    Void,
+}
+
 pub enum Command {
     Open(PathBuf),
     New(PathBuf),
     Example,
+    SeedChimera,
+    NewPaint,
+    NewVoid,
     SaveAs(PathBuf),
     Edit(Arc<Document>, Box<Project>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
@@ -203,7 +215,7 @@ pub struct Capture {
 }
 
 pub enum Event {
-    Loaded(Arc<Document>, bool),
+    Loaded(Arc<Document>, bool, LaunchMode),
     Status(String),
     Failed(String),
     Sketch(String),
@@ -275,6 +287,7 @@ impl Worker {
         dir: PathBuf,
         text: String,
         reset: bool,
+        mode: LaunchMode,
         emit: &impl Fn(Event),
     ) -> Result<(), String> {
         let session =
@@ -293,11 +306,16 @@ impl Worker {
         self.previewed = false;
         self.rejected = None;
         self.current = Some((document.clone(), session));
-        emit(Event::Loaded(document, reset));
+        emit(Event::Loaded(document, reset, mode));
         Ok(())
     }
 
-    fn open(&mut self, path: PathBuf, emit: &impl Fn(Event)) -> Result<(), String> {
+    fn open(
+        &mut self,
+        path: PathBuf,
+        mode: LaunchMode,
+        emit: &impl Fn(Event),
+    ) -> Result<(), String> {
         let dir = if path.file_name().is_some_and(|x| x == PROJECT_FILE) {
             path.parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -310,7 +328,7 @@ impl Worker {
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let text = read(&dir)?;
-        self.publish(dir, text, true, emit)
+        self.publish(dir, text, true, mode, emit)
     }
 
     fn reload(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -335,7 +353,7 @@ impl Worker {
         if self.rejected.as_ref() == Some(&text) {
             return Ok(());
         }
-        self.publish(dir, text.clone(), false, emit)
+        self.publish(dir, text.clone(), false, LaunchMode::Normal, emit)
             .inspect_err(|_| self.rejected = Some(text))
     }
 
@@ -376,7 +394,7 @@ impl Worker {
 
     fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
         match command {
-            Command::Open(path) => self.open(path, emit),
+            Command::Open(path) => self.open(path, LaunchMode::Normal, emit),
             Command::New(path) => {
                 let mut project = Project::default();
                 crate::model::add_track(
@@ -388,13 +406,32 @@ impl Worker {
                     }),
                 );
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
-                self.open(path, emit)
+                self.open(path, LaunchMode::Normal, emit)
             }
-            Command::Example => self.open(example()?, emit),
+            Command::Example => self.open(example()?, LaunchMode::Normal, emit),
+            Command::SeedChimera => {
+                let path = unique_studio_folder("Chimera")?;
+                let project = chimera_seed_project();
+                nada_core::new_project_from_text(&path, &project.to_text()?)?;
+                self.open(path, LaunchMode::Chimera, emit)
+            }
+            Command::NewPaint => {
+                let path = unique_studio_folder("Painted")?;
+                let mut project = Project::default();
+                crate::model::add_track(&mut project, "paint", None);
+                nada_core::new_project_from_text(&path, &project.to_text()?)?;
+                self.open(path, LaunchMode::Paint, emit)
+            }
+            Command::NewVoid => {
+                let path = unique_studio_folder("Void")?;
+                let project = Project::default();
+                nada_core::new_project_from_text(&path, &project.to_text()?)?;
+                self.open(path, LaunchMode::Void, emit)
+            }
             Command::SaveAs(path) => {
                 let (doc, _) = self.current.as_ref().ok_or("Open a project first.")?;
                 copy_project(doc, &path)?;
-                self.open(path, emit)
+                self.open(path, LaunchMode::Normal, emit)
             }
             Command::Edit(base, project) => self.edit(&base, &project, emit),
             Command::PreviewText(text) => {
@@ -734,6 +771,129 @@ fn fresh_folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn unique_studio_folder(base: &str) -> Result<PathBuf, String> {
+    let root = crate::panels::Preferences::folder();
+    fs::create_dir_all(&root).map_err(io_error)?;
+    let name = crate::model::unique(base, |n| root.join(n).exists());
+    Ok(root.join(name))
+}
+
+/// A living alien starter universe in Free time: Chimera with Lissajous orbit, Memory, Gravity,
+/// a shimmer Reverb return, and spacious haunting notes so pressing Space sounds otherworldly.
+pub fn chimera_seed_project() -> Project {
+    use nada_core::project::{Bus, Device, NoteClip, Setting, Track};
+
+    let num = |v: f64| Setting::Number(v);
+    let choice = |v: &str| Setting::Choice(v.into());
+
+    let chimera = Device {
+        kind: "chimera".into(),
+        params: BTreeMap::from([
+            ("morph_x".into(), num(0.42)),
+            ("morph_y".into(), num(0.36)),
+            ("orbit_shape".into(), choice("lissajous")),
+            ("orbit_depth".into(), num(0.42)),
+            ("orbit_rate_hz".into(), num(0.14)),
+            ("body_warp".into(), num(0.08)),
+            ("breath".into(), num(0.42)),
+            ("stereo_spread".into(), num(0.72)),
+            ("attack_ms".into(), num(180.)),
+            ("release_ms".into(), num(1400.)),
+        ]),
+        ..Device::default()
+    };
+    let memory = Device {
+        name: Some("memory".into()),
+        kind: "memory".into(),
+        params: BTreeMap::from([
+            ("forgetting".into(), num(0.52)),
+            ("vividness".into(), num(0.72)),
+            ("drift_cents".into(), num(16.)),
+            ("span_ms".into(), num(820.)),
+            ("mix".into(), num(0.42)),
+        ]),
+        ..Device::default()
+    };
+    let gravity = Device {
+        name: Some("gravity".into()),
+        kind: "gravity".into(),
+        params: BTreeMap::from([
+            ("mass".into(), num(0.55)),
+            ("orbit".into(), num(0.52)),
+            ("doppler".into(), num(0.44)),
+            ("damping".into(), num(0.30)),
+            ("mix".into(), num(0.48)),
+        ]),
+        ..Device::default()
+    };
+    let reverb = Device {
+        name: Some("reverb".into()),
+        kind: "reverb".into(),
+        params: BTreeMap::from([
+            ("size".into(), num(0.88)),
+            ("decay_s".into(), num(6.2)),
+            ("damping".into(), num(0.38)),
+            ("shimmer".into(), num(0.34)),
+            ("mix".into(), num(1.0)),
+        ]),
+        ..Device::default()
+    };
+    let limiter = Device {
+        name: Some("limiter".into()),
+        kind: "limiter".into(),
+        params: BTreeMap::from([
+            ("ceiling_db".into(), num(-1.0)),
+            ("release_ms".into(), num(120.)),
+        ]),
+        ..Device::default()
+    };
+
+    let mut project = Project {
+        tempo_bpm: 72.,
+        key: "D Dorian".into(),
+        order: vec!["chimera".into()],
+        return_order: vec!["room".into()],
+        ..Project::default()
+    };
+    project.tracks.insert(
+        "chimera".into(),
+        Track {
+            gain_db: -4.,
+            instrument: Some(chimera),
+            fx: vec![memory, gravity],
+            sends: BTreeMap::from([("room".into(), -7.)]),
+            clips: vec![Clip::Notes(NoteClip {
+                start_beats: 0.,
+                length_beats: 16.,
+                notes: "\
+0    D3  5.5  0.62
+0.5  A3  5.0  0.54
+2    F4  4.5  0.58
+4.5  C5  4.0  0.46
+6.5  E4  4.5  0.52
+8    C3  6.0  0.60
+8.5  G3  5.5  0.50
+10   A4  4.5  0.54
+12.5 D4  3.2  0.48
+"
+                .into(),
+                ..NoteClip::default()
+            })],
+            ..Track::default()
+        },
+    );
+    project.returns.insert(
+        "room".into(),
+        Bus {
+            gain_db: -2.,
+            fx: vec![reverb],
+            ..Bus::default()
+        },
+    );
+    project.master.fx.push(limiter);
+    project
+}
+
 fn example() -> Result<PathBuf, String> {
     let path = std::env::var_os("NADA_EXAMPLE_PROJECT")
         .map(PathBuf::from)
@@ -813,5 +973,21 @@ mod tests {
             "start_beats = 13.0\nlength_beats = 4",
         );
         assert_eq!(edited, expected);
+    }
+
+    #[test]
+    fn chimera_seed_project_parses_and_builds_an_engine() {
+        let project = chimera_seed_project();
+        let text = project.to_text().expect("serialize chimera seed");
+        let parsed = Project::parse(&text).expect("parse chimera seed");
+        assert_eq!(
+            parsed.tracks["chimera"].instrument.as_ref().unwrap().kind,
+            "chimera"
+        );
+        assert_eq!(parsed.tracks["chimera"].fx.len(), 2);
+        assert!(parsed.returns.contains_key("room"));
+        assert!(parsed.sections.is_empty());
+        let session = Session::from_text(Path::new("."), &text).expect("session from seed");
+        let _engine = session.engine(None).expect("engine from seed");
     }
 }

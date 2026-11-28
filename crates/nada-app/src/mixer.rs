@@ -173,6 +173,7 @@ pub enum MixerAction {
     ToggleSolo(Channel),
     ToggleArm(String),
     SelectTrack(String),
+    SelectChannel(Channel),
     AddReturn,
     AddTrack,
 }
@@ -549,10 +550,13 @@ impl Console<'_> {
             .truncate()
             .sense(Sense::click()),
         );
-        if let Channel::Track(track) = channel
-            && name.clicked()
-        {
-            self.actions.push(MixerAction::SelectTrack(track.clone()));
+        if name.clicked() {
+            match channel {
+                Channel::Track(track) => self.actions.push(MixerAction::SelectTrack(track.clone())),
+                _ => self
+                    .actions
+                    .push(MixerAction::SelectChannel(channel.clone())),
+            }
         }
         let badge = match channel {
             Channel::Track(_) => channel

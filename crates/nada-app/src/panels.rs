@@ -1,8 +1,8 @@
 use super::*;
 use crate::{dialogs, project_io::Staged};
 use eframe::egui::{
-    Align, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit,
-    UiBuilder, pos2,
+    Align, Color32, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, UiBuilder, pos2,
 };
 use nada_agent::{AssistantProvider, Provider};
 use nada_core::live::InputChannels;
@@ -268,17 +268,75 @@ fn provider_text(provider: Provider) -> &'static str {
 impl Studio {
     pub fn transport(&mut self, ui: &mut Ui) {
         let height = ui.available_height();
+        let viewport_w = ui.ctx().content_rect().width();
+        let narrow = viewport_w < 1260.;
+        let tight = viewport_w < 1150.;
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), height),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 0.);
-                ui.image((self.icon.id(), vec2(42., 42.)));
-                ui.allocate_ui_with_layout(vec2(86., 43.), Layout::top_down(Align::Min), |ui| {
-                    ui.label(strong("NADA", 23.).color(BONE));
-                    ui.label(label("MUSIC STUDIO"));
-                });
-                ui.add_space(10.);
+                ui.spacing_mut().item_spacing = vec2(if narrow { 4. } else { 6. }, 0.);
+                if tight {
+                    ui.spacing_mut().button_padding.x = 6.;
+                }
+                let mark_size = if narrow { 36. } else { 42. };
+                let (mark_rect, _) =
+                    ui.allocate_exact_size(vec2(mark_size, mark_size), Sense::hover());
+                let peak = self.position.master[0]
+                    .max(self.position.master[1])
+                    .clamp(0., 1.);
+                let energy = peak.sqrt();
+                let breath = if energy > 0.01 {
+                    0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 3.2).sin()
+                } else {
+                    0.0
+                };
+                let center = mark_rect.center();
+                let radius = mark_size * 0.48;
+                let painter = ui.painter();
+                painter.circle_filled(
+                    center,
+                    radius + 4. + energy * 4.5 + breath * energy * 1.5,
+                    GOLD.gamma_multiply(0.05 + energy * 0.14),
+                );
+                painter.circle_stroke(
+                    center,
+                    radius + 1.2 + energy * 2.0,
+                    Stroke::new(
+                        1.1 + energy * 0.8,
+                        SAFFRON.gamma_multiply(0.24 + energy * 0.56),
+                    ),
+                );
+                if energy > 0.04 {
+                    painter.circle_stroke(
+                        center,
+                        radius + 3.8 + energy * 3.5,
+                        Stroke::new(0.8, GOLD.gamma_multiply(energy * 0.32)),
+                    );
+                }
+                painter.image(
+                    self.icon.id(),
+                    mark_rect,
+                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+                let lockup_w = if narrow { 138. } else { 164. };
+                ui.allocate_ui_with_layout(
+                    vec2(lockup_w, 40.),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        ui.label(
+                            strong("NADA SHESHA", if narrow { 15.5 } else { 18.5 }).color(BONE),
+                        );
+                        ui.label(
+                            RichText::new("SOUNDS FROM ANOTHER UNIVERSE")
+                                .size(if narrow { 7.8 } else { 9.0 })
+                                .color(FAINT),
+                        );
+                    },
+                );
+                ui.add_space(if narrow { 4. } else { 8. });
                 ui.menu_button(strong("Project", 13.), |ui| {
                     for (name, operation, enabled) in [
                         ("New project…", ProjectAction::New, true),
@@ -294,8 +352,13 @@ impl Studio {
                             ui.close();
                         }
                     }
+                    ui.separator();
                     if ui.button("Open First Light").clicked() {
                         self.send(Command::Example);
+                        ui.close();
+                    }
+                    if ui.button("Summon a Chimera").clicked() {
+                        self.send(Command::SeedChimera);
                         ui.close();
                     }
                     if !self.prefs.recent.is_empty() {
@@ -352,25 +415,29 @@ impl Studio {
                     self.looping = !self.looping;
                     self.set_loop();
                 }
-                ui.add_space(5.);
+                ui.add_space(if narrow { 2. } else { 5. });
                 let beat = self.position.beat;
-                ui.allocate_ui_with_layout(vec2(91., 44.), Layout::top_down(Align::Min), |ui| {
-                    ui.label(label("POSITION"));
-                    let text = if self.pulse {
-                        let bar = bar_beats(&doc.project);
-                        let beat_unit = 4. / f64::from(doc.project.time_signature[1]);
-                        format!(
-                            "{:02}.{:02}.{:02}",
-                            (beat / bar).floor() as u64 + 1,
-                            (beat.rem_euclid(bar) / beat_unit).floor() as u64 + 1,
-                            ((beat / beat_unit).fract() * 100.).floor() as u64
-                        )
-                    } else {
-                        seconds_text(beat * 60. / doc.project.tempo_bpm)
-                    };
-                    ui.label(strong(text, 19.).color(GOLD));
-                });
-                ui.add_space(7.);
+                ui.allocate_ui_with_layout(
+                    vec2(if narrow { 76. } else { 91. }, 44.),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.label(label("POSITION"));
+                        let text = if self.pulse {
+                            let bar = bar_beats(&doc.project);
+                            let beat_unit = 4. / f64::from(doc.project.time_signature[1]);
+                            format!(
+                                "{:02}.{:02}.{:02}",
+                                (beat / bar).floor() as u64 + 1,
+                                (beat.rem_euclid(bar) / beat_unit).floor() as u64 + 1,
+                                ((beat / beat_unit).fract() * 100.).floor() as u64
+                            )
+                        } else {
+                            seconds_text(beat * 60. / doc.project.tempo_bpm)
+                        };
+                        ui.label(strong(text, if narrow { 16.5 } else { 19. }).color(GOLD));
+                    },
+                );
+                ui.add_space(if narrow { 3. } else { 7. });
                 ui.separator();
                 for (text, pulse, help) in [
                     ("Free", false, "Free time: seconds, no grid"),
@@ -386,7 +453,7 @@ impl Studio {
                     }
                 }
                 if self.pulse {
-                    ui.add_space(4.);
+                    ui.add_space(if narrow { 2. } else { 4. });
                     self.pulse_fields(ui, &doc);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -396,9 +463,14 @@ impl Studio {
                     if action(ui, "Sounds", self.sounds_open).clicked() {
                         self.sounds_open = !self.sounds_open;
                     }
-                    let compact = ui.ctx().content_rect().width() < 1180.;
-                    let meter_width = if compact { 45. } else { 70. };
-                    ui.add_space(6.);
+                    let meter_width = if tight {
+                        36.
+                    } else if narrow {
+                        48.
+                    } else {
+                        70.
+                    };
+                    ui.add_space(if narrow { 3. } else { 6. });
                     ui.allocate_ui_with_layout(
                         vec2(meter_width + 2., 32.),
                         Layout::top_down(Align::Min),
@@ -408,7 +480,7 @@ impl Studio {
                             meter(ui, self.position.master, vec2(meter_width, 11.));
                         },
                     );
-                    ui.add_space(6.);
+                    ui.add_space(if narrow { 3. } else { 6. });
                     if ui
                         .button("Redo")
                         .on_hover_text("Redo · Ctrl+Shift+Z")
@@ -419,7 +491,7 @@ impl Studio {
                     if ui.button("Undo").on_hover_text("Undo · Ctrl+Z").clicked() {
                         self.history(false);
                     }
-                    ui.add_space(6.);
+                    ui.add_space(if narrow { 2. } else { 6. });
                     if self.position.dropouts > 0 {
                         ui.label(
                             RichText::new(format!("Xrun {}", self.position.dropouts))
@@ -435,8 +507,8 @@ impl Studio {
                         meter(ui, self.position.input.unwrap_or_default(), vec2(36., 9.))
                             .on_hover_text("Input level");
                     }
-                    if action(ui, "Monitor", self.monitoring)
-                        .on_hover_text("Hear the input live")
+                    if action(ui, if tight { "Mon" } else { "Monitor" }, self.monitoring)
+                        .on_hover_text("Monitor · hear the input live")
                         .clicked()
                     {
                         self.monitoring = !self.monitoring;
@@ -787,55 +859,111 @@ impl Studio {
     }
     pub fn welcome(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
-        let center = pos2(area.center().x + area.width() * 0.16, area.center().y + 5.);
-        let max = (area.width() * 0.27).min(area.height() * 0.58);
+        let center = pos2(area.center().x + area.width() * 0.20, area.center().y + 4.);
+        let max = (area.width() * 0.25).min(area.height() * 0.56);
+        let painter = ui.painter();
         for index in 1..=6 {
             let r = max * index as f32 / 6.;
-            let points = (0..=50)
+            let points = (0..=56)
                 .map(|i| {
-                    let t: f32 = -1.10 + 2.2 * i as f32 / 50.;
+                    let t: f32 = -1.25 + 2.5 * i as f32 / 56.;
                     center + vec2(r * t.cos(), r * t.sin())
                 })
                 .collect();
-            ui.painter().add(egui::Shape::line(
-                points,
-                Stroke::new(1.0_f32, BONE.gamma_multiply(0.4 - index as f32 * 0.036)),
-            ));
+            let color = if index == 4 {
+                GOLD.gamma_multiply(0.32)
+            } else {
+                BONE.gamma_multiply(0.34 - index as f32 * 0.035)
+            };
+            painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
         }
-        ui.painter().circle_filled(center, 4., SAFFRON);
+        // A quiet golden serpentine wave echoing Nada Shesha's cosmic mark.
+        let wave: Vec<_> = (0..=72)
+            .map(|i| {
+                let u = i as f32 / 72.;
+                let x = center.x - max * 0.85 + u * max * 1.7;
+                let env = (u * std::f32::consts::PI).sin();
+                let y = center.y + (u * std::f32::consts::TAU * 1.5).sin() * max * 0.16 * env;
+                pos2(x, y)
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            wave,
+            Stroke::new(1.6_f32, SAFFRON.gamma_multiply(0.65)),
+        ));
+        painter.circle_filled(center, 11., GOLD.gamma_multiply(0.10));
+        painter.circle_filled(center, 4., SAFFRON);
         let at = pos2(
-            area.left() + (area.width() * 0.105).max(32.),
-            area.center().y - 127.,
+            area.left() + (area.width() * 0.095).max(32.),
+            area.center().y - 146.,
         );
         ui.scope_builder(
-            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(area.width() * 0.49, 286.))),
+            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(area.width() * 0.54, 320.))),
             |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 9.);
-                ui.label(strong("Make the first sound.", 46.).color(BONE));
+                ui.label(strong("Nada Shesha", 46.).color(BONE));
+                ui.label(strong("Sounds from another universe.", 18.).color(GOLD));
                 ui.label(small(
-                    "Make a sound, play it, then shape the piece by hand or with the assistant.",
+                    "Summon a morphing instrument, paint light into audio, or shape a piece by hand or with the assistant.",
                 ));
-                ui.add_space(18.);
-                ui.horizontal(|ui| {
-                    if action(ui, "Open First Light", true).clicked() {
+                ui.add_space(16.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    if action(ui, "Open First Light", true)
+                        .on_hover_text("Open the bundled piece to listen and explore")
+                        .clicked()
+                    {
                         self.send(Command::Example);
                     }
-                    if ui.button("New project").clicked() {
-                        self.project_dialog(ProjectAction::New);
+                    if ui
+                        .add(
+                            egui::Button::new(strong("Summon a Chimera", 12.5).color(GOLD))
+                                .fill(RAISED)
+                                .stroke(Stroke::new(1.0_f32, SAFFRON)),
+                        )
+                        .on_hover_text(
+                            "Seed a living alien starter universe in Free mode with Chimera, Memory, Gravity and shimmer reverb",
+                        )
+                        .clicked()
+                    {
+                        self.send(Command::SeedChimera);
                     }
-                    if ui.button("Open folder").clicked() {
+                    if action(ui, "Paint a Sound", false)
+                        .on_hover_text("Open straight into a blank spectral canvas or load an image")
+                        .clicked()
+                    {
+                        self.send(Command::NewPaint);
+                    }
+                });
+                ui.add_space(2.);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    if ui
+                        .button("New Void")
+                        .on_hover_text("Start with a clean empty project in Free mode")
+                        .clicked()
+                    {
+                        self.send(Command::NewVoid);
+                    }
+                    if ui
+                        .button("Open folder…")
+                        .on_hover_text("Open an existing Nada project folder")
+                        .clicked()
+                    {
                         self.project_dialog(ProjectAction::Open);
                     }
                 });
-                if let Some(path) = self.prefs.recent.first()
-                    && ui
+                if let Some(path) = self.prefs.recent.first() {
+                    ui.add_space(4.);
+                    if ui
                         .link(format!(
                             "Reopen {}",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         ))
                         .clicked()
-                {
-                    self.send(Command::Open(path.clone()));
+                    {
+                        self.send(Command::Open(path.clone()));
+                    }
                 }
             },
         );
@@ -881,6 +1009,7 @@ impl Studio {
             let mut remove = None;
             let mut alchemy = None;
             let mut paint = None;
+            let mut chimera = None;
             ScrollArea::vertical()
                 .id_salt("sound_bank")
                 .max_height(list_height)
@@ -973,7 +1102,16 @@ impl Studio {
                                 .on_hover_text(prompt);
                             }
                         });
-                        shown.response.context_menu(|ui| {
+                        shown.response.container_context_menu(|ui| {
+                            if ui.button("Paint").clicked() {
+                                paint = Some(name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Morph in Chimera").clicked() {
+                                chimera = Some(name.clone());
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui.button("Transform sound…").clicked() {
                                 alchemy = Some((Mode::Transform, name.clone()));
                                 ui.close();
@@ -982,9 +1120,12 @@ impl Studio {
                                 alchemy = Some((Mode::Variations, name.clone()));
                                 ui.close();
                             }
-                            if ui.button("Edit in Paint").clicked() {
-                                paint = Some(name.clone());
-                                ui.close();
+                            if !used.contains(name.as_str()) {
+                                ui.separator();
+                                if ui.button("Delete").clicked() {
+                                    remove = Some(name.clone());
+                                    ui.close();
+                                }
                             }
                         });
                         ui.add_space(5.);
@@ -1001,6 +1142,9 @@ impl Studio {
             }
             if let Some(name) = paint {
                 self.paint_sound(doc, &name);
+            }
+            if let Some(name) = chimera {
+                self.assign_to_chimera(doc, doc.project.clone(), &name);
             }
             if self.sound.composer {
                 ui.add_space(8.);
@@ -1860,4 +2004,92 @@ fn record_from(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_card_right_click_opens_container_context_menu() {
+        let ctx = egui::Context::default();
+        let run_frame = |events: Vec<egui::Event>| {
+            let mut saw_menu = false;
+            let mut play_clicked = false;
+            let mut play_center = pos2(24., 24.);
+            let mut drag_center = pos2(90., 24.);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(320., 240.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let card = Frame::new()
+                        .fill(RAISED)
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 6));
+                    let shown = card.show(ui, |ui| {
+                        ui.set_min_width(240.);
+                        ui.horizontal(|ui| {
+                            let play = ui.button("Play");
+                            play_center = play.rect.center();
+                            if play.clicked() {
+                                play_clicked = true;
+                            }
+                            let drag = ui.dnd_drag_source(
+                                ui.scope_id().with("glass"),
+                                SoundDrag("glass".into()),
+                                |ui| {
+                                    ui.label("glass");
+                                },
+                            );
+                            drag_center = drag.response.rect.center();
+                        });
+                    });
+                    shown.response.container_context_menu(|ui| {
+                        saw_menu = true;
+                        let _ = ui.button("Paint");
+                        let _ = ui.button("Morph in Chimera");
+                    });
+                });
+            });
+            output.textures_delta.clear();
+            (play_center, drag_center, play_clicked, saw_menu)
+        };
+        let (play_center, drag_center, _, _) = run_frame(vec![]);
+        run_frame(vec![egui::Event::PointerMoved(play_center)]);
+        run_frame(vec![egui::Event::PointerButton {
+            pos: play_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (_, _, play_clicked, _) = run_frame(vec![egui::Event::PointerButton {
+            pos: play_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(play_clicked, "left-clicking Play must still work");
+
+        run_frame(vec![egui::Event::PointerMoved(drag_center)]);
+        run_frame(vec![egui::Event::PointerButton {
+            pos: drag_center,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (_, _, _, menu_on_release) = run_frame(vec![egui::Event::PointerButton {
+            pos: drag_center,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (_, _, _, menu_next_frame) = run_frame(vec![]);
+        assert!(
+            menu_on_release || menu_next_frame,
+            "right-clicking a sound card must open its context menu"
+        );
+    }
 }
