@@ -26,6 +26,7 @@ nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
 nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
+nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -310,7 +311,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
             return Ok(());
         }
-        "new" | "check" | "render" | "play" | "measure" | "undo" | "redo" | "ask" | "sound" => {}
+        "new" | "check" | "render" | "play" | "measure" | "master" | "undo" | "redo" | "ask"
+        | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -332,6 +334,28 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "master" {
+        let style = match args.next() {
+            None => nada_core::master::MasterStyle::Streaming,
+            Some(flag) if flag == "--style" => {
+                let raw = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .ok_or("--style requires streaming, club, vinyl, or cinema")?;
+                nada_core::master::MasterStyle::parse(&raw)?
+            }
+            _ => return Err("master accepts --style <streaming|club|vinyl|cinema>".into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let session = Session::open(&dir)?;
+        let (mastered, report) = nada_core::master::auto_master(&session.project, &dir, style)?;
+        let text = mastered.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!("{}", report.summary());
+        return Ok(());
     }
     if command == "play" {
         let device = match args.next() {

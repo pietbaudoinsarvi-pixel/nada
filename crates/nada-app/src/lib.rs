@@ -195,6 +195,7 @@ struct Studio {
     settings: bool,
     export: Option<dialogs::ExportDialogState>,
     export_job: Option<Receiver<ExportReply>>,
+    master_job: Option<Receiver<Result<(PendingChange, String), String>>>,
     pulse: bool,
     metronome: bool,
     sent_metronome: Option<Option<f64>>,
@@ -296,6 +297,7 @@ impl Studio {
             settings: false,
             export: None,
             export_job: None,
+            master_job: None,
             pulse: false,
             metronome: false,
             sent_metronome: None,
@@ -622,6 +624,21 @@ impl Studio {
                 }
             }
         }
+        if let Some(rx) = &self.master_job
+            && let Ok(result) = rx.try_recv()
+        {
+            self.master_job = None;
+            match result {
+                Ok((change, summary)) => {
+                    self.discard_change();
+                    self.pending_change = Some(Box::new(change));
+                    self.keep_conflict = None;
+                    self.hear_change(true);
+                    self.notice(summary);
+                }
+                Err(error) => self.error(error),
+            }
+        }
         if self
             .audition
             .as_ref()
@@ -629,6 +646,42 @@ impl Studio {
         {
             self.audition = None;
         }
+    }
+
+    fn run_ai_master(
+        &mut self,
+        ctx: &Context,
+        doc: &Arc<Document>,
+        style: nada_core::master::MasterStyle,
+    ) {
+        if self.master_job.is_some() {
+            return;
+        }
+        let project = doc.project.clone();
+        let dir = doc.dir.clone();
+        let original_text = doc.text.clone();
+        let repaint = ctx.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        self.master_job = Some(recv);
+        self.notice(format!("Analyzing mix for AI Master ({})…", style.label()));
+        std::thread::spawn(move || {
+            let outcome = nada_core::master::auto_master(&project, &dir, style).and_then(
+                |(mastered, report)| {
+                    let proposed_text = mastered.to_text()?;
+                    let diff = nada_agent::ProjectDiff::between(&original_text, &proposed_text);
+                    let change = PendingChange {
+                        dir,
+                        original_text,
+                        proposed_text,
+                        generated_files: Vec::new(),
+                        diff,
+                    };
+                    Ok((change, report.summary()))
+                },
+            );
+            let _ = send.send(outcome);
+            repaint.request_repaint();
+        });
     }
 
     fn launch_ask(&mut self, ctx: &Context) {

@@ -6,6 +6,7 @@ mod engine;
 pub mod export;
 mod history;
 pub mod live;
+pub mod master;
 pub mod measure;
 pub mod project;
 pub mod spectral;

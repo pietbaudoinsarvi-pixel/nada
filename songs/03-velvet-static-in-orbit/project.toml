@@ -1,0 +1,648 @@
+tempo_bpm = 108.0
+time_signature = [
+    4,
+    4,
+]
+key = "C Hirajoshi"
+alive = 0.38
+order = [
+    "arp",
+    "pad",
+    "bass",
+    "swarm_kala",
+    "wood_kala",
+]
+return_order = [
+    "space",
+    "tape_echo",
+]
+
+[sections.cassette_signal]
+start_beats = 0.0
+length_beats = 32.0
+
+[sections.full_orbit]
+start_beats = 136.0
+length_beats = 100.0
+
+[sections.orbit_slingshot]
+start_beats = 96.0
+length_beats = 40.0
+
+[sections.zero_g_groove]
+start_beats = 32.0
+length_beats = 64.0
+
+[sounds]
+
+[tracks.arp]
+gain_db = -5.5
+pan = -0.14
+mute = false
+solo = false
+
+[tracks.arp.instrument]
+kind = "chimera"
+corners = [
+    "plucked_membrane",
+    "electric_bow",
+    "ice_marimba",
+    "bowed_glass",
+]
+
+[tracks.arp.instrument.params]
+attack_corner = "a"
+attack_graft = 0.52
+attack_ms = 8.0
+body_warp = 0.12
+breath = 0.3
+decay_ms = 420.0
+morph_x = 0.28
+morph_y = 0.32
+mutate = 0.12
+orbit_depth = 0.34
+orbit_rate_hz = 0.24
+orbit_shape = "chaos"
+release_ms = 480.0
+stereo_spread = 0.66
+sustain = 0.38
+
+[[tracks.arp.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "tape_console"
+model_b = "sub_fuzz"
+
+[tracks.arp.fx.params]
+cabinet = "tiny_radio"
+mix = 0.58
+morph = 0.22
+mutate = 0.1
+route = "series"
+sag = 0.35
+
+[[tracks.arp.fx]]
+name = "rust"
+kind = "erosion"
+
+[tracks.arp.fx.params]
+age = 0.34
+exposure = 0.46
+heal = 0.38
+material = "rust"
+mix = 0.32
+
+[tracks.arp.sends]
+space = -9.0
+tape_echo = -8.0
+
+[[tracks.arp.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 96.0
+notes = """
+0.00  C4        0.75  0.74
+1.00  G4        0.75  0.64
+1.75  G#4       0.75  0.68
+3.00  D4        0.75  0.62
+4.00  D#4+14c   0.75  0.70
+5.00  C5        0.75  0.64
+6.00  G4        0.75  0.60
+7.00  D#4       0.75  0.66
+"""
+loop_beats = 8.0
+
+[[tracks.arp.clips]]
+kind = "notes"
+start_beats = 136.0
+length_beats = 84.0
+notes = """
+0.00  C4        0.75  0.78
+1.00  G4        0.75  0.68
+1.75  G#4       0.75  0.72
+3.00  D5-14c    0.75  0.66
+4.00  D#4+14c   0.75  0.74
+5.00  C5        0.75  0.68
+6.00  G#4       0.75  0.64
+7.00  G4        0.75  0.70
+"""
+loop_beats = 8.0
+
+[tracks.arp.automation]
+"fx.amp.morph" = [
+    [
+    0.0,
+    0.15,
+],
+    [
+    64.0,
+    0.45,
+],
+    [
+    136.0,
+    0.58,
+],
+    [
+    208.0,
+    0.18,
+],
+]
+"fx.amp.mutate" = [
+    [
+    0.0,
+    0.06,
+],
+    [
+    96.0,
+    0.42,
+],
+    [
+    136.0,
+    0.24,
+],
+    [
+    216.0,
+    0.08,
+],
+]
+"fx.rust.age" = [
+    [
+    0.0,
+    0.44,
+],
+    [
+    32.0,
+    0.26,
+],
+    [
+    192.0,
+    0.34,
+],
+    [
+    220.0,
+    0.72,
+],
+]
+
+[tracks.bass]
+gain_db = -5.5
+pan = 0.0
+mute = false
+solo = false
+
+[tracks.bass.instrument]
+kind = "synth"
+
+[tracks.bass.instrument.params]
+attack_ms = 6.0
+cutoff_hz = 460.0
+decay_ms = 240.0
+filter_env_octaves = 1.8
+release_ms = 180.0
+resonance = 1.4
+sub = 0.65
+sustain = 0.45
+wave_a = "saw"
+
+[[tracks.bass.fx]]
+name = "sat"
+kind = "saturation"
+
+[tracks.bass.fx.params]
+drive_db = 5.5
+mix = 0.55
+
+[[tracks.bass.fx]]
+name = "orbit"
+kind = "gravity"
+
+[tracks.bass.fx.params]
+damping = 0.34
+doppler = 0.36
+mass = 0.62
+mix = 0.4
+orbit = 0.52
+
+[tracks.bass.sends]
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 64.0
+notes = """
+0.00  C2        2.50  0.86
+3.00  C2        0.75  0.72
+4.00  D#2       2.50  0.80
+7.00  G2        0.75  0.74
+8.00  G#1       2.50  0.84
+11.00 G#1       0.75  0.70
+12.00 G1        2.50  0.82
+15.00 D2        0.75  0.72
+"""
+loop_beats = 16.0
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 136.0
+length_beats = 76.0
+notes = """
+0.00  C2        2.50  0.88
+3.00  C2        0.75  0.76
+4.00  D#2       2.50  0.82
+7.00  G2        0.75  0.76
+8.00  G#1       2.50  0.86
+11.00 G#1       0.75  0.74
+12.00 G1        2.50  0.84
+15.00 D2        0.75  0.74
+"""
+loop_beats = 16.0
+
+[tracks.bass.automation]
+"fx.orbit.doppler" = [
+    [
+    32.0,
+    0.25,
+],
+    [
+    96.0,
+    0.82,
+],
+    [
+    136.0,
+    0.38,
+],
+    [
+    208.0,
+    0.2,
+],
+]
+
+[tracks.pad]
+gain_db = -6.5
+pan = 0.12
+mute = false
+solo = false
+
+[tracks.pad.instrument]
+kind = "chimera"
+corners = [
+    "vapor_brass",
+    "bowed_glass",
+    "throat_choir",
+    "sub_organ",
+]
+
+[tracks.pad.instrument.params]
+attack_ms = 260.0
+body_warp = -0.04
+breath = 0.48
+morph_x = 0.44
+morph_y = 0.36
+mutate = 0.14
+orbit_depth = 0.54
+orbit_rate_hz = 0.14
+orbit_shape = "lissajous"
+release_ms = 1800.0
+stereo_spread = 0.84
+
+[[tracks.pad.fx]]
+name = "mirror"
+kind = "mirror"
+
+[tracks.pad.fx.params]
+antimatter = 0.3
+fold_ms = 416.0
+glide = -0.18
+mix = 0.38
+sensitivity = 0.52
+
+[[tracks.pad.fx]]
+name = "bond"
+sidechain = "bass"
+kind = "symbiosis"
+
+[tracks.pad.fx.params]
+appetite = 0.62
+bond = "mutual"
+metabolism = 0.48
+mix = 0.42
+resonance = 0.52
+
+[tracks.pad.sends]
+space = -5.5
+tape_echo = -12.0
+
+[[tracks.pad.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 64.0
+notes = """
+0.00  C3        7.50  0.60
+0.50  G3        7.00  0.54
+2.00  D#4       5.50  0.56
+8.00  G#2       7.50  0.58
+8.50  D#3       7.00  0.52
+10.00 G4+12c    5.50  0.54
+"""
+loop_beats = 16.0
+
+[[tracks.pad.clips]]
+kind = "notes"
+start_beats = 96.0
+length_beats = 40.0
+notes = """
+0.00  D#4       12.00 0.62
+2.00  G4+16c    10.00 0.56
+12.00 C5        12.00 0.64
+15.00 G#4-14c   10.00 0.58
+24.00 D5        14.00 0.66
+28.00 G4        11.00 0.58
+"""
+
+[[tracks.pad.clips]]
+kind = "notes"
+start_beats = 136.0
+length_beats = 88.0
+notes = """
+0.00  C3        7.50  0.64
+0.50  G3        7.00  0.58
+2.00  D#4       5.50  0.60
+5.00  C5+12c    3.00  0.54
+8.00  G#2       7.50  0.62
+8.50  D#3       7.00  0.56
+10.00 G4        5.50  0.58
+13.00 D5-12c    2.75  0.52
+"""
+loop_beats = 16.0
+
+[tracks.pad.automation]
+"fx.mirror.antimatter" = [
+    [
+    32.0,
+    0.22,
+],
+    [
+    96.0,
+    0.66,
+],
+    [
+    134.0,
+    0.72,
+],
+    [
+    136.0,
+    0.28,
+],
+    [
+    216.0,
+    0.52,
+],
+]
+
+[tracks.swarm_kala]
+gain_db = -6.0
+pan = 0.2
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.swarm_kala.instrument]
+kind = "kala"
+
+[tracks.swarm_kala.instrument.params]
+alive = 0.74
+body = 0.46
+cohesion = 0.78
+decay_ms = 240.0
+density = 0.44
+law = "swarm"
+matter = "obsidian"
+pitch_hz = 261.63
+speed_hz = 3.6
+sub_weight = 0.18
+tension = 0.48
+
+[tracks.swarm_kala.sends]
+space = -9.5
+tape_echo = -10.0
+
+[tracks.swarm_kala.automation]
+"instrument.cohesion" = [
+    [
+    0.0,
+    0.76,
+],
+    [
+    94.0,
+    0.78,
+],
+    [
+    100.0,
+    0.14,
+],
+    [
+    130.0,
+    0.18,
+],
+    [
+    136.0,
+    0.92,
+],
+    [
+    216.0,
+    0.32,
+],
+]
+"instrument.density" = [
+    [
+    0.0,
+    0.36,
+],
+    [
+    32.0,
+    0.56,
+],
+    [
+    96.0,
+    0.42,
+],
+    [
+    136.0,
+    0.66,
+],
+    [
+    212.0,
+    0.36,
+],
+    [
+    226.0,
+    0.0,
+],
+]
+
+[tracks.wood_kala]
+gain_db = -5.0
+pan = -0.18
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.wood_kala.instrument]
+kind = "kala"
+
+[tracks.wood_kala.instrument.params]
+alive = 0.64
+body = 0.64
+cohesion = 0.8
+decay_ms = 280.0
+density = 0.0
+law = "weave"
+matter = "wood"
+pitch_hz = 130.81
+speed_hz = 2.7
+sub_weight = 0.58
+tension = 0.52
+
+[tracks.wood_kala.sends]
+space = -12.0
+
+[tracks.wood_kala.automation]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    31.5,
+    0.0,
+],
+    [
+    32.0,
+    0.6,
+],
+    [
+    95.0,
+    0.64,
+],
+    [
+    96.0,
+    0.0,
+],
+    [
+    135.5,
+    0.0,
+],
+    [
+    136.0,
+    0.7,
+],
+    [
+    204.0,
+    0.42,
+],
+    [
+    214.0,
+    0.0,
+],
+]
+
+[returns.space]
+gain_db = -2.0
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.space.fx]]
+name = "reverb"
+kind = "reverb"
+
+[returns.space.fx.params]
+damping = 0.36
+decay_s = 6.0
+mix = 1.0
+shimmer = 0.34
+size = 0.88
+
+[returns.space.automation]
+
+[returns.tape_echo]
+gain_db = -4.0
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.tape_echo.fx]]
+name = "delay"
+kind = "delay"
+
+[returns.tape_echo.fx.params]
+feedback = 0.44
+mix = 1.0
+ping_pong = 1.0
+time_ms = 416.67
+
+[returns.tape_echo.automation]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 0.48
+high_shelf_hz = 7500.0
+low_cut_hz = 28.0
+low_db = 0.16
+low_shelf_hz = 110.0
+mid_db = 0.6
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 32.0
+knee_db = 10.0
+makeup_db = 10.76
+mix = 1.0
+ratio = 2.2
+release_ms = 190.0
+sc_hp_hz = 85.0
+threshold_db = -16.59
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 4.8
+mix = 0.36
+tone_hz = 13500.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.18
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.2
+release_ms = 145.0
+
+[master.automation]

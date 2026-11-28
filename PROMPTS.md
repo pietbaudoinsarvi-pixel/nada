@@ -346,3 +346,19 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 66
 
 > ja bouw maar en maak een tutorial video voor alle functies
+
+### 67
+
+> maak jij eens 3 totale liedjes in nada shesha
+
+### 68
+
+> ja er moet ook ingebouwde AI mastering in zitten
+
+### 69
+
+> moeten we nog die andere audio modellen aansluiten?
+
+### 70
+
+> ok krijg ik bij mijn ultra abo die gemini api key voor lyria en tegoed? Heb je daar een link voor

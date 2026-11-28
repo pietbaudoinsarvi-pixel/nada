@@ -200,6 +200,31 @@ impl Studio {
                             self.view = view;
                         }
                     }
+                    ui.add_space(6.);
+                    let mastering = self.master_job.is_some();
+                    ui.add_enabled_ui(!mastering, |ui| {
+                        ui.menu_button(
+                            strong(
+                                if mastering { "Mastering…" } else { "AI Master" },
+                                12.5,
+                            )
+                            .color(GOLD),
+                            |ui| {
+                                ui.label(label("ADAPTIVE MASTERING"));
+                                for style in nada_core::master::MasterStyle::ALL {
+                                    let text = format!("{}  ({})", style.label(), style.subtitle());
+                                    if ui.button(text).clicked() {
+                                        self.run_ai_master(ui.ctx(), doc, style);
+                                        ui.close();
+                                    }
+                                }
+                            },
+                        )
+                        .response
+                        .on_hover_text(
+                            "Analyze LUFS, true peak, stereo width & spectral balance and audition a live Before/After master",
+                        );
+                    });
                     let Some(zoom_slider) = zoom_slider else {
                         return;
                     };

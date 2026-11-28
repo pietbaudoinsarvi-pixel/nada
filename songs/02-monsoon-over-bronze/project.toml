@@ -1,0 +1,567 @@
+tempo_bpm = 96.0
+time_signature = [
+    4,
+    4,
+]
+key = "D Dorian"
+alive = 0.46
+order = [
+    "bronze_kala",
+    "skin_kala",
+    "bass_chimera",
+    "choir_lead",
+    "rain_spark",
+]
+return_order = [
+    "temple",
+    "dub",
+]
+
+[sections.cross_weave]
+start_beats = 32.0
+length_beats = 64.0
+
+[sections.eye_of_storm]
+start_beats = 96.0
+length_beats = 32.0
+
+[sections.full_monsoon]
+start_beats = 128.0
+length_beats = 80.0
+
+[sections.sam_awakening]
+start_beats = 0.0
+length_beats = 32.0
+
+[sounds]
+
+[tracks.bass_chimera]
+gain_db = -5.5
+pan = 0.0
+mute = false
+solo = false
+
+[tracks.bass_chimera.instrument]
+kind = "chimera"
+corners = [
+    "sub_organ",
+    "bronze_reed",
+    "plucked_membrane",
+    "vapor_brass",
+]
+
+[tracks.bass_chimera.instrument.params]
+attack_corner = "c"
+attack_graft = 0.48
+attack_ms = 24.0
+body_warp = -0.1
+breath = 0.28
+cutoff_hz = 3200.0
+morph_x = 0.34
+morph_y = 0.42
+orbit_depth = 0.36
+orbit_rate_hz = 0.22
+orbit_shape = "figure8"
+release_ms = 520.0
+stereo_spread = 0.48
+
+[[tracks.bass_chimera.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "tape_console"
+model_b = "tweed_grit"
+
+[tracks.bass_chimera.fx.params]
+cabinet = "open_1x12"
+mix = 0.65
+morph = 0.38
+route = "parallel"
+sag = 0.32
+
+[[tracks.bass_chimera.fx]]
+name = "gravity"
+kind = "gravity"
+
+[tracks.bass_chimera.fx.params]
+damping = 0.32
+doppler = 0.44
+mass = 0.68
+mix = 0.46
+orbit = 0.58
+
+[tracks.bass_chimera.sends]
+temple = -14.0
+
+[[tracks.bass_chimera.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 64.0
+notes = """
+0.00  D2        3.50  0.80
+4.00  D2        1.75  0.66
+6.00  F2        1.75  0.70
+8.00  C2        3.50  0.76
+12.00 A2        2.00  0.70
+14.25 G2        1.50  0.64
+"""
+loop_beats = 16.0
+
+[[tracks.bass_chimera.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 64.0
+notes = """
+0.00  D2        3.50  0.84
+4.00  D2        1.50  0.70
+5.75  F2        2.00  0.74
+8.00  G2        3.50  0.78
+12.00 A2        2.00  0.74
+14.00 C2        1.75  0.70
+"""
+loop_beats = 16.0
+
+[tracks.bass_chimera.automation]
+"fx.amp.morph" = [
+    [
+    32.0,
+    0.25,
+],
+    [
+    88.0,
+    0.62,
+],
+    [
+    128.0,
+    0.72,
+],
+    [
+    184.0,
+    0.3,
+],
+]
+
+[tracks.bronze_kala]
+gain_db = -4.5
+pan = -0.18
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.bronze_kala.instrument]
+kind = "kala"
+
+[tracks.bronze_kala.instrument.params]
+alive = 0.72
+body = 0.62
+cohesion = 0.68
+decay_ms = 540.0
+density = 0.45
+law = "cycle"
+matter = "bronze"
+pitch_hz = 146.83
+speed_hz = 2.4
+sub_weight = 0.4
+tension = 0.45
+
+[tracks.bronze_kala.sends]
+dub = -13.0
+temple = -8.5
+
+[tracks.bronze_kala.automation]
+"instrument.density" = [
+    [
+    0.0,
+    0.32,
+],
+    [
+    28.0,
+    0.56,
+],
+    [
+    94.0,
+    0.62,
+],
+    [
+    96.0,
+    0.16,
+],
+    [
+    126.0,
+    0.2,
+],
+    [
+    128.0,
+    0.72,
+],
+    [
+    190.0,
+    0.52,
+],
+    [
+    202.0,
+    0.0,
+],
+]
+"instrument.tension" = [
+    [
+    0.0,
+    0.3,
+],
+    [
+    64.0,
+    0.62,
+],
+    [
+    96.0,
+    0.25,
+],
+    [
+    128.0,
+    0.78,
+],
+    [
+    184.0,
+    0.45,
+],
+]
+
+[tracks.choir_lead]
+gain_db = -5.5
+pan = 0.08
+mute = false
+solo = false
+
+[tracks.choir_lead.instrument]
+kind = "chimera"
+corners = [
+    "throat_choir",
+    "bronze_reed",
+    "bowed_glass",
+    "electric_bow",
+]
+
+[tracks.choir_lead.instrument.params]
+attack_ms = 110.0
+body_warp = 0.06
+breath = 0.46
+formant_shift = -1.5
+glide_ms = 65.0
+morph_x = 0.42
+morph_y = 0.32
+mutate = 0.16
+orbit_depth = 0.48
+orbit_rate_hz = 0.16
+orbit_shape = "lissajous"
+release_ms = 1400.0
+stereo_spread = 0.76
+
+[[tracks.choir_lead.fx]]
+name = "memory"
+kind = "memory"
+
+[tracks.choir_lead.fx.params]
+drift_cents = 14.0
+forgetting = 0.46
+mix = 0.42
+span_ms = 625.0
+vividness = 0.78
+
+[[tracks.choir_lead.fx]]
+name = "predator"
+sidechain = "bronze_kala"
+kind = "symbiosis"
+
+[tracks.choir_lead.fx.params]
+appetite = 0.62
+bond = "predator"
+metabolism = 0.56
+mix = 0.4
+resonance = 0.54
+
+[tracks.choir_lead.sends]
+dub = -9.0
+temple = -6.0
+
+[[tracks.choir_lead.clips]]
+kind = "notes"
+start_beats = 48.0
+length_beats = 48.0
+notes = """
+0.00  A4        5.00  0.64
+6.00  F4+20c    4.00  0.60
+11.00 E4        4.50  0.58
+16.50 D4        6.00  0.62
+"""
+loop_beats = 24.0
+
+[[tracks.choir_lead.clips]]
+kind = "notes"
+start_beats = 96.0
+length_beats = 32.0
+notes = """
+0.00  D5        7.00  0.66
+8.00  C#5-18c   5.50  0.62
+14.50 A4        6.50  0.60
+22.00 F4+18c    8.50  0.64
+"""
+
+[[tracks.choir_lead.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 64.0
+notes = """
+0.00  A4        4.50  0.70
+5.00  C5        3.50  0.66
+9.00  D5+16c    6.00  0.72
+16.00 F5        4.50  0.68
+21.00 E5        4.00  0.64
+25.50 D5        5.50  0.68
+"""
+loop_beats = 32.0
+
+[tracks.choir_lead.automation]
+
+[tracks.rain_spark]
+gain_db = -8.5
+pan = -0.22
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.rain_spark.instrument]
+kind = "kala"
+
+[tracks.rain_spark.instrument.params]
+alive = 0.8
+body = 0.42
+cohesion = 0.52
+decay_ms = 480.0
+density = 0.0
+law = "drop"
+matter = "ice"
+pitch_hz = 293.66
+speed_hz = 1.6
+sub_weight = 0.1
+tension = 0.66
+
+[tracks.rain_spark.sends]
+dub = -8.0
+temple = -6.5
+
+[tracks.rain_spark.automation]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    95.0,
+    0.0,
+],
+    [
+    96.0,
+    0.64,
+],
+    [
+    126.0,
+    0.72,
+],
+    [
+    128.0,
+    0.34,
+],
+    [
+    184.0,
+    0.3,
+],
+    [
+    196.0,
+    0.0,
+],
+]
+
+[tracks.skin_kala]
+gain_db = -4.0
+pan = 0.18
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.skin_kala.instrument]
+kind = "kala"
+
+[tracks.skin_kala.instrument.params]
+alive = 0.68
+body = 0.72
+cohesion = 0.74
+decay_ms = 360.0
+density = 0.0
+law = "weave"
+matter = "skin"
+pitch_hz = 73.42
+speed_hz = 3.2
+sub_weight = 0.68
+tension = 0.54
+
+[tracks.skin_kala.sends]
+temple = -13.0
+
+[tracks.skin_kala.automation]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    31.5,
+    0.0,
+],
+    [
+    32.0,
+    0.58,
+],
+    [
+    94.0,
+    0.66,
+],
+    [
+    96.0,
+    0.0,
+],
+    [
+    127.5,
+    0.0,
+],
+    [
+    128.0,
+    0.74,
+],
+    [
+    188.0,
+    0.48,
+],
+    [
+    198.0,
+    0.0,
+],
+]
+"instrument.tension" = [
+    [
+    32.0,
+    0.46,
+],
+    [
+    88.0,
+    0.74,
+],
+    [
+    128.0,
+    0.8,
+],
+    [
+    184.0,
+    0.42,
+],
+]
+
+[returns.dub]
+gain_db = -4.5
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.dub.fx]]
+name = "delay"
+kind = "delay"
+
+[returns.dub.fx.params]
+feedback = 0.46
+mix = 1.0
+ping_pong = 1.0
+time_ms = 468.75
+
+[returns.dub.automation]
+
+[returns.temple]
+gain_db = -1.5
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.temple.fx]]
+name = "reverb"
+kind = "reverb"
+
+[returns.temple.fx.params]
+damping = 0.4
+decay_s = 5.6
+mix = 1.0
+shimmer = 0.28
+size = 0.86
+
+[returns.temple.automation]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 1.29
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = 0.47
+low_shelf_hz = 110.0
+mid_db = -0.89
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 8.55
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -13.4
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.18
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

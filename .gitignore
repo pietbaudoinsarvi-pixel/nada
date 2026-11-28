@@ -11,4 +11,5 @@
 .nada/
 .nada-render-*.tmp
 /first.wav
+songs/*/*.wav
 project.nada-*.tmp

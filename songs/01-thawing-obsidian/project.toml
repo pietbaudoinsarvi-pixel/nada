@@ -1,0 +1,596 @@
+tempo_bpm = 74.0
+time_signature = [
+    4,
+    4,
+]
+key = "F Lydian"
+alive = 0.42
+order = [
+    "crystal",
+    "voice",
+    "sub",
+    "drops",
+]
+return_order = [
+    "cathedral",
+    "echo",
+]
+
+[sections.first_thaw]
+start_beats = 32.0
+length_beats = 48.0
+
+[sections.ice_breath]
+start_beats = 0.0
+length_beats = 32.0
+
+[sections.luminous_return]
+start_beats = 104.0
+length_beats = 56.0
+
+[sections.threshold]
+start_beats = 80.0
+length_beats = 24.0
+
+[sounds]
+
+[tracks.crystal]
+gain_db = -5.5
+pan = 0.0
+mute = false
+solo = false
+
+[tracks.crystal.instrument]
+kind = "chimera"
+corners = [
+    "bowed_glass",
+    "ice_marimba",
+    "electric_bow",
+    "vapor_brass",
+]
+
+[tracks.crystal.instrument.params]
+attack_ms = 240.0
+body_warp = 0.1
+breath = 0.44
+morph_x = 0.25
+morph_y = 0.22
+mutate = 0.14
+orbit_depth = 0.46
+orbit_rate_hz = 0.12
+orbit_shape = "lissajous"
+release_ms = 2100.0
+stereo_spread = 0.82
+
+[[tracks.crystal.fx]]
+name = "frost"
+kind = "erosion"
+
+[tracks.crystal.fx.params]
+age = 0.32
+exposure = 0.48
+heal = 0.35
+material = "frost"
+mix = 0.36
+
+[[tracks.crystal.fx]]
+name = "mirror"
+kind = "mirror"
+
+[tracks.crystal.fx.params]
+antimatter = 0.22
+fold_ms = 560.0
+glide = 0.14
+mix = 0.32
+sensitivity = 0.5
+
+[tracks.crystal.sends]
+cathedral = -6.0
+echo = -12.0
+
+[[tracks.crystal.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 80.0
+notes = """
+0.00  F3        6.50  0.58
+1.50  C4        5.50  0.50
+3.50  G4+14c    4.50  0.52
+6.00  B4        4.00  0.46
+8.00  D3        6.50  0.56
+9.50  A3        5.50  0.48
+11.50 E4-16c    4.25  0.52
+13.50 C5        2.25  0.44
+"""
+loop_beats = 16.0
+
+[[tracks.crystal.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 24.0
+notes = """
+0.00  B4+18c    7.50  0.54
+4.00  F5        6.50  0.46
+9.50  G5-14c    7.00  0.44
+15.00 E5        8.00  0.50
+"""
+
+[[tracks.crystal.clips]]
+kind = "notes"
+start_beats = 104.0
+length_beats = 56.0
+notes = """
+0.00  F3        7.00  0.64
+0.50  C4        6.50  0.56
+2.00  A4        5.50  0.58
+4.50  E5+12c    4.50  0.50
+7.50  G4        5.00  0.52
+8.00  C3        7.00  0.62
+9.00  G3        6.00  0.54
+11.00 B4-12c    4.50  0.54
+13.50 F4        2.25  0.48
+"""
+loop_beats = 16.0
+
+[tracks.crystal.automation]
+"fx.frost.age" = [
+    [
+    0.0,
+    0.25,
+],
+    [
+    80.0,
+    0.72,
+],
+    [
+    104.0,
+    0.35,
+],
+    [
+    156.0,
+    0.55,
+],
+]
+"fx.mirror.antimatter" = [
+    [
+    0.0,
+    0.15,
+],
+    [
+    76.0,
+    0.25,
+],
+    [
+    82.0,
+    0.78,
+],
+    [
+    102.0,
+    0.72,
+],
+    [
+    106.0,
+    0.24,
+],
+]
+gain_db = [
+    [
+    0.0,
+    -14.0,
+],
+    [
+    12.0,
+    -5.5,
+],
+    [
+    142.0,
+    -5.5,
+],
+    [
+    160.0,
+    -18.0,
+],
+]
+"instrument.morph_x" = [
+    [
+    0.0,
+    0.18,
+],
+    [
+    32.0,
+    0.42,
+],
+    [
+    80.0,
+    0.12,
+],
+    [
+    104.0,
+    0.72,
+],
+    [
+    144.0,
+    0.3,
+],
+]
+"instrument.morph_y" = [
+    [
+    0.0,
+    0.15,
+],
+    [
+    64.0,
+    0.58,
+],
+    [
+    80.0,
+    0.1,
+],
+    [
+    112.0,
+    0.68,
+],
+    [
+    156.0,
+    0.2,
+],
+]
+
+[tracks.drops]
+gain_db = -8.5
+pan = -0.1
+mute = false
+solo = false
+fx = []
+clips = []
+
+[tracks.drops.instrument]
+kind = "kala"
+
+[tracks.drops.instrument.params]
+alive = 0.78
+body = 0.58
+cohesion = 0.44
+decay_ms = 680.0
+density = 0.0
+law = "mycelium"
+matter = "water"
+pitch_hz = 174.6
+speed_hz = 1.25
+sub_weight = 0.25
+tension = 0.42
+
+[tracks.drops.sends]
+cathedral = -7.0
+echo = -10.0
+
+[tracks.drops.automation]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    28.0,
+    0.0,
+],
+    [
+    36.0,
+    0.42,
+],
+    [
+    78.0,
+    0.48,
+],
+    [
+    80.0,
+    0.14,
+],
+    [
+    104.0,
+    0.56,
+],
+    [
+    136.0,
+    0.44,
+],
+    [
+    150.0,
+    0.0,
+],
+]
+"instrument.tension" = [
+    [
+    32.0,
+    0.3,
+],
+    [
+    76.0,
+    0.58,
+],
+    [
+    82.0,
+    0.22,
+],
+    [
+    116.0,
+    0.64,
+],
+    [
+    148.0,
+    0.25,
+],
+]
+
+[tracks.sub]
+gain_db = -8.0
+pan = 0.0
+mute = false
+solo = false
+
+[tracks.sub.instrument]
+kind = "synth"
+
+[tracks.sub.instrument.params]
+attack_ms = 320.0
+cutoff_hz = 260.0
+release_ms = 1400.0
+resonance = 0.85
+sub = 0.55
+wave_a = "triangle"
+
+[[tracks.sub.fx]]
+name = "life"
+sidechain = "crystal"
+kind = "symbiosis"
+
+[tracks.sub.fx.params]
+appetite = 0.5
+bond = "mutual"
+metabolism = 0.36
+mix = 0.34
+resonance = 0.42
+
+[tracks.sub.sends]
+cathedral = -18.0
+
+[[tracks.sub.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 48.0
+notes = """
+0.00  F2        7.50  0.72
+8.00  D2        7.50  0.68
+"""
+loop_beats = 16.0
+
+[[tracks.sub.clips]]
+kind = "notes"
+start_beats = 104.0
+length_beats = 48.0
+notes = """
+0.00  F2        7.50  0.76
+8.00  C2        7.50  0.72
+"""
+loop_beats = 16.0
+
+[tracks.sub.automation]
+gain_db = [
+    [
+    32.0,
+    -16.0,
+],
+    [
+    40.0,
+    -8.0,
+],
+    [
+    78.0,
+    -8.0,
+],
+    [
+    80.0,
+    -48.0,
+],
+    [
+    103.5,
+    -48.0,
+],
+    [
+    105.0,
+    -7.0,
+],
+    [
+    142.0,
+    -7.0,
+],
+    [
+    154.0,
+    -24.0,
+],
+]
+
+[tracks.voice]
+gain_db = -6.5
+pan = 0.12
+mute = false
+solo = false
+
+[tracks.voice.instrument]
+kind = "chimera"
+corners = [
+    "throat_choir",
+    "bowed_glass",
+    "plucked_membrane",
+    "electric_bow",
+]
+
+[tracks.voice.instrument.params]
+attack_corner = "c"
+attack_graft = 0.36
+attack_ms = 110.0
+body_warp = -0.05
+breath = 0.48
+formant_shift = 2.0
+glide_ms = 85.0
+morph_x = 0.38
+morph_y = 0.3
+orbit_depth = 0.34
+orbit_rate_hz = 0.1
+orbit_shape = "drift"
+release_ms = 1800.0
+stereo_spread = 0.68
+
+[[tracks.voice.fx]]
+name = "memory"
+kind = "memory"
+
+[tracks.voice.fx.params]
+drift_cents = 16.0
+forgetting = 0.52
+mix = 0.44
+span_ms = 880.0
+vividness = 0.78
+
+[[tracks.voice.fx]]
+name = "gravity"
+kind = "gravity"
+
+[tracks.voice.fx.params]
+damping = 0.34
+doppler = 0.38
+mass = 0.48
+mix = 0.42
+orbit = 0.56
+
+[tracks.voice.sends]
+cathedral = -5.5
+echo = -8.5
+
+[[tracks.voice.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 48.0
+notes = """
+2.00  A4        4.50  0.62
+7.50  B4+16c    3.50  0.58
+11.50 G4        5.00  0.56
+17.50 E4        3.50  0.50
+20.50 F4        3.00  0.54
+"""
+loop_beats = 24.0
+
+[[tracks.voice.clips]]
+kind = "notes"
+start_beats = 104.0
+length_beats = 44.0
+notes = """
+0.00  C5        5.50  0.66
+6.00  B4+14c    4.00  0.62
+10.50 A4        5.50  0.64
+16.50 G4        4.50  0.58
+22.00 F4        6.00  0.62
+29.00 E4-12c    5.00  0.54
+35.00 C4        7.50  0.56
+"""
+
+[tracks.voice.automation]
+
+[returns.cathedral]
+gain_db = -1.5
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.cathedral.fx]]
+name = "reverb"
+kind = "reverb"
+
+[returns.cathedral.fx.params]
+damping = 0.34
+decay_s = 7.4
+mix = 1.0
+shimmer = 0.4
+size = 0.92
+
+[returns.cathedral.automation]
+
+[returns.echo]
+gain_db = -4.0
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.echo.fx]]
+name = "delay"
+kind = "delay"
+
+[returns.echo.fx.params]
+feedback = 0.42
+mix = 1.0
+ping_pong = 1.0
+time_ms = 608.0
+
+[returns.echo.automation]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 0.18
+high_shelf_hz = 7500.0
+low_cut_hz = 24.0
+low_db = -0.58
+low_shelf_hz = 110.0
+mid_db = -1.29
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 38.0
+knee_db = 12.0
+makeup_db = 10.63
+mix = 1.0
+ratio = 1.6
+release_ms = 240.0
+sc_hp_hz = 80.0
+threshold_db = -14.52
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 1.4
+mix = 0.14
+tone_hz = 21000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 100.0
+width = 1.38
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.5
+release_ms = 170.0
+
+[master.automation]
