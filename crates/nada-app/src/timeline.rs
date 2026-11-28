@@ -1573,6 +1573,10 @@ impl Studio {
                     );
                     ui.close();
                 }
+                if ui.button("Edit in Paint").clicked() {
+                    self.paint_sound(doc, &audio.sound);
+                    ui.close();
+                }
                 ui.separator();
             }
             for (text, action) in [
