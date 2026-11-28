@@ -186,3 +186,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 30
 
 > voor codex vooral sol6.2 gebruiken voor claude code opus 5.5 en fable 5.2
+
+### 31
+
+> https://www.youtube.com/watch?v=08mmKNLQVHU&t=1047s
