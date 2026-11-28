@@ -1,0 +1,2092 @@
+tempo_bpm = 132.0
+time_signature = [
+    4,
+    4,
+]
+key = "F major"
+alive = 0.28
+order = [
+    "emo_guitar",
+    "bass",
+    "emo_drums",
+    "kakegoe",
+    "shamisen",
+    "taiko",
+    "kala_swarm",
+    "chimera_abyss",
+    "chimera_shimmer",
+    "kala_mycelium",
+]
+return_order = [
+    "room",
+    "echo",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.08
+
+[[tide]]
+beat = 24.0
+value = 0.08
+
+[[tide]]
+beat = 32.0
+value = 0.12
+
+[[tide]]
+beat = 95.95
+value = 0.22
+
+[[tide]]
+beat = 96.0
+value = 0.55
+snap = true
+
+[[tide]]
+beat = 128.0
+value = 0.88
+
+[[tide]]
+beat = 160.0
+value = 0.94
+
+[[tide]]
+beat = 191.95
+value = 0.88
+
+[[tide]]
+beat = 192.0
+value = 0.12
+snap = true
+
+[[tide]]
+beat = 224.0
+value = 0.35
+
+[[tide]]
+beat = 272.0
+value = 0.15
+
+[[tide]]
+beat = 320.0
+value = 0.65
+
+[sections.euphoric_chorus]
+start_beats = 192.0
+length_beats = 80.0
+key = "F major"
+
+[sections.intro]
+start_beats = 0.0
+length_beats = 32.0
+key = "F major"
+
+[sections.naruto_threshold]
+start_beats = 96.0
+length_beats = 32.0
+key = "D minor"
+
+[sections.outro]
+start_beats = 272.0
+length_beats = 48.0
+key = "F major"
+
+[sections.swarm_abyss]
+start_beats = 128.0
+length_beats = 64.0
+key = "D minor"
+
+[sections.verse]
+start_beats = 32.0
+length_beats = 64.0
+key = "F major"
+
+[sounds.kakegoe_taiko]
+file = "sounds/kakegoe_taiko.wav"
+
+[tracks.bass]
+gain_db = -3.8
+pan = 0.0
+mute = false
+solo = false
+chaos = 0.08
+tide_follow = 0.15
+
+[tracks.bass.instrument]
+kind = "guitar"
+
+[tracks.bass.instrument.params]
+body_res = 0.62
+cutoff_hz = 2800.0
+damping = 0.44
+decay_ms = 2200.0
+pick_pos = 0.32
+ring = 0.0
+stereo_width = 0.05
+style = "warm_bass"
+twang = 0.24
+
+[[tracks.bass.fx]]
+name = "eq"
+kind = "eq"
+
+[tracks.bass.fx.params]
+low_cut_hz = 32.0
+low_db = 1.6
+low_shelf_hz = 95.0
+mid_db = -1.8
+mid_hz = 320.0
+mid_q = 0.9
+
+[[tracks.bass.fx]]
+name = "comp"
+kind = "compressor"
+
+[tracks.bass.fx.params]
+attack_ms = 12.0
+knee_db = 6.0
+makeup_db = 2.0
+ratio = 3.2
+release_ms = 110.0
+sc_hp_hz = 55.0
+threshold_db = -15.0
+
+[tracks.bass.sends]
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 48.0
+notes = """
+0.00  F2    1.40  0.84
+1.50  F2    0.90  0.72
+2.50  C2    1.25  0.80
+4.00  C2    1.40  0.82
+5.50  C2    0.90  0.70
+6.50  G2    1.25  0.76
+8.00  D2    1.40  0.84
+9.50  D2    0.90  0.72
+10.50 A2    0.90  0.76
+11.50 C3    0.45  0.72
+12.00 Bb1   1.40  0.84
+13.50 Bb1   0.90  0.72
+14.50 F2    0.90  0.76
+15.50 C2    0.45  0.70
+"""
+loop_beats = 16.0
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 14.0
+notes = """
+0.00  F2    1.40  0.86
+1.50  F2    0.90  0.74
+2.50  C2    1.25  0.82
+4.00  C2    1.40  0.84
+5.50  C2    0.90  0.74
+6.50  G2    1.25  0.80
+8.00  D2    1.40  0.86
+9.50  D2    0.90  0.76
+10.50 A2    0.90  0.80
+11.50 C3    0.45  0.76
+12.00 Bb1   1.40  0.88
+13.50 C2    0.50  0.82
+"""
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 192.0
+length_beats = 32.0
+notes = """
+0.00  F1    1.40  0.90
+1.50  F2    0.90  0.78
+2.50  F1    0.90  0.84
+3.50  C2    0.45  0.76
+4.00  C2    1.40  0.88
+5.50  C2    0.90  0.76
+6.50  G2    0.90  0.80
+7.50  A2    0.45  0.74
+8.00  D2    1.40  0.88
+9.50  D2    0.90  0.78
+10.50 A2    0.90  0.82
+11.50 C3    0.45  0.76
+12.00 Bb1   1.40  0.90
+13.50 Bb1   0.90  0.78
+14.50 F2    0.90  0.82
+15.50 G2    0.45  0.76
+"""
+loop_beats = 16.0
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 224.0
+length_beats = 32.0
+notes = """
+0.00  A1    1.40  0.90
+1.50  A2    0.90  0.78
+2.50  E2    0.90  0.84
+3.50  G2    0.45  0.78
+4.00  F1    1.40  0.92
+5.50  F2    0.90  0.80
+6.50  C2    0.90  0.84
+7.50  E2    0.45  0.76
+8.00  C2    1.40  0.88
+9.50  G2    0.90  0.78
+10.50 C3    0.90  0.84
+11.50 B2    0.45  0.76
+12.00 Bb1   1.40  0.90
+13.50 F2    0.90  0.80
+14.50 Bb1   0.90  0.84
+15.50 C2    0.45  0.78
+"""
+loop_beats = 16.0
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 256.0
+length_beats = 16.0
+notes = """
+0.00  F1    1.40  0.92
+1.50  F2    0.90  0.80
+2.50  C2    1.25  0.84
+4.00  C2    1.40  0.88
+5.50  G2    0.90  0.78
+6.50  E2    1.25  0.80
+8.00  D2    1.40  0.86
+9.50  A2    0.90  0.76
+10.50 C3    1.25  0.78
+12.00 Bb1   2.50  0.84
+14.50 F2    1.25  0.70
+"""
+
+[tracks.bass.automation]
+
+[tracks.chimera_abyss]
+gain_db = -5.5
+pan = 0.08
+mute = false
+solo = false
+chaos = 0.85
+tide_follow = 0.85
+
+[tracks.chimera_abyss.instrument]
+kind = "chimera"
+corners = [
+    "midwest_guitar",
+    "bowed_glass",
+    "shamisen_pluck",
+    "throat_choir",
+]
+
+[tracks.chimera_abyss.instrument.params]
+attack_corner = "a"
+attack_graft = 0.36
+attack_ms = 180.0
+body_warp = 0.08
+breath = 0.46
+cutoff_hz = 13500.0
+decay_ms = 1200.0
+formant_shift = -1.0
+glide_ms = 90.0
+morph_x = 0.48
+morph_y = 0.42
+mutate = 0.45
+orbit_depth = 0.72
+orbit_rate_hz = 0.22
+orbit_shape = "lissajous"
+release_ms = 2200.0
+stereo_spread = 0.82
+sustain = 0.72
+
+[[tracks.chimera_abyss.fx]]
+name = "mirror"
+kind = "mirror"
+
+[tracks.chimera_abyss.fx.params]
+antimatter = 0.56
+fold_ms = 480.0
+glide = -0.22
+mix = 0.56
+sensitivity = 0.58
+
+[[tracks.chimera_abyss.fx]]
+name = "gravity"
+kind = "gravity"
+
+[tracks.chimera_abyss.fx.params]
+damping = 0.24
+doppler = 0.62
+mass = 0.66
+mix = 0.58
+orbit = 0.72
+
+[tracks.chimera_abyss.sends]
+echo = -9.5
+room = -5.5
+
+[[tracks.chimera_abyss.clips]]
+kind = "notes"
+start_beats = 120.0
+length_beats = 8.0
+notes = """
+0.00  F3        7.50  0.44
+2.00  C4        5.50  0.40
+4.50  G4+25c    3.25  0.46
+"""
+
+[[tracks.chimera_abyss.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 62.0
+notes = """
+0.00  F3        7.50  0.64
+1.50  C4        6.00  0.56
+3.50  G4+25c    5.50  0.62
+6.00  E4-18c    5.00  0.58
+10.00 A4        5.50  0.64
+14.00 D4+25c    5.00  0.58
+18.50 Bb3-18c   6.00  0.60
+23.00 E4        5.50  0.56
+
+28.00 D3        8.00  0.66
+29.50 A3        6.50  0.58
+32.00 F4+25c    6.50  0.68
+35.00 C5        5.50  0.62
+38.50 G4-18c    6.00  0.60
+43.00 E4+25c    5.50  0.58
+
+48.00 F3        7.00  0.60
+50.00 C4-18c    6.00  0.54
+53.50 G4+25c    5.50  0.58
+57.00 E4        4.50  0.48
+"""
+
+[tracks.chimera_abyss.automation]
+gain_db = [
+    [
+    120.0,
+    -14.0,
+],
+    [
+    128.0,
+    -5.5,
+],
+    [
+    186.0,
+    -5.5,
+],
+    [
+    191.5,
+    -18.0,
+],
+]
+"instrument.morph_x" = [
+    [
+    120.0,
+    0.25,
+],
+    [
+    144.0,
+    0.68,
+],
+    [
+    168.0,
+    0.35,
+],
+    [
+    190.0,
+    0.78,
+],
+]
+"instrument.morph_y" = [
+    [
+    120.0,
+    0.3,
+],
+    [
+    152.0,
+    0.76,
+],
+    [
+    176.0,
+    0.42,
+],
+    [
+    190.0,
+    0.24,
+],
+]
+
+[tracks.chimera_shimmer]
+gain_db = -12.0
+pan = 0.12
+mute = false
+solo = false
+chaos = 0.65
+tide_follow = 0.3
+
+[tracks.chimera_shimmer.instrument]
+kind = "chimera"
+corners = [
+    "bowed_glass",
+    "ice_marimba",
+    "midwest_guitar",
+    "breath_voice",
+]
+
+[tracks.chimera_shimmer.instrument.params]
+attack_corner = "a"
+attack_graft = 0.2
+attack_ms = 220.0
+body_warp = 0.12
+breath = 0.42
+cutoff_hz = 11500.0
+decay_ms = 900.0
+morph_x = 0.32
+morph_y = 0.24
+mutate = 0.3
+orbit_depth = 0.56
+orbit_rate_hz = 0.24
+orbit_shape = "lissajous"
+release_ms = 1800.0
+stereo_spread = 0.88
+sustain = 0.8
+
+[[tracks.chimera_shimmer.fx]]
+name = "mirror"
+kind = "mirror"
+
+[tracks.chimera_shimmer.fx.params]
+antimatter = 0.28
+fold_ms = 320.0
+glide = 0.12
+mix = 0.28
+sensitivity = 0.5
+
+[tracks.chimera_shimmer.sends]
+echo = -11.0
+room = -6.0
+
+[[tracks.chimera_shimmer.clips]]
+kind = "notes"
+start_beats = 196.0
+length_beats = 12.0
+notes = """
+0.00  E5    3.50  0.40
+1.50  B4    2.25  0.36
+4.00  F5    3.50  0.44
+5.50  A5    2.25  0.38
+8.00  E5    3.50  0.42
+9.50  D5    2.25  0.38
+"""
+
+[[tracks.chimera_shimmer.clips]]
+kind = "notes"
+start_beats = 208.0
+length_beats = 48.0
+notes = """
+0.00  C5    3.50  0.44
+1.00  G5    2.75  0.40
+4.00  E5    3.50  0.42
+5.50  B4    2.25  0.38
+8.00  F5    3.50  0.44
+9.50  A5    2.25  0.38
+12.00 E5    3.50  0.42
+13.50 D5    2.25  0.38
+"""
+loop_beats = 16.0
+
+[[tracks.chimera_shimmer.clips]]
+kind = "notes"
+start_beats = 256.0
+length_beats = 14.0
+notes = """
+0.00  C5    5.50  0.42
+2.00  G5    4.50  0.38
+6.00  E5    5.00  0.36
+9.50  A4    4.00  0.32
+"""
+
+[tracks.chimera_shimmer.automation]
+
+[tracks.emo_drums]
+gain_db = -3.0
+pan = 0.0
+mute = false
+solo = false
+chaos = 0.1
+tide_follow = 0.2
+
+[tracks.emo_drums.instrument]
+kind = "kit"
+
+[tracks.emo_drums.instrument.params]
+gain_db = 0.0
+punch = 0.68
+room = 0.34
+snare_wire = 0.62
+style = "midwest_emo"
+tone = 0.05
+
+[[tracks.emo_drums.fx]]
+name = "glue"
+kind = "compressor"
+
+[tracks.emo_drums.fx.params]
+attack_ms = 14.0
+knee_db = 6.0
+makeup_db = 1.6
+mix = 0.65
+ratio = 2.6
+release_ms = 90.0
+sc_hp_hz = 90.0
+threshold_db = -14.0
+
+[tracks.emo_drums.sends]
+room = -13.0
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 32.0
+notes = """
+0.00  36  0.25  0.86
+0.00  42  0.25  0.64
+0.50  42  0.25  0.42
+1.00  38  0.25  0.82
+1.00  42  0.25  0.58
+1.50  36  0.25  0.78
+1.50  42  0.25  0.44
+1.75  38  0.25  0.26
+2.00  42  0.25  0.60
+2.25  38  0.25  0.28
+2.50  36  0.25  0.82
+2.50  42  0.25  0.42
+3.00  38  0.25  0.84
+3.00  42  0.25  0.58
+3.50  46  0.25  0.50
+3.75  38  0.25  0.30
+
+4.00  36  0.25  0.84
+4.00  42  0.25  0.62
+4.50  42  0.25  0.40
+5.00  38  0.25  0.82
+5.00  42  0.25  0.58
+5.50  36  0.25  0.76
+5.50  42  0.25  0.42
+5.75  38  0.25  0.28
+6.00  36  0.25  0.68
+6.00  42  0.25  0.58
+6.25  38  0.25  0.24
+6.50  42  0.25  0.40
+6.75  36  0.25  0.74
+7.00  38  0.25  0.86
+7.00  42  0.25  0.56
+7.50  38  0.25  0.34
+7.50  46  0.25  0.48
+7.75  38  0.25  0.26
+"""
+loop_beats = 8.0
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 64.0
+length_beats = 16.0
+notes = """
+0.00  36  0.25  0.88
+0.00  51  0.25  0.64
+0.50  51  0.25  0.44
+1.00  38  0.25  0.84
+1.00  42  0.25  0.36
+1.00  51  0.25  0.58
+1.50  36  0.25  0.80
+1.50  53  0.25  0.66
+1.75  38  0.25  0.28
+2.00  51  0.25  0.56
+2.25  38  0.25  0.28
+2.50  36  0.25  0.84
+2.50  53  0.25  0.68
+3.00  38  0.25  0.86
+3.00  42  0.25  0.36
+3.00  51  0.25  0.58
+3.50  51  0.25  0.46
+3.75  38  0.25  0.32
+
+4.00  36  0.25  0.86
+4.00  51  0.25  0.64
+4.50  51  0.25  0.44
+5.00  38  0.25  0.84
+5.00  42  0.25  0.36
+5.00  51  0.25  0.58
+5.50  36  0.25  0.78
+5.50  53  0.25  0.66
+5.75  38  0.25  0.30
+6.00  36  0.25  0.72
+6.00  51  0.25  0.58
+6.50  51  0.25  0.44
+6.75  36  0.25  0.76
+7.00  38  0.25  0.88
+7.00  42  0.25  0.36
+7.00  51  0.25  0.60
+7.50  38  0.25  0.38
+7.75  38  0.25  0.32
+"""
+loop_beats = 8.0
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 14.0
+notes = """
+0.00  49  0.50  0.70
+0.00  36  0.25  0.88
+0.50  51  0.25  0.46
+1.00  38  0.25  0.86
+1.00  51  0.25  0.60
+1.50  36  0.25  0.82
+1.50  53  0.25  0.68
+1.75  38  0.25  0.30
+2.00  51  0.25  0.58
+2.50  36  0.25  0.84
+2.50  53  0.25  0.68
+3.00  38  0.25  0.86
+3.00  51  0.25  0.60
+3.50  51  0.25  0.48
+3.75  38  0.25  0.32
+
+4.00  36  0.25  0.86
+4.00  51  0.25  0.64
+4.50  51  0.25  0.46
+5.00  38  0.25  0.86
+5.00  51  0.25  0.60
+5.50  36  0.25  0.80
+5.50  53  0.25  0.66
+6.00  36  0.25  0.74
+6.00  51  0.25  0.58
+6.50  51  0.25  0.46
+6.75  36  0.25  0.76
+7.00  38  0.25  0.88
+7.00  51  0.25  0.60
+7.50  38  0.25  0.40
+7.75  48  0.25  0.66
+
+8.00  36  0.25  0.90
+8.00  49  0.50  0.66
+8.50  51  0.25  0.48
+9.00  38  0.25  0.88
+9.00  51  0.25  0.62
+9.50  36  0.25  0.82
+9.50  53  0.25  0.70
+10.00 51  0.25  0.60
+10.50 36  0.25  0.84
+10.50 53  0.25  0.70
+11.00 38  0.25  0.88
+11.00 51  0.25  0.62
+11.50 46  0.25  0.56
+11.75 38  0.25  0.44
+
+12.00 36  0.25  0.90
+12.00 38  0.25  0.88
+12.50 48  0.25  0.74
+12.75 48  0.25  0.68
+13.00 45  0.25  0.78
+13.25 45  0.25  0.72
+13.50 43  0.25  0.84
+13.75 38  0.25  0.92
+"""
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 192.0
+length_beats = 32.0
+notes = """
+0.00  49  0.50  0.86
+0.00  36  0.25  0.96
+0.50  51  0.25  0.58
+1.00  38  0.25  0.92
+1.00  51  0.25  0.68
+1.50  36  0.25  0.88
+1.50  53  0.25  0.74
+1.75  38  0.25  0.34
+2.00  51  0.25  0.64
+2.25  38  0.25  0.32
+2.50  36  0.25  0.88
+2.50  53  0.25  0.74
+3.00  38  0.25  0.94
+3.00  51  0.25  0.68
+3.50  46  0.25  0.60
+3.75  38  0.25  0.36
+
+4.00  36  0.25  0.92
+4.00  42  0.25  0.64
+4.50  51  0.25  0.56
+5.00  38  0.25  0.92
+5.00  51  0.25  0.68
+5.50  36  0.25  0.86
+5.50  53  0.25  0.72
+5.75  38  0.25  0.34
+6.00  36  0.25  0.80
+6.00  51  0.25  0.64
+6.50  51  0.25  0.56
+6.75  36  0.25  0.82
+7.00  38  0.25  0.94
+7.00  51  0.25  0.68
+7.50  38  0.25  0.46
+7.75  48  0.25  0.68
+
+8.00  49  0.50  0.78
+8.00  36  0.25  0.94
+8.50  51  0.25  0.58
+9.00  38  0.25  0.92
+9.00  51  0.25  0.68
+9.50  36  0.25  0.88
+9.50  53  0.25  0.74
+9.75  38  0.25  0.34
+10.00 51  0.25  0.64
+10.25 38  0.25  0.32
+10.50 36  0.25  0.88
+10.50 53  0.25  0.74
+11.00 38  0.25  0.94
+11.00 51  0.25  0.68
+11.50 46  0.25  0.62
+11.75 38  0.25  0.36
+
+12.00 36  0.25  0.92
+12.00 42  0.25  0.64
+12.50 51  0.25  0.58
+13.00 38  0.25  0.92
+13.00 51  0.25  0.68
+13.50 36  0.25  0.86
+13.50 53  0.25  0.74
+14.00 36  0.25  0.82
+14.00 48  0.25  0.72
+14.50 45  0.25  0.76
+15.00 38  0.25  0.94
+15.25 38  0.25  0.48
+15.50 43  0.25  0.80
+15.75 38  0.25  0.78
+"""
+loop_beats = 16.0
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 224.0
+length_beats = 32.0
+notes = """
+0.00  49  0.50  0.90
+0.00  36  0.25  0.98
+0.50  46  0.25  0.64
+1.00  38  0.25  0.94
+1.00  51  0.25  0.70
+1.50  36  0.25  0.90
+1.50  46  0.25  0.64
+1.75  38  0.25  0.36
+2.00  42  0.25  0.60
+2.25  38  0.25  0.34
+2.50  36  0.25  0.90
+2.50  53  0.25  0.78
+3.00  38  0.25  0.96
+3.00  51  0.25  0.70
+3.50  46  0.25  0.66
+3.75  38  0.25  0.38
+
+4.00  36  0.25  0.94
+4.00  42  0.25  0.66
+4.50  46  0.25  0.62
+5.00  38  0.25  0.94
+5.00  51  0.25  0.70
+5.50  36  0.25  0.88
+5.50  53  0.25  0.76
+5.75  38  0.25  0.36
+6.00  36  0.25  0.84
+6.00  42  0.25  0.62
+6.50  46  0.25  0.62
+6.75  36  0.25  0.86
+7.00  38  0.25  0.96
+7.00  51  0.25  0.72
+7.50  48  0.25  0.74
+7.75  45  0.25  0.78
+
+8.00  49  0.50  0.84
+8.00  36  0.25  0.96
+8.50  46  0.25  0.64
+9.00  38  0.25  0.94
+9.00  51  0.25  0.70
+9.50  36  0.25  0.90
+9.50  53  0.25  0.76
+9.75  38  0.25  0.36
+10.00 42  0.25  0.62
+10.25 38  0.25  0.34
+10.50 36  0.25  0.90
+10.50 53  0.25  0.76
+11.00 38  0.25  0.96
+11.00 51  0.25  0.70
+11.50 46  0.25  0.66
+11.75 38  0.25  0.38
+
+12.00 36  0.25  0.94
+12.00 42  0.25  0.66
+12.50 46  0.25  0.62
+13.00 38  0.25  0.96
+13.00 51  0.25  0.70
+13.50 36  0.25  0.88
+13.50 48  0.25  0.76
+14.00 38  0.25  0.90
+14.25 48  0.25  0.74
+14.50 45  0.25  0.80
+15.00 43  0.25  0.84
+15.50 38  0.25  0.94
+15.75 43  0.25  0.82
+"""
+loop_beats = 16.0
+
+[[tracks.emo_drums.clips]]
+kind = "notes"
+start_beats = 256.0
+length_beats = 16.0
+notes = """
+0.00  49  0.50  0.86
+0.00  36  0.25  0.94
+0.50  51  0.25  0.58
+1.00  38  0.25  0.90
+1.00  51  0.25  0.66
+1.50  36  0.25  0.86
+1.50  53  0.25  0.72
+2.00  51  0.25  0.60
+2.50  36  0.25  0.84
+2.50  53  0.25  0.70
+3.00  38  0.25  0.90
+3.00  51  0.25  0.64
+3.50  51  0.25  0.52
+
+4.00  36  0.25  0.88
+4.00  51  0.25  0.64
+4.50  51  0.25  0.52
+5.00  38  0.25  0.86
+5.00  51  0.25  0.62
+5.50  36  0.25  0.80
+6.00  51  0.25  0.56
+6.50  36  0.25  0.76
+7.00  38  0.25  0.84
+7.00  51  0.25  0.60
+7.50  51  0.25  0.46
+
+8.00  36  0.25  0.82
+8.00  51  0.25  0.58
+8.50  51  0.25  0.44
+9.00  38  0.25  0.78
+9.00  42  0.25  0.40
+9.50  36  0.25  0.72
+10.00 51  0.25  0.48
+10.50 36  0.25  0.68
+11.00 38  0.25  0.72
+11.50 51  0.25  0.40
+
+12.00 36  0.25  0.66
+12.00 49  0.50  0.52
+13.00 37  0.25  0.46
+14.00 51  0.25  0.34
+15.00 37  0.25  0.30
+"""
+
+[tracks.emo_drums.automation]
+
+[tracks.emo_guitar]
+gain_db = -4.5
+pan = -0.05
+mute = false
+solo = false
+tide_follow = 0.85
+
+[tracks.emo_guitar.instrument]
+kind = "guitar"
+
+[tracks.emo_guitar.instrument.params]
+body_res = 0.48
+cutoff_hz = 10800.0
+damping = 0.26
+decay_ms = 2800.0
+pick_pos = 0.21
+ring = 0.42
+stereo_width = 0.46
+style = "midwest_emo"
+twang = 0.62
+
+[[tracks.emo_guitar.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "boutique_tube"
+model_b = "tweed_grit"
+
+[tracks.emo_guitar.fx.params]
+cabinet = "open_1x12"
+input_db = 2.0
+mix = 1.0
+morph = 0.0
+output_db = 0.0
+route = "parallel"
+sag = 0.25
+tone = 0.12
+
+[[tracks.emo_guitar.fx]]
+name = "frost"
+kind = "erosion"
+
+[tracks.emo_guitar.fx.params]
+age = 0.4
+exposure = 0.52
+heal = 0.42
+material = "frost"
+mix = 0.0
+
+[tracks.emo_guitar.sends]
+echo = -19.0
+room = -10.5
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 32.0
+notes = """
+0.00  F2    4.50  0.76
+0.50  C3    3.75  0.58
+1.00  G3    3.25  0.62
+1.50  E4    2.75  0.72
+2.00  C4    2.25  0.56
+2.50  A3    2.00  0.58
+3.00  G4    1.75  0.78
+3.50  E4    1.25  0.62
+4.00  C4    0.95  0.56
+4.50  G3    0.50  0.48
+
+5.00  C3    4.50  0.74
+5.50  G3    3.75  0.58
+6.00  E4    2.75  0.68
+6.50  B3    2.75  0.60
+7.00  D4    2.50  0.66
+7.50  G4    2.00  0.74
+8.00  E4    1.75  0.68
+8.50  B3    1.25  0.54
+9.00  G3    0.85  0.50
+9.50  E4    0.50  0.58
+
+10.00 Bb2   4.50  0.75
+10.50 F3    3.75  0.58
+11.00 C4    3.25  0.64
+11.50 E4    2.75  0.72
+12.00 A3    2.25  0.56
+12.50 D5    2.00  0.78
+13.00 E4    1.75  0.68
+13.50 C4    1.25  0.54
+14.00 A3    0.85  0.50
+14.50 F3    0.50  0.48
+
+15.00 D3    4.50  0.74
+15.50 A3    3.75  0.60
+16.00 E4    2.75  0.70
+16.50 C4    2.75  0.58
+17.00 F4    2.50  0.72
+17.50 A4    2.00  0.76
+18.00 E4    1.75  0.66
+18.50 C4    1.25  0.54
+19.00 A3    0.85  0.50
+19.50 E4    0.50  0.58
+
+20.00 F2    4.50  0.78
+20.50 C3    3.75  0.62
+21.00 G3    3.25  0.64
+21.50 A4    2.75  0.76
+22.00 G4    2.25  0.66
+22.50 E4    2.00  0.62
+23.00 C5    1.75  0.80
+23.50 G4    1.25  0.64
+24.00 E4    0.85  0.56
+24.50 C4    0.50  0.50
+
+25.00 A2    4.50  0.74
+25.50 E3    3.75  0.58
+26.00 G3    3.25  0.62
+26.50 D4    2.75  0.70
+27.00 C4    2.25  0.60
+27.50 E4    2.00  0.68
+28.00 G4    1.75  0.74
+28.50 D4    1.25  0.58
+29.00 C4    0.85  0.54
+29.50 G3    0.50  0.48
+
+30.00 C3    1.85  0.72
+30.50 G3    1.35  0.58
+31.00 B3    0.90  0.62
+31.25 D4    0.70  0.66
+31.50 E4    0.45  0.70
+31.75 G4    0.25  0.74
+"""
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 32.0
+notes = """
+0.00  F2    3.75  0.78
+0.50  C3    3.25  0.60
+1.00  G3    2.75  0.64
+1.25  A3    2.25  0.58
+1.50  E4    2.25  0.74
+2.00  C4    1.75  0.58
+2.50  G4    1.40  0.76
+3.00  E4    0.95  0.62
+3.50  C4    0.45  0.56
+3.75  G3    0.25  0.52
+
+4.00  C3    3.75  0.76
+4.50  G3    3.25  0.60
+5.00  D4    2.75  0.66
+5.25  E4    2.50  0.64
+5.50  G4    2.25  0.74
+6.00  B3    1.75  0.58
+6.50  E4    1.40  0.72
+7.00  D4    0.95  0.60
+7.50  B3    0.45  0.54
+7.75  G3    0.25  0.50
+
+8.00  D3    3.75  0.76
+8.50  A3    3.25  0.60
+9.00  E4    2.75  0.68
+9.25  F4    2.50  0.66
+9.50  A4    2.25  0.76
+10.00 C4    1.75  0.58
+10.50 E4    1.40  0.70
+11.00 F4    0.95  0.62
+11.50 C4    0.45  0.54
+11.75 A3    0.25  0.50
+
+12.00 Bb2   3.75  0.78
+12.50 F3    3.25  0.60
+13.00 C4    2.75  0.64
+13.50 E4    2.25  0.74
+14.00 A3    1.75  0.58
+14.50 D5    1.40  0.78
+15.00 E4    0.95  0.66
+15.50 C4    0.45  0.56
+15.75 A3    0.25  0.52
+"""
+loop_beats = 16.0
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 64.0
+length_beats = 16.0
+notes = """
+0.00  F2    3.75  0.80
+0.50  C3    3.25  0.62
+1.00  A3    2.75  0.66
+1.50  G4    2.25  0.76
+2.00  E4    1.75  0.64
+2.50  C5    1.40  0.82
+3.00  A4    0.95  0.68
+3.50  E4    0.45  0.58
+3.75  G4    0.25  0.64
+
+4.00  C3    3.75  0.78
+4.50  G3    3.25  0.60
+5.00  E4    2.75  0.68
+5.50  B4    2.25  0.76
+6.00  G4    1.75  0.64
+6.50  D5    1.40  0.80
+7.00  B4    0.95  0.66
+7.50  E4    0.45  0.56
+7.75  G4    0.25  0.62
+
+8.00  D3    3.75  0.78
+8.50  A3    3.25  0.62
+9.00  F4    2.75  0.70
+9.50  C5    2.25  0.78
+10.00 A4    1.75  0.66
+10.50 E5    1.40  0.82
+11.00 C5    0.95  0.68
+11.50 A4    0.45  0.60
+11.75 F4    0.25  0.56
+
+12.00 Bb2   3.75  0.80
+12.50 F3    3.25  0.62
+13.00 A3    2.75  0.64
+13.50 D5    2.25  0.80
+14.00 C5    1.75  0.70
+14.50 E4    1.40  0.68
+15.00 F4    0.95  0.64
+15.50 C4    0.45  0.56
+15.75 A3    0.25  0.54
+"""
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 14.0
+notes = """
+0.00  F2    3.75  0.82
+0.50  C3    3.25  0.64
+1.00  G3    2.75  0.66
+1.50  E4    2.25  0.76
+2.00  A4    1.75  0.72
+2.50  C5    1.40  0.82
+3.00  G4    0.95  0.68
+3.50  E4    0.45  0.60
+3.75  C5    0.25  0.68
+
+4.00  C3    3.75  0.80
+4.50  G3    3.25  0.64
+5.00  B3    2.75  0.66
+5.50  D4    2.25  0.74
+6.00  E4    1.75  0.70
+6.50  G4    1.40  0.78
+7.00  D5    0.95  0.74
+7.50  B4    0.45  0.64
+7.75  G4    0.25  0.60
+
+8.00  D3    3.75  0.80
+8.50  A3    3.25  0.64
+9.00  C4    2.75  0.68
+9.50  F4    2.25  0.76
+10.00 A4    1.75  0.74
+10.50 E5    1.40  0.82
+11.00 D5    0.95  0.70
+11.50 C5    0.45  0.62
+11.75 A4    0.25  0.60
+
+12.00 Bb2   1.90  0.84
+12.00 F3    1.90  0.72
+12.50 C4    1.40  0.72
+13.00 E4    0.95  0.80
+13.25 A4    0.70  0.78
+13.50 D5    0.50  0.84
+"""
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 192.0
+length_beats = 32.0
+notes = """
+0.00  F2    3.75  0.86
+0.00  C3    3.75  0.72
+0.00  A3    1.40  0.78
+0.00  A4    1.40  0.88
+0.50  G3    2.25  0.62
+1.00  C4    1.75  0.64
+1.50  G3    1.25  0.74
+1.50  G4    1.25  0.86
+2.00  E4    1.75  0.68
+2.50  E4    1.40  0.78
+2.50  E5    1.40  0.88
+3.00  C4    0.95  0.64
+3.50  F4    0.45  0.72
+3.50  F5    0.45  0.82
+
+4.00  C3    3.75  0.84
+4.00  G3    3.75  0.70
+4.00  E4    1.40  0.76
+4.00  E5    1.40  0.88
+4.50  B3    2.25  0.62
+5.00  G3    1.75  0.60
+5.50  D4    1.25  0.76
+5.50  D5    1.25  0.86
+6.00  E4    1.75  0.66
+6.50  B3    1.40  0.74
+6.50  B4    1.40  0.84
+7.00  G4    0.95  0.66
+7.50  C4    0.45  0.72
+7.50  C5    0.45  0.82
+
+8.00  D3    3.75  0.86
+8.00  A3    3.75  0.72
+8.00  F4    1.40  0.78
+8.00  F5    1.40  0.88
+8.50  C4    2.25  0.64
+9.00  A3    1.75  0.62
+9.50  E4    1.25  0.76
+9.50  E5    1.25  0.88
+10.00 C4    1.75  0.64
+10.50 C4    1.40  0.76
+10.50 C5    1.40  0.86
+11.00 A4    0.95  0.68
+11.50 A3    0.45  0.74
+11.50 A4    0.45  0.82
+
+12.00 Bb2   3.75  0.86
+12.00 F3    3.75  0.72
+12.00 D4    1.40  0.78
+12.00 D5    1.40  0.90
+12.50 A3    2.25  0.62
+13.00 C4    1.75  0.64
+13.50 E4    1.25  0.78
+13.50 E5    1.25  0.88
+14.00 C4    1.75  0.64
+14.50 C4    1.40  0.74
+14.50 C5    1.40  0.84
+15.00 A4    0.95  0.66
+15.50 G4    0.45  0.74
+15.50 G5    0.45  0.84
+"""
+loop_beats = 16.0
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 224.0
+length_beats = 32.0
+notes = """
+0.00  A2    3.75  0.86
+0.00  E3    3.75  0.72
+0.00  G4    1.40  0.78
+0.00  G5    1.40  0.90
+0.50  C4    2.25  0.64
+1.00  G3    1.75  0.62
+1.50  E4    1.25  0.78
+1.50  E5    1.25  0.88
+2.00  D4    1.75  0.66
+2.50  D4    1.40  0.78
+2.50  D5    1.40  0.88
+3.00  C4    0.95  0.66
+3.50  E4    0.45  0.74
+3.50  E5    0.45  0.84
+
+4.00  F2    3.75  0.88
+4.00  C3    3.75  0.74
+4.00  A3    1.40  0.80
+4.00  A4    1.40  0.90
+4.50  G3    2.25  0.64
+5.00  C4    1.75  0.64
+5.50  G4    1.25  0.78
+5.50  G5    1.25  0.90
+6.00  E4    1.75  0.68
+6.50  E4    1.40  0.78
+6.50  E5    1.40  0.88
+7.00  C4    0.95  0.66
+7.50  D4    0.45  0.74
+7.50  D5    0.45  0.84
+
+8.00  C3    3.75  0.86
+8.00  G3    3.75  0.72
+8.00  E4    1.40  0.78
+8.00  E5    1.40  0.88
+8.50  B3    2.25  0.64
+9.00  E4    1.75  0.66
+9.50  G4    1.25  0.80
+9.50  G5    1.25  0.92
+10.00 B4    1.75  0.68
+10.50 D4    1.40  0.78
+10.50 D5    1.40  0.88
+11.00 G4    0.95  0.66
+11.50 C4    0.45  0.74
+11.50 C5    0.45  0.84
+
+12.00 Bb2   3.75  0.88
+12.00 F3    3.75  0.74
+12.00 D4    1.40  0.80
+12.00 D5    1.40  0.90
+12.50 A3    2.25  0.64
+13.00 E4    1.75  0.68
+13.50 C4    1.25  0.76
+13.50 C5    1.25  0.86
+14.00 A3    1.75  0.64
+14.50 A3    1.40  0.76
+14.50 A4    1.40  0.86
+15.00 E4    0.95  0.66
+15.50 G4    0.45  0.72
+15.50 G5    0.45  0.82
+"""
+loop_beats = 16.0
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 256.0
+length_beats = 16.0
+notes = """
+0.00  F2    3.75  0.88
+0.00  C3    3.75  0.74
+0.00  A3    1.40  0.78
+0.00  A4    1.40  0.90
+0.50  G3    2.25  0.64
+1.50  G4    1.25  0.78
+1.50  G5    1.25  0.88
+2.50  E4    1.40  0.76
+2.50  E5    1.40  0.86
+3.50  C4    0.45  0.68
+3.50  C5    0.45  0.78
+
+4.00  C3    3.75  0.84
+4.00  G3    3.75  0.70
+4.00  E4    1.40  0.76
+4.00  E5    1.40  0.86
+4.50  B3    2.25  0.62
+5.50  D4    1.25  0.74
+5.50  D5    1.25  0.84
+6.50  B3    1.40  0.72
+6.50  B4    1.40  0.82
+7.50  G3    0.45  0.62
+
+8.00  D3    3.75  0.82
+8.00  A3    3.75  0.70
+8.00  F4    1.40  0.76
+8.00  F5    1.40  0.84
+8.50  C4    2.25  0.60
+9.50  E4    1.25  0.74
+9.50  E5    1.25  0.82
+10.50 C4    1.40  0.70
+10.50 C5    1.40  0.78
+
+12.00 Bb2   3.75  0.80
+12.00 F3    3.75  0.68
+12.00 D4    1.90  0.74
+12.00 D5    1.90  0.80
+13.00 C4    2.75  0.62
+14.00 E4    1.90  0.66
+14.50 A3    1.40  0.56
+"""
+
+[[tracks.emo_guitar.clips]]
+kind = "notes"
+start_beats = 272.0
+length_beats = 48.0
+notes = """
+0.00  F2    11.50 0.72
+0.25  C3    11.25 0.58
+0.50  G3    11.00 0.62
+1.00  A3    10.00 0.64
+1.50  C4    9.50  0.58
+2.25  E4    8.75  0.68
+3.50  G4    7.00  0.64
+6.00  C5    4.50  0.56
+8.50  E5    3.25  0.48
+
+12.00 C3    11.50 0.68
+12.25 G3    11.25 0.56
+12.75 D4    10.50 0.64
+13.50 E4    9.75  0.66
+14.50 B4    8.50  0.62
+17.50 G4    5.50  0.52
+20.00 D5    3.50  0.46
+
+24.00 Bb2   11.50 0.66
+24.25 F3    11.25 0.54
+24.75 A3    10.50 0.58
+25.50 C4    9.75  0.60
+26.50 E4    8.75  0.64
+28.00 D5    6.50  0.56
+31.50 C5    3.50  0.44
+
+36.00 F2    11.75 0.62
+36.35 C3    11.40 0.50
+36.75 G3    11.00 0.54
+37.25 A3    10.50 0.56
+38.00 C4    9.75  0.52
+39.00 E4    8.75  0.58
+40.50 G4    7.25  0.52
+43.00 A4    4.75  0.40
+"""
+
+[tracks.emo_guitar.automation]
+"fx.amp.input_db" = [
+    [
+    0.0,
+    2.0,
+],
+    [
+    191.5,
+    2.0,
+],
+    [
+    192.0,
+    3.6,
+],
+    [
+    271.5,
+    3.6,
+],
+    [
+    272.0,
+    1.5,
+],
+]
+"fx.amp.morph" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    191.5,
+    0.0,
+],
+    [
+    192.0,
+    0.18,
+],
+    [
+    271.5,
+    0.18,
+],
+    [
+    272.0,
+    0.0,
+],
+]
+"fx.frost.mix" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    272.0,
+    0.0,
+],
+    [
+    312.0,
+    0.55,
+],
+]
+gain_db = [
+    [
+    0.0,
+    -4.5,
+],
+    [
+    191.5,
+    -4.5,
+],
+    [
+    192.0,
+    -3.2,
+],
+    [
+    271.5,
+    -3.2,
+],
+    [
+    272.0,
+    -4.5,
+],
+]
+
+[tracks.kakegoe]
+gain_db = -2.0
+pan = 0.0
+mute = false
+solo = false
+fx = []
+
+[tracks.kakegoe.sends]
+echo = -14.0
+room = -9.5
+
+[[tracks.kakegoe.clips]]
+kind = "audio"
+start_beats = 94.5
+length_beats = 4.6
+sound = "kakegoe_taiko"
+offset_s = 0.0
+loop_on = false
+gain_db = 0.0
+fade_in_ms = 5.0
+fade_out_ms = 80.0
+reverse = false
+transpose_semitones = 0.0
+tempo_fit = false
+
+[[tracks.kakegoe.clips]]
+kind = "audio"
+start_beats = 190.5
+length_beats = 4.6
+sound = "kakegoe_taiko"
+offset_s = 0.0
+loop_on = false
+gain_db = 0.5
+fade_in_ms = 5.0
+fade_out_ms = 80.0
+reverse = false
+transpose_semitones = 0.0
+tempo_fit = false
+
+[tracks.kakegoe.automation]
+
+[tracks.kala_mycelium]
+gain_db = -11.0
+pan = -0.08
+mute = false
+solo = false
+tide_follow = 0.85
+
+[tracks.kala_mycelium.instrument]
+kind = "kala"
+
+[tracks.kala_mycelium.instrument.params]
+alive = 0.68
+autonomous = false
+body = 0.52
+cohesion = 0.62
+decay_ms = 920.0
+density = 0.0
+law = "mycelium"
+matter = "ice"
+pitch_hz = 174.61
+pocket_sway = 0.35
+speed_hz = 1.15
+sub_weight = 0.22
+tension = 0.36
+
+[[tracks.kala_mycelium.fx]]
+name = "frost"
+kind = "erosion"
+
+[tracks.kala_mycelium.fx.params]
+age = 0.46
+exposure = 0.6
+heal = 0.36
+material = "frost"
+mix = 0.58
+
+[tracks.kala_mycelium.sends]
+room = -7.0
+
+[[tracks.kala_mycelium.clips]]
+kind = "notes"
+start_beats = 274.0
+length_beats = 38.0
+notes = """
+0.00  F3    2.00  0.42
+12.00 C4    2.00  0.38
+24.00 G4    2.00  0.34
+34.00 F3    2.00  0.28
+"""
+
+[tracks.kala_mycelium.automation]
+"instrument.autonomous" = [
+    [
+    0.0,
+    false,
+],
+    [
+    272.0,
+    true,
+],
+    [
+    313.0,
+    false,
+],
+]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    272.0,
+    0.0,
+],
+    [
+    277.0,
+    0.36,
+],
+    [
+    298.0,
+    0.44,
+],
+    [
+    313.0,
+    0.0,
+],
+]
+
+[tracks.kala_swarm]
+gain_db = -5.5
+pan = -0.1
+mute = false
+solo = false
+chaos = 0.9
+tide_follow = 0.8
+
+[tracks.kala_swarm.instrument]
+kind = "kala"
+
+[tracks.kala_swarm.instrument.params]
+alive = 0.82
+autonomous = false
+body = 0.62
+cohesion = 0.34
+decay_ms = 680.0
+density = 0.0
+law = "swarm"
+matter = "bronze"
+pitch_hz = 146.83
+pocket_sway = 0.68
+speed_hz = 2.8
+sub_weight = 0.42
+tension = 0.72
+
+[[tracks.kala_swarm.fx]]
+name = "gravity"
+kind = "gravity"
+
+[tracks.kala_swarm.fx.params]
+damping = 0.28
+doppler = 0.48
+mass = 0.56
+mix = 0.36
+orbit = 0.64
+
+[tracks.kala_swarm.sends]
+echo = -11.5
+room = -7.5
+
+[[tracks.kala_swarm.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 62.0
+notes = """
+0.00  D3    1.00  0.84
+8.00  A3    1.00  0.72
+16.00 F3    1.00  0.80
+24.00 C4    1.00  0.70
+32.00 D3    1.00  0.86
+40.00 E4    1.00  0.74
+48.00 Bb3   1.00  0.78
+56.00 A3    1.00  0.66
+"""
+
+[tracks.kala_swarm.automation]
+"instrument.autonomous" = [
+    [
+    0.0,
+    false,
+],
+    [
+    124.0,
+    true,
+],
+    [
+    191.5,
+    false,
+],
+]
+"instrument.density" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    123.5,
+    0.0,
+],
+    [
+    128.0,
+    0.56,
+],
+    [
+    156.0,
+    0.74,
+],
+    [
+    184.0,
+    0.52,
+],
+    [
+    191.5,
+    0.0,
+],
+]
+
+[tracks.shamisen]
+gain_db = -4.5
+pan = 0.14
+mute = false
+solo = false
+tide_follow = 0.72
+
+[tracks.shamisen.instrument]
+kind = "guitar"
+
+[tracks.shamisen.instrument.params]
+body_res = 0.56
+cutoff_hz = 12800.0
+damping = 0.22
+decay_ms = 1450.0
+pick_pos = 0.14
+ring = 0.24
+stereo_width = 0.52
+style = "shamisen"
+twang = 0.82
+
+[[tracks.shamisen.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "tweed_grit"
+model_b = "boutique_tube"
+
+[tracks.shamisen.fx.params]
+cabinet = "open_1x12"
+input_db = 1.5
+mix = 0.44
+morph = 0.25
+route = "parallel"
+sag = 0.2
+tone = 0.22
+
+[[tracks.shamisen.fx]]
+name = "mirror"
+kind = "mirror"
+
+[tracks.shamisen.fx.params]
+antimatter = 0.48
+fold_ms = 340.0
+glide = 0.16
+mix = 0.54
+sensitivity = 0.62
+
+[[tracks.shamisen.fx]]
+name = "wind_erosion"
+kind = "erosion"
+
+[tracks.shamisen.fx.params]
+age = 0.36
+exposure = 0.64
+heal = 0.4
+material = "wind"
+mix = 0.38
+
+[tracks.shamisen.sends]
+echo = -13.5
+room = -10.0
+
+[[tracks.shamisen.clips]]
+kind = "notes"
+start_beats = 96.0
+length_beats = 32.0
+notes = """
+0.50  D4    0.25  0.88
+0.75  F4    0.25  0.80
+1.00  G4    0.25  0.84
+1.25  A4    0.25  0.86
+1.50  Bb4   0.25  0.90
+1.75  A4    0.25  0.80
+2.00  G4    0.25  0.82
+2.25  F4    0.25  0.78
+2.50  D4    0.45  0.92
+2.50  D3    0.45  0.84
+3.00  C4    0.25  0.76
+3.25  D4    0.45  0.88
+
+5.00  D3    0.45  0.86
+5.50  D4    0.25  0.84
+5.75  F4    0.25  0.80
+6.00  G4    0.25  0.86
+6.25  A4    0.25  0.84
+6.50  C5    0.45  0.92
+7.00  D5    0.45  0.94
+7.50  A4    0.25  0.80
+7.75  G4    0.25  0.76
+
+8.50  F4    0.25  0.88
+8.75  E4    0.25  0.78
+9.00  D4    0.25  0.86
+9.25  C4    0.25  0.76
+9.50  D4    0.25  0.84
+9.75  F4    0.25  0.82
+10.00 G4    0.45  0.90
+10.50 A4    0.45  0.92
+11.00 Bb4   0.25  0.86
+11.25 A4    0.25  0.80
+11.50 G4    0.25  0.78
+11.75 F4    0.25  0.76
+
+12.00 D3    0.75  0.94
+12.00 A3    0.75  0.88
+13.00 D4    0.45  0.84
+13.50 C4    0.25  0.74
+13.75 D4    0.25  0.78
+14.50 F4    0.45  0.86
+15.00 E4    0.25  0.76
+15.25 D4    0.45  0.84
+
+16.00 D4    0.25  0.90
+16.25 E4    0.25  0.82
+16.50 F4+18c 0.25 0.88
+16.75 A4    0.25  0.86
+17.00 D5    0.45  0.94
+17.50 C5    0.25  0.84
+17.75 Bb4-14c 0.25 0.82
+18.00 A4    0.25  0.88
+18.25 G4    0.25  0.80
+18.50 F4    0.45  0.88
+19.00 D4    0.45  0.84
+19.50 C4    0.25  0.76
+
+20.50 A4    0.25  0.90
+20.75 A4    0.25  0.82
+21.00 C5    0.25  0.92
+21.25 C5    0.25  0.84
+21.50 D5    0.45  0.96
+22.00 F5    0.45  0.92
+22.50 E5    0.25  0.86
+22.75 D5    0.25  0.84
+23.00 C5    0.45  0.88
+23.50 A4    0.45  0.82
+
+24.00 D5    0.25  0.92
+24.25 C5    0.25  0.84
+24.50 Bb4   0.25  0.88
+24.75 A4    0.25  0.82
+25.00 G4    0.25  0.86
+25.25 F4    0.25  0.80
+25.50 E4    0.25  0.84
+25.75 D4    0.25  0.80
+26.00 C4    0.45  0.86
+26.50 Bb3   0.45  0.82
+27.00 A3    0.45  0.86
+27.50 D4    0.45  0.90
+
+28.00 D3    0.75  0.94
+28.00 D4    0.75  0.92
+29.00 A4    0.45  0.86
+29.50 F4+22c 0.45 0.84
+30.00 D4    0.45  0.82
+30.50 A3    0.45  0.76
+31.00 D3    0.95  0.80
+"""
+
+[tracks.shamisen.automation]
+
+[tracks.taiko]
+gain_db = -2.5
+pan = -0.04
+mute = false
+solo = false
+chaos = 0.22
+tide_follow = 0.45
+fx = []
+
+[tracks.taiko.instrument]
+kind = "kit"
+
+[tracks.taiko.instrument.params]
+gain_db = 0.0
+punch = 0.78
+room = 0.36
+snare_wire = 0.45
+style = "naruto_taiko"
+taiko_depth = 0.86
+tone = 0.04
+
+[tracks.taiko.sends]
+room = -9.5
+
+[[tracks.taiko.clips]]
+kind = "notes"
+start_beats = 96.0
+length_beats = 32.0
+notes = """
+0.00  50  0.50  0.98
+1.50  56  0.25  0.86
+2.00  56  0.25  0.82
+3.50  52  0.25  0.84
+3.75  52  0.25  0.78
+
+4.00  50  0.50  0.94
+4.50  56  0.25  0.88
+4.75  56  0.25  0.84
+6.50  50  0.50  0.90
+7.50  52  0.25  0.82
+
+8.00  50  0.50  0.96
+8.25  52  0.25  0.78
+9.50  52  0.25  0.84
+10.00 50  0.50  0.92
+11.00 56  0.25  0.88
+11.50 56  0.25  0.86
+
+12.00 50  0.50  0.98
+12.50 52  0.25  0.82
+12.75 52  0.25  0.76
+13.00 52  0.25  0.86
+13.50 50  0.50  0.92
+14.00 56  0.25  0.90
+14.50 56  0.25  0.86
+15.00 52  0.25  0.88
+15.50 52  0.25  0.90
+
+16.00 50  0.50  0.98
+17.00 56  0.25  0.88
+17.50 50  0.50  0.92
+18.50 52  0.25  0.86
+18.75 52  0.25  0.82
+19.00 50  0.50  0.94
+19.50 56  0.25  0.88
+
+20.00 50  0.50  0.96
+20.25 52  0.25  0.80
+21.00 52  0.25  0.86
+21.50 50  0.50  0.92
+22.00 56  0.25  0.90
+22.50 56  0.25  0.86
+23.00 52  0.25  0.88
+23.50 52  0.25  0.84
+23.75 52  0.25  0.86
+
+24.00 50  0.50  0.98
+25.00 52  0.25  0.88
+25.50 50  0.50  0.94
+26.50 56  0.25  0.92
+27.00 56  0.25  0.88
+27.50 52  0.25  0.90
+27.75 52  0.25  0.88
+
+28.00 50  0.50  0.98
+29.00 56  0.25  0.92
+29.50 52  0.25  0.86
+30.00 50  0.50  0.94
+30.50 56  0.25  0.90
+31.00 56  0.25  0.88
+31.50 50  0.50  0.86
+"""
+
+[tracks.taiko.automation]
+
+[returns.echo]
+gain_db = -5.0
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.echo.fx]]
+name = "tape_echo"
+kind = "delay"
+
+[returns.echo.fx.params]
+feedback = 0.36
+feedback_cutoff_hz = 4200.0
+mix = 1.0
+ping_pong = true
+sync = true
+time_beats = 0.75
+
+[returns.echo.automation]
+
+[returns.room]
+gain_db = -1.5
+pan = 0.0
+mute = false
+solo = false
+
+[[returns.room.fx]]
+name = "room_reverb"
+kind = "reverb"
+
+[returns.room.fx.params]
+damping = 0.44
+decay_s = 3.2
+high_cut_hz = 8800.0
+low_cut_hz = 160.0
+mix = 1.0
+mod_depth = 0.5
+pre_delay_ms = 18.0
+shimmer = 0.08
+size = 0.74
+width = 1.2
+
+[returns.room.automation]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 0.8
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = 0.4
+low_shelf_hz = 100.0
+mid_db = -0.8
+mid_hz = 290.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 10.0
+makeup_db = 2.0
+mix = 0.85
+ratio = 1.8
+release_ms = 160.0
+sc_hp_hz = 85.0
+threshold_db = -14.0
+
+[[master.fx]]
+name = "master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 105.0
+width = 1.12
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = -1.54
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = -0.6
+low_shelf_hz = 110.0
+mid_db = -0.5
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 0.25
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -6.3
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.3
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

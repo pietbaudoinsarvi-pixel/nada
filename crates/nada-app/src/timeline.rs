@@ -13,13 +13,15 @@ use eframe::egui::{
 use nada_core::{
     SAMPLE_RATE,
     devices::Control,
-    project::{AudioClip, Bus, Device, Pad, Section, Setting, resolve_target},
+    project::{AudioClip, Bus, Device, Pad, Section, Setting, TidePoint, resolve_target},
 };
 
 const HEADER: f32 = 211.;
 const LANE: f32 = 60.;
 const SECTION: f32 = 27.;
 const RULER: f32 = 27.;
+const TIDE_LANE: f32 = 44.;
+const TIDE_ALIEN: Color32 = Color32::from_rgb(90, 212, 232);
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -230,21 +232,41 @@ impl Studio {
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let add = ui.menu_button("+ Track", |ui| {
-                            for (label, instrument) in [
+                            for (label, base, instrument) in [
                                 (
-                                    "Instrument track",
+                                    "Guitar (Midwest Emo / Shamisen)",
+                                    "guitar",
+                                    Some(device("guitar", &doc.project.sounds)),
+                                ),
+                                (
+                                    "Bansuri / Shakuhachi",
+                                    "bansuri",
+                                    Some(device("bansuri", &doc.project.sounds)),
+                                ),
+                                (
+                                    "Drum Kit (Emo / Imagine / Taiko)",
+                                    "kit",
+                                    Some(device("kit", &doc.project.sounds)),
+                                ),
+                                (
+                                    "Chimera (Timbre Hybrid)",
+                                    "chimera",
+                                    Some(device("chimera", &doc.project.sounds)),
+                                ),
+                                (
+                                    "Kala (Living Rhythm)",
+                                    "kala",
+                                    Some(device("kala", &doc.project.sounds)),
+                                ),
+                                (
+                                    "Synth (Supersaw / Pad)",
+                                    "keys",
                                     Some(device("synth", &doc.project.sounds)),
                                 ),
-                                ("Kala track", Some(device("kala", &doc.project.sounds))),
-                                ("Audio track", None),
+                                ("Audio track", "audio", None),
                             ] {
                                 if ui.button(label).clicked() {
                                     let mut project = doc.project.clone();
-                                    let base = match &instrument {
-                                        Some(d) if d.kind == "kala" => "kala",
-                                        Some(_) => "keys",
-                                        None => "audio",
-                                    };
                                     let name = add_track(&mut project, base, instrument);
                                     self.select(Channel::Track(name), None);
                                     self.edit(doc, project);
@@ -275,6 +297,7 @@ impl Studio {
                             self.follow = !self.follow || self.follow_suspended;
                             self.follow_suspended = false;
                         }
+                        self.tide_pill(ui, doc);
                         self.alive_pill(ui, doc);
                         ui.spacing_mut().slider_width = 86.;
                         ui.add(
@@ -290,6 +313,295 @@ impl Studio {
                 });
             },
         );
+    }
+
+    fn tide_pill(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let active = !doc.project.tide.is_empty();
+        let shown = self.show_tide || active;
+        let color = if active {
+            TIDE_ALIEN
+        } else if shown {
+            GOLD
+        } else {
+            FAINT
+        };
+        let label = if active {
+            let cur = (doc.project.tide_at_beat(self.position.beat) * 100.).round() as u32;
+            format!("Tide {cur}%")
+        } else {
+            "Tide".into()
+        };
+        let r = ui
+            .add(
+                egui::Button::new(strong(label, 12.).color(color))
+                    .fill(if shown { RAISED } else { PANEL })
+                    .stroke(Stroke::new(1., if active { TIDE_ALIEN } else { LINE })),
+            )
+            .on_hover_text(
+                "Order ↔ Chaos Tide wave · fluctuate between grounded structure (0%) and Nada Shesha chaos (100%)",
+            );
+        if r.clicked() {
+            if !active && !self.show_tide {
+                // Seed a gentle Order ↔ Chaos breathing wave on first activation.
+                let mut project = doc.project.clone();
+                let span = doc.end.max(32.0);
+                project.tide = vec![
+                    TidePoint {
+                        beat: 0.0,
+                        value: 0.12,
+                        snap: false,
+                    },
+                    TidePoint {
+                        beat: (span * 0.45).round().max(8.0),
+                        value: 0.88,
+                        snap: false,
+                    },
+                    TidePoint {
+                        beat: (span * 0.72).round().max(16.0),
+                        value: 0.10,
+                        snap: true,
+                    },
+                ];
+                self.show_tide = true;
+                self.edit(doc, project);
+            } else {
+                self.show_tide = !self.show_tide;
+            }
+        }
+    }
+
+    fn draw_tide_lane(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        chart: &Chart,
+        grid: Rect,
+        top: f32,
+        height: f32,
+    ) {
+        let full = Rect::from_min_max(pos2(chart.area.left(), top), pos2(grid.right(), top + height));
+        let head = Rect::from_min_max(full.min, pos2(grid.left(), full.bottom()));
+        let lane = Rect::from_min_max(pos2(grid.left(), top), full.max);
+
+        // Header label + quick presets
+        let hp = ui.painter_at(head);
+        hp.rect_filled(head, 0., PANEL);
+        hp.hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, LINE));
+        hp.vline(head.right(), head.y_range(), Stroke::new(1.0_f32, LINE));
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("tide_header")
+                .max_rect(head.shrink2(vec2(9., 3.))),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(strong("TIDE", 11.5).color(TIDE_ALIEN));
+                    ui.label(small("Order ↔ Chaos"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !doc.project.tide.is_empty()
+                            && ui
+                                .small_button("×")
+                                .on_hover_text("Clear Tide wave")
+                                .clicked()
+                        {
+                            let mut project = doc.project.clone();
+                            project.tide.clear();
+                            self.show_tide = false;
+                            self.edit(doc, project);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("▲ Alien").size(10.).color(TIDE_ALIEN));
+                    ui.label(RichText::new("▼ Grounded").size(10.).color(SAFFRON));
+                });
+            },
+        );
+
+        let p = ui.painter_at(lane);
+        p.rect_filled(lane, 0., Color32::from_rgb(16, 18, 24));
+        p.hline(lane.x_range(), lane.center().y, Stroke::new(1.0_f32, SOFT_LINE));
+        p.hline(lane.x_range(), lane.bottom(), Stroke::new(1.0_f32, LINE));
+
+        let pad = 5.0_f32;
+        let y_for = |val: f64| -> f32 {
+            lane.bottom() - pad - (val.clamp(0.0, 1.0) as f32) * (lane.height() - 2.0 * pad)
+        };
+        let val_for = |y: f32| -> f64 {
+            f64::from(((lane.bottom() - pad - y) / (lane.height() - 2.0 * pad)).clamp(0.0, 1.0))
+        };
+        let tide_color = |val: f64| -> Color32 {
+            let t = val.clamp(0.0, 1.0) as f32;
+            Color32::from_rgb(
+                (SAFFRON.r() as f32 * (1.0 - t) + TIDE_ALIEN.r() as f32 * t) as u8,
+                (SAFFRON.g() as f32 * (1.0 - t) + TIDE_ALIEN.g() as f32 * t) as u8,
+                (SAFFRON.b() as f32 * (1.0 - t) + TIDE_ALIEN.b() as f32 * t) as u8,
+            )
+        };
+
+        // Draw luminous curve sampled across pixels.
+        let pts = &doc.project.tide;
+        if !pts.is_empty() {
+            let steps = ((lane.width() / 4.0).ceil() as usize).clamp(16, 480);
+            let mut prev: Option<(Pos2, f64)> = None;
+            for s in 0..=steps {
+                let x = lane.left() + lane.width() * (s as f32 / steps as f32);
+                let beat = chart.beat(x).max(0.0);
+                let val = doc.project.tide_at_beat(beat);
+                let pt = pos2(x, y_for(val));
+                if let Some((a, av)) = prev {
+                    let c = tide_color(0.5 * (av + val));
+                    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 34);
+                    p.add(egui::Shape::convex_polygon(
+                        vec![a, pt, pos2(pt.x, lane.bottom()), pos2(a.x, lane.bottom())],
+                        fill,
+                        Stroke::NONE,
+                    ));
+                    p.line_segment([a, pt], Stroke::new(2.0_f32, c));
+                }
+                prev = Some((pt, val));
+            }
+            // Highlight hard threshold snaps with crisp vertical lines.
+            for pt in pts.iter().filter(|pt| pt.snap) {
+                let x = chart.x(pt.beat);
+                if (lane.left()..=lane.right()).contains(&x) {
+                    p.vline(
+                        x,
+                        lane.y_range(),
+                        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(245, 210, 120, 170)),
+                    );
+                }
+            }
+        } else {
+            p.text(
+                lane.center(),
+                Align2::CENTER_CENTER,
+                "Click anywhere to sculpt the Order ↔ Chaos Tide wave",
+                FontId::proportional(11.5),
+                FAINT,
+            );
+        }
+
+        // Interactive node handles
+        let mut node_handled = false;
+        let mut toggle_snap: Option<usize> = None;
+        let mut delete_idx: Option<usize> = None;
+        for (i, pt) in pts.iter().enumerate() {
+            let center = pos2(chart.x(pt.beat), y_for(pt.value));
+            if center.x < lane.left() - 10. || center.x > lane.right() + 10. {
+                continue;
+            }
+            let hit = Rect::from_center_size(center, vec2(14., 14.));
+            let r = ui
+                .interact(hit, Id::unique(("tide_pt", i)), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Grab)
+                .on_hover_text(format!(
+                    "Beat {:.1} · {}% {} · Drag to move · Right-click for Snap / Delete",
+                    pt.beat,
+                    (pt.value * 100.).round() as u32,
+                    if pt.snap { "(Threshold Snap)" } else { "(Smooth Wave)" }
+                ));
+            let c = tide_color(pt.value);
+            if pt.snap {
+                // Diamond for hard threshold snap
+                let d = 5.5_f32;
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        pos2(center.x, center.y - d),
+                        pos2(center.x + d, center.y),
+                        pos2(center.x, center.y + d),
+                        pos2(center.x - d, center.y),
+                    ],
+                    c,
+                    Stroke::new(1.2, INK),
+                ));
+            } else {
+                p.circle(center, 4.5, c, Stroke::new(1.2, INK));
+            }
+            if r.drag_started() {
+                self.tide_drag = Some(i);
+                node_handled = true;
+            }
+            if r.dragged()
+                && self.tide_drag == Some(i)
+                && let Some(pos) = r.interact_pointer_pos()
+            {
+                node_handled = true;
+                let mut project = doc.project.clone();
+                let lo = i.checked_sub(1).map_or(0.0, |k| project.tide[k].beat + 0.25);
+                let hi = project
+                    .tide
+                    .get(i + 1)
+                    .map_or(f64::INFINITY, |p| p.beat - 0.25);
+                let beat = self.beat(chart.beat(pos.x)).clamp(lo, hi.max(lo));
+                let val = (val_for(pos.y) * 100.0).round() / 100.0;
+                project.tide[i].beat = beat;
+                project.tide[i].value = val;
+                self.preview(doc, || project);
+            }
+            if r.drag_stopped() && self.tide_drag == Some(i) {
+                node_handled = true;
+                self.tide_drag = None;
+                if let Some(pos) = r.interact_pointer_pos() {
+                    let mut project = doc.project.clone();
+                    let lo = i.checked_sub(1).map_or(0.0, |k| project.tide[k].beat + 0.25);
+                    let hi = project
+                        .tide
+                        .get(i + 1)
+                        .map_or(f64::INFINITY, |p| p.beat - 0.25);
+                    project.tide[i].beat = self.beat(chart.beat(pos.x)).clamp(lo, hi.max(lo));
+                    project.tide[i].value = (val_for(pos.y) * 100.0).round() / 100.0;
+                    self.edit(doc, project);
+                }
+            }
+            r.context_menu(|ui| {
+                let text = if pt.snap {
+                    "Switch to Smooth Wave"
+                } else {
+                    "Switch to Threshold Snap"
+                };
+                if ui.button(text).clicked() {
+                    toggle_snap = Some(i);
+                    ui.close();
+                }
+                if ui.button("Delete point").clicked() {
+                    delete_idx = Some(i);
+                    ui.close();
+                }
+            });
+        }
+        if let Some(i) = toggle_snap {
+            let mut project = doc.project.clone();
+            if let Some(pt) = project.tide.get_mut(i) {
+                pt.snap = !pt.snap;
+                self.edit(doc, project);
+            }
+            return;
+        }
+        if let Some(i) = delete_idx {
+            let mut project = doc.project.clone();
+            if i < project.tide.len() {
+                project.tide.remove(i);
+                self.edit(doc, project);
+            }
+            return;
+        }
+
+        // Click empty Tide lane space to add a new point.
+        let bg = ui.interact(lane, Id::unique("tide_lane_bg"), Sense::click());
+        if !node_handled
+            && bg.clicked()
+            && let Some(pos) = bg.interact_pointer_pos()
+        {
+            let beat = self.beat(chart.beat(pos.x)).max(0.0);
+            let value = (val_for(pos.y) * 100.0).round() / 100.0;
+            let snap = ui.input(|i| i.modifiers.shift);
+            let mut project = doc.project.clone();
+            if project.tide.iter().all(|p| (p.beat - beat).abs() > 0.05) {
+                project.tide.push(TidePoint { beat, value, snap });
+                project.tide.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                self.edit(doc, project);
+            }
+        }
     }
 
     /// One quiet pill for `project.alive`: drag sideways and every loop repeat after
@@ -373,9 +685,11 @@ impl Studio {
         }
         let show_sections = self.pulse || !doc.project.sections.is_empty();
         let section_h = if show_sections { SECTION } else { 0. };
+        let show_tide = self.show_tide || !doc.project.tide.is_empty();
+        let tide_h = if show_tide { TIDE_LANE } else { 0. };
         let w = area.width();
         let h = area.height();
-        if w < HEADER + 55. || h < section_h + RULER + 30. {
+        if w < HEADER + 55. || h < section_h + RULER + tide_h + 30. {
             return;
         }
         let channels: Vec<_> = doc
@@ -407,7 +721,7 @@ impl Studio {
             total += height + automation as f32 * LANE;
         }
         let body = Rect::from_min_max(
-            pos2(area.left(), area.top() + section_h + RULER),
+            pos2(area.left(), area.top() + section_h + RULER + tide_h),
             area.max - vec2(10., 16.),
         );
         let grid = Rect::from_min_max(pos2(body.left() + HEADER, body.top()), body.max);
@@ -533,6 +847,9 @@ impl Studio {
             target,
             section_h,
         );
+        if show_tide {
+            self.draw_tide_lane(ui, doc, &chart, grid, area.top() + section_h + RULER, tide_h);
+        }
 
         let mut clip_hits = Vec::new();
         let mut drop_rows = Vec::new();
@@ -1024,7 +1341,7 @@ impl Studio {
     ) {
         let rect = Rect::from_min_max(
             pos2(grid.left(), chart.area.top() + section_h),
-            pos2(grid.right(), chart.body.top()),
+            pos2(grid.right(), chart.area.top() + section_h + RULER),
         );
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0., PANEL);
@@ -1456,6 +1773,88 @@ impl Studio {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(channel_type).size(11.).color(color));
+                        if let Channel::Track(name) = channel
+                            && let Some(track) = doc.project.tracks.get(name)
+                        {
+                            let tide_active = !doc.project.tide.is_empty();
+                            if tide_active || track.chaos.is_some() || track.tide_follow.is_some() {
+                                let eff = doc
+                                    .project
+                                    .track_chaos_at(track, self.position.beat)
+                                    .unwrap_or(0.5);
+                                let pct = (eff * 100.0).round() as u32;
+                                let pill_color = if eff < 0.35 {
+                                    SAFFRON
+                                } else if eff > 0.65 {
+                                    TIDE_ALIEN
+                                } else {
+                                    GOLD
+                                };
+                                let pinned = track.tide_follow == Some(0.0);
+                                let text = if pinned {
+                                    format!("C{pct}·pin")
+                                } else {
+                                    format!("C{pct}%")
+                                };
+                                let cid = Id::unique(("track_chaos_drag", name));
+                                let held = ui.data(|d| d.get_temp::<[f64; 2]>(cid));
+                                let cr = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(text).size(10.).color(pill_color),
+                                        )
+                                        .fill(FIELD)
+                                        .stroke(Stroke::new(1., LINE))
+                                        .sense(Sense::click_and_drag()),
+                                    )
+                                    .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                                    .on_hover_text(
+                                        "Track Order ↔ Chaos level · drag sideways to set · double-click to toggle Pin vs Follow Tide",
+                                    );
+                                if cr.double_clicked() {
+                                    let mut project = doc.project.clone();
+                                    if let Some(t) = project.tracks.get_mut(name) {
+                                        t.tide_follow = if t.tide_follow == Some(0.0) {
+                                            Some(1.0)
+                                        } else {
+                                            Some(0.0)
+                                        };
+                                        if t.chaos.is_none() {
+                                            t.chaos = Some((eff * 100.0).round() / 100.0);
+                                        }
+                                        self.edit(doc, project);
+                                    }
+                                } else if cr.dragged()
+                                    && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                                    && let Some(ptr) = cr.interact_pointer_pos()
+                                {
+                                    let from = held.map_or(track.chaos.unwrap_or(eff), |[f, _]| f);
+                                    let now = (from + f64::from(ptr.x - origin.x) / 140.)
+                                        .clamp(0.0, 1.0);
+                                    ui.data_mut(|d| d.insert_temp(cid, [from, now]));
+                                    let mut project = doc.project.clone();
+                                    if let Some(t) = project.tracks.get_mut(name) {
+                                        t.chaos = Some((now * 100.0).round() / 100.0);
+                                        if t.tide_follow.is_none() {
+                                            t.tide_follow = Some(0.35);
+                                        }
+                                        self.preview(doc, || project);
+                                    }
+                                } else if cr.drag_stopped()
+                                    && let Some([_, now]) = held
+                                {
+                                    ui.data_mut(|d| d.remove::<[f64; 2]>(cid));
+                                    let mut project = doc.project.clone();
+                                    if let Some(t) = project.tracks.get_mut(name) {
+                                        t.chaos = Some((now * 100.0).round() / 100.0);
+                                        if t.tide_follow.is_none() {
+                                            t.tide_follow = Some(0.35);
+                                        }
+                                        self.edit(doc, project);
+                                    }
+                                }
+                            }
+                        }
                     });
                 });
                 ui.horizontal(|ui| {

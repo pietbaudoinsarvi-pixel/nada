@@ -1,5 +1,8 @@
+use super::bansuri::{BansuriEngine, BansuriParams, BansuriStyle};
 use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, TimbreDna};
+use super::guitar::{GuitarEngine, GuitarParams, GuitarStyle};
 use super::kala::{KalaEngine, KalaLaw, KalaMatter, KalaParams, KalaSnapshot};
+use super::kit::{KitEngine, KitParams, KitStyle};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
 use std::f64::consts::{FRAC_PI_4, TAU};
@@ -88,6 +91,12 @@ enum Kind {
     Chimera(Box<ChimeraEngine>),
     /// Struck percussion engine: voices ring out naturally on note-off.
     Kala(Box<KalaEngine>),
+    /// Physical-modeled Midwest Emo / Shamisen / Warm Bass plucked string engine.
+    Guitar(Box<GuitarEngine>),
+    /// Indian bamboo Bansuri & Japanese Shakuhachi expressive wind engine.
+    Bansuri(Box<BansuriEngine>),
+    /// Multi-world built-in drum & Taiko percussion kit.
+    Kit(Box<KitEngine>),
 }
 impl Kind {
     /// The engine that renders its own voices, when this instrument has one.
@@ -95,6 +104,9 @@ impl Kind {
         match self {
             Kind::Chimera(e) => Some(e.as_mut()),
             Kind::Kala(e) => Some(e.as_mut()),
+            Kind::Guitar(e) => Some(e.as_mut()),
+            Kind::Bansuri(e) => Some(e.as_mut()),
+            Kind::Kit(e) => Some(e.as_mut()),
             _ => None,
         }
     }
@@ -117,6 +129,30 @@ impl Engine for KalaEngine {
     }
     fn note_off(&mut self, pitch: u8) {
         KalaEngine::note_off(self, pitch);
+    }
+}
+impl Engine for GuitarEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        GuitarEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        GuitarEngine::note_off(self, pitch);
+    }
+}
+impl Engine for BansuriEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        BansuriEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        BansuriEngine::note_off(self, pitch);
+    }
+}
+impl Engine for KitEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        KitEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        KitEngine::note_off(self, pitch);
     }
 }
 /// Brings Chimera's 16 voices in line with the synth and sampler on a chord.
@@ -162,6 +198,9 @@ impl Instrument {
                 corners.expect("prepared chimera"),
             ))),
             "kala" => Kind::Kala(Box::default()),
+            "guitar" => Kind::Guitar(Box::default()),
+            "bansuri" => Kind::Bansuri(Box::default()),
+            "kit" => Kind::Kit(Box::default()),
             _ => unreachable!("validated instrument {kind}"),
         };
         Self {
@@ -265,7 +304,19 @@ impl Instrument {
                     engine.note_off(oldest.pitch);
                     i
                 });
-            engine.note_on(pitch, cents, velocity as f32);
+            match &mut self.kind {
+                Kind::Guitar(e) => {
+                    e.note_on_with_params(pitch, cents, velocity as f32, &guitar_params(p));
+                }
+                Kind::Kit(e) => {
+                    e.note_on_with_style(pitch, velocity as f32, kit_params(p).style);
+                }
+                _ => self
+                    .kind
+                    .engine()
+                    .expect("engine")
+                    .note_on(pitch, cents, velocity as f32),
+            }
             self.voices[index] = Voice {
                 active: true,
                 pitch,
@@ -380,7 +431,10 @@ impl Instrument {
     }
 
     pub(crate) fn release(&mut self, pitch: u8, p: &[f64]) {
-        if let Kind::Chimera(engine) = &mut self.kind {
+        if matches!(
+            self.kind,
+            Kind::Chimera(_) | Kind::Guitar(_) | Kind::Bansuri(_)
+        ) {
             let mut held = false;
             for v in self
                 .voices
@@ -390,7 +444,9 @@ impl Instrument {
                 v.active = false;
                 held = true;
             }
-            if held {
+            if held
+                && let Some(engine) = self.kind.engine()
+            {
                 engine.note_off(pitch);
             }
             return;
@@ -416,6 +472,9 @@ impl Instrument {
         match &self.kind {
             Kind::Chimera(engine) => engine.sounding(),
             Kind::Kala(engine) => engine.sounding(),
+            Kind::Guitar(engine) => engine.sounding(),
+            Kind::Bansuri(engine) => engine.sounding(),
+            Kind::Kit(engine) => engine.sounding(),
             _ => self.voices.iter().any(|v| v.active || v.cut_left != 0),
         }
     }
@@ -439,6 +498,9 @@ impl Instrument {
             // Same corners: the playing engine carries on.
             (Kind::Chimera(a), Kind::Chimera(b)) => std::mem::swap(a, b),
             (Kind::Kala(a), Kind::Kala(b)) => std::mem::swap(a, b),
+            (Kind::Guitar(a), Kind::Guitar(b)) => std::mem::swap(a, b),
+            (Kind::Bansuri(a), Kind::Bansuri(b)) => std::mem::swap(a, b),
+            (Kind::Kit(a), Kind::Kit(b)) => std::mem::swap(a, b),
             _ => {}
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
@@ -508,6 +570,9 @@ impl Instrument {
                 Kind::Chimera(engine) => engine
                     .render_frame(&chimera_params(p))
                     .map(|x| x * CHIMERA_TRIM),
+                Kind::Guitar(engine) => engine.render_frame(&guitar_params(p)),
+                Kind::Bansuri(engine) => engine.render_frame(&bansuri_params(p)),
+                Kind::Kit(engine) => engine.render_frame(&kit_params(p)),
                 _ => unreachable!("only engines render here"),
             };
         }
@@ -563,7 +628,11 @@ impl Instrument {
                         bend_ratio,
                     ),
                     Kind::Synth => synth_frame(slot, p, tempo, bend_ratio),
-                    Kind::Chimera(_) | Kind::Kala(_) => unreachable!("engines render above"),
+                    Kind::Chimera(_)
+                    | Kind::Kala(_)
+                    | Kind::Guitar(_)
+                    | Kind::Bansuri(_)
+                    | Kind::Kit(_) => unreachable!("engines render above"),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {
@@ -1137,5 +1206,67 @@ pub fn kala_params(p: &[f64]) -> KalaParams {
         pitch_hz: k(pitch_hz),
         decay_ms: k(decay_ms),
         autonomous: p[autonomous as usize] != 0.,
+    }
+}
+
+/// Map the `guitar` knob block onto the physical-modeled string engine.
+pub fn guitar_params(p: &[f64]) -> GuitarParams {
+    use knobs::guitar::Slot::*;
+    let k = |s: knobs::guitar::Slot| p[s as usize] as f32;
+    GuitarParams {
+        style: match p[style as usize] as u8 {
+            1 => GuitarStyle::Shamisen,
+            2 => GuitarStyle::WarmBass,
+            _ => GuitarStyle::MidwestEmo,
+        },
+        pick_pos: k(pick_pos),
+        twang: k(twang),
+        ring: k(ring),
+        damping: k(damping),
+        body_res: k(body_res),
+        decay_ms: k(decay_ms),
+        cutoff_hz: k(cutoff_hz),
+        stereo_width: k(stereo_width),
+    }
+}
+
+/// Map the `bansuri` knob block onto the bamboo flute / shakuhachi engine.
+pub fn bansuri_params(p: &[f64]) -> BansuriParams {
+    use knobs::bansuri::Slot::*;
+    let k = |s: knobs::bansuri::Slot| p[s as usize] as f32;
+    BansuriParams {
+        style: match p[style as usize] as u8 {
+            1 => BansuriStyle::Shakuhachi,
+            _ => BansuriStyle::Bansuri,
+        },
+        breath: k(breath),
+        chiff: k(chiff),
+        meend_ms: k(meend_ms),
+        vibrato_rate_hz: k(vibrato_rate_hz),
+        vibrato_depth: k(vibrato_depth),
+        vibrato_delay_ms: k(vibrato_delay_ms),
+        overblow: k(overblow),
+        warmth: k(warmth),
+        attack_ms: k(attack_ms),
+        release_ms: k(release_ms),
+    }
+}
+
+/// Map the `kit` knob block onto the multi-world drum & Taiko engine.
+pub fn kit_params(p: &[f64]) -> KitParams {
+    use knobs::kit::Slot::*;
+    let k = |s: knobs::kit::Slot| p[s as usize] as f32;
+    KitParams {
+        style: match p[style as usize] as u8 {
+            1 => KitStyle::ImagineLovers,
+            2 => KitStyle::NarutoTaiko,
+            _ => KitStyle::MidwestEmo,
+        },
+        punch: k(punch),
+        tone: k(tone),
+        snare_wire: k(snare_wire),
+        room: k(room),
+        taiko_depth: k(taiko_depth),
+        gain_db: k(gain_db),
     }
 }

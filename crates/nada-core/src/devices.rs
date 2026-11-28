@@ -1,15 +1,19 @@
 //! The public parameter registry. A row defines both its TOML name and its DSP slot.
+pub mod bansuri;
 pub mod chimera;
+mod distilled_dna;
 mod effects;
 pub mod experimental;
+pub mod guitar;
 mod instruments;
 pub mod kala;
+pub mod kit;
 pub mod neural_amp;
 mod sinc;
 pub(crate) use effects::Effect;
 pub use effects::neural_amp_params;
 pub(crate) use instruments::Instrument;
-pub use instruments::{chimera_params, kala_params};
+pub use instruments::{bansuri_params, chimera_params, guitar_params, kala_params, kit_params};
 pub(crate) use mixer::Slot as MixerSlot;
 pub(crate) use pad::Slot as PadSlot;
 pub(crate) use sinc::{SamplerWave, Sinc};
@@ -232,6 +236,39 @@ devices! {
         pitch_hz("Hz", 40., 880., 110., "Tunes the root of the six nodes; each node sits on a fixed ratio above or below it.", log),
         decay_ms("ms", 30., 3000., 420., "Sets how long each strike rings.", log),
         autonomous("switch", 0., 1., 1., "Lets Kala play by itself while the transport runs. Off, it only answers notes and stones.", switch),
+    }
+    Instrument guitar {
+        style("style", 0., 2., 0., "Chooses the string world: twinkly Midwest Emo clean electric, sharp Japanese shamisen, or warm indie bass.", ["midwest_emo", "shamisen", "warm_bass"]),
+        pick_pos("fraction", 0.05, 0.5, 0.22, "Moves the pluck point from bridge snap toward warm neck chime."),
+        twang("fraction", 0., 1., 0.55, "Brings out single-coil chime or shamisen sawari bite."),
+        ring("fraction", 0., 1., 0.35, "Excites sympathetic FACGCE open-string halo resonance."),
+        damping("fraction", 0., 1., 0.32, "Warms or palm-mutes the upper string harmonics."),
+        body_res("fraction", 0., 1., 0.45, "Adds wooden body and pickup warmth."),
+        decay_ms("ms", 150., 8000., 2400., "Sets how long each plucked string sustains.", log),
+        cutoff_hz("Hz", 200., 18000., 9500., "Rolls off top-end sparkle.", log),
+        stereo_width("fraction", 0., 1., 0.42, "Spreads high and low strings gently across the stereo field."),
+    }
+    Instrument bansuri {
+        style("style", 0., 1., 0., "Chooses Indian bamboo bansuri warmth or darker breathy Japanese shakuhachi.", ["bansuri", "shakuhachi"]),
+        breath("fraction", 0., 1., 0.38, "Blends continuous woody bamboo air into the tone."),
+        chiff("fraction", 0., 1., 0.45, "Sets the airy embouchure puff at note onset."),
+        meend_ms("ms", 0., 1500., 110., "Sets the continuous legato pitch-glide (meend) time between overlapping notes.", log),
+        vibrato_rate_hz("Hz", 1., 10., 4.8, "Sets the natural breath vibrato speed.", log),
+        vibrato_depth("fraction", 0., 1., 0.32, "Sets how deeply the held tone sways in pitch and breath."),
+        vibrato_delay_ms("ms", 0., 1200., 240., "Waits this long after onset before vibrato blooms.", log),
+        overblow("fraction", 0., 1., 0.35, "Opens upper bamboo harmonics on stronger velocity."),
+        warmth("fraction", 0., 1., 0.55, "Adds woody bore warmth and intimate stereo room air."),
+        attack_ms("ms", 5., 800., 55., "Sets how softly each breath enters.", log),
+        release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
+    }
+    Instrument kit {
+        style("style", 0., 2., 0., "Chooses the drum world: acoustic Midwest Emo kit, punchy Imagine/Lovers kit, or Naruto Taiko percussion.", ["midwest_emo", "imagine_lovers", "naruto_taiko"]),
+        punch("fraction", 0., 1., 0.62, "Adds transient snap and chest weight."),
+        tone("tone", -1., 1., 0., "Tilts the whole kit darker (negative) or brighter (positive)."),
+        snare_wire("fraction", 0., 1., 0.55, "Sets snare wire sizzle and clap air."),
+        room("fraction", 0., 1., 0.32, "Blends natural stereo drum-room reflections."),
+        taiko_depth("fraction", 0., 1., 0.65, "Sets the low-end boom of O-Daiko (MIDI 50) and low toms."),
+        gain_db("dB", -24., 18., 0., "Sets the overall kit level."),
     }
     Effect eq {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),

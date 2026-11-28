@@ -280,6 +280,7 @@ impl StripEdit {
     }
     fn apply(&self, next: &mut Strip, old: &mut Strip) {
         next.mixer.inherit(&mut old.mixer);
+        next.chaos_ramp.inherit(old.chaos_ramp);
         std::mem::swap(&mut next.direct, &mut old.direct);
         if self.instrument {
             let next = next.instrument.as_mut().unwrap();

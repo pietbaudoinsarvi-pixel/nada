@@ -580,3 +580,128 @@ fn reverb_shimmer_stays_bounded_at_extreme_decay_and_dynamics_sanitize_nonfinite
         }
     }
 }
+
+#[test]
+fn guitar_bansuri_kit_and_distilled_archetypes_render_cleanly() {
+    use super::chimera::Archetype;
+
+    // 1. All 15 Chimera archetypes (8 procedural + 7 Audio-LLM distilled) unpack with real energy.
+    assert_eq!(Archetype::ALL.len(), 15);
+    for a in Archetype::ALL {
+        let dna = a.dna();
+        let energy: f32 = dna.harmonic_env.iter().flatten().map(|x| x * x).sum();
+        assert!(
+            energy > 1e-3 && dna.brightness.is_finite(),
+            "archetype {} empty or invalid: energy={energy}",
+            a.key()
+        );
+    }
+
+    // 2. Guitar renders all 3 styles (Midwest Emo, Shamisen, Warm Bass) cleanly and bounded.
+    for style in [0.0, 1.0, 2.0] {
+        let mut g = Instrument::new("guitar", None, vec![None; 128], None, None, None);
+        let p = parameters("guitar", &[("style", style), ("ring", 0.5)]);
+        g.note_on(60, 0.0, 0.85, 24_000, &p, &[], None);
+        g.note_on(64, 0.0, 0.75, 24_000, &p, &[], None);
+        let mut peak = 0.0f32;
+        for _ in 0..8000 {
+            let f = g.process(&p, &[] as &[&[[f32; 2]]], 120.0, true);
+            assert!(f[0].is_finite() && f[1].is_finite());
+            peak = peak.max(f[0].abs()).max(f[1].abs());
+        }
+        assert!(
+            peak > 0.05 && peak < 4.0,
+            "guitar style={style} out of bounds: peak={peak}"
+        );
+    }
+
+    // 3. Bansuri renders legato meend glide cleanly in both bansuri & shakuhachi modes.
+    for style in [0.0, 1.0] {
+        let mut b = Instrument::new("bansuri", None, vec![None; 128], None, None, None);
+        let p = parameters("bansuri", &[("style", style), ("meend_ms", 120.0)]);
+        b.note_on(69, 0.0, 0.8, 24_000, &p, &[], None);
+        let mut peak = 0.0f32;
+        for n in 0..8000 {
+            if n == 2400 {
+                b.note_on(74, 0.0, 0.85, 24_000, &p, &[], None);
+            }
+            let f = b.process(&p, &[] as &[&[[f32; 2]]], 120.0, true);
+            assert!(f[0].is_finite() && f[1].is_finite());
+            peak = peak.max(f[0].abs()).max(f[1].abs());
+        }
+        assert!(
+            peak > 0.05 && peak < 3.0,
+            "bansuri style={style} out of bounds: peak={peak}"
+        );
+    }
+
+    // 4. Kit renders all 3 styles including Taiko (50) and Hyoshigi (56) without clipping.
+    for style in [0.0, 1.0, 2.0] {
+        let mut k = Instrument::new("kit", None, vec![None; 128], None, None, None);
+        let p = parameters("kit", &[("style", style), ("room", 0.35)]);
+        for pitch in [36u8, 38, 42, 46, 50, 52, 56] {
+            k.note_on(pitch, 0.0, 0.9, 4800, &p, &[], None);
+            let mut peak = 0.0f32;
+            for _ in 0..4000 {
+                let f = k.process(&p, &[] as &[&[[f32; 2]]], 120.0, true);
+                assert!(f[0].is_finite() && f[1].is_finite());
+                peak = peak.max(f[0].abs()).max(f[1].abs());
+            }
+            assert!(
+                peak > 0.04 && peak < 4.0,
+                "kit style={style} pitch={pitch} peak={peak}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tide_curve_handles_smooth_waves_threshold_snaps_and_per_track_layers() {
+    use crate::project::{TidePoint, Track, tide_value};
+    let pts = vec![
+        TidePoint {
+            beat: 0.0,
+            value: 0.1,
+            snap: false,
+        },
+        TidePoint {
+            beat: 8.0,
+            value: 0.9,
+            snap: false,
+        },
+        TidePoint {
+            beat: 16.0,
+            value: 0.05,
+            snap: true,
+        },
+    ];
+    assert!((tide_value(&pts, 0.0) - 0.1).abs() < 1e-6);
+    assert!((tide_value(&pts, 4.0) - 0.5).abs() < 1e-6);
+    // Threshold snap holds 0.9 right up to beat 16, then jumps to 0.05 on beat 16.
+    assert!((tide_value(&pts, 15.99) - 0.9).abs() < 1e-6);
+    assert!((tide_value(&pts, 16.0) - 0.05).abs() < 1e-6);
+
+    let mut project = crate::Project {
+        tide: pts,
+        ..Default::default()
+    };
+    let grounded = Track {
+        chaos: Some(0.1),
+        tide_follow: Some(0.0),
+        ..Default::default()
+    };
+    let alien = Track {
+        chaos: Some(0.85),
+        tide_follow: Some(0.5),
+        ..Default::default()
+    };
+    // Grounded stays pinned at 0.1 even at peak Tide (beat 8 = 0.9).
+    assert!((project.track_chaos_at(&grounded, 8.0).unwrap() - 0.1).abs() < 1e-6);
+    // Alien blends 50/50 between its 0.85 base and the global Tide.
+    assert!((project.track_chaos_at(&alien, 0.0).unwrap() - 0.475).abs() < 1e-6);
+    assert!((project.track_chaos_at(&alien, 8.0).unwrap() - 0.875).abs() < 1e-6);
+
+    // Empty tide + unset track fields stays completely inactive for legacy projects.
+    project.tide.clear();
+    assert!(project.track_chaos_at(&Track::default(), 0.0).is_none());
+}

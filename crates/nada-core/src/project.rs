@@ -87,6 +87,8 @@ record!(Project {
     key: String = String::new(), false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     alive: f64 = 0.0, false;
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tide: Vec<TidePoint> = Vec::new(), false;
     order: Vec<String> = Vec::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<String, Section> = BTreeMap::new(), false;
@@ -96,6 +98,13 @@ record!(Project {
     return_order: Vec<String> = Vec::new(), false;
     returns: BTreeMap<String, Bus> = BTreeMap::new(), false;
     master: Bus = Bus::default(), false;
+});
+
+record!(TidePoint {
+    beat: f64 = 0., true;
+    value: f64 = 0.5, true;
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    snap: bool = false, false;
 });
 
 record!(Section {
@@ -130,12 +139,59 @@ record!(Track {
     pan: f64 = knob_default("mixer","pan"), false;
     mute: bool = knob_default("mixer","mute") != 0.0, false;
     solo: bool = knob_default("mixer","solo") != 0.0, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chaos: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tide_follow: Option<f64> = None, false;
     instrument: Option<Device> = None, false;
     fx: Vec<Device> = Vec::new(), false;
     sends: BTreeMap<String,f64> = BTreeMap::new(), false;
     clips: Vec<Clip> = Vec::new(), false;
     automation: Automation = BTreeMap::new(), false;
 });
+
+impl Project {
+    /// Evaluate the global Order↔Chaos Tide curve at `beat` (`0.0` grounded ↔ `1.0` alien).
+    pub fn tide_at_beat(&self, beat: f64) -> f64 {
+        tide_value(&self.tide, beat)
+    }
+
+    /// Effective chaos (`0.0..=1.0`) for a track at `beat`, or `None` when Tide/Chaos is inactive.
+    pub fn track_chaos_at(&self, track: &Track, beat: f64) -> Option<f64> {
+        let active = !self.tide.is_empty();
+        if !active && track.chaos.is_none() && track.tide_follow.is_none() {
+            return None;
+        }
+        let global = self.tide_at_beat(beat);
+        let follow = track.tide_follow.unwrap_or(if active { 1.0 } else { 0.0 });
+        let base = track.chaos.unwrap_or(if active { global } else { 0.5 });
+        Some((base * (1.0 - follow) + global * follow).clamp(0.0, 1.0))
+    }
+}
+
+/// Evaluate a sorted `TidePoint` curve at `beat`. Points with `snap = true` hold the previous
+/// level until their exact beat and jump cleanly (a musical threshold moment); otherwise segments
+/// breathe with a smooth cosine ease.
+pub fn tide_value(points: &[TidePoint], beat: f64) -> f64 {
+    let Some(first) = points.first() else {
+        return 0.5;
+    };
+    if beat <= first.beat || points.len() == 1 {
+        return first.value.clamp(0.0, 1.0);
+    }
+    let idx = points.partition_point(|p| p.beat <= beat);
+    let left = &points[idx - 1];
+    let Some(right) = points.get(idx) else {
+        return left.value.clamp(0.0, 1.0);
+    };
+    if right.snap {
+        return left.value.clamp(0.0, 1.0);
+    }
+    let span = (right.beat - left.beat).max(1e-9);
+    let t = ((beat - left.beat) / span).clamp(0.0, 1.0);
+    let ease = 0.5 - 0.5 * (std::f64::consts::PI * t).cos();
+    (left.value + (right.value - left.value) * ease).clamp(0.0, 1.0)
+}
 
 record!(Bus {
     gain_db: f64 = knob_default("mixer","gain_db"), false;

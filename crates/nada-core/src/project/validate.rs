@@ -395,6 +395,18 @@ impl Project {
         if !(0.0..=1.).contains(&self.alive) {
             errors.push("alive: expected a number in 0..1".into());
         }
+        for (i, pt) in self.tide.iter().enumerate() {
+            if !self.beat_valid(pt.beat)
+                || i > 0 && self.frame_at(pt.beat) <= self.frame_at(self.tide[i - 1].beat)
+            {
+                errors.push(format!(
+                    "tide[{i}].beat: points must fall on strictly increasing nonnegative frames below 2^53"
+                ));
+            }
+            if !(0.0..=1.0).contains(&pt.value) {
+                errors.push(format!("tide[{i}].value: expected a number in 0..1"));
+            }
+        }
         if self.time_signature[0] == 0 {
             errors.push("time_signature[0]: expected a numerator in 1..255".into());
         }
@@ -471,6 +483,16 @@ impl Project {
                     ));
                 }
                 value_at(&path, *v, knob("send", "gain_db").expect("send").1, errors);
+            }
+            if let Some(c) = t.chaos
+                && !(0.0..=1.0).contains(&c)
+            {
+                errors.push(format!("{p}.chaos: expected a number in 0..1"));
+            }
+            if let Some(f) = t.tide_follow
+                && !(0.0..=1.0).contains(&f)
+            {
+                errors.push(format!("{p}.tide_follow: expected a number in 0..1"));
             }
             fixed_knobs(
                 &p,

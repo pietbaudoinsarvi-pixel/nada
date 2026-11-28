@@ -27,6 +27,7 @@ nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
+nada distill <dir> <sound> [--track <name>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -311,8 +312,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
             return Ok(());
         }
-        "new" | "check" | "render" | "play" | "measure" | "master" | "undo" | "redo" | "ask"
-        | "sound" => {}
+        "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "undo"
+        | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -334,6 +335,66 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "distill" {
+        let sound_name = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("distill requires <sound> name from [sounds]")?;
+        let track_name = match args.next() {
+            None => format!("{sound_name}_chimera"),
+            Some(flag) if flag == "--track" => args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("--track requires a track name")?,
+            _ => return Err("distill accepts <sound> [--track <name>]".into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let session = Session::open(&dir)?;
+        if !session.project.sounds.contains_key(&sound_name) {
+            return Err(format!("no sound named {sound_name:?} in project"));
+        }
+        let mut project = session.project.clone();
+        let mut final_name = track_name.clone();
+        let mut suffix = 2usize;
+        while project.tracks.contains_key(&final_name) {
+            final_name = format!("{track_name}_{suffix}");
+            suffix += 1;
+        }
+        let mut instrument = nada_core::project::Device {
+            kind: "chimera".into(),
+            corners: vec![
+                sound_name.clone(),
+                "bansuri_flute".into(),
+                "lovers_pad".into(),
+                "bowed_glass".into(),
+            ],
+            ..Default::default()
+        };
+        instrument
+            .params
+            .insert("morph_x".into(), nada_core::project::Setting::Number(0.18));
+        instrument
+            .params
+            .insert("morph_y".into(), nada_core::project::Setting::Number(0.15));
+        instrument
+            .params
+            .insert("orbit_depth".into(), nada_core::project::Setting::Number(0.28));
+        let track = nada_core::project::Track {
+            gain_db: -4.0,
+            instrument: Some(instrument),
+            ..Default::default()
+        };
+        project.order.push(final_name.clone());
+        project.tracks.insert(final_name.clone(), track);
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!("Distilled sound {sound_name:?} into playable Chimera track {final_name:?}.");
+        return Ok(());
     }
     if command == "master" {
         let style = match args.next() {

@@ -87,7 +87,8 @@ fn ear(hz: f32) -> f32 {
     a * a
 }
 
-/// The eight sounds Chimera knows without being given audio.
+/// The fifteen built-in sounds Chimera knows without external audio: eight procedural
+/// archetypes plus seven spectral DNAs distilled from real Audio-LLM studio recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Archetype {
     BowedGlass,
@@ -98,10 +99,17 @@ pub enum Archetype {
     VaporBrass,
     IceMarimba,
     ElectricBow,
+    MidwestGuitar,
+    BansuriFlute,
+    LoversPad,
+    ImagineSaw,
+    SadnessPiano,
+    BreathVoice,
+    ShamisenPluck,
 }
 
 impl Archetype {
-    pub const ALL: [Archetype; 8] = [
+    pub const ALL: [Archetype; 15] = [
         Archetype::BowedGlass,
         Archetype::ThroatChoir,
         Archetype::BronzeReed,
@@ -110,6 +118,13 @@ impl Archetype {
         Archetype::VaporBrass,
         Archetype::IceMarimba,
         Archetype::ElectricBow,
+        Archetype::MidwestGuitar,
+        Archetype::BansuriFlute,
+        Archetype::LoversPad,
+        Archetype::ImagineSaw,
+        Archetype::SadnessPiano,
+        Archetype::BreathVoice,
+        Archetype::ShamisenPluck,
     ];
 
     pub fn name(self) -> &'static str {
@@ -122,6 +137,13 @@ impl Archetype {
             Archetype::VaporBrass => "Vapor Brass",
             Archetype::IceMarimba => "Ice Marimba",
             Archetype::ElectricBow => "Electric Bow",
+            Archetype::MidwestGuitar => "Midwest Guitar",
+            Archetype::BansuriFlute => "Bansuri Flute",
+            Archetype::LoversPad => "Lovers Pad",
+            Archetype::ImagineSaw => "Imagine Saw",
+            Archetype::SadnessPiano => "Sadness Piano",
+            Archetype::BreathVoice => "Breath Voice",
+            Archetype::ShamisenPluck => "Shamisen Pluck",
         }
     }
 
@@ -136,6 +158,13 @@ impl Archetype {
             Archetype::VaporBrass => "vapor_brass",
             Archetype::IceMarimba => "ice_marimba",
             Archetype::ElectricBow => "electric_bow",
+            Archetype::MidwestGuitar => "midwest_guitar",
+            Archetype::BansuriFlute => "bansuri_flute",
+            Archetype::LoversPad => "lovers_pad",
+            Archetype::ImagineSaw => "imagine_saw",
+            Archetype::SadnessPiano => "sadness_piano",
+            Archetype::BreathVoice => "breath_voice",
+            Archetype::ShamisenPluck => "shamisen_pluck",
         }
     }
 
@@ -338,6 +367,54 @@ impl TimbreDna {
                 |hz, _| 0.006 * peak(hz, 3000.0, 2.0),
                 |hz| 0.015 * peak(hz, 2000.0, 1.5),
             ),
+            Archetype::MidwestGuitar => {
+                let mut dna = super::distilled_dna::MIDWEST_GUITAR.unpack();
+                // Single-coil Fender Telecaster chime around harmonics 4..12.
+                for f in 0..DNA_FRAMES {
+                    for h in 3..14 {
+                        dna.harmonic_env[f][h] = (dna.harmonic_env[f][h] * 1.45).min(1.0);
+                    }
+                }
+                dna.brightness = (dna.brightness * 1.25).min(1.0);
+                dna
+            }
+            Archetype::BansuriFlute => {
+                let mut dna = super::distilled_dna::BANSURI_FLUTE.unpack();
+                // Authentic open cylindrical bamboo bore: luminous fundamental + strong 2nd
+                // harmonic octave, hollow 3rd harmonic, and airy high embouchure breath.
+                for f in 0..DNA_FRAMES {
+                    let f0 = dna.harmonic_env[f][0];
+                    if f0 > 0.01 {
+                        dna.harmonic_env[f][1] = dna.harmonic_env[f][1].max((f0 * 0.68).min(1.0));
+                        dna.harmonic_env[f][2] = (dna.harmonic_env[f][2]).min(f0 * 0.05);
+                        dna.harmonic_env[f][3] = dna.harmonic_env[f][3].max((f0 * 0.14).min(1.0));
+                    }
+                    for b in 10..14 {
+                        dna.noise_env[f][b] = dna.noise_env[f][b].max(0.085);
+                    }
+                }
+                dna.brightness = dna.brightness.max(0.22);
+                dna
+            }
+            Archetype::LoversPad => {
+                let mut dna = super::distilled_dna::LOVERS_PAD.unpack();
+                // Warm Juno-106 24 dB/oct low-pass roll-off above the 3rd harmonic for dark Nordic glow.
+                for f in 0..DNA_FRAMES {
+                    for h in 3..HARMONICS {
+                        let roll = (2.5 / h as f32).powf(2.1);
+                        dna.harmonic_env[f][h] *= roll;
+                    }
+                    for b in 7..NOISE_BANDS {
+                        dna.noise_env[f][b] *= 0.25;
+                    }
+                }
+                dna.brightness = (dna.brightness * 0.5).clamp(0.05, 1.0);
+                dna
+            }
+            Archetype::ImagineSaw => super::distilled_dna::IMAGINE_SAW.unpack(),
+            Archetype::SadnessPiano => super::distilled_dna::SADNESS_PIANO.unpack(),
+            Archetype::BreathVoice => super::distilled_dna::BREATH_VOICE.unpack(),
+            Archetype::ShamisenPluck => super::distilled_dna::SHAMISEN_PLUCK.unpack(),
         }
     }
 

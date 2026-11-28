@@ -1209,6 +1209,13 @@ impl Studio {
                                         remove = Some(name.clone());
                                     }
                                     if ui
+                                        .small_button(small("Distill"))
+                                        .on_hover_text("Distill spectral DNA into a playable Chimera instrument")
+                                        .clicked()
+                                    {
+                                        chimera = Some(name.clone());
+                                    }
+                                    if ui
                                         .small_button(small("Paint"))
                                         .on_hover_text("Edit in Paint")
                                         .clicked()
