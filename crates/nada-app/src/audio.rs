@@ -34,12 +34,14 @@ pub enum AudioCommand {
     Shutdown,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Position {
     pub beat: f64,
     pub master: Frame,
     pub tracks: Vec<Frame>,
     pub returns: Vec<Frame>,
+    pub track_names: Arc<[String]>,
+    pub return_names: Arc<[String]>,
 }
 
 pub enum Event {
@@ -49,6 +51,7 @@ pub enum Event {
     Info(String),
     Error(String),
     Capturing,
+    CaptureProgress(String, f64, f64),
     Captured(Capture),
     CaptureEnded,
     RetrySilent(String),
@@ -65,6 +68,8 @@ pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
         };
         let mut audio = Audio::default();
         let mut last = Instant::now();
+        let mut last_recovery = Instant::now();
+        let mut recovery_error = None;
         loop {
             match recv.recv_timeout(Duration::from_millis(6)) {
                 Ok(AudioCommand::Shutdown) => break,
@@ -81,6 +86,20 @@ pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
                     emit(Event::Error(e));
                 }
                 last = Instant::now();
+            }
+            if last_recovery.elapsed() >= Duration::from_millis(250) {
+                if let Some(live) = &mut audio.live {
+                    let error = live.check().err();
+                    if error != recovery_error {
+                        if let Some(error) = &error {
+                            emit(Event::Error(error.clone()));
+                        } else {
+                            emit(Event::Info("Audio output recovered.".into()));
+                        }
+                        recovery_error = error;
+                    }
+                }
+                last_recovery = Instant::now();
             }
         }
     });
@@ -99,8 +118,8 @@ struct Take {
 #[derive(Default)]
 struct Audio {
     live: Option<Live>,
-    tracks: Vec<String>,
-    returns: Vec<String>,
+    tracks: Arc<[String]>,
+    returns: Arc<[String]>,
     tempo: f64,
     playing: bool,
     selected: Option<String>,
@@ -111,6 +130,7 @@ struct Audio {
     loop_range: Option<Range<f64>>,
     midi: Vec<midir::MidiInputConnection<()>>,
     take: Option<Take>,
+    published: Position,
 }
 
 impl Audio {
@@ -128,8 +148,8 @@ impl Audio {
                     }
                 }
                 let tempo = engine.tempo_bpm();
-                let tracks = engine.track_names().to_vec();
-                let returns = engine.return_names().to_vec();
+                let tracks = Arc::from(engine.track_names());
+                let returns = Arc::from(engine.return_names());
                 if let Some(live) = self.live.as_mut().filter(|_| !self.reopen) {
                     live.swap(*engine)?;
                 } else {
@@ -162,6 +182,9 @@ impl Audio {
                             live.play()?;
                         }
                     }
+                }
+                if reset || self.tracks != tracks || self.returns != returns {
+                    self.published = Position::default();
                 }
                 self.tempo = tempo;
                 self.tracks = tracks;
@@ -322,19 +345,11 @@ impl Audio {
         if std::env::var_os("NADA_OUTPUT").is_some_and(|x| x == "null") {
             return Err("Audio input is disabled in the null-output test session.".into());
         }
-        let interval = Duration::from_secs_f64(
-            60. / doc.project.tempo_bpm * 4. / f64::from(doc.project.time_signature[1]),
-        );
+        let interval = count_interval(&doc.project);
         let count = u32::from(self.prefs.count_in && track.is_some())
             * u32::from(doc.project.time_signature[0]);
         let now = Instant::now();
-        let click = (0..1800)
-            .map(|i| {
-                let t = f64::from(i) / f64::from(SAMPLE_RATE);
-                [(0.30 * (std::f64::consts::TAU * 1150. * t).sin() * (-150. * t).exp()) as f32; 2]
-            })
-            .collect::<Vec<_>>()
-            .into();
+        let click = count_click();
         self.take = Some(Take {
             capture: Capture {
                 base: doc,
@@ -372,9 +387,11 @@ impl Audio {
             emit(Event::CaptureEnded);
         }
         if let Some(live) = &self.live {
-            emit(Event::Position(Position {
+            let mut next = Position {
                 beat: self.position(),
                 master: live.take_peak(None).unwrap_or_default(),
+                track_names: self.tracks.clone(),
+                return_names: self.returns.clone(),
                 tracks: self
                     .tracks
                     .iter()
@@ -385,7 +402,28 @@ impl Audio {
                     .iter()
                     .map(|t| live.take_return_peak(t).unwrap_or_default())
                     .collect(),
-            }));
+            };
+            let decay = |next: &mut Frame, before: Frame| {
+                for (value, old) in next.iter_mut().zip(before) {
+                    *value = value.max(old * 0.87);
+                    if *value < 0.001 {
+                        *value = 0.;
+                    }
+                }
+            };
+            decay(&mut next.master, self.published.master);
+            for (next, before) in next
+                .tracks
+                .iter_mut()
+                .chain(&mut next.returns)
+                .zip(self.published.tracks.iter().chain(&self.published.returns))
+            {
+                decay(next, *before);
+            }
+            if next != self.published {
+                self.published = next.clone();
+                emit(Event::Position(next));
+            }
         }
         result
     }
@@ -396,6 +434,14 @@ impl Audio {
         };
         if let Some(input) = &mut take.input {
             input.drain(&mut take.capture.frames)?;
+            if let Some(track) = &take.capture.track {
+                emit(Event::CaptureProgress(
+                    track.clone(),
+                    take.capture.beat,
+                    take.capture.frames.len() as f64 * self.tempo
+                        / (60. * f64::from(input.sample_rate)),
+                ));
+            }
             if take.capture.frames.len() as u64 >= u64::from(input.sample_rate) * 600 {
                 self.finish(emit)?;
                 emit(Event::Info("Saved ten-minute recording.".into()));
@@ -432,4 +478,18 @@ impl Audio {
 
 fn frame_at(beat: f64, tempo: f64) -> u64 {
     (beat.max(0.) * 60. / tempo * f64::from(SAMPLE_RATE)).round() as u64
+}
+
+pub fn count_interval(project: &nada_core::Project) -> Duration {
+    Duration::from_secs_f64(60. / project.tempo_bpm * 4. / f64::from(project.time_signature[1]))
+}
+
+pub fn count_click() -> Arc<[Frame]> {
+    (0..1800)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(SAMPLE_RATE);
+            [(0.30 * (std::f64::consts::TAU * 1150. * t).sin() * (-150. * t).exp()) as f32; 2]
+        })
+        .collect::<Vec<_>>()
+        .into()
 }

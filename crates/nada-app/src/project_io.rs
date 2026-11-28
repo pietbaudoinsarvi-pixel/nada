@@ -20,8 +20,53 @@ pub struct Document {
     pub text: String,
     pub project: Project,
     pub assets: Assets,
-    pub notes: BTreeMap<String, Vec<Vec<Note>>>,
+    pub notes: BTreeMap<String, Vec<Notes>>,
+    pub clip_layers: BTreeMap<String, Vec<usize>>,
+    pub clip_layer_count: BTreeMap<String, usize>,
     pub end: f64,
+}
+
+#[derive(Default)]
+pub struct Notes {
+    pub notes: Vec<Note>,
+    by_start: Vec<(usize, f64)>,
+    pub low: u8,
+    pub high: u8,
+}
+
+impl Notes {
+    fn new(notes: Vec<Note>) -> Self {
+        let mut order: Vec<_> = (0..notes.len()).collect();
+        order.sort_by(|&a, &b| notes[a].start_beats.total_cmp(&notes[b].start_beats));
+        let mut end = 0_f64;
+        let by_start = order
+            .into_iter()
+            .map(|i| {
+                let n = notes[i];
+                end = end.max(n.start_beats + n.length_beats);
+                (i, end)
+            })
+            .collect();
+        let low = notes.iter().map(|n| n.pitch).min().unwrap_or(60);
+        let high = notes.iter().map(|n| n.pitch).max().unwrap_or(72);
+        Self {
+            notes,
+            by_start,
+            low,
+            high,
+        }
+    }
+
+    pub fn visible(&self, start: f64, end: f64) -> impl Iterator<Item = (usize, Note)> + '_ {
+        let first = self
+            .by_start
+            .partition_point(|&(_, max_end)| max_end <= start);
+        self.by_start[first..]
+            .iter()
+            .map(|&(i, _)| (i, self.notes[i]))
+            .take_while(move |(_, note)| note.start_beats < end)
+            .filter(move |(_, note)| note.start_beats + note.length_beats > start)
+    }
 }
 
 impl Document {
@@ -35,12 +80,49 @@ impl Document {
                     .clips
                     .iter()
                     .map(|clip| match clip {
-                        Clip::Notes(notes) => parse_notes(&notes.notes).unwrap_or_default(),
-                        Clip::Audio(_) => Vec::new(),
+                        Clip::Notes(notes) => {
+                            Notes::new(parse_notes(&notes.notes).unwrap_or_default())
+                        }
+                        Clip::Audio(_) => Notes::default(),
                     })
                     .collect();
                 (name.clone(), clips)
             })
+            .collect();
+        let clip_layers: BTreeMap<_, _> = project
+            .tracks
+            .iter()
+            .map(|(name, track)| {
+                let mut by_start: Vec<_> = track
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .map(|(i, clip)| {
+                        let (start, length) = clip_range(clip);
+                        (start, start + length, i)
+                    })
+                    .collect();
+                by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut ends = Vec::new();
+                let mut layers = vec![0; by_start.len()];
+                for (start, end, i) in by_start {
+                    let slot = ends
+                        .iter()
+                        .position(|last| *last <= start)
+                        .unwrap_or(ends.len());
+                    if slot == ends.len() {
+                        ends.push(end);
+                    } else {
+                        ends[slot] = end;
+                    }
+                    layers[i] = slot;
+                }
+                (name.clone(), layers)
+            })
+            .collect();
+        let clip_layer_count = clip_layers
+            .iter()
+            .map(|(name, layers)| (name.clone(), layers.iter().copied().max().unwrap_or(0)))
             .collect();
         let end = project
             .tracks
@@ -63,6 +145,8 @@ impl Document {
             project,
             assets: session.assets().clone(),
             notes,
+            clip_layers,
+            clip_layer_count,
             end,
         }
     }
@@ -157,7 +241,14 @@ impl Worker {
         reset: bool,
         emit: &impl Fn(Event),
     ) -> Result<(), String> {
-        let session = Session::from_text(&dir, &text)?;
+        let session =
+            if let Some((_, current)) = self.current.as_ref().filter(|(doc, _)| doc.dir == dir) {
+                current
+                    .refresh(&text)
+                    .or_else(|_| Session::for_studio(&dir, &text))?
+            } else {
+                Session::for_studio(&dir, &text)?
+            };
         let engine = session.engine(None)?;
         let document = Arc::new(Document::new(dir, text, &session));
         self.audio
@@ -251,7 +342,16 @@ impl Worker {
         match command {
             Command::Open(path) => self.open(path, emit),
             Command::New(path) => {
-                nada_core::new_project(&path)?;
+                let mut project = Project::default();
+                crate::model::add_track(
+                    &mut project,
+                    "Keys",
+                    Some(nada_core::project::Device {
+                        kind: "synth".into(),
+                        ..Default::default()
+                    }),
+                );
+                nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, emit)
             }
             Command::Example => self.open(example()?, emit),
@@ -262,6 +362,16 @@ impl Worker {
             }
             Command::Export(path) => {
                 let (doc, session) = self.current.as_ref().ok_or("Open a project first.")?;
+                if let Some(error) = doc
+                    .project
+                    .sounds
+                    .keys()
+                    .find_map(|name| doc.assets.media_error(name))
+                {
+                    return Err(format!(
+                        "Restore the missing audio before exporting. {error}"
+                    ));
+                }
                 export(session.engine(None)?, &path)?;
                 emit(Event::Status(format!(
                     "Exported {} · {}",

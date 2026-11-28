@@ -78,7 +78,7 @@ fn fractional_beat_places_first_frame_at_nearest_sample() {
     );
     let start = (24000.0f64 * 0.12345).round() as usize;
     assert!(frames[..start].iter().all(|x| *x == [0.; 2]));
-    assert_eq!(&frames[start..start + 3], &[[0.7; 2], [-0.4; 2], [0.15; 2]]);
+    assert_eq!(&frames[start..start + 3], &[[0.; 2], [-0.4; 2], [0.; 2]]);
     assert!(frames[start + 3..].iter().all(|x| *x == [0.; 2]));
 }
 
@@ -122,7 +122,7 @@ notes="0 A4 0.5 1"
 
 #[test]
 fn delay_echo_is_at_the_synced_beat_and_master_limiter_holds_ceiling() {
-    let dir = Session::new(SAMPLE_RATE, [1.0]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let text = format!(
         "{AUDIO}\n{}",
         r#"
@@ -143,27 +143,29 @@ ceiling_db=-9
     );
     let frames = dir.render(&text, 10_000, None);
     let ceiling = 10f32.powf(-9. / 20.);
-    assert!((frames[0][0] - ceiling).abs() < 1e-6);
-    assert_eq!(peak(&frames[1..9000]), 0.);
-    assert!((frames[9000][0] - ceiling).abs() < 1e-6);
+    assert!((frames[1][0] - ceiling).abs() < 1e-6);
+    assert_eq!(peak(&frames[2..9001]), 0.);
+    assert!((frames[9001][0] - ceiling).abs() < 1e-6);
     assert!(peak(&frames) <= ceiling + 1e-6);
 }
 
 #[test]
-fn automation_moves_pan_linearly_and_steps_mute_on_the_exact_frame() {
+fn automation_moves_pan_linearly_and_begins_a_mute_fade_on_the_exact_frame() {
     let dir = Session::new(SAMPLE_RATE, vec![0.5; 24_000]);
     let text = format!("{AUDIO}\n[tracks.one.automation]\npan=[[0,-1],[0.5,1]]\nmute=[[0.75,1]]");
     let frames = dir.render(&text, 24_000, None);
-    assert_eq!(frames[0], [0.5, 0.]);
+    assert_eq!(frames[64][0], 0.5);
+    assert!((frames[64][1] - 0.5 * 64. / 6000.).abs() < 1e-7);
     assert_eq!(frames[6000], [0.5, 0.5]);
     assert_eq!(frames[12000], [0., 0.5]);
     assert_eq!(frames[17999], [0., 0.5]);
-    assert_eq!(frames[18000], [0.; 2]);
+    assert_eq!(frames[18000], [0., 0.5 * 239. / 240.]);
+    assert_eq!(frames[18239], [0.; 2]);
 }
 
 #[test]
 fn post_fader_sends_follow_solo_and_mute_and_reach_the_master() {
-    let dir = Session::new(SAMPLE_RATE, [0.8]);
+    let dir = Session::new(SAMPLE_RATE, [0., 0.8, 0.]);
     let base = r#"
 order=["one","two"]
 [sounds.tone]
@@ -189,7 +191,7 @@ pan=1
 [master]
 gain_db=-6.020599913
 "#;
-    let sample = |text: &str, stem| dir.render(text, 1, stem)[0];
+    let sample = |text: &str, stem| dir.render(text, 2, stem)[1];
     let near = |got: [f32; 2], want: [f32; 2]| {
         assert!(
             got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
@@ -214,7 +216,7 @@ gain_db=-6.020599913
 
 #[test]
 fn reverb_tail_diffuses_in_stereo_and_loses_energy_without_periodic_ringing() {
-    let dir = Session::new(SAMPLE_RATE, [1.0]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let text = format!(
         "{AUDIO}\n[[tracks.one.fx]]\nname='room'\nkind='reverb'\n[tracks.one.fx.params]\nmix=1\ndecay_s=1.5"
     );
@@ -282,8 +284,8 @@ fn resampling_removes_filter_latency_and_preserves_the_source_length() {
         let dir = Session::new(
             rate,
             (0..length).map(|n| {
-                if n == 0 {
-                    -1.0
+                if (rate as usize / 500..rate as usize / 400).contains(&n) {
+                    -0.5
                 } else if n == impulse {
                     1.0
                 } else {
@@ -299,29 +301,25 @@ fn resampling_removes_filter_latency_and_preserves_the_source_length() {
             .unwrap()
             .0;
         let expected = (impulse as f64 * 48_000.0 / f64::from(rate)).round() as usize;
-        assert!(frames[0][0] < -0.07, "lost attack at {rate} Hz");
+        assert_eq!(frames[0], [0.; 2]);
+        assert!(
+            frames[94..120].iter().any(|f| f[0] < -0.07),
+            "lost attack at {rate} Hz"
+        );
         assert!(
             loudest.abs_diff(expected) <= 1,
             "at {rate} Hz: impulse at {loudest}, expected {expected}"
         );
-        // The zero-padded sinc kernel rounds off the last few samples.
-        assert!(
-            frames[4790][0] > 0.08,
-            "end level at {rate}: {:?}",
-            frames[4790]
-        );
-        assert!(
-            frames[4799][0] > 0.001,
-            "last frame at {rate}: {:?}",
-            frames[4799]
-        );
+        assert!(frames[4710][0] > 0.08);
+        assert!(frames[4790][0] > 0. && frames[4790][0] < 0.08);
+        assert_eq!(frames[4799], [0.; 2]);
         assert_eq!(peak(&frames[4800..]), 0.);
     }
 }
 
 #[test]
 fn inserting_an_effect_keeps_automation_on_the_named_echo() {
-    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let chain = format!(
         "{AUDIO}\n[[tracks.one.fx]]\nname='echo'\nkind='delay'\nparams={{mix=0}}\n[tracks.one.automation]\n\"fx.echo.mix\"=[[0,1]]"
     );
@@ -329,15 +327,15 @@ fn inserting_an_effect_keeps_automation_on_the_named_echo() {
         "[[tracks.one.fx]]",
         "[[tracks.one.fx]]\nname='warm'\nkind='saturation'\nparams={mix=0}\n[[tracks.one.fx]]",
     );
-    let before = dir.render(&chain, 12001, None);
+    let before = dir.render(&chain, 12002, None);
     assert_eq!(before[0], [0.; 2]);
-    assert_eq!(before[12000], [1.; 2]);
-    assert_eq!(before, dir.render(&inserted, 12001, None));
+    assert_eq!(before[12001], [1.; 2]);
+    assert_eq!(before, dir.render(&inserted, 12002, None));
     assert!(Project::parse(&inserted.replace("name='warm'", "name='echo'")).is_err());
 }
 
 #[test]
-fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
+fn audio_clip_offset_loop_reverse_gain_and_fades_land_on_samples() {
     let dir = Session::new(SAMPLE_RATE, [1., 2., 3., 4., 5., 6.]);
     let render = |fields| {
         dir.render(&format!("{AUDIO}{fields}"), 8, None)
@@ -347,15 +345,11 @@ fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
     };
     assert_eq!(
         render("offset_s=0.00004166667\nloop_on=true"),
-        [3., 4., 5., 6., 3., 4., 5., 6.]
+        [0., 4., 5., 0., 0., 4., 5., 0.]
     );
     assert_eq!(
         render("offset_s=0.00004166667\nreverse=true"),
-        [6., 5., 4., 3., 0., 0., 0., 0.]
-    );
-    assert_eq!(
-        render("transpose_semitones=12"),
-        [1., 3., 5., 0., 0., 0., 0., 0.]
+        [0., 5., 4., 0., 0., 0., 0., 0.]
     );
     assert_eq!(
         render("gain_db=-6.020599913\nfade_in_ms=0.04166667\nfade_out_ms=0.04166667"),
@@ -363,33 +357,79 @@ fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
     );
 }
 
+fn fitted_loop() -> (Session, String) {
+    let dir = Session::new(
+        SAMPLE_RATE,
+        (0..115_200).map(|n| {
+            let tone = 0.16 * (TAU * 440. * n as f32 / SAMPLE_RATE as f32).sin();
+            let from_beat = n % 28_800;
+            let click = if from_beat < 120 {
+                0.75 * (1. - from_beat as f32 / 120.) * (-1.0f32).powi(n % 2)
+            } else {
+                0.
+            };
+            tone + click
+        }),
+    );
+    let text = AUDIO
+        .replace("file =", "source_tempo_bpm=100\nfile =")
+        .replace("length_beats = 1", "length_beats = 10");
+    (dir, text)
+}
+
+fn assert_pitch(frames: &[[f32; 2]], hz: f64) {
+    let samples = &frames[4_000..20_000];
+    let crossings = samples
+        .windows(2)
+        .filter(|w| w[0][0] < 0. && w[1][0] >= 0.)
+        .count();
+    let actual = crossings as f64 * f64::from(SAMPLE_RATE) / samples.len() as f64;
+    assert!(
+        (actual - hz).abs() <= 4.0,
+        "expected {hz} Hz, measured {actual} Hz"
+    );
+}
+
 #[test]
-fn tempo_fit_uses_source_tempo_and_shares_one_transform_across_previews() {
-    use nada_core::{Assets, Frame};
-    static FITS: AtomicUsize = AtomicUsize::new(0);
-    fn fit(input: &[Frame], ratio: f64, pitch: f64) -> Result<Vec<Frame>, String> {
-        assert_eq!(ratio, 2.);
-        assert_eq!(pitch, 7.);
-        assert_eq!(input, [[0.2; 2], [0.4; 2]]);
-        FITS.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![[0.75; 2]; 4])
-    }
-    let dir = Session::new(SAMPLE_RATE, [0.1, 0.2, 0.4]);
+fn tempo_fit_puts_the_clicks_on_the_project_grid_and_keeps_pitch() {
+    let (dir, text) = fitted_loop();
     assert!(Project::parse(&format!("{AUDIO}tempo_fit=true")).is_err());
-    let text = AUDIO.replace("file =", "source_tempo_bpm=240\nfile =")
-        + "tempo_fit=true\noffset_s=0.00002083333\n";
-    let actual = dir.render(&text, 5, None);
-    assert_eq!(actual, [[0.2; 2], [0.3; 2], [0.4; 2], [0.4; 2], [0.; 2]]);
-    let mut p = Project::parse(&(text + "transpose_semitones=7")).unwrap();
-    let assets = Assets::load(&p, &dir.0).unwrap().with_fitter(fit);
-    for _ in 0..3 {
-        let mut engine = Engine::with_assets(&p, &assets, None).unwrap();
-        let mut out = [[0.; 2]; 5];
-        engine.render(&mut out);
-        assert_eq!(out, [[0.75; 2], [0.75; 2], [0.75; 2], [0.75; 2], [0.; 2]]);
-        p.key.push('x');
+    let frames = dir.render(&(text + "tempo_fit=true"), 120_000, None);
+    for beat in 0usize..4 {
+        let grid = beat * 24_000;
+        let attack = (grid.saturating_sub(2_400).max(1)..grid + 2_400)
+            .max_by(|&a, &b| {
+                let diff = |i: usize| (frames[i][0] - frames[i - 1][0]).abs();
+                diff(a).total_cmp(&diff(b))
+            })
+            .unwrap();
+        assert!(
+            (frames[attack][0] - frames[attack - 1][0]).abs() > 0.1,
+            "lost click {beat}"
+        );
+        assert!(
+            attack.abs_diff(grid) < 480,
+            "click {beat} at {attack}, grid at {grid}"
+        );
     }
-    assert_eq!(FITS.load(Ordering::Relaxed), 1);
+    assert_eq!(peak(&frames[96_000..]), 0.);
+    assert_pitch(&frames, 440.);
+}
+
+#[test]
+fn transposing_keeps_length_with_or_without_tempo_fit() {
+    let (dir, text) = fitted_loop();
+    for (fit, length, semitones, hz) in [
+        (false, 115_200, 12, 880.),
+        (true, 96_000, 12, 880.),
+        (true, 96_000, -48, 27.5),
+    ] {
+        let text = format!("{text}tempo_fit={fit}\ntranspose_semitones={semitones}");
+        let frames = dir.render(&text, 120_000, None);
+        assert_eq!(peak(&frames[length..]), 0.);
+        assert!(rms(&frames[length - 2000..length]) > 0.03);
+        assert_pitch(&frames, hz);
+    }
 }
 
 #[test]
@@ -418,15 +458,15 @@ fn waveform_extrema_match_raw_frames_at_sample_and_overview_zoom() {
 
 #[test]
 fn model_drag_previews_leave_disk_alone_and_commit_as_one_revision() {
-    let dir = Session::new(SAMPLE_RATE, [0.8, 0.4]);
+    let dir = Session::new(SAMPLE_RATE, [0., 0.8, 0.]);
     fs::write(dir.0.join("project.toml"), AUDIO).unwrap();
     let session = nada_core::Session::open(&dir.0).unwrap();
     let mut p = session.project.clone();
     for db in [-1., -3., -6.] {
         p.tracks.get_mut("one").unwrap().gain_db = db;
-        let mut frame = [[0.; 2]; 1];
+        let mut frame = [[0.; 2]; 2];
         session.preview(&p).unwrap().render(&mut frame);
-        assert!((frame[0][0] - 0.8 * 10f32.powf(db as f32 / 20.)).abs() < 1e-6);
+        assert!((frame[1][0] - 0.8 * 10f32.powf(db as f32 / 20.)).abs() < 1e-6);
     }
     assert!(!dir.0.join(".nada").exists());
     assert_eq!(
@@ -482,9 +522,10 @@ fn note_pattern_repeats_with_rests_and_clips_the_last_gate() {
     let text = "order=['one']\n[sounds.tone]\nfile='tone.wav'\n[tracks.one.instrument]\nkind='sampler'\nsound='tone'\nparams={attack_ms=0,release_ms=0}\n[[tracks.one.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=0.12\nloop_beats=0.05\nnotes='0 C4 0.035 1'";
     let a = dir.render(text, 3100, None);
     for n in [0, 1200, 2400] {
-        assert!(a[n][0] > 0.1);
+        assert_eq!(a[n], [0.; 2]);
+        assert!(a[n + 64][0] > 0.1);
     }
-    for n in [840, 1199, 2040, 2399, 2880, 3000] {
+    for n in [904, 1199, 2104, 2399, 2944, 3000] {
         assert_eq!(a[n], [0.; 2]);
     }
 }
@@ -495,20 +536,22 @@ fn pad_decay_and_choke_cut_the_open_hat_without_touching_other_groups() {
     let text = "order=['kit']\n[sounds.hit]\nfile='tone.wav'\n[tracks.kit.instrument]\nkind='drums'\n[tracks.kit.instrument.pads.42]\nsound='hit'\npan=-1\nchoke_group=1\n[tracks.kit.instrument.pads.46]\nsound='hit'\npan=1\nchoke_group=1\ndecay_ms=20\n[[tracks.kit.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=1\nnotes='''0 42 0.01 1\n0.04 46 0.01 1'''";
     let a = dir.render(text, 3000, None);
     assert_eq!(a[959], [1., 0.]);
-    assert_eq!(a[960], [0., 1.]);
+    assert_eq!(a[960], [1., 0.]);
+    assert_eq!(a[1200][0], 0.);
+    assert!(a[1024][1] > 0.6);
     assert!((a[1920][1] - 0.001).abs() < 1e-6);
     let other = text.replacen("choke_group=1", "choke_group=2", 1);
-    assert_eq!(dir.render(&other, 961, None)[960], [1., 1.]);
+    assert_eq!(dir.render(&other, 1201, None)[1200], [1., a[1200][1]]);
 }
 
 #[test]
 fn ping_pong_changes_sides_and_width_zero_sums_to_mono() {
-    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let text = format!(
         "{AUDIO}\n[[tracks.one.fx]]\nname='echo'\nkind='delay'\nparams={{sync=false,time_ms=10,ping_pong=true,feedback=0.5,mix=1}}"
     );
     let a = dir.render(&text, 1600, None);
-    assert_eq!((a[480], a[960], a[1440]), ([1., 0.], [0., 0.5], [0.25, 0.]));
+    assert_eq!((a[481], a[961], a[1441]), ([1., 0.], [0., 0.5], [0.25, 0.]));
     let mono = dir.render(
         &(text + "\n[[master.fx]]\nname='image'\nkind='width'\nparams={width=0}"),
         1600,
@@ -521,7 +564,7 @@ fn ping_pong_changes_sides_and_width_zero_sums_to_mono() {
 
 #[test]
 fn pre_delay_moves_the_first_wet_frame_by_the_requested_time() {
-    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let start = |ms| {
         let a=dir.render(&format!("{AUDIO}\n[[master.fx]]\nname='space'\nkind='reverb'\nparams={{mix=1,pre_delay_ms={ms}}}"),8000,None);
         a.iter().position(|f| f[0].abs() > 1e-5).unwrap()
@@ -545,7 +588,7 @@ fn commit_rejects_offset_past_the_sound_without_creating_a_revision() {
 
 #[test]
 fn a_small_bright_room_with_a_long_decay_does_not_settle_into_a_repeating_echo() {
-    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let dir = Session::new(SAMPLE_RATE, [0., 1., 0.]);
     let text = format!(
         "{AUDIO}\n[[master.fx]]\nname='small_room'\nkind='reverb'\nparams={{mix=1,size=0.15,decay_s=7,damping=0.12}}"
     );
@@ -578,12 +621,13 @@ fn choice_and_switch_lanes_step_on_the_addressed_frame() {
     let base = format!(
         "{AUDIO}\n[[tracks.one.fx]]\nname='color'\nkind='saturation'\nparams={{drive_db=18,mix=1,character='tape'}}"
     );
-    let at=dir.render(&(base.clone()+"\n[tracks.one.automation]\n\"fx.color.character\"=[[0,'tube'],[0.001,'fold']]\nmute=[[0.002,true]]"),60,None);
+    let at=dir.render(&(base.clone()+"\n[tracks.one.automation]\n\"fx.color.character\"=[[0,'tube'],[0.001,'fold']]\nmute=[[0.002,true]]"),320,None);
     let tube = dir.render(&base.replace("'tape'", "'tube'"), 60, None);
     let fold = dir.render(&base.replace("'tape'", "'fold'"), 60, None);
     assert_eq!(&at[..24], &tube[..24]);
     assert_eq!(&at[24..48], &fold[24..48]);
-    assert_eq!(peak(&at[48..]), 0.);
+    assert!(at[48][0].abs() > 0.1);
+    assert_eq!(peak(&at[287..]), 0.);
     let error = Project::parse(&base.replace("'tape'", "'overdrive'")).unwrap_err();
     assert!(
         error.contains("tracks.one.fx[0].params.character")

@@ -12,49 +12,46 @@ use rubato::{
     sinc_interpolator::{SincInterpolator, make_interpolator},
 };
 
-use crate::{Project, SAMPLE_RATE};
+use crate::{
+    Project, SAMPLE_RATE,
+    devices::{SamplerWave, Sinc},
+};
 
 pub type Frame = [f32; 2];
 
-/// Output duration multiplier at neutral pitch. The fallback is a tape-speed change.
-pub type Fit = fn(&[Frame], f64, f64) -> Result<Vec<Frame>, String>;
 type FitKey = (usize, usize, u64, u64);
 type FitCache = Arc<Mutex<BTreeMap<FitKey, Arc<[Frame]>>>>;
 
-fn tape_fit(input: &[Frame], stretch: f64, semitones: f64) -> Result<Vec<Frame>, String> {
-    let step = 2f64.powf(semitones / 12.) / stretch;
-    let len = (input.len() as f64 / step).ceil() as usize;
-    let mut out = Vec::new();
-    out.try_reserve_exact(len).map_err(|e| e.to_string())?;
-    for n in 0..len {
-        let pos = n as f64 * step;
-        let i = (pos as usize).min(input.len() - 1);
-        let j = (i + 1).min(input.len() - 1);
-        out.push(std::array::from_fn(|c| {
-            input[i][c] + (input[j][c] - input[i][c]) * pos.fract() as f32
-        }));
-    }
-    Ok(out)
-}
+type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
 
 /// Immutable stereo audio shared by transport instances for the same project.
 #[derive(Clone)]
 pub struct Assets {
     pub(crate) samples: Arc<Vec<Arc<[Frame]>>>,
-    pub(crate) fit: Fit,
     fitted: FitCache,
     waves: Arc<Vec<Waveform>>,
+    samplers: SamplerCache,
     // Bind numeric sample indices to the exact names and files used at preparation.
     files: Arc<BTreeMap<String, String>>,
+    unavailable: Arc<BTreeMap<String, String>>,
 }
 
 impl Assets {
     pub fn load(project: &Project, dir: &Path) -> Result<Self, String> {
+        Self::load_media(project, dir, false)
+    }
+
+    pub(crate) fn load_media(
+        project: &Project,
+        dir: &Path,
+        show_unavailable: bool,
+    ) -> Result<Self, String> {
         let root = dir
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut samples = Vec::new();
         let mut files = BTreeMap::new();
+        let mut unavailable = BTreeMap::new();
         let mut errors = Vec::new();
         for (name, sound) in &project.sounds {
             match read_sound(&root, &sound.file) {
@@ -62,12 +59,18 @@ impl Assets {
                     samples.push(Arc::<[Frame]>::from(audio));
                     files.insert(name.clone(), sound.file.clone());
                 }
+                Err(e) if show_unavailable => {
+                    samples.push(Arc::from([[0.; 2]]));
+                    files.insert(name.clone(), sound.file.clone());
+                    unavailable.insert(name.clone(), format!("{}: {e}", sound.file));
+                }
                 Err(e) => errors.push(format!("sounds.{name}.file: {e}")),
             }
         }
         for (track, t) in &project.tracks {
             for (i, clip) in t.clips.iter().enumerate() {
                 if let crate::project::Clip::Audio(c) = clip
+                    && !unavailable.contains_key(&c.sound)
                     && let Some(id) = files.keys().position(|name| name == &c.sound)
                     && (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize >= samples[id].len()
                 {
@@ -81,19 +84,35 @@ impl Assets {
         Ok(Self {
             waves: Arc::new(samples.iter().cloned().map(Waveform::new).collect()),
             samples: Arc::new(samples),
-            fit: tape_fit,
             fitted: Default::default(),
+            samplers: Default::default(),
             files: Arc::new(files),
+            unavailable: Arc::new(unavailable),
         })
     }
 
-    /// Install a fitter on the preparation thread. A new algorithm starts a fresh cache.
-    pub fn with_fitter(mut self, fit: Fit) -> Self {
-        self.fit = fit;
-        self.fitted = Default::default();
-        self
+    pub(crate) fn sampler(&self, id: usize) -> (Arc<SamplerWave>, &'static Sinc) {
+        let mut cache = self.samplers.lock().expect("sampler cache poisoned");
+        let wave = cache
+            .entry(id)
+            .or_insert_with(|| Arc::new(SamplerWave::new(self.samples[id].clone())));
+        (wave.clone(), Sinc::prepared())
     }
+
+    pub(crate) fn reuse_fits(&mut self, previous: &Self) {
+        if self.files == previous.files && self.samples == previous.samples {
+            self.fitted = previous.fitted.clone();
+        }
+    }
+
+    pub fn media_error(&self, name: &str) -> Option<&str> {
+        self.unavailable.get(name).map(String::as_str)
+    }
+
     pub fn waveform(&self, name: &str) -> Option<&Waveform> {
+        if self.media_error(name).is_some() {
+            return None;
+        }
         self.files
             .keys()
             .position(|k| k == name)
@@ -122,7 +141,7 @@ impl Assets {
         if let Some(wave) = cache.get(&key) {
             return Ok((wave.clone(), 0));
         }
-        let frames = (self.fit)(&raw[offset..], stretch, pitch)?;
+        let frames = nada_fit::fit(&raw[offset..], SAMPLE_RATE, stretch, pitch)?;
         if frames.is_empty() || frames.iter().flatten().any(|x| !x.is_finite()) {
             return Err("fitter returned empty or non-finite audio".into());
         }
@@ -332,5 +351,44 @@ impl Waveform {
             }
         }
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+
+    #[test]
+    fn fitted_region_is_reused_after_preparation_and_a_knob_edit() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+        let text = std::fs::read_to_string(dir.join(crate::PROJECT_FILE)).unwrap();
+        let text = text.replace("tempo_bpm = 100", "tempo_bpm = 120").replace(
+            "sound = \"reed\"\n\n[returns.room]",
+            "sound = \"reed\"\ntempo_fit = true\ntranspose_semitones = -12\n\n[returns.room]",
+        );
+        let session = Session::from_text(&dir, &text).unwrap();
+        session.engine(None).unwrap();
+        let reed = session
+            .project
+            .sounds
+            .keys()
+            .position(|name| name == "reed")
+            .unwrap();
+        let region = |session: &Session| {
+            session
+                .assets()
+                .region(reed, 0, 100. / 120., -12.)
+                .unwrap()
+                .0
+        };
+        let first = region(&session);
+        assert!(Arc::ptr_eq(&first, &region(&session)));
+
+        let edited = session
+            .refresh(&text.replace("gain_db = -18", "gain_db = -21"))
+            .unwrap();
+        edited.engine(None).unwrap();
+        assert!(Arc::ptr_eq(&first, &region(&edited)));
     }
 }

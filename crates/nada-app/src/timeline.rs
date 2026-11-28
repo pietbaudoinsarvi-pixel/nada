@@ -25,6 +25,7 @@ const RULER: f32 = 27.;
 #[derive(Clone, Copy)]
 enum Edge {
     Move,
+    Repeat,
     Left,
     Right,
 }
@@ -73,6 +74,7 @@ impl Chart {
 
 impl Studio {
     pub fn arrangement(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let mut zoom_slider = self.zoom;
         let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
         ui.scope_builder(
             UiBuilder::new().max_rect(top.shrink2(vec2(14., 5.))),
@@ -130,19 +132,20 @@ impl Studio {
                         {
                             self.snap = !self.snap;
                         }
-                        let mut slider = self.zoom;
-                        ui.spacing_mut().slider_width = 86.;
-                        if ui
-                            .add(
-                                egui::Slider::new(&mut slider, 12.0..=220.)
-                                    .logarithmic(true)
-                                    .show_value(false),
-                            )
-                            .on_hover_text("Horizontal zoom · Ctrl+wheel")
-                            .changed()
+                        if action(ui, "Follow", self.follow && !self.follow_suspended)
+                            .on_hover_text("Follow playback by pages")
+                            .clicked()
                         {
-                            self.zoom = slider;
+                            self.follow = !self.follow || self.follow_suspended;
+                            self.follow_suspended = false;
                         }
+                        ui.spacing_mut().slider_width = 86.;
+                        ui.add(
+                            egui::Slider::new(&mut zoom_slider, 12.0..=220.)
+                                .logarithmic(true)
+                                .show_value(false),
+                        )
+                        .on_hover_text("Horizontal zoom · Ctrl+wheel or = / −");
                         ui.label(small("Zoom"));
                     });
                 });
@@ -171,8 +174,15 @@ impl Studio {
                 .automation
                 .as_ref()
                 .is_some_and(|(track, _)| track == &channel);
-            rows.push((channel, total, automation));
-            total += ROW + if automation { LANE } else { 0. };
+            let height = ROW
+                + doc
+                    .clip_layer_count
+                    .get(channel.name())
+                    .copied()
+                    .unwrap_or(0) as f32
+                    * 12.;
+            rows.push((channel, total, automation, height));
+            total += height + if automation { LANE } else { 0. };
         }
         let body = Rect::from_min_max(
             pos2(area.left(), area.top() + SECTION + RULER),
@@ -180,19 +190,31 @@ impl Studio {
         );
         let grid = Rect::from_min_max(pos2(body.left() + HEADER, body.top()), body.max);
         let bar = bar_beats(&doc.project);
-        if let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p)) {
+        let pointer = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p));
+        self.timeline_pivot = pointer.map_or(grid.width() * 0.5, |p| {
+            (p.x - grid.left()).clamp(0., grid.width())
+        });
+        if zoom_slider != self.zoom {
+            self.zoom_at(zoom_slider / self.zoom, self.timeline_pivot);
+        }
+        if pointer.is_some() {
             let (scroll, modifiers) = ui.input(|i| (i.smooth_scroll_delta(), i.modifiers));
             if modifiers.command && scroll.y != 0. {
-                let pivot = (pointer.x - grid.left()).clamp(0., grid.width());
-                let before = self.zoom;
-                self.zoom = (before * (scroll.y * 0.003).exp()).clamp(12., 220.);
-                self.timeline_scroll.x =
-                    (self.timeline_scroll.x + pivot) * self.zoom / before - pivot;
-            } else if modifiers.shift {
-                self.timeline_scroll.x -= scroll.y + scroll.x;
-            } else {
-                self.timeline_scroll.x -= scroll.x;
-                self.timeline_scroll.y -= scroll.y;
+                self.zoom_at((scroll.y * 0.003).exp(), self.timeline_pivot);
+            } else if scroll != Vec2::ZERO {
+                self.follow_suspended = true;
+                if modifiers.shift {
+                    self.timeline_scroll.x -= scroll.y + scroll.x;
+                } else {
+                    self.timeline_scroll.x -= scroll.x;
+                    self.timeline_scroll.y -= scroll.y;
+                }
+            }
+        }
+        if self.running && self.follow && !self.follow_suspended && self.arrange_gesture.is_none() {
+            let play = self.position.beat as f32 * self.zoom;
+            if play < self.timeline_scroll.x || play >= self.timeline_scroll.x + grid.width() {
+                self.timeline_scroll.x = (play / grid.width()).floor() * grid.width();
             }
         }
         let max_x = ((doc.end + 4. * bar).min(1.0e9) as f32 * self.zoom - grid.width()).max(0.);
@@ -208,8 +230,7 @@ impl Studio {
         };
 
         let p = ui.painter_at(area);
-        p.rect_filled(area, 0., DARK);
-        p.rect_filled(body, 0., FIELD);
+        p.rect_filled(grid, 0., FIELD);
         p.rect_filled(
             Rect::from_min_max(area.min, pos2(grid.left(), body.bottom())),
             0.,
@@ -226,20 +247,28 @@ impl Studio {
                 .ctx()
                 .pointer_interact_pos()
                 .or_else(|| ui.input(|i| i.pointer.latest_pos()))?;
-            Some(self.drag_target(&chart, &rows, drag, pointer))
+            Some(self.drag_target(
+                doc,
+                &chart,
+                &rows,
+                drag,
+                pointer,
+                ui.input(|i| i.modifiers.alt),
+            ))
         });
         self.sections(ui, doc, &chart, grid, target);
         self.ruler(ui, &chart, grid, bar, target);
 
-        for (channel, y, automation) in &rows {
-            let row = chart.row(*y, ROW);
+        let mut clip_hits = Vec::new();
+        for (lane, (channel, y, automation, height)) in rows.iter().enumerate() {
+            let row = chart.row(*y, *height);
             if !row
                 .expand2(vec2(0., if *automation { LANE } else { 0. }))
                 .intersects(body)
             {
                 continue;
             }
-            let header = Rect::from_min_max(row.min, pos2(grid.left(), row.bottom()));
+            let header = Rect::from_min_max(row.min, pos2(grid.left(), row.top() + ROW));
             if header.intersects(body) {
                 self.track_header(&mut body_ui, doc, channel, header);
             }
@@ -249,20 +278,26 @@ impl Studio {
             );
             if track_grid.intersects(grid) {
                 let id = Id::unique(("track_lane", channel));
-                let resp = body_ui.interact(track_grid.intersect(grid), id, Sense::click());
+                let resp =
+                    body_ui.interact(track_grid.intersect(grid), id, Sense::click_and_drag());
                 grid_painter.hline(
                     grid.x_range(),
                     row.bottom(),
                     Stroke::new(1.0_f32, SOFT_LINE),
                 );
                 if resp.clicked() {
+                    self.piano_focus = false;
                     self.select(channel.clone(), None);
+                }
+                if resp.drag_started() && self.arrange_gesture.is_none() && !self.draw_tool {
+                    self.piano_focus = false;
+                    self.timeline_box = ui.input(|i| i.pointer.press_origin());
                 }
                 if let Some(track) = channel.track(&doc.project) {
                     let clicked_beat = resp
                         .interact_pointer_pos()
                         .map_or(self.position.beat, |p| chart.beat(p.x));
-                    if resp.double_clicked() {
+                    if resp.double_clicked() || (resp.clicked() && self.draw_tool) {
                         self.new_note_clip(doc, channel, self.beat(clicked_beat).max(0.));
                     }
                     resp.context_menu(|ui| {
@@ -281,32 +316,46 @@ impl Studio {
                     let name = channel.name();
                     for (index, clip) in track.clips.iter().enumerate() {
                         let (start, length) = clip_range(clip);
-                        let active =
-                            self.track.as_ref() == Some(channel) && self.clip == Some(index);
+                        let active = self
+                            .clips_selected
+                            .iter()
+                            .any(|(track, clip)| track == name && *clip == index)
+                            || (self.track.as_ref() == Some(channel) && self.clip == Some(index));
                         let drag = self.arrange_gesture.as_ref().filter(|g| matches!(&g.kind, DragKind::Clip(track, i) if track == name && *i == index));
                         let (start, end) = if let (Some(_), Some((a, b, _))) = (drag, target) {
                             (a, b)
+                        } else if let (Some(gesture), Some((a, _, _))) =
+                            (&self.arrange_gesture, target)
+                            && matches!(gesture.kind, DragKind::Clip(..))
+                            && matches!(gesture.edge, Edge::Move)
+                            && active
+                        {
+                            let moved = start + a - gesture.start;
+                            (moved, moved + length)
                         } else {
                             (start, start + length)
                         };
-                        let old_lane = rows.iter().position(|(t, _, _)| t == channel);
                         let new_row = if drag.is_some() {
                             target
                                 .and_then(|(_, _, index)| index)
                                 .and_then(|i| rows.get(i))
-                                .map(|(_, y, _)| chart.row(*y, ROW))
+                                .map(|(_, y, _, _)| chart.row(*y, ROW))
                                 .unwrap_or(row)
                         } else {
                             row
                         };
                         let x1 = chart.x(start);
                         let x2 = chart.x(end);
+                        let stack = doc.clip_layers[name][index] as f32;
                         let bounds = Rect::from_min_max(
-                            pos2(x1, new_row.top() + 4.),
-                            pos2(x2.max(x1 + 6.), new_row.bottom() - 4.),
+                            pos2(x1, new_row.top() + 4. + stack * 12.),
+                            pos2(x2.max(x1 + 6.), new_row.top() + ROW - 4. + stack * 12.),
                         );
                         if !bounds.intersects(grid) && drag.is_none() {
                             continue;
+                        }
+                        if self.timeline_box.is_some() {
+                            clip_hits.push((name.to_owned(), index, bounds.intersect(grid)));
                         }
                         self.clip_widget(
                             &mut body_ui,
@@ -318,8 +367,35 @@ impl Studio {
                             clip,
                             bounds,
                             active,
-                            old_lane.unwrap_or(0),
+                            lane,
                         );
+                    }
+                    let live_clip = self
+                        .take
+                        .as_ref()
+                        .filter(|take| take.channel == name && take.count.is_none())
+                        .map(|take| (take.start, self.position.beat.max(take.start)))
+                        .or_else(|| {
+                            self.audio_progress
+                                .as_ref()
+                                .filter(|(track, _, _)| track == name)
+                                .map(|(_, start, duration)| (*start, *start + *duration))
+                        });
+                    if let Some((start, end)) = live_clip {
+                        let rect = Rect::from_min_max(
+                            pos2(chart.x(start), row.top() + 4.),
+                            pos2(chart.x(end).max(chart.x(start) + 6.), row.bottom() - 4.),
+                        )
+                        .intersect(grid);
+                        if rect.is_positive() {
+                            grid_painter.rect_filled(rect, 3., SAFFRON.gamma_multiply(0.38));
+                            grid_painter.rect_stroke(
+                                rect,
+                                3.,
+                                Stroke::new(1., SAFFRON),
+                                StrokeKind::Inside,
+                            );
+                        }
                     }
                 }
                 if let Some(payload) = resp.dnd_release_payload::<SoundDrag>() {
@@ -336,14 +412,37 @@ impl Studio {
                 }
             }
             if *automation {
-                self.automation_lane(&mut body_ui, doc, channel, &chart, grid, *y + ROW);
+                self.automation_lane(&mut body_ui, doc, channel, &chart, grid, *y + *height);
+            }
+        }
+        if let Some(origin) = self.timeline_box
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        {
+            let selection = Rect::from_two_pos(origin, pointer).intersect(grid);
+            grid_painter.rect_filled(selection, 0., SAFFRON.gamma_multiply(0.18));
+            grid_painter.rect_stroke(selection, 0., Stroke::new(1., SAFFRON), StrokeKind::Inside);
+            if ui.input(|i| i.pointer.primary_released()) {
+                let found: BTreeSet<_> = clip_hits
+                    .into_iter()
+                    .filter(|(_, _, rect)| rect.is_positive() && selection.intersects(*rect))
+                    .map(|(name, index, _)| (name, index))
+                    .collect();
+                if let Some((name, index)) = found.first() {
+                    self.select(Channel::Track(name.clone()), Some(*index));
+                }
+                self.clips_selected = found;
+                self.timeline_box = None;
             }
         }
         let content_end =
             (body.top() + total - self.timeline_scroll.y).clamp(body.top(), body.bottom());
         let empty = Rect::from_min_max(pos2(grid.left(), content_end), grid.max);
         if empty.is_positive() {
-            let resp = body_ui.interact(empty, Id::unique("empty_arrangement"), Sense::hover());
+            let resp = body_ui.interact(empty, Id::unique("empty_arrangement"), Sense::drag());
+            if resp.drag_started() && self.arrange_gesture.is_none() && !self.draw_tool {
+                self.piano_focus = false;
+                self.timeline_box = ui.input(|i| i.pointer.press_origin());
+            }
             if let Some(payload) = resp.dnd_release_payload::<SoundDrag>() {
                 let at = ui
                     .ctx()
@@ -377,18 +476,19 @@ impl Studio {
                 self.finish_arrange(doc, &rows, gesture, start, end, destination);
             } else if let DragKind::Clip(name, index) = &gesture.kind
                 && matches!(gesture.edge, Edge::Move)
+                && self.preview_due()
+                && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
             {
-                self.preview(doc, || {
-                    let mut project = doc.project.clone();
-                    move_clip(
-                        &mut project,
-                        name,
-                        *index,
-                        destination.and_then(|i| rows.get(i).map(|r| &r.0)),
-                        start,
-                    );
-                    project
-                });
+                let mut project = doc.project.clone();
+                self.move_selection(
+                    doc,
+                    &mut project,
+                    name,
+                    *index,
+                    destination.and_then(|i| rows.get(i).map(|r| &r.0)),
+                    start,
+                );
+                self.preview(doc, || project);
             }
         } else if ui.input(|i| i.pointer.primary_released()) {
             self.arrange_gesture = None;
@@ -407,6 +507,7 @@ impl Studio {
             grid.width(),
             true,
         ) {
+            self.follow_suspended |= self.timeline_scroll.x != v;
             self.timeline_scroll.x = v;
         }
         let vbar = Rect::from_min_max(
@@ -422,29 +523,103 @@ impl Studio {
             body.height(),
             false,
         ) {
+            self.follow_suspended |= self.timeline_scroll.y != v;
             self.timeline_scroll.y = v;
         }
 
-        let keyboard = ui.ctx().text_edit_focused() || self.settings || self.dialog.is_some();
-        if !keyboard && self.editor != Editor::Notes {
-            let (drop, duplicate, split) = ui.input_mut(|i| {
-                (
-                    i.key_pressed(Key::Delete),
-                    i.consume_key(Modifiers::COMMAND, Key::D),
-                    i.consume_key(Modifiers::COMMAND, Key::B),
-                )
-            });
-            if let (Some(Channel::Track(name)), Some(index)) = (&self.track, self.clip) {
-                if drop {
-                    self.clip_action(doc, &name.clone(), index, ClipAction::Delete);
-                } else if duplicate {
-                    self.clip_action(doc, &name.clone(), index, ClipAction::Duplicate);
-                } else if split {
-                    self.clip_action(doc, &name.clone(), index, ClipAction::Split);
+        ui.allocate_rect(area, Sense::hover());
+    }
+
+    pub fn arrangement_keys(&mut self, ctx: &Context, doc: &Arc<Document>) {
+        if self.arrange_gesture.is_some() {
+            return;
+        }
+        let operation = ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::Delete)
+                || i.consume_key(Modifiers::NONE, Key::Backspace)
+            {
+                Some(ClipAction::Delete)
+            } else if i.consume_key(Modifiers::COMMAND, Key::D) {
+                Some(ClipAction::Duplicate)
+            } else if i.consume_key(Modifiers::NONE, Key::S) {
+                Some(ClipAction::Split)
+            } else {
+                None
+            }
+        });
+        if let (Some(operation), Some(Channel::Track(name)), Some(index)) =
+            (operation, &self.track, self.clip)
+        {
+            let name = name.clone();
+            if self.clips_selected.len() > 1 {
+                self.edit_clip_group(doc, operation);
+            } else {
+                self.clip_action(doc, &name, index, operation);
+            }
+        }
+    }
+
+    fn edit_clip_group(&mut self, doc: &Arc<Document>, action: ClipAction) {
+        let mut project = doc.project.clone();
+        let chosen: Vec<_> = self
+            .clips_selected
+            .iter()
+            .filter_map(|(name, i)| {
+                let clip = doc.project.tracks.get(name)?.clips.get(*i)?;
+                Some((name, *i, clip, clip_range(clip)))
+            })
+            .collect();
+        let start = chosen
+            .iter()
+            .map(|(_, _, _, (start, _))| *start)
+            .fold(f64::INFINITY, f64::min);
+        let end = chosen
+            .iter()
+            .map(|(_, _, _, (start, len))| start + len)
+            .fold(0., f64::max);
+        let distance = end - start;
+        let mut next = BTreeSet::new();
+        let mut copied: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (name, index, clip, (start, length)) in chosen.into_iter().rev() {
+            let clips = &mut project.tracks.get_mut(name).unwrap().clips;
+            match action {
+                ClipAction::Delete => {
+                    clips.remove(index);
+                }
+                ClipAction::Duplicate => {
+                    let mut clip = clip.clone();
+                    set_start(&mut clip, start + distance);
+                    next.insert((name.clone(), clips.len()));
+                    clips.push(clip);
+                    copied.entry(name).or_default().push(start..start + length);
+                }
+                ClipAction::Split if start < self.cue && self.cue < start + length => {
+                    let seconds = sample_seconds(doc, clip);
+                    clips[index] = trim_clip(clip, start, self.cue, &doc.project, seconds);
+                    next.insert((name.clone(), clips.len()));
+                    clips.push(trim_clip(
+                        clip,
+                        self.cue,
+                        start + length,
+                        &doc.project,
+                        seconds,
+                    ));
+                }
+                ClipAction::Split => {
+                    next.insert((name.clone(), index));
                 }
             }
         }
-        ui.allocate_rect(area, Sense::hover());
+        for (track, ranges) in copied {
+            shift_automation(&mut project, track, track, &ranges, end - start, true);
+        }
+        if let Some((track, index)) = next.first() {
+            self.select(Channel::Track(track.clone()), Some(*index));
+        } else {
+            self.clip = None;
+        }
+        self.clips_selected = next;
+        self.edit(doc, project);
     }
 
     fn draw_time_grid(&self, p: &Painter, chart: &Chart, grid: Rect, bar: f64) {
@@ -533,18 +708,27 @@ impl Studio {
         if response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            self.seek(self.beat(chart.beat(pointer.x)).max(0.));
+            self.piano_focus = false;
+            self.locate(self.beat(chart.beat(pointer.x)).max(0.));
         }
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let beat = self.beat(chart.beat(origin.x)).max(0.);
+            let (start, end, edge) =
+                if self.looping && (origin.x - chart.x(self.loop_range.start)).abs() <= 8. {
+                    (self.loop_range.start, self.loop_range.end, Edge::Left)
+                } else if self.looping && (origin.x - chart.x(self.loop_range.end)).abs() <= 8. {
+                    (self.loop_range.start, self.loop_range.end, Edge::Right)
+                } else {
+                    (beat, beat, Edge::Right)
+                };
             self.arrange_gesture = Some(Gesture {
                 kind: DragKind::Loop,
-                edge: Edge::Right,
+                edge,
                 origin,
-                start: beat,
-                end: beat,
+                start,
+                end,
             });
         }
     }
@@ -760,6 +944,7 @@ impl Studio {
         let id = Id::unique(("track_header", channel));
         let response = ui.interact(rect.intersect(ui.clip_rect()), id, Sense::click());
         if response.clicked() {
+            self.piano_focus = false;
             self.select(channel.clone(), None);
         }
         if response.double_clicked() && *channel != Channel::Master {
@@ -841,6 +1026,13 @@ impl Studio {
                         mix.3 = !mix.3;
                         next_mix = true;
                     }
+                    if let Channel::Track(name) = channel
+                        && action(ui, "R", self.armed.as_ref() == Some(name))
+                            .on_hover_text("Arm this track")
+                            .clicked()
+                    {
+                        self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
+                    }
                     if let Some(gain) =
                         text_field(ui, id.with("gain"), &format!("{:.1}", mix.0), 32., "Gain")
                         && let Ok(gain) = gain.parse()
@@ -855,7 +1047,7 @@ impl Studio {
                         mix.1 = pan;
                         next_mix = true;
                     }
-                    meter(ui, self.peak(channel), vec2(39., 8.));
+                    meter(ui, self.peak(channel), vec2(34., 8.));
                 })
                 .response
                 .on_hover_text("Gain in dB · pan from −1 to +1");
@@ -980,11 +1172,43 @@ impl Studio {
                 Sense::click_and_drag(),
             )
             .on_hover_cursor(edge_cursor(edge));
+        match edge {
+            Edge::Repeat => {
+                response.clone().on_hover_text("Drag to extend repeats");
+            }
+            Edge::Left | Edge::Right => {
+                response
+                    .clone()
+                    .on_hover_text("Drag to trim · Alt moves freely");
+            }
+            Edge::Move => {}
+        }
         if response.clicked() || response.secondary_clicked() || response.drag_started() {
+            self.piano_focus = false;
+            let key = (name.to_owned(), index);
+            let toggle = response.clicked() && ui.input(|i| i.modifiers.shift);
+            let keep = response.drag_started() && self.clips_selected.contains(&key);
+            let mut selection = (toggle || keep).then(|| self.clips_selected.clone());
             self.select(channel.clone(), Some(index));
+            if let Some(selection) = &mut selection {
+                if !toggle || !selection.remove(&key) {
+                    selection.insert(key.clone());
+                }
+                self.clips_selected = std::mem::take(selection);
+                if self.clips_selected.is_empty() {
+                    self.clip = None;
+                } else if !self.clips_selected.contains(&key)
+                    && let Some((name, index)) = self.clips_selected.first().cloned()
+                {
+                    self.track = Some(Channel::Track(name));
+                    self.clip = Some(index);
+                    self.send_selected_track();
+                }
+            }
         }
         if response.double_clicked() && matches!(clip, Clip::Notes(_)) {
             self.editor = Editor::Notes;
+            self.piano_focus = true;
         }
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -1010,35 +1234,68 @@ impl Studio {
                 Some(self.beat(beat).max(0.)),
             );
         }
+        if rect.width() >= 22. {
+            let at = pos2(rect.right() - 5., rect.top() + 6.);
+            painter.line_segment(
+                [at - vec2(2., 0.), at + vec2(2., 0.)],
+                Stroke::new(1., MUTED),
+            );
+            painter.line_segment(
+                [at - vec2(0., 2.), at + vec2(0., 2.)],
+                Stroke::new(1., MUTED),
+            );
+        }
         let title = match clip {
             Clip::Audio(audio) => {
-                self.waveform(doc, audio, rect, bounds, chart.beats, &painter, color);
-                audio.sound.as_str()
+                let file = &doc.project.sounds[&audio.sound].file;
+                if let Some(problem) = doc.assets.media_error(&audio.sound) {
+                    painter.rect_filled(rect, 4., CLIP.gamma_multiply(0.25));
+                    response.clone().on_hover_text(problem);
+                    format!("Missing · {file}")
+                } else {
+                    self.waveform(doc, audio, rect, bounds, chart.beats, &painter, color);
+                    let pixels_per_ms = chart.beats * doc.project.tempo_bpm as f32 / 60_000.;
+                    let height = rect.height() - 5.;
+                    for (edge, direction, length) in [
+                        (rect.left(), 1., audio.fade_in_ms),
+                        (rect.right(), -1., audio.fade_out_ms),
+                    ] {
+                        if length > 0. {
+                            let x = edge
+                                + direction
+                                    * (length as f32 * pixels_per_ms).clamp(2., rect.width());
+                            painter.line_segment(
+                                [pos2(edge, rect.top() + height), pos2(x, rect.top() + 3.)],
+                                Stroke::new(1., BONE),
+                            );
+                        }
+                    }
+                    if audio.gain_db == 0. {
+                        audio.sound.clone()
+                    } else {
+                        format!("{}  {:+.1} dB", audio.sound, audio.gain_db)
+                    }
+                }
             }
             Clip::Notes(notes) => {
                 let cached = &doc.notes[name][index];
                 let period = notes.loop_beats.unwrap_or(notes.length_beats);
-                let lo = cached.iter().map(|n| n.pitch).min().unwrap_or(60);
-                let hi = cached
-                    .iter()
-                    .map(|n| n.pitch)
-                    .max()
-                    .unwrap_or(72)
-                    .max(lo.saturating_add(1));
+                let lo = cached.low;
+                let hi = cached.high;
+                let pitch_range = f32::from(hi.saturating_sub(lo).max(1));
                 let lo_lap = (((bounds.left() - rect.left()).max(0.) / chart.beats) as f64
                     / period)
                     .floor()
                     .max(0.);
+                let left = f64::from(bounds.left() - rect.left()) / f64::from(chart.beats);
                 let right = f64::from(bounds.right() - rect.left()) / f64::from(chart.beats);
                 let mut at = lo_lap * period;
                 // Very short loop periods collapse to the primary pattern at this zoom.
                 let repeats = notes.loop_beats.is_some() && period * f64::from(chart.beats) > 3.;
                 while at <= right {
-                    for note in cached {
+                    for (_, note) in cached.visible((left - at).max(0.), right - at) {
                         let x = rect.left() + ((at + note.start_beats) as f32) * chart.beats;
-                        let y = rect.bottom()
-                            - 5.
-                            - f32::from(note.pitch - lo) / f32::from(hi - lo) * 16.;
+                        let y = rect.bottom() - 5. - f32::from(note.pitch - lo) / pitch_range * 16.;
                         let end =
                             (x + note.length_beats as f32 * chart.beats).min(rect.right() - 3.);
                         if end > x.max(bounds.left()) && x < bounds.right() {
@@ -1054,9 +1311,9 @@ impl Studio {
                     at += period;
                 }
                 if notes.loop_beats.is_some() {
-                    "Notes  ·  loop"
+                    "Notes  ·  loop".to_owned()
                 } else {
-                    "Notes"
+                    "Notes".to_owned()
                 }
             }
         };
@@ -1151,55 +1408,66 @@ impl Studio {
 
     fn drag_target(
         &self,
+        doc: &Document,
         chart: &Chart,
-        rows: &[(Channel, f32, bool)],
+        rows: &[(Channel, f32, bool, f32)],
         drag: &Gesture,
         pointer: Pos2,
+        free: bool,
     ) -> (f64, f64, Option<usize>) {
         let delta = f64::from((pointer.x - drag.origin.x) / chart.beats);
-        let (a, b) = if matches!(drag.kind, DragKind::Loop) {
-            let other = self.beat(drag.start + delta).max(0.);
+        let snap = |beat| if free { beat } else { self.beat(beat) };
+        let min = if free { 0.001 } else { self.grid_min() };
+        let (a, b) = if matches!(drag.kind, DragKind::Loop) && drag.start == drag.end {
+            let other = snap(drag.start + delta).max(0.);
             (
                 drag.start.min(other),
-                drag.start
-                    .max(other)
-                    .max(drag.start.min(other) + self.grid_min()),
+                drag.start.max(other).max(drag.start.min(other) + min),
             )
         } else {
             match drag.edge {
                 Edge::Move => {
-                    let start = self.beat(drag.start + delta).max(0.);
+                    let earliest = if matches!(drag.kind, DragKind::Clip(..)) {
+                        self.clips_selected
+                            .iter()
+                            .filter_map(|(name, i)| doc.project.tracks.get(name)?.clips.get(*i))
+                            .map(|c| clip_range(c).0)
+                            .fold(drag.start, f64::min)
+                    } else {
+                        drag.start
+                    };
+                    let start = snap(drag.start + delta).max(drag.start - earliest);
                     (start, start + drag.end - drag.start)
                 }
                 Edge::Left => (
-                    self.beat(drag.start + delta)
+                    snap(drag.start + delta)
                         .max(0.)
-                        .min((drag.end - self.grid_min()).max(0.)),
+                        .min((drag.end - min).max(0.)),
                     drag.end,
                 ),
-                Edge::Right => (
-                    drag.start,
-                    self.beat(drag.end + delta)
-                        .max(drag.start + self.grid_min()),
-                ),
+                Edge::Right | Edge::Repeat => {
+                    (drag.start, snap(drag.end + delta).max(drag.start + min))
+                }
             }
         };
         let y = pointer.y - chart.body.top() + chart.scroll;
-        let destination =
-            if matches!(drag.kind, DragKind::Clip(..)) && matches!(drag.edge, Edge::Move) {
-                rows.iter().position(|(ch, top, _)| {
-                    matches!(ch, Channel::Track(_)) && *top <= y && y < *top + ROW
-                })
-            } else {
-                None
-            };
+        let destination = if matches!(drag.kind, DragKind::Clip(..))
+            && matches!(drag.edge, Edge::Move)
+            && self.clips_selected.len() <= 1
+        {
+            rows.iter().position(|(ch, top, _, height)| {
+                matches!(ch, Channel::Track(_)) && *top <= y && y < *top + *height
+            })
+        } else {
+            None
+        };
         (a, b, destination)
     }
 
     fn finish_arrange(
         &mut self,
         doc: &Arc<Document>,
-        rows: &[(Channel, f32, bool)],
+        rows: &[(Channel, f32, bool, f32)],
         gesture: Gesture,
         start: f64,
         end: f64,
@@ -1221,17 +1489,16 @@ impl Studio {
             }
             DragKind::Clip(name, index) => {
                 if matches!(gesture.edge, Edge::Move) {
-                    if let Some((track, index)) = move_clip(
+                    if let Some((track, index)) = self.move_selection(
+                        doc,
                         &mut project,
                         &name,
                         index,
                         destination.and_then(|i| rows.get(i).map(|r| &r.0)),
                         start,
-                    ) {
+                    ) && self.clips_selected.len() <= 1
+                    {
                         self.select(Channel::Track(track), Some(index));
-                    } else {
-                        self.send(Command::Restore);
-                        return;
                     }
                 } else if let Some(clip) = doc
                     .project
@@ -1239,7 +1506,23 @@ impl Studio {
                     .get(&name)
                     .and_then(|t| t.clips.get(index))
                 {
-                    let next = trim_clip(clip, start, end, &doc.project, sample_seconds(doc, clip));
+                    let next = if matches!(gesture.edge, Edge::Repeat) {
+                        let mut next = clip.clone();
+                        match &mut next {
+                            Clip::Audio(c) => {
+                                c.length_beats = end - start;
+                                c.loop_on = true;
+                            }
+                            Clip::Notes(c) => {
+                                let period = c.loop_beats.unwrap_or(c.length_beats);
+                                c.loop_beats = Some(period);
+                                c.length_beats = (end - start).max(period);
+                            }
+                        }
+                        next
+                    } else {
+                        trim_clip(clip, start, end, &doc.project, sample_seconds(doc, clip))
+                    };
                     project.tracks.get_mut(&name).unwrap().clips[index] = next;
                 }
                 self.edit(doc, project);
@@ -1247,7 +1530,40 @@ impl Studio {
         }
     }
 
-    fn new_note_clip(&mut self, doc: &Arc<Document>, channel: &Channel, beat: f64) {
+    fn move_selection(
+        &self,
+        doc: &Document,
+        project: &mut Project,
+        name: &str,
+        index: usize,
+        destination: Option<&Channel>,
+        start: f64,
+    ) -> Option<(String, usize)> {
+        let (before, _) = clip_range(doc.project.tracks.get(name)?.clips.get(index)?);
+        let delta = start - before;
+        if self.clips_selected.len() <= 1 {
+            return move_clip(project, name, index, destination, start);
+        }
+        let mut ranges: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (track, index) in &self.clips_selected {
+            let Some(clip) = project
+                .tracks
+                .get_mut(track)
+                .and_then(|t| t.clips.get_mut(*index))
+            else {
+                continue;
+            };
+            let (at, length) = clip_range(clip);
+            ranges.entry(track).or_default().push(at..at + length);
+            set_start(clip, (at + delta).max(0.));
+        }
+        for (track, ranges) in ranges {
+            shift_automation(project, track, track, &ranges, delta, false);
+        }
+        Some((name.into(), index))
+    }
+
+    pub(crate) fn new_note_clip(&mut self, doc: &Arc<Document>, channel: &Channel, beat: f64) {
         let mut project = doc.project.clone();
         let bar = bar_beats(&project);
         let Some(track) = channel.track_mut(&mut project) else {
@@ -1286,10 +1602,18 @@ impl Studio {
                 set_start(&mut clip, start + duration);
                 let index = clips.len();
                 clips.push(clip);
+                shift_automation(
+                    &mut project,
+                    name,
+                    name,
+                    &[start..start + duration],
+                    duration,
+                    true,
+                );
                 self.select(Channel::Track(name.into()), Some(index));
             }
             ClipAction::Split => {
-                let beat = self.beat(self.position.beat);
+                let beat = self.cue;
                 if !(start < beat && beat < start + duration) {
                     self.error("Move the playhead inside the clip to split it.");
                     return;
@@ -1501,7 +1825,7 @@ impl Studio {
             p.text(
                 pos2(plot.left() + 12., plot.center().y),
                 Align2::LEFT_CENTER,
-                "Click to add a point",
+                "Double-click to add a point",
                 FontId::proportional(12.),
                 FAINT,
             );
@@ -1519,7 +1843,7 @@ impl Studio {
             })
         } else if r.secondary_clicked() {
             pointer.and_then(nearest).map(|i| (Some(i), None, None))
-        } else if r.clicked() {
+        } else if r.double_clicked() {
             pointer
                 .filter(|p| nearest(*p).is_none())
                 .map(|p| (None, Some(from_pointer(p, self.snap)), None))
@@ -1571,6 +1895,61 @@ enum ClipAction {
     Delete,
 }
 
+fn shift_automation(
+    project: &mut Project,
+    from: &str,
+    to: &str,
+    ranges: &[Range<f64>],
+    delta: f64,
+    copy: bool,
+) {
+    if delta == 0. && from == to {
+        return;
+    }
+    let source = project.tracks[from].automation.clone();
+    for (path, points) in source {
+        let target = &project.tracks[to];
+        let Ok((_, param)) =
+            resolve_target(&path, target.instrument.as_ref(), &target.fx, &target.sends)
+        else {
+            continue;
+        };
+        let inside = |beat: f64| ranges.iter().any(|range| range.contains(&beat));
+        let belongs = |beat, value: &Setting| inside(beat) && value.value(param).is_ok();
+        let shifted: Vec<_> = points
+            .iter()
+            .filter(|(beat, value)| belongs(*beat, value))
+            .map(|(beat, setting)| ((beat + delta).max(0.), setting.clone()))
+            .collect();
+        if shifted.is_empty() {
+            continue;
+        }
+        if !copy {
+            project
+                .tracks
+                .get_mut(from)
+                .unwrap()
+                .automation
+                .get_mut(&path)
+                .unwrap()
+                .retain(|(beat, value)| !belongs(*beat, value));
+        }
+        let points = project
+            .tracks
+            .get_mut(to)
+            .unwrap()
+            .automation
+            .entry(path)
+            .or_default();
+        for point in shifted {
+            match points.binary_search_by(|p| p.0.total_cmp(&point.0)) {
+                Ok(i) => points[i] = point,
+                Err(i) => points.insert(i, point),
+            }
+        }
+    }
+}
+
 fn move_clip(
     project: &mut Project,
     old: &str,
@@ -1583,9 +1962,18 @@ fn move_clip(
         _ => old,
     };
     let mut clip = project.tracks.get(old)?.clips.get(index)?.clone();
+    let (start, length) = clip_range(&clip);
     set_start(&mut clip, beat);
     if target == old {
         project.tracks.get_mut(old)?.clips[index] = clip;
+        shift_automation(
+            project,
+            old,
+            target,
+            &[start..start + length],
+            beat - start,
+            false,
+        );
         return Some((old.into(), index));
     }
     project.tracks.get_mut(old)?.clips.remove(index);
@@ -1598,12 +1986,22 @@ fn move_clip(
     }
     let index = t.clips.len();
     t.clips.push(clip);
+    shift_automation(
+        project,
+        old,
+        target,
+        &[start..start + length],
+        beat - start,
+        false,
+    );
     Some((target.into(), index))
 }
 
 fn hit_edge(rect: Rect, pos: Pos2) -> Edge {
     let limit = (rect.width() * 0.25).min(7.);
-    if pos.x <= rect.left() + limit {
+    if rect.width() >= 22. && pos.x >= rect.right() - 10. && pos.y < rect.top() + 13. {
+        Edge::Repeat
+    } else if pos.x <= rect.left() + limit {
         Edge::Left
     } else if pos.x >= rect.right() - limit {
         Edge::Right

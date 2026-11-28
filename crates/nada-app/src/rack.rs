@@ -1,8 +1,8 @@
 use super::*;
 use crate::model::{device, pitch_name, unique};
 use eframe::egui::{
-    Align, ComboBox, CursorIcon, Frame, Id, Layout, Rect, ScrollArea, Sense, Stroke, UiBuilder,
-    vec2,
+    Align, ComboBox, CursorIcon, FontId, Frame, Id, Layout, Rect, ScrollArea, Sense, Stroke,
+    UiBuilder, pos2, vec2,
 };
 use nada_core::{
     devices::{Control, Param, Scale, spec, specs},
@@ -11,7 +11,8 @@ use nada_core::{
 
 pub struct KnobDrag {
     id: Id,
-    origin: f64,
+    unit: f64,
+    last_delta_y: f32,
     value: f64,
 }
 
@@ -139,7 +140,7 @@ impl Studio {
             });
             return;
         };
-        frame(INK, 13, 10).show(ui, |ui| {
+        frame(INK, 13, 6).show(ui, |ui| {
             ScrollArea::both()
                 .id_salt("device_chain")
                 .auto_shrink([false, false])
@@ -575,119 +576,166 @@ impl Studio {
         let id = Id::unique(("parameter", knob.channel, knob.path));
         let mut updated = None;
         let mut select_lane = false;
-        let (rect, _) = ui.allocate_exact_size(vec2(70., 53.), Sense::hover());
-        ui.scope_builder(
-            UiBuilder::new()
-                .id_salt(id)
-                .max_rect(rect)
-                .layout(Layout::top_down(Align::Center)),
-            |ui| {
-                ui.spacing_mut().item_spacing = vec2(0., 1.);
-                ui.spacing_mut().interact_size = vec2(12., 14.);
-                ui.spacing_mut().button_padding = vec2(4., 2.);
-                let title = ui
-                    .add_sized(
-                        [69., 13.],
-                        egui::Label::new(label(param_name(p))).truncate(),
-                    )
-                    .on_hover_text(p.description);
-                title.context_menu(|ui| {
-                    if ui.button("Show automation").clicked() {
-                        select_lane = true;
-                        ui.close();
-                    }
-                    if ui.button("Reset to default").clicked() {
+        let (rect, _) = ui.allocate_exact_size(vec2(70., 62.), Sense::hover());
+        {
+            let ui = &mut ui.new_child(
+                UiBuilder::new()
+                    .id_salt(id)
+                    .max_rect(rect)
+                    .layout(Layout::top_down(Align::Center)),
+            );
+            ui.spacing_mut().item_spacing = vec2(0., 1.);
+            ui.spacing_mut().interact_size = vec2(12., 14.);
+            ui.spacing_mut().button_padding = vec2(4., 2.);
+            let (title_rect, title) = ui.allocate_exact_size(vec2(69., 20.), Sense::click());
+            let mut job = egui::text::LayoutJob::simple(
+                param_name(p),
+                FontId::proportional(10.5),
+                MUTED,
+                title_rect.width(),
+            );
+            job.halign = Align::Center;
+            let galley = ui.painter().layout_job(job);
+            ui.painter().galley(
+                pos2(
+                    title_rect.center().x,
+                    title_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                MUTED,
+            );
+            let title = title.on_hover_text(p.description);
+            title.context_menu(|ui| {
+                if ui.button("Show automation").clicked() {
+                    select_lane = true;
+                    ui.close();
+                }
+                if ui.button("Reset to default").clicked() {
+                    updated = Some(p.default);
+                    ui.close();
+                }
+            });
+            match p.control {
+                Control::Switch => {
+                    ui.add_space(6.);
+                    let r = action(ui, if value == 0. { "Off" } else { "On" }, value != 0.);
+                    if r.double_clicked() {
                         updated = Some(p.default);
-                        ui.close();
+                    } else if r.clicked() {
+                        updated = Some(if value == 0. { 1. } else { 0. });
                     }
-                });
-                match p.control {
-                    Control::Switch => {
-                        ui.add_space(9.);
-                        let r = action(ui, if value == 0. { "Off" } else { "On" }, value != 0.);
-                        if r.double_clicked() {
-                            updated = Some(p.default);
-                        } else if r.clicked() {
-                            updated = Some(if value == 0. { 1. } else { 0. });
-                        }
-                        knob_menu(r, p, &mut select_lane, &mut updated);
-                    }
-                    Control::Choice(choices) => {
-                        ui.add_space(9.);
-                        let r = ComboBox::from_id_salt("choice")
-                            .width(57.)
-                            .selected_text(pretty(choices[value as usize]))
-                            .truncate()
-                            .show_ui(ui, |ui| {
-                                for (i, choice) in choices.iter().enumerate() {
-                                    if ui
-                                        .selectable_label(i == value as usize, pretty(choice))
-                                        .clicked()
-                                    {
-                                        updated = Some(i as f64);
-                                    }
+                    knob_menu(r, p, &mut select_lane, &mut updated);
+                }
+                Control::Choice(choices) => {
+                    ui.add_space(6.);
+                    let r = ComboBox::from_id_salt("choice")
+                        .width(62.)
+                        .selected_text(
+                            egui::RichText::new(pretty(choices[value as usize])).size(10.5),
+                        )
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for (i, choice) in choices.iter().enumerate() {
+                                if ui
+                                    .selectable_label(i == value as usize, pretty(choice))
+                                    .clicked()
+                                {
+                                    updated = Some(i as f64);
                                 }
-                            });
-                        knob_menu(r.response, p, &mut select_lane, &mut updated);
+                            }
+                        });
+                    knob_menu(r.response, p, &mut select_lane, &mut updated);
+                }
+                _ => {
+                    let (dial, _) = ui.allocate_exact_size(vec2(37., 22.), Sense::hover());
+                    let r = ui
+                        .interact(dial, id.with("dial"), Sense::click_and_drag())
+                        .on_hover_cursor(CursorIcon::ResizeVertical);
+                    if r.drag_started() {
+                        self.knob = Some(KnobDrag {
+                            id,
+                            unit: unit(p, value),
+                            last_delta_y: 0.,
+                            value,
+                        });
                     }
-                    _ => {
-                        let (dial, _) = ui.allocate_exact_size(vec2(37., 25.), Sense::hover());
-                        let r = ui
-                            .interact(dial, id.with("dial"), Sense::click_and_drag())
-                            .on_hover_cursor(CursorIcon::ResizeVertical);
-                        if r.drag_started() {
-                            self.knob = Some(KnobDrag {
-                                id,
-                                origin: unit(p, value),
-                                value,
-                            });
-                        }
-                        if r.dragged()
-                            && let Some(drag) = self.knob.as_mut().filter(|drag| drag.id == id)
-                        {
-                            let delta = r.total_drag_delta().unwrap_or_default();
-                            let fine = ui.input(|i| if i.modifiers.shift { 0.18 } else { 1. });
-                            drag.value = value_at(
-                                p,
-                                drag.origin + f64::from((delta.x * 0.50 - delta.y) * fine) / 145.,
-                            );
-                            let next = drag.value;
+                    if r.dragged()
+                        && let Some(drag) = self.knob.as_mut().filter(|drag| drag.id == id)
+                    {
+                        let delta = r.total_drag_delta().unwrap_or_default();
+                        let fine = ui.input(|i| if i.modifiers.shift { 0.1 } else { 1. });
+                        let previous = drag.value;
+                        drag.unit = (drag.unit
+                            - f64::from((delta.y - drag.last_delta_y) * fine) / 145.)
+                            .clamp(0., 1.);
+                        drag.last_delta_y = delta.y;
+                        drag.value = value_at(p, drag.unit);
+                        let next = drag.value;
+                        if next != previous {
                             self.preview(doc, || {
                                 let mut project = doc.project.clone();
                                 knob.write(&mut project, next);
                                 project
                             });
                         }
-                        if r.drag_stopped() && self.knob.as_ref().is_some_and(|drag| drag.id == id)
-                        {
-                            updated = self.knob.take().map(|drag| drag.value);
+                    }
+                    if r.drag_stopped() && self.knob.as_ref().is_some_and(|drag| drag.id == id) {
+                        updated = self.knob.take().map(|drag| drag.value);
+                    }
+                    if r.clicked() {
+                        r.request_focus();
+                    }
+                    if r.double_clicked() {
+                        updated = Some(p.default);
+                    } else if r.has_focus() && r.hovered() {
+                        let scroll = ui.input_mut(|i| {
+                            let scroll: f32 = i
+                                .events
+                                .iter()
+                                .filter_map(|event| {
+                                    if let egui::Event::MouseWheel { delta, .. } = event {
+                                        Some(delta.y)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .sum();
+                            i.smooth_scroll_delta = Vec2::ZERO;
+                            scroll
+                        });
+                        if scroll != 0. {
+                            let step = if ui.input(|i| i.modifiers.shift) {
+                                0.002
+                            } else {
+                                0.02
+                            };
+                            updated = Some(value_at(
+                                p,
+                                unit(p, value) + f64::from(scroll.signum()) * step,
+                            ));
                         }
-                        if r.double_clicked() {
-                            updated = Some(p.default);
-                        }
-                        let shown = self
-                            .knob
-                            .as_ref()
-                            .filter(|drag| drag.id == id)
-                            .map_or(value, |drag| drag.value);
-                        dial_painter(ui, dial, unit(p, shown), r.hovered() || r.dragged());
-                        knob_menu(r, p, &mut select_lane, &mut updated);
-                        let shown_value = display_value(p, shown);
-                        if let Some(text) = text_field(ui, id.with("value"), &shown_value, 62., "")
-                        {
-                            let value = text.split_whitespace().next().unwrap_or("").parse::<f64>();
-                            match value {
-                                Ok(value) if p.accepts(value) => updated = Some(value),
-                                _ => self.error(format!(
-                                    "{} accepts {} to {} {}.",
-                                    p.name, p.min, p.max, p.unit
-                                )),
-                            }
+                    }
+                    let shown = self
+                        .knob
+                        .as_ref()
+                        .filter(|drag| drag.id == id)
+                        .map_or(value, |drag| drag.value);
+                    dial_painter(ui, dial, unit(p, shown), r.hovered() || r.dragged());
+                    knob_menu(r, p, &mut select_lane, &mut updated);
+                    let shown_value = display_value(p, shown);
+                    if let Some(text) = text_field(ui, id.with("value"), &shown_value, 62., "") {
+                        let value = text.split_whitespace().next().unwrap_or("").parse::<f64>();
+                        match value {
+                            Ok(value) if p.accepts(value) => updated = Some(value),
+                            _ => self.error(format!(
+                                "{} accepts {} to {} {}.",
+                                p.name, p.min, p.max, p.unit
+                            )),
                         }
                     }
                 }
-            },
-        );
+            }
+        }
         if select_lane {
             self.toggle_lane(knob.channel.clone(), knob.path.into());
         }
@@ -748,7 +796,7 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .fill(PANEL)
         .stroke(Stroke::new(1.0_f32, LINE))
         .corner_radius(7)
-        .inner_margin(egui::Margin::symmetric(9, 7))
+        .inner_margin(egui::Margin::symmetric(9, 5))
         .show(ui, |ui| {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);

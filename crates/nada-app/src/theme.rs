@@ -15,6 +15,7 @@ pub const MUTED: Color32 = Color32::from_rgb(177, 163, 146);
 pub const FAINT: Color32 = Color32::from_rgb(143, 129, 114);
 pub const SAFFRON: Color32 = Color32::from_rgb(192, 138, 55);
 pub const GOLD: Color32 = Color32::from_rgb(220, 172, 103);
+pub const CLIP: Color32 = Color32::from_rgb(219, 118, 100);
 pub const FIELD: Color32 = Color32::from_rgb(29, 25, 22);
 pub const COLORS: [Color32; 6] = [
     Color32::from_rgb(190, 153, 100),
@@ -223,12 +224,24 @@ pub fn meter(ui: &mut Ui, peak: [f32; 2], size: Vec2) -> egui::Response {
         ui.painter().rect_filled(
             egui::Rect::from_min_size(rail.min, vec2(rail.width() * lit, y)),
             2.,
-            GOLD,
+            if p >= 1. { CLIP } else { GOLD },
         );
+        if p >= 1. {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(pos2(rail.right() - 3., rail.top()), rail.max),
+                0.,
+                BONE,
+            );
+        }
     }
     response.on_hover_text(format!(
-        "Peak {:.1} dBFS",
-        20. * peak[0].max(peak[1]).max(0.00001).log10()
+        "Peak {:.1} dBFS{}",
+        20. * peak[0].max(peak[1]).max(0.00001).log10(),
+        if peak.into_iter().any(|p| p >= 1.) {
+            " · clipping"
+        } else {
+            ""
+        }
     ))
 }
 

@@ -1,13 +1,14 @@
 //! Nada's public project, revision and playback interfaces.
 mod audio;
 pub mod devices;
+mod dsp;
 mod engine;
 mod history;
 pub mod live;
 pub mod measure;
 pub mod project;
 
-pub use audio::{Assets, Fit, Frame, Peaks, Waveform};
+pub use audio::{Assets, Frame, Peaks, Waveform};
 pub use engine::Engine;
 pub use history::{commit, commit_if_current, new_project, new_project_from_text, redo, undo};
 pub use project::{Project, describe};
@@ -48,10 +49,23 @@ impl Session {
         }
     }
 
-    /// Use the same preparation hook for editor previews, playback and export.
-    pub fn with_fitter(mut self, fit: Fit) -> Self {
-        self.assets = self.assets.with_fitter(fit);
-        self
+    /// Open the checked arrangement for editing when an audio file is unavailable.
+    /// The studio marks those sounds and the transport leaves them silent.
+    pub fn for_studio(dir: &Path, text: &str) -> Result<Self, String> {
+        let project = Project::parse(text)?;
+        let assets = Assets::load_media(&project, dir, true)?;
+        Ok(Self {
+            project,
+            assets,
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    /// Reload a changed document and reuse fitted regions if its source audio is unchanged.
+    pub fn refresh(&self, text: &str) -> Result<Self, String> {
+        let mut next = Self::from_text(&self.dir, text)?;
+        next.assets.reuse_fits(&self.assets);
+        Ok(next)
     }
 
     pub fn assets(&self) -> &Assets {
@@ -64,7 +78,7 @@ impl Session {
             Engine::with_assets(candidate, &self.assets, None)
         } else {
             candidate.validate()?;
-            let assets = Assets::load(candidate, &self.dir)?.with_fitter(self.assets.fit);
+            let assets = Assets::load(candidate, &self.dir)?;
             Engine::with_assets(candidate, &assets, None)
         }
     }

@@ -7,7 +7,7 @@ use nada_agent::{Provider, SoundMode, SoundRequest};
 use serde::{Deserialize, Serialize};
 use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub output: Option<String>,
@@ -19,6 +19,21 @@ pub struct Preferences {
     pub model: String,
     pub effort: String,
     pub recent: Vec<PathBuf>,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            output: None,
+            input: None,
+            midi: None,
+            buffer: None,
+            latency_ms: 0.,
+            count_in: true,
+            model: String::new(),
+            effort: String::new(),
+            recent: Vec::new(),
+        }
+    }
 }
 impl Preferences {
     pub fn folder() -> PathBuf {
@@ -186,8 +201,8 @@ impl Studio {
                     Glyph::Record,
                     recording,
                     match self.capture_mode {
-                        CaptureMode::Notes => "Record notes",
-                        CaptureMode::Audio => "Record audio",
+                        CaptureMode::Notes => "Record notes · R",
+                        CaptureMode::Audio => "Record audio · R",
                     },
                 )
                 .clicked()
@@ -285,6 +300,21 @@ impl Studio {
                     }
                 },
             );
+        }
+        if ui
+            .small_button("Tap")
+            .on_hover_text("Tap a tempo")
+            .clicked()
+        {
+            let now = Instant::now();
+            if let Some(last) = self.tap.replace(now) {
+                let bpm = 60. / now.duration_since(last).as_secs_f64();
+                if (20. ..=400.).contains(&bpm) {
+                    let mut p = doc.project.clone();
+                    p.tempo_bpm = bpm.round();
+                    self.edit(doc, p);
+                }
+            }
         }
         if let Some((field, text)) = changed {
             let mut p = p.clone();
@@ -447,7 +477,15 @@ impl Studio {
                     ("Conversation", Editor::Conversation),
                 ] {
                     if tab(ui, text, self.editor == editor).clicked() {
+                        if self.editor == Editor::Notes
+                            && editor != Editor::Notes
+                            && let Some(pitch) = self.piano.pressed_key()
+                        {
+                            self.audio(AudioCommand::Key(pitch, None));
+                            self.piano = piano::Piano::default();
+                        }
                         self.editor = editor;
+                        self.piano_focus = editor == Editor::Notes;
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -545,7 +583,11 @@ impl Studio {
                         let seconds = doc.assets.waveform(name).map_or(0., |w| {
                             w.frames() as f64 / f64::from(nada_core::SAMPLE_RATE)
                         });
-                        let mut data = vec![format!("{seconds:.2} s")];
+                        let missing = doc.assets.media_error(name);
+                        let mut data = vec![missing.map_or_else(
+                            || format!("{seconds:.2} s"),
+                            |_| format!("Missing · {}", sound.file),
+                        )];
                         if let Some(bpm) = sound.source_tempo_bpm {
                             data.push(format!("{bpm:.0} BPM"));
                         }
@@ -593,8 +635,8 @@ impl Studio {
                                             ui.label(small(data.join("  ·  ")));
                                         });
                                     });
-                                if let Some(prompt) = &sound.prompt {
-                                    drag.response.on_hover_text(prompt);
+                                if let Some(hint) = missing.or(sound.prompt.as_deref()) {
+                                    drag.response.on_hover_text(hint);
                                 }
                             });
                             if let Some(prompt) = &sound.prompt {
@@ -947,7 +989,7 @@ impl Studio {
                     });
                     ui.checkbox(
                         &mut self.prefs.count_in,
-                        "One-bar count-in for audio recording",
+                        "One-bar count-in before recording",
                     );
                     ui.separator();
                     ui.label(label("ASSISTANT"));

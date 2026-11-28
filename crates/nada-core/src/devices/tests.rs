@@ -97,8 +97,8 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
     ];
     let p = parameters("texture", &[("attack_ms", 0.), ("release_ms", 10.)]);
     let run = || {
-        let mut instrument = Instrument::new("texture", Some(0), vec![]);
-        instrument.note_on(62, 0.8, 12000, &p, &[60]);
+        let mut instrument = Instrument::new("texture", Some(0), vec![], None);
+        instrument.note_on(62, 0.8, 12000, &p, &[60], Some((0, 0)));
         (0..14000)
             .map(|_| instrument.process(&p, &sound))
             .collect::<Vec<_>>()
@@ -112,16 +112,30 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
 #[test]
 fn drum_pad_parameters_apply_to_sounding_hits() {
     let mut pads = vec![None; 128];
-    pads[36] = Some((0, [0.; 5]));
-    let mut drum = Instrument::new("drums", None, pads);
-    let sound = vec![vec![[0.25; 2]; 96]];
+    pads[36] = Some((0, [crate::dsp::Ramp::new(0.); 5]));
+    let mut drum = Instrument::new("drums", None, pads, None);
+    let sound = vec![vec![[0.25; 2]; 960]];
     let p = parameters("drums", &[]);
-    drum.note_on(36, 1., 1, &p, &[60]);
+    drum.note_on(36, 1., 1, &p, &[60], Some((0, 0)));
+    for _ in 0..64 {
+        drum.process(&p, &sound);
+    }
     assert_eq!(drum.process(&p, &sound), [0.25; 2]);
-    drum.set_pad(36, pad::Slot::pan as usize, -1.);
-    drum.set_pad(36, pad::Slot::pitch_semitones as usize, 12.);
+    drum.set_pad(36, pad::Slot::pan as usize, -1., crate::dsp::Update::Ramp);
+    drum.set_pad(
+        36,
+        pad::Slot::pitch_semitones as usize,
+        12.,
+        crate::dsp::Update::Ramp,
+    );
+    let first = drum.process(&p, &sound);
+    assert_eq!(first[0], 0.25);
+    assert!(first[1] > 0.24 && first[1] < first[0]);
+    for _ in 0..240 {
+        drum.process(&p, &sound);
+    }
     assert_eq!(drum.process(&p, &sound), [0.25, 0.]);
-    for _ in 0..48 {
+    for _ in 0..960 {
         drum.process(&p, &sound);
     }
     assert_eq!(drum.process(&p, &sound), [0.; 2]);

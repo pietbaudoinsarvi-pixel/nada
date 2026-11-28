@@ -83,9 +83,18 @@ enum CaptureMode {
 
 struct CaptureNotes {
     channel: String,
+    start: f64,
+    count: Option<CountIn>,
     held: BTreeMap<u8, (f64, f64)>,
     notes: Vec<Note>,
     clip: Option<usize>,
+}
+
+struct CountIn {
+    remaining: u8,
+    next: Instant,
+    interval: Duration,
+    click: Arc<[nada_core::Frame]>,
 }
 
 struct Message {
@@ -104,11 +113,23 @@ struct Studio {
     playback: Receiver<AudioEvent>,
     position: Position,
     running: bool,
+    cue: f64,
+    follow: bool,
+    follow_suspended: bool,
+    draw_tool: bool,
+    pitch_constraint: bool,
+    piano_focus: bool,
+    text_owned_keys: bool,
+    audition_note: Option<(u8, Instant)>,
+    note_length: f64,
     looping: bool,
     loop_range: Range<f64>,
     snap: bool,
     zoom: f32,
     timeline_scroll: Vec2,
+    timeline_pivot: f32,
+    timeline_box: Option<egui::Pos2>,
+    clips_selected: BTreeSet<(String, usize)>,
     arrange_gesture: Option<timeline::Gesture>,
     section: Option<String>,
     rename: Option<Channel>,
@@ -137,6 +158,9 @@ struct Studio {
     ask_job: Option<(Receiver<cloud::Reply>, Arc<AtomicBool>)>,
     held_keys: BTreeSet<u8>,
     take: Option<CaptureNotes>,
+    armed: Option<String>,
+    audio_progress: Option<(String, f64, f64)>,
+    tap: Option<Instant>,
     capture_mode: CaptureMode,
     audio_capture: Option<bool>,
     status: String,
@@ -157,11 +181,23 @@ impl Studio {
             playback,
             position: Position::default(),
             running: false,
+            cue: 0.,
+            follow: false,
+            follow_suspended: false,
+            draw_tool: false,
+            pitch_constraint: false,
+            piano_focus: false,
+            text_owned_keys: false,
+            audition_note: None,
+            note_length: 0.5,
             looping: false,
             loop_range: 0. ..16.,
             snap: true,
             zoom: 49.,
             timeline_scroll: Vec2::ZERO,
+            timeline_pivot: 0.,
+            timeline_box: None,
+            clips_selected: BTreeSet::new(),
             arrange_gesture: None,
             section: None,
             rename: None,
@@ -190,6 +226,9 @@ impl Studio {
             ask_job: None,
             held_keys: BTreeSet::new(),
             take: None,
+            armed: None,
+            audio_progress: None,
+            tap: None,
             capture_mode: CaptureMode::Notes,
             audio_capture: None,
             status: String::new(),
@@ -208,8 +247,13 @@ impl Studio {
             self.conversation = Conversation::default();
             self.held_keys.clear();
             self.take = None;
+            self.armed = None;
+            self.audio_progress = None;
             self.audio_capture = None;
             self.running = false;
+            self.cue = 0.;
+            self.follow_suspended = false;
+            self.piano_focus = false;
             self.looping = false;
             self.position = Position::default();
             self.loop_range = 0. ..doc.end.max(bar_beats(&doc.project));
@@ -221,6 +265,7 @@ impl Studio {
                 .filter(|track| !track.clips.is_empty())
                 .map(|_| 0);
             self.section = None;
+            self.clips_selected.clear();
             self.automation = None;
             self.piano = piano::Piano::default();
             self.editor = Editor::Devices;
@@ -256,6 +301,12 @@ impl Studio {
             self.piano.cancel();
             self.automation_drag = None;
         }
+        self.clips_selected.retain(|(name, index)| {
+            doc.project
+                .tracks
+                .get(name)
+                .is_some_and(|t| *index < t.clips.len())
+        });
         self.doc = Some(doc);
         self.pending = false;
         self.send_selected_track();
@@ -286,24 +337,7 @@ impl Studio {
         }
         while let Ok(event) = self.playback.try_recv() {
             match event {
-                AudioEvent::Position(position) => {
-                    let mut position = position;
-                    let decay = 0.87;
-                    for (value, before) in std::iter::once(&mut position.master)
-                        .chain(&mut position.tracks)
-                        .chain(&mut position.returns)
-                        .zip(
-                            std::iter::once(&self.position.master)
-                                .chain(&self.position.tracks)
-                                .chain(&self.position.returns),
-                        )
-                    {
-                        for (value, before) in value.iter_mut().zip(before) {
-                            *value = value.max(*before * decay);
-                        }
-                    }
-                    self.position = position;
-                }
+                AudioEvent::Position(position) => self.position = position,
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
                 }
@@ -325,7 +359,13 @@ impl Studio {
                     }
                     self.notice("Recording input");
                 }
-                AudioEvent::CaptureEnded => self.audio_capture = None,
+                AudioEvent::CaptureProgress(track, start, length) => {
+                    self.audio_progress = Some((track, start, length));
+                }
+                AudioEvent::CaptureEnded => {
+                    self.audio_capture = None;
+                    self.audio_progress = None;
+                }
                 AudioEvent::Captured(take) => self.send(Command::Record(take)),
             }
         }
@@ -472,18 +512,27 @@ impl Studio {
         }
         self.preview_at = None;
     }
-    fn preview(&mut self, base: &Arc<Document>, project: impl FnOnce() -> Project) {
-        if !self.pending
+    fn preview_due(&self) -> bool {
+        !self.pending
             && self
                 .preview_at
                 .is_none_or(|at| at.elapsed() >= Duration::from_millis(70))
-        {
+    }
+    fn preview(&mut self, base: &Arc<Document>, project: impl FnOnce() -> Project) {
+        if self.preview_due() {
             self.preview_at = Some(Instant::now());
             self.send(Command::Preview(base.clone(), Box::new(project())));
         }
     }
     fn select(&mut self, track: Channel, clip: Option<usize>) {
+        self.clips_selected.clear();
+        if let (Channel::Track(name), Some(index)) = (&track, clip) {
+            self.clips_selected.insert((name.clone(), index));
+        }
         if self.track.as_ref() != Some(&track) || self.clip != clip {
+            if let Some(pitch) = self.piano.pressed_key() {
+                self.audio(AudioCommand::Key(pitch, None));
+            }
             self.piano = piano::Piano::default();
         }
         self.track = Some(track);
@@ -505,7 +554,14 @@ impl Studio {
                 self.audio(AudioCommand::FinishCapture);
             }
             self.finish_notes();
+            self.seek(self.cue);
+        } else {
+            self.follow_suspended = false;
         }
+    }
+    fn locate(&mut self, beat: f64) {
+        self.cue = beat.max(0.);
+        self.seek(self.cue);
     }
     fn seek(&mut self, beat: f64) {
         self.position.beat = beat.max(0.);
@@ -527,21 +583,18 @@ impl Studio {
         if self.snap { 0.25 } else { 0.001 }
     }
     fn peak(&self, channel: &Channel) -> [f32; 2] {
-        let Some(doc) = &self.doc else {
-            return [0.; 2];
-        };
         match channel {
             Channel::Master => Some(&self.position.master),
-            Channel::Track(name) => doc
-                .project
-                .order
+            Channel::Track(name) => self
+                .position
+                .track_names
                 .iter()
                 .position(|n| n == name)
                 .and_then(|i| self.position.tracks.get(i)),
-            Channel::Return(name) => doc
-                .project
-                .returns
-                .keys()
+            Channel::Return(name) => self
+                .position
+                .return_names
+                .iter()
                 .position(|n| n == name)
                 .and_then(|i| self.position.returns.get(i)),
         }
@@ -563,25 +616,33 @@ impl Studio {
             return;
         }
         if self.take.is_some() {
-            self.finish_notes();
+            self.play(false);
             return;
         }
-        let name = match &self.track {
-            Some(Channel::Track(name)) => Some(name.clone()),
-            _ => None,
-        };
+        let name = self
+            .armed
+            .clone()
+            .filter(|name| doc.project.tracks.contains_key(name))
+            .or_else(|| match &self.track {
+                Some(Channel::Track(name)) => Some(name.clone()),
+                _ => None,
+            });
+        if !sketch {
+            self.armed = name.clone();
+        }
         if sketch || self.capture_mode == CaptureMode::Audio {
             if !sketch && name.is_none() {
                 self.error("Select an audio or instrument track before recording.");
                 return;
             }
+            let start = self.position.beat;
             if !sketch && self.running {
                 self.play(false);
             }
             self.audio(AudioCommand::Capture(
                 doc,
                 if sketch { None } else { name },
-                self.position.beat,
+                start,
             ));
             self.audio_capture = Some(sketch);
             self.notice(if self.prefs.count_in && !sketch {
@@ -591,25 +652,46 @@ impl Studio {
             });
         } else if let Some(name) = name.filter(|name| doc.project.tracks[name].instrument.is_some())
         {
-            let clip = self.clip.filter(|i| matches!(doc.project.tracks[&name].clips.get(*i), Some(Clip::Notes(c)) if c.loop_beats.is_none() && c.start_beats <= self.position.beat && self.position.beat < c.start_beats + c.length_beats));
+            let start = self.position.beat;
+            let clip = (self.track == Some(Channel::Track(name.clone()))).then_some(self.clip).flatten()
+                .filter(|i| matches!(doc.project.tracks[&name].clips.get(*i), Some(Clip::Notes(c)) if c.loop_beats.is_none() && c.start_beats <= start && start < c.start_beats + c.length_beats));
+            let count = self.prefs.count_in.then(|| CountIn {
+                remaining: doc.project.time_signature[0],
+                next: Instant::now(),
+                interval: audio::count_interval(&doc.project),
+                click: audio::count_click(),
+            });
+            if self.running {
+                self.play(false);
+            }
+            self.select(Channel::Track(name.clone()), clip);
+            self.locate(start);
+            if count.is_none() {
+                self.play(true);
+                self.notice("Recording notes");
+            }
             self.take = Some(CaptureNotes {
                 channel: name,
+                start,
+                count,
                 held: BTreeMap::new(),
                 notes: Vec::new(),
                 clip,
             });
-            self.play(true);
-            self.notice("Recording notes");
         } else {
             self.error("Select a track with an instrument to record notes.");
         }
     }
 
     fn record_event(&mut self, channel: &str, pitch: u8, value: Option<f64>, beat: f64) {
-        let time = self.beat(beat);
-        let min = self.grid_min();
+        let time = beat;
+        let min = 0.001;
         let loop_range = self.looping.then(|| self.loop_range.clone());
-        let Some(take) = self.take.as_mut().filter(|take| take.channel == channel) else {
+        let Some(take) = self
+            .take
+            .as_mut()
+            .filter(|take| take.channel == channel && take.count.is_none())
+        else {
             return;
         };
         if let Some(velocity) = value {
@@ -641,8 +723,8 @@ impl Studio {
             self.error("The recording track was removed.");
             return;
         };
-        let end = self.beat(self.position.beat);
-        let min = self.grid_min();
+        let end = self.position.beat;
+        let min = 0.001;
         for (pitch, (start, velocity)) in take.held {
             take.notes.push(Note {
                 start_beats: start,
@@ -700,57 +782,131 @@ impl Studio {
         self.notice("Saved note take");
     }
 
-    fn shortcuts(&mut self, ctx: &Context) {
-        let focus = ctx.text_edit_focused();
-        let want_prompt = !self.settings
-            && self.dialog.is_none()
-            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L));
-        if want_prompt {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
+    fn advance_count(&mut self, ctx: &Context) {
+        let Some(count) = self.take.as_mut().and_then(|take| take.count.as_mut()) else {
+            return;
+        };
+        let now = Instant::now();
+        if now < count.next {
+            ctx.request_repaint_after(count.next - now);
+        } else if count.remaining > 0 {
+            let click = count.click.clone();
+            let remaining = count.remaining;
+            count.remaining -= 1;
+            count.next += count.interval;
+            ctx.request_repaint_after(count.next.saturating_duration_since(now));
+            self.audio(AudioCommand::Audition(Some(click)));
+            self.notice(format!("Count-in · {remaining}"));
+        } else {
+            self.take.as_mut().unwrap().count = None;
+            self.play(true);
+            self.notice("Recording notes");
         }
-        if !focus && !want_prompt && !self.settings && self.dialog.is_none() {
-            let (play, undo, redo, escape) = ctx.input_mut(|i| {
-                let redo = i.consume_key(
-                    Modifiers {
-                        shift: true,
-                        ..Modifiers::COMMAND
-                    },
-                    Key::Z,
-                ) || i.consume_key(Modifiers::COMMAND, Key::Y);
-                let undo = i.consume_key(Modifiers::COMMAND, Key::Z);
-                (
-                    i.consume_key(Modifiers::NONE, Key::Space),
-                    undo,
-                    redo,
-                    i.key_pressed(Key::Escape),
-                )
-            });
-            if play && self.doc.is_some() {
+    }
+
+    fn editor_keys(&self, ctx: &Context) -> bool {
+        !self.text_owned_keys
+            && !ctx.text_edit_focused()
+            && !ctx.any_popup_open()
+            && !self.settings
+            && self.dialog.is_none()
+    }
+
+    fn cancel_gestures(&mut self) {
+        self.arrange_gesture = None;
+        self.timeline_box = None;
+        self.automation_drag = None;
+        self.knob = None;
+        self.piano.cancel();
+        self.preview_at = None;
+        self.send(Command::Restore);
+        self.audio(AudioCommand::Audition(None));
+        self.audition = None;
+        if let Some((pitch, _)) = self.audition_note.take() {
+            self.audio(AudioCommand::Key(pitch, None));
+        }
+    }
+
+    fn zoom_at(&mut self, multiplier: f32, pivot: f32) {
+        let before = self.zoom;
+        self.zoom = (before * multiplier).clamp(12., 220.);
+        self.timeline_scroll.x =
+            ((self.timeline_scroll.x + pivot) * self.zoom / before - pivot).max(0.);
+        self.follow_suspended = true;
+    }
+
+    fn hear_note(&mut self, pitch: u8) {
+        if let Some((previous, _)) = self.audition_note.take() {
+            self.audio(AudioCommand::Key(previous, None));
+        }
+        self.audio(AudioCommand::Key(pitch, Some(0.8)));
+        self.audition_note = Some((pitch, Instant::now() + Duration::from_millis(140)));
+    }
+
+    fn shortcuts(&mut self, ctx: &Context) {
+        let enabled = self.editor_keys(ctx);
+        if enabled && self.doc.is_some() {
+            let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            if pressed(Key::Space) {
                 self.play(!self.running);
             }
-            if undo {
-                self.history(false);
+            if pressed(Key::Home) {
+                self.locate(0.);
+                self.timeline_scroll.x = 0.;
             }
-            if redo {
-                self.history(true);
+            if pressed(Key::G) {
+                self.snap = !self.snap;
             }
-            if escape {
-                self.arrange_gesture = None;
-                self.knob = None;
-                self.send(Command::Restore);
-                self.audio(AudioCommand::Audition(None));
-                self.audition = None;
+            if pressed(Key::L) {
+                self.looping = !self.looping;
+                self.set_loop();
             }
+            if pressed(Key::R) {
+                self.record(false);
+            }
+            if pressed(Key::Num1) {
+                self.draw_tool = false;
+            }
+            if pressed(Key::Num2) {
+                self.draw_tool = true;
+            }
+            let zoom = if pressed(Key::Equals) {
+                1.25
+            } else if pressed(Key::Minus) {
+                0.8
+            } else {
+                1.
+            };
+            if zoom != 1. {
+                self.zoom_at(zoom, self.timeline_pivot);
+            }
+            let redo =
+                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
+            let undo = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+            if redo || undo {
+                self.cancel_gestures();
+                self.history(redo);
+            }
+        }
+        if self
+            .audition_note
+            .is_some_and(|(_, end)| Instant::now() >= end)
+            && let Some((pitch, _)) = self.audition_note.take()
+        {
+            self.audio(AudioCommand::Key(pitch, None));
+        }
+        if let Some((_, end)) = self.audition_note {
+            ctx.request_repaint_after(end.saturating_duration_since(Instant::now()));
         }
         let keyboard = [
             (Key::A, 60),
             (Key::W, 61),
-            (Key::S, 62),
+            (Key::C, 62),
             (Key::E, 63),
             (Key::D, 64),
             (Key::F, 65),
             (Key::T, 66),
-            (Key::G, 67),
+            (Key::B, 67),
             (Key::Y, 68),
             (Key::H, 69),
             (Key::U, 70),
@@ -761,8 +917,8 @@ impl Studio {
             keyboard
                 .iter()
                 .filter(|(key, _)| {
-                    !focus
-                        && !want_prompt
+                    enabled
+                        && i.focused
                         && !i.modifiers.any()
                         && i.key_down(*key)
                         && !self.settings
@@ -792,7 +948,12 @@ impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
-        self.shortcuts(&ctx);
+        self.advance_count(&ctx);
+        self.text_owned_keys = ctx.text_edit_focused();
+        if self.editor_keys(&ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.cancel_gestures();
+        }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         Panel::top("transport")
             .exact_size(66.)
@@ -814,11 +975,15 @@ impl eframe::App for Studio {
                     .frame(frame(PANEL, 0, 0))
                     .show(ui, |ui| self.sounds_panel(ui, &doc));
             }
-            let h = (ui.available_height() * 0.41).clamp(232., 390.);
+            let max_editor = (ui.available_height() - 220.).max(192.);
+            let h = (ui.available_height() * 0.43)
+                .clamp(192., 390.)
+                .min(max_editor);
             Panel::bottom("editor")
                 .resizable(true)
                 .default_size(h)
                 .min_size(192.)
+                .max_size(max_editor)
                 .frame(frame(PANEL, 0, 0))
                 .show(ui, |ui| self.editor(ui, &doc));
             egui::CentralPanel::default()
@@ -830,8 +995,28 @@ impl eframe::App for Studio {
                 .show(ui, |ui| self.welcome(ui));
         }
         self.dialogs(&ctx);
-        if self.running
-            || self.ask_job.is_some()
+        if self.editor_keys(&ctx)
+            && self.doc.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
+        {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
+            self.text_owned_keys = true;
+            ctx.request_repaint();
+        }
+        if self.editor_keys(&ctx)
+            && let Some(doc) = self.doc.clone()
+        {
+            if self.piano_focus && self.editor == Editor::Notes {
+                self.piano_keys(&ctx, &doc);
+            } else {
+                self.arrangement_keys(&ctx, &doc);
+            }
+        }
+        self.shortcuts(&ctx);
+        if let Some(count) = self.take.as_ref().and_then(|take| take.count.as_ref()) {
+            ctx.request_repaint_after(count.next.saturating_duration_since(Instant::now()));
+        }
+        if self.ask_job.is_some()
             || self.sound_job.is_some()
             || self.audio_capture.is_some()
             || self.audition.is_some()

@@ -1526,10 +1526,18 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hound",
+ "nada-fit",
  "rtrb",
  "rubato 5.1.0",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "nada-fit"
+version = "0.1.0"
+dependencies = [
+ "timestretch",
 ]
 
 [[package]]
@@ -1543,12 +1551,12 @@ dependencies = [
  "getrandom",
  "hound",
  "minreq",
+ "nada-fit",
  "nanomp3",
  "rubato 0.16.2",
  "rustfft",
  "serde",
  "serde_json",
- "timestretch",
  "toml",
 ]
 
