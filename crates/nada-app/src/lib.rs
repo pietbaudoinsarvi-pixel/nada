@@ -1,6 +1,8 @@
 //! Nada's native studio. The project worker owns file access and preparation.
 mod audio;
 mod cloud;
+pub mod dialogs;
+pub mod mixer;
 mod model;
 mod panels;
 mod piano;
