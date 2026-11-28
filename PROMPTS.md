@@ -97,3 +97,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 14
 
 > i bougt some extra credits
+
+### 15
+
+> ok hij staat op mn klembord de antrhopic
