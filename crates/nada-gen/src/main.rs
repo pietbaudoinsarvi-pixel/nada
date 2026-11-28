@@ -21,7 +21,7 @@ enum Command {
         #[command(flatten)]
         output: GenerationArgs,
     },
-    /// Change an existing sound with Stable Audio.
+    /// Change an existing sound with Stable Audio or fal.ai.
     Transform {
         source: PathBuf,
         prompt: String,
@@ -37,6 +37,9 @@ enum Command {
         prompt: String,
         #[arg(long, default_value_t = 0.5)]
         strength: f32,
+        /// Balance between first (0.0) and second (1.0) source.
+        #[arg(long)]
+        blend_ratio: Option<f32>,
         #[command(flatten)]
         output: GenerationArgs,
     },
@@ -44,6 +47,9 @@ enum Command {
     Sketch {
         voice: PathBuf,
         instrument: String,
+        /// Optional transform strength override (default 0.35).
+        #[arg(long)]
+        strength: Option<f32>,
         #[command(flatten)]
         output: GenerationArgs,
     },
@@ -55,6 +61,9 @@ enum Command {
         source: Option<PathBuf>,
         #[arg(long, default_value = "3")]
         count: NonZeroU8,
+        /// Optional transform strength override when --source is given (default 0.20).
+        #[arg(long)]
+        strength: Option<f32>,
         #[command(flatten)]
         output: GenerationArgs,
     },
@@ -93,7 +102,7 @@ struct GenerationArgs {
     /// Output directory for generated WAV files.
     #[arg(long, default_value = ".")]
     out: PathBuf,
-    /// auto, stability or elevenlabs
+    /// auto, stability, elevenlabs, fal or lyria
     #[arg(long, default_value = "auto")]
     provider: Provider,
     #[arg(long)]
@@ -104,7 +113,7 @@ struct GenerationArgs {
     steps: Option<u8>,
     #[arg(long)]
     cfg_scale: Option<f32>,
-    /// Ask ElevenLabs for a looping sound.
+    /// Ask ElevenLabs for a looping sound or cut a bar-aligned loop.
     #[arg(long = "loop")]
     loop_audio: bool,
     /// Request ElevenLabs WAV at 44.1 kHz (Pro plan).
@@ -112,6 +121,24 @@ struct GenerationArgs {
     wav: bool,
     #[arg(long)]
     prompt_influence: Option<f32>,
+    /// Optional fal.ai model path (e.g. fal-ai/stable-audio-25).
+    #[arg(long)]
+    fal_model: Option<String>,
+    /// Optional Lyria RealTime density steering (0..1).
+    #[arg(long)]
+    density: Option<f32>,
+    /// Optional Lyria RealTime brightness steering (0..1).
+    #[arg(long)]
+    brightness: Option<f32>,
+    /// Optional intentional pitch warp in fractional semitones (e.g. +3.37 or -7.5).
+    #[arg(long, allow_negative_numbers = true)]
+    pitch_shift: Option<f32>,
+    /// Optional target scale for key fitting or Lyria steering (e.g. "D Dorian" or "free").
+    #[arg(long)]
+    target_scale: Option<String>,
+    /// Snap generated pitch into --target-scale / --hint-key in a single pass.
+    #[arg(long)]
+    fit_key: bool,
     #[command(flatten)]
     hints: HintArgs,
 }
@@ -142,19 +169,26 @@ fn main() {
 }
 
 fn run(command: Command) -> Result<()> {
-    let (prompt, shape, output) = match command {
-        Command::Text { prompt, output } => (prompt, Shape::Text, output),
+    let (prompt, shape, output, strength_override, blend_ratio) = match command {
+        Command::Text { prompt, output } => (prompt, Shape::Text, output, None, None),
         Command::Transform {
             source,
             prompt,
             strength,
             output,
-        } => (prompt, Shape::Transform { source, strength }, output),
+        } => (
+            prompt,
+            Shape::Transform { source, strength },
+            output,
+            None,
+            None,
+        ),
         Command::Blend {
             first,
             second,
             prompt,
             strength,
+            blend_ratio,
             output,
         } => (
             prompt,
@@ -164,18 +198,28 @@ fn run(command: Command) -> Result<()> {
                 strength,
             },
             output,
+            None,
+            blend_ratio,
         ),
         Command::Sketch {
             voice,
             instrument,
+            strength,
             output,
-        } => (instrument, Shape::Sketch { voice }, output),
+        } => (instrument, Shape::Sketch { voice }, output, strength, None),
         Command::Variations {
             prompt,
             source,
             count,
+            strength,
             output,
-        } => (prompt, Shape::Variations { source, count }, output),
+        } => (
+            prompt,
+            Shape::Variations { source, count },
+            output,
+            strength,
+            None,
+        ),
         Command::Analyse { file, hints } => {
             let audio = Audio::read(file)?;
             println!(
@@ -245,6 +289,8 @@ fn run(command: Command) -> Result<()> {
     let mut request = GenerationRequest::new(output.name, prompt, shape, output.out);
     request.provider = output.provider;
     request.hints = output.hints.into();
+    request.target_scale = output.target_scale;
+    request.fit_key = output.fit_key;
     request.options = GenerationOptions {
         seconds: output.seconds,
         seed: output.seed,
@@ -253,6 +299,13 @@ fn run(command: Command) -> Result<()> {
         loop_audio: output.loop_audio,
         eleven_wav: output.wav,
         prompt_influence: output.prompt_influence,
+        strength: strength_override,
+        blend_ratio,
+        fal_model: output.fal_model,
+        density: output.density,
+        brightness: output.brightness,
+        weighted_prompts: Vec::new(),
+        pitch_shift_semitones: output.pitch_shift,
     };
     println!("{}", serde_json::to_string_pretty(&generate(&request)?)?);
     Ok(())

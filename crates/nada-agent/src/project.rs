@@ -242,6 +242,8 @@ impl<'a> Draft<'a> {
                     match provenance.provider {
                         Provider::Stability => "stability",
                         Provider::ElevenLabs => "elevenlabs",
+                        Provider::Fal => "fal",
+                        Provider::Lyria => "lyria",
                         Provider::Auto => "auto",
                     },
                 ),
