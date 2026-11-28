@@ -273,3 +273,15 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 50
 
 > kijk het weer goed na met neon achteraf
+
+### 51
+
+> 2. Klank die niet in slaap kan vallen (anti-autopiloot):
+>       • Het brein valt in slaap zodra het kan voorspellen wat er over 200 milliseconden gebeurt.
+>       • Precies daarom passen dingen als Memory (herhaling vervaagt, verrassing ontwaakt), Chimera (klank die nergens onder te brengen is — geen enkel etiket werkt), Paint ("a different colour, a different
+>       light" letterlijk vertaald in geluid) en Capture Remainder (luisteren naar wat overblijft in de stilte) zo bizar goed.
+>       • De volgende stap daarin zou een stille "Presence / Unpredictable"-ader zijn: geen enkele herhaling van een loop klinkt exact hetzelfde — elke cyclus verschuift micro-organisch in ruimte, boventoon of
+>       adem, zodat een stuk een levend wezen blijft dat je aandacht vasthoudt.
+>   3. De AI niet als "hit-producer", maar als wekker:
+>       • In plaats van alleen "maak de drop harder", een assistent die begrijpt wat een drempelmoment is — hoe je iemand uit de slaap haalt door plotseling alle voorspelbare grondtonen weg te trekken met Mirror
+>       antimatter, door stilte te laten vallen waarin één Frost-kristal opbloeit, of door een bekend ritme via Gravity uit zijn baan te trekken.
