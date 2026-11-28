@@ -238,6 +238,12 @@ struct Strip {
     direct: Gate,
 }
 
+/// The stock rigs NeuralAmp uses when `model_a` or `model_b` is omitted.
+pub(crate) fn default_rig(field: &str) -> &'static str {
+    let keys = crate::devices::neural_amp::builtin_rig_keys();
+    if field == "model_b" { keys[1] } else { keys[0] }
+}
+
 struct Routing<'a> {
     sounds: &'a Mapping<usize>,
     buses: &'a Mapping<usize>,
@@ -303,12 +309,30 @@ impl Strip {
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
             let sample = (d.kind == "sampler").then(|| routing.assets.sampler(sound.unwrap()));
             let pad_waves = pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
-            Processor::new(d, Instrument::new(&d.kind, sound, pads, sample, pad_waves))
+            // Sound DNA is analysed here, off the audio thread, and cached in the assets.
+            let corners =
+                (d.kind == "chimera").then(|| routing.assets.chimera_corners(routing.project, d));
+            Processor::new(
+                d,
+                Instrument::new(&d.kind, sound, pads, sample, pad_waves, corners),
+            )
         });
-        let mut effects: Vec<_> = fx
-            .iter()
-            .map(|d| Processor::new(d, Effect::new(&d.kind, routing.tempo)))
-            .collect();
+        let mut effects = Vec::with_capacity(fx.len());
+        for (i, d) in fx.iter().enumerate() {
+            let dsp = if d.kind == "neural_amp" {
+                let [a, b] = [(&d.model_a, "model_a"), (&d.model_b, "model_b")].map(|(m, f)| {
+                    let name = m.as_deref().unwrap_or(default_rig(f));
+                    routing
+                        .assets
+                        .rig_or_fallback(name)
+                        .map_err(|e| format!("fx[{i}].{f}: {e}"))
+                });
+                Effect::neural_amp(a?, b?)
+            } else {
+                Effect::new(&d.kind, routing.tempo)
+            };
+            effects.push(Processor::new(d, dsp));
+        }
         let effect_names: Vec<_> = fx
             .iter()
             .map(|d| d.name.clone().unwrap_or_else(|| d.kind.clone()))

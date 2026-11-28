@@ -1,0 +1,95 @@
+# Every new device at once. Sounds resolve against examples/first.
+tempo_bpm = 120
+order = ["lead", "keys"]
+
+[sounds.glass]
+file = "sounds/glass.wav"
+root_note = 62
+
+[sounds.reed]
+file = "sounds/reed.wav"
+root_note = 50
+
+[tracks.lead]
+gain_db = -6
+
+[tracks.lead.instrument]
+kind = "chimera"
+corners = ["glass", "throat_choir", "reed", "ice_marimba"]
+params = { morph_x = 0.3, orbit_depth = 0.4, orbit_shape = "chaos", attack_corner = "c", attack_graft = 0.5, body_warp = 0.2, formant_shift = -3 }
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = '''
+0 D4 2 0.8
+0 F4+35c 2 0.7
+0 A4 2 0.7
+0 C5 2 0.6
+2 D4 1.5 0.8
+3 E4-20c 1 0.7
+'''
+
+[[tracks.lead.fx]]
+name = "amp"
+kind = "neural_amp"
+model_a = "tape_console"
+model_b = "sub_fuzz"
+params = { morph = 0.4, route = "series", cabinet = "tiny_radio", sag = 0.3 }
+
+[[tracks.lead.fx]]
+name = "fossil"
+kind = "memory"
+params = { span_ms = 400 }
+
+[[tracks.lead.fx]]
+name = "weather"
+kind = "erosion"
+params = { material = "rust", age = 0.5 }
+
+[tracks.lead.automation]
+"instrument.morph_y" = [[0, 0.1], [4, 0.9]]
+"fx.amp.mutate" = [[0, 0], [4, 0.6]]
+
+[tracks.keys]
+gain_db = -8
+
+[tracks.keys.instrument]
+kind = "synth"
+
+[[tracks.keys.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+loop_beats = 1
+notes = '''
+0 D3 0.5 0.8
+0.5 A3 0.25 0.6
+'''
+
+[[tracks.keys.fx]]
+name = "orbit"
+kind = "gravity"
+
+[[tracks.keys.fx]]
+name = "fold"
+kind = "mirror"
+params = { glide = -0.4 }
+
+[[tracks.keys.fx]]
+name = "life"
+kind = "symbiosis"
+sidechain = "lead"
+params = { bond = "predator", appetite = 0.8 }
+
+[[tracks.keys.fx]]
+name = "plain_amp"
+kind = "neural_amp"
+
+[tracks.keys.automation]
+"fx.life.appetite" = [[0, 0.2], [4, 0.9]]
+
+[[master.fx]]
+name = "limiter"
+kind = "limiter"

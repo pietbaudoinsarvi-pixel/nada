@@ -2190,6 +2190,25 @@ impl Studio {
         } else if let Some(device) = &mut t.instrument {
             match device.kind.as_str() {
                 "sampler" | "texture" => device.sound = Some(name.into()),
+                "chimera" => {
+                    // The sound takes the first corner still holding an archetype.
+                    use nada_core::devices::chimera::{Archetype, DEFAULT_CORNERS};
+                    let mut corners: Vec<String> = (0..4)
+                        .map(|i| {
+                            device
+                                .corners
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| DEFAULT_CORNERS[i].key().into())
+                        })
+                        .collect();
+                    let i = corners
+                        .iter()
+                        .position(|c| Archetype::from_key(c).is_some())
+                        .unwrap_or(0);
+                    corners[i] = name.into();
+                    device.corners = corners;
+                }
                 "drums" => {
                     let pitch = sound.root_note.unwrap_or(36).to_string();
                     device.pads.entry(pitch).or_insert_with(Pad::default).sound = name.into();

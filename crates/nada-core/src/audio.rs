@@ -16,7 +16,12 @@ use rubato::{
 
 use crate::{
     Project, SAMPLE_RATE,
-    devices::{SamplerWave, Sinc},
+    devices::{
+        SamplerWave, Sinc,
+        chimera::{Archetype, DEFAULT_CORNERS, TimbreDna},
+        neural_amp::{NamModel, find_rig, load_rig},
+    },
+    project::Device,
 };
 
 pub type Frame = [f32; 2];
@@ -25,6 +30,9 @@ pub type Frame = [f32; 2];
 type FitKey = (usize, usize, usize, u64, u64);
 type FitCache = Arc<Mutex<BTreeMap<FitKey, Arc<[Frame]>>>>;
 type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
+/// Chimera analyses keyed by the decoded audio they came from and its root note.
+type DnaCache = Arc<Mutex<Vec<(Arc<[Frame]>, Option<u8>, Arc<TimbreDna>)>>>;
+type RigCache = Arc<Mutex<BTreeMap<String, Arc<NamModel>>>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct FileStamp {
@@ -51,6 +59,10 @@ pub struct Assets {
     files: Arc<BTreeMap<String, String>>,
     unavailable: Arc<BTreeMap<String, String>>,
     decoded: Arc<BTreeMap<PathBuf, DecodedEntry>>,
+    dnas: DnaCache,
+    rigs: RigCache,
+    dir: PathBuf,
+    lenient: bool,
 }
 
 impl Assets {
@@ -139,11 +151,91 @@ impl Assets {
             files: Arc::new(files),
             unavailable: Arc::new(unavailable),
             decoded: Arc::new(decoded),
+            dnas: previous.map(|p| p.dnas.clone()).unwrap_or_default(),
+            rigs: previous.map(|p| p.rigs.clone()).unwrap_or_default(),
+            dir: root,
+            lenient: show_unavailable,
         };
         if let Some(prev) = previous {
             next.reuse_fits(prev);
         }
+        if !show_unavailable {
+            let mut problems = Vec::new();
+            for (path, d) in project.devices() {
+                for (field, model) in [("model_a", &d.model_a), ("model_b", &d.model_b)] {
+                    if let Some(name) = model
+                        && let Err(e) = next.rig(name)
+                    {
+                        problems.push(format!("{path}.{field}: {e}"));
+                    }
+                }
+            }
+            if !problems.is_empty() {
+                return Err(problems.join("\n"));
+            }
+        }
         Ok(next)
+    }
+
+    /// The DNA a Chimera corner names: a project sound first, else an archetype key.
+    pub fn chimera_corner(&self, project: &Project, name: &str) -> Option<Arc<TimbreDna>> {
+        match self.files.keys().position(|k| k == name) {
+            Some(id) => Some(self.dna(id, name, project.sounds.get(name)?.root_note)),
+            None => Archetype::from_key(name).map(Archetype::dna),
+        }
+    }
+
+    /// The four corners of a Chimera device, defaults filling any that are missing.
+    pub fn chimera_corners(&self, project: &Project, device: &Device) -> [Arc<TimbreDna>; 4] {
+        std::array::from_fn(|i| {
+            device
+                .corners
+                .get(i)
+                .and_then(|name| self.chimera_corner(project, name))
+                .unwrap_or_else(|| DEFAULT_CORNERS[i].dna())
+        })
+    }
+
+    /// The timbre of a sound for a Chimera corner, analysed once off the audio thread.
+    fn dna(&self, id: usize, name: &str, root_note: Option<u8>) -> Arc<TimbreDna> {
+        let samples = &self.samples[id];
+        let mut cache = self.dnas.lock().expect("dna cache poisoned");
+        if let Some((_, _, dna)) = cache
+            .iter()
+            .find(|(audio, root, _)| Arc::ptr_eq(audio, samples) && *root == root_note)
+        {
+            return dna.clone();
+        }
+        // Forget analyses of audio no other asset set holds any more.
+        cache.retain(|(audio, _, _)| Arc::strong_count(audio) > 1);
+        let root_hz = root_note.map(|n| 440. * 2f32.powf((f32::from(n) - 69.) / 12.));
+        let dna = Arc::new(TimbreDna::from_audio(name, samples, root_hz));
+        cache.push((samples.clone(), root_note, dna.clone()));
+        dna
+    }
+
+    /// Load a NeuralAmp rig by its project name. Studio sessions fall back to the
+    /// stock tube amp for a missing capture; [`Assets::rig_error`] says why.
+    pub fn rig(&self, name: &str) -> Result<Arc<NamModel>, String> {
+        let mut cache = self.rigs.lock().expect("rig cache poisoned");
+        if let Some(model) = cache.get(name) {
+            return Ok(model.clone());
+        }
+        let model = find_rig(name, Some(&self.dir)).and_then(|rig| load_rig(&rig))?;
+        cache.insert(name.to_owned(), model.clone());
+        Ok(model)
+    }
+
+    pub(crate) fn rig_or_fallback(&self, name: &str) -> Result<Arc<NamModel>, String> {
+        match self.rig(name) {
+            Err(_) if self.lenient => self.rig(crate::devices::neural_amp::builtin_rig_keys()[0]),
+            other => other,
+        }
+    }
+
+    /// Why a NeuralAmp rig name cannot be loaded, if it cannot.
+    pub fn rig_error(&self, name: &str) -> Option<String> {
+        self.rig(name).err()
     }
 
     pub(crate) fn sampler(&self, id: usize) -> (Arc<SamplerWave>, &'static Sinc) {

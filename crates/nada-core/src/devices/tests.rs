@@ -105,7 +105,7 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
     ];
     let p = parameters("texture", &[("attack_ms", 0.), ("release_ms", 10.)]);
     let run = || {
-        let mut instrument = Instrument::new("texture", Some(0), vec![], None, None);
+        let mut instrument = Instrument::new("texture", Some(0), vec![], None, None, None);
         instrument.note_on(62, 0.0, 0.8, 12000, &p, &[60], Some((0, 0)));
         (0..14000)
             .map(|_| instrument.process(&p, &sound, 120.))
@@ -121,7 +121,7 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
 fn drum_pad_parameters_apply_to_sounding_hits() {
     let mut pads = vec![None; 128];
     pads[36] = Some((0, [crate::dsp::Ramp::new(0.); 5]));
-    let mut drum = Instrument::new("drums", None, pads, None, None);
+    let mut drum = Instrument::new("drums", None, pads, None, None, None);
     let sound = vec![vec![[0.25; 2]; 960]];
     let p = parameters("drums", &[]);
     drum.note_on(36, 0.0, 1., 1, &p, &[60], Some((0, 0)));
@@ -427,7 +427,7 @@ fn synth_lfo_rate_automation_has_no_phase_jump_and_unison_scales_sqrt() {
         .iter()
         .position(|k| k.name == "lfo_rate_hz")
         .unwrap();
-    let mut inst = Instrument::new("synth", None, vec![], None, None);
+    let mut inst = Instrument::new("synth", None, vec![], None, None, None);
     inst.note_on(69, 0.0, 1.0, 48_000, &p, &[], Some((0, 0)));
     let mut prev = 0.0f32;
     let mut max_jump = 0.0f32;
@@ -459,7 +459,7 @@ fn synth_lfo_rate_automation_has_no_phase_jump_and_unison_scales_sqrt() {
                 ("spread_cents", 20.),
             ],
         );
-        let mut s = Instrument::new("synth", None, vec![], None, None);
+        let mut s = Instrument::new("synth", None, vec![], None, None, None);
         s.note_on(60, 0.0, 1.0, 24_000, &pu, &[], Some((0, 0)));
         let mut sq = 0.0f64;
         for n in 0..16_000 {
@@ -501,7 +501,7 @@ fn texture_non_looping_grains_do_not_click_at_sample_boundary() {
             ("randomness", 0.2),
         ],
     );
-    let mut inst = Instrument::new("texture", Some(0), vec![], None, None);
+    let mut inst = Instrument::new("texture", Some(0), vec![], None, None, None);
     inst.note_on(60, 0.0, 1.0, 24_000, &p, &[60], Some((0, 0)));
     let mut prev = 0.0f32;
     let mut max_step = 0.0f32;

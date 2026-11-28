@@ -124,7 +124,44 @@ impl Archetype {
             Archetype::ElectricBow => "Electric Bow",
         }
     }
+
+    /// The name `project.toml` uses, e.g. `bowed_glass`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Archetype::BowedGlass => "bowed_glass",
+            Archetype::ThroatChoir => "throat_choir",
+            Archetype::BronzeReed => "bronze_reed",
+            Archetype::SubOrgan => "sub_organ",
+            Archetype::PluckedMembrane => "plucked_membrane",
+            Archetype::VaporBrass => "vapor_brass",
+            Archetype::IceMarimba => "ice_marimba",
+            Archetype::ElectricBow => "electric_bow",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// The shared, analysed DNA of this archetype, built once per process.
+    pub fn dna(self) -> Arc<TimbreDna> {
+        static ALL: std::sync::OnceLock<Vec<Arc<TimbreDna>>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            Self::ALL
+                .map(|a| Arc::new(TimbreDna::archetype(a)))
+                .to_vec()
+        })[self as usize]
+            .clone()
+    }
 }
+
+/// Corners A to D when a project names none.
+pub const DEFAULT_CORNERS: [Archetype; 4] = [
+    Archetype::BowedGlass,
+    Archetype::ThroatChoir,
+    Archetype::PluckedMembrane,
+    Archetype::VaporBrass,
+];
 
 /// The timbre of one sound, small and fixed in size so two of them can be interpolated.
 ///
@@ -1661,7 +1698,6 @@ impl ChimeraEngine {
     /// follows the newest held note through its attack and shows the sustained body when
     /// no key is down.
     pub fn preview_spectrum(&self, params: &ChimeraParams) -> [f32; 32] {
-        let (x, y) = self.active_xy(params);
         let seconds = self
             .voices
             .iter()
@@ -1669,6 +1705,12 @@ impl ChimeraEngine {
             .map(|voice| voice.age)
             .min()
             .map_or(DNA_SECONDS, |age| age as f32 / RATE);
+        self.preview_spectrum_at(params, seconds)
+    }
+
+    /// The harmonic profile `seconds` into a note, for a display that plays no notes.
+    pub fn preview_spectrum_at(&self, params: &ChimeraParams, seconds: f32) -> [f32; 32] {
+        let (x, y) = self.active_xy(params);
         let formant = bounded(params.formant_shift, -24.0, 24.0, 0.0);
         let amps = hybrid(
             &self.corners,

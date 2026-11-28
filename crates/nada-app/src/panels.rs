@@ -196,6 +196,7 @@ fn used_sounds(project: &Project) -> BTreeSet<&str> {
                 .iter()
                 .map(String::as_str)
                 .chain(d.pads.values().map(|p| p.sound.as_str()))
+                .chain(d.corners.iter().map(String::as_str))
         })
     }
     project

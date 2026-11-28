@@ -1,9 +1,16 @@
+use super::experimental::{
+    ErosionMaterial, ErosionParams, ErosionProcessor, GravityParams, GravityProcessor,
+    MemoryParams, MemoryProcessor, MirrorParams, MirrorProcessor, SymbiosisBond, SymbiosisParams,
+    SymbiosisProcessor,
+};
+use super::neural_amp::{CabinetKind, CrossRoute, NamModel, NeuralAmpParams, NeuralAmpProcessor};
 use super::{
-    RATE, Svf, amp, blend, compressor, delay, eq, filter, limiter, lowpass, modulation, reverb,
-    saturation, width,
+    RATE, Svf, amp, blend, compressor, delay, eq, filter, knobs, limiter, lowpass, modulation,
+    reverb, saturation, width,
 };
 use crate::dsp::{Ramp, zap};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 type Frame = [f32; 2];
@@ -92,6 +99,12 @@ enum State {
     Reverb(Box<Room>),
     Modulation(Box<Modulator>),
     Limiter(Box<LookaheadLimiter>),
+    NeuralAmp(Box<NeuralAmpProcessor>),
+    Memory(Box<MemoryProcessor>),
+    Gravity(Box<GravityProcessor>),
+    Erosion(Box<ErosionProcessor>),
+    Mirror(Box<MirrorProcessor>),
+    Symbiosis(Box<SymbiosisProcessor>),
 }
 
 impl Effect {
@@ -111,8 +124,23 @@ impl Effect {
             "reverb" => State::Reverb(Box::new(Room::new())),
             "modulation" => State::Modulation(Box::new(Modulator::new())),
             "limiter" => State::Limiter(Box::new(LookaheadLimiter::new())),
+            "memory" => State::Memory(Box::new(MemoryProcessor::new(RATE as f32))),
+            "gravity" => State::Gravity(Box::new(GravityProcessor::new(RATE as f32))),
+            "erosion" => State::Erosion(Box::new(ErosionProcessor::new(RATE as f32))),
+            "mirror" => State::Mirror(Box::new(MirrorProcessor::new(RATE as f32))),
+            "symbiosis" => State::Symbiosis(Box::new(SymbiosisProcessor::new(RATE as f32))),
+            "neural_amp" => State::NeuralAmp(Box::default()),
             _ => unreachable!("validated effect {kind}"),
         })
+    }
+
+    /// A NeuralAmp with its two loaded models, built on the control thread.
+    pub(crate) fn neural_amp(a: Arc<NamModel>, b: Arc<NamModel>) -> Self {
+        Self(State::NeuralAmp(Box::new(NeuralAmpProcessor::new(
+            RATE as f32,
+            a,
+            Some(b),
+        ))))
     }
 
     pub(crate) fn set_oversample(&mut self, enabled: bool) {
@@ -171,6 +199,13 @@ impl Effect {
                 limits(reverb::Slot::pre_delay_ms as usize).1 * 0.001 + 0.1
             }
             State::Modulation(_) if limits(modulation::Slot::mix as usize).1 > 0. => 0.024,
+            // Recollections and reflections replay up to their whole window later.
+            State::Memory(_) if limits(knobs::memory::Slot::mix as usize).1 > 0. => {
+                limits(knobs::memory::Slot::span_ms as usize).1 * 0.001
+            }
+            State::Mirror(_) if limits(knobs::mirror::Slot::mix as usize).1 > 0. => {
+                limits(knobs::mirror::Slot::fold_ms as usize).1 * 0.002
+            }
             _ => 0.,
         };
         (seconds * RATE).ceil() as u64 + u64::from(seconds > 0.)
@@ -207,7 +242,107 @@ impl Effect {
             State::Reverb(room) => room.process(input, params),
             State::Modulation(modulator) => modulator.process(input, params),
             State::Limiter(lim) => lim.process(input, params),
+            State::NeuralAmp(amp) => amp.process_frame(input, &neural_amp_params(params)),
+            State::Memory(fx) => {
+                use knobs::memory::Slot::*;
+                let p = |s: knobs::memory::Slot| params[s as usize] as f32;
+                let knobs = MemoryParams {
+                    forgetting: p(forgetting),
+                    vividness: p(vividness),
+                    drift_cents: p(drift_cents),
+                    span_ms: p(span_ms),
+                    mix: p(mix),
+                };
+                fx.process_frame(input, &knobs)
+            }
+            State::Gravity(fx) => {
+                use knobs::gravity::Slot::*;
+                let p = |s: knobs::gravity::Slot| params[s as usize] as f32;
+                let knobs = GravityParams {
+                    mass: p(mass),
+                    orbit: p(orbit),
+                    doppler: p(doppler),
+                    damping: p(damping),
+                    mix: p(mix),
+                };
+                fx.process_frame(input, &knobs)
+            }
+            State::Erosion(fx) => {
+                use knobs::erosion::Slot::*;
+                let p = |s: knobs::erosion::Slot| params[s as usize] as f32;
+                let knobs = ErosionParams {
+                    material: match params[material as usize] as u8 {
+                        0 => ErosionMaterial::Rust,
+                        2 => ErosionMaterial::Wind,
+                        3 => ErosionMaterial::Moss,
+                        _ => ErosionMaterial::Frost,
+                    },
+                    age: p(age),
+                    exposure: p(exposure),
+                    heal: p(heal),
+                    mix: p(mix),
+                };
+                fx.process_frame(input, &knobs)
+            }
+            State::Mirror(fx) => {
+                use knobs::mirror::Slot::*;
+                let p = |s: knobs::mirror::Slot| params[s as usize] as f32;
+                let knobs = MirrorParams {
+                    fold_ms: p(fold_ms),
+                    sensitivity: p(sensitivity),
+                    antimatter: p(antimatter),
+                    glide: p(glide),
+                    mix: p(mix),
+                };
+                fx.process_frame(input, &knobs)
+            }
+            State::Symbiosis(fx) => {
+                use knobs::symbiosis::Slot::*;
+                let p = |s: knobs::symbiosis::Slot| params[s as usize] as f32;
+                let knobs = SymbiosisParams {
+                    bond: match params[bond as usize] as u8 {
+                        0 => SymbiosisBond::Predator,
+                        2 => SymbiosisBond::Parasite,
+                        _ => SymbiosisBond::Mutual,
+                    },
+                    metabolism: p(metabolism),
+                    appetite: p(appetite),
+                    resonance: p(resonance),
+                    mix: p(mix),
+                };
+                fx.process_frame(input, detector, &knobs)
+            }
         }
+    }
+}
+
+/// Map the `neural_amp` knob block onto the engine's controls. The rack uses the
+/// same mapping to draw the transfer curve.
+pub fn neural_amp_params(params: &[f64]) -> NeuralAmpParams {
+    use knobs::neural_amp::Slot::*;
+    let p = |s: knobs::neural_amp::Slot| params[s as usize] as f32;
+    NeuralAmpParams {
+        input_db: p(input_db),
+        morph: p(morph),
+        route: match params[route as usize] as u8 {
+            1 => CrossRoute::Series,
+            2 => CrossRoute::RingCross,
+            _ => CrossRoute::Parallel,
+        },
+        sag: p(sag),
+        mutate: p(mutate),
+        feedback: p(feedback),
+        cabinet: match params[cabinet as usize] as u8 {
+            0 => CabinetKind::Off,
+            2 => CabinetKind::Vintage4x12,
+            3 => CabinetKind::TinyRadio,
+            4 => CabinetKind::CathedralHorn,
+            5 => CabinetKind::GlassResonator,
+            _ => CabinetKind::Open1x12,
+        },
+        tone: p(tone),
+        output_db: p(output_db),
+        mix: p(mix),
     }
 }
 
