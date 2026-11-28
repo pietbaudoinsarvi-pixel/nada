@@ -1532,6 +1532,7 @@ dependencies = [
  "nada-fit",
  "rtrb",
  "rubato 5.1.0",
+ "rustfft",
  "serde",
  "toml",
 ]
