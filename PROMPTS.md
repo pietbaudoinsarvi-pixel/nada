@@ -73,3 +73,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 8: goal set for the session
 
 > build the first version of nada
+
+### 9
+
+> give me links to make acounts on those websites
