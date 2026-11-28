@@ -3,6 +3,7 @@ pub mod chimera;
 mod effects;
 pub mod experimental;
 mod instruments;
+pub mod kala;
 pub mod neural_amp;
 mod sinc;
 pub(crate) use effects::Effect;
