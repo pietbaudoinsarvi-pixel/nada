@@ -1,5 +1,6 @@
-//! The operating system's own file choosers, the export dialog, the API key editor, and WAV
-//! import. Each part stands alone: the studio owns the state and acts on what comes back.
+//! The operating system's own file choosers, the export dialog, the API key editor, WAV import,
+//! and what the Paint tab reads and writes: images in, painted sound out. Each part stands
+//! alone: the studio owns the state and acts on what comes back.
 use crate::theme::*;
 use eframe::egui::{
     self, Align, Align2, FontId, Grid, Key, Layout, ProgressBar, Sense, Stroke, StrokeKind,
@@ -32,6 +33,7 @@ enum Chooser {
 enum Pick {
     Folder,
     OpenWav,
+    OpenImage,
     SaveWav,
 }
 
@@ -67,6 +69,15 @@ pub fn pick_wav_file(
     start: Option<&Path>,
 ) -> Result<FileDialogJob, String> {
     open(ctx, Pick::OpenWav, title, start)
+}
+
+/// Ask for an existing PNG or JPEG image, starting in the folder `start`.
+pub fn pick_image_file(
+    ctx: &egui::Context,
+    title: &str,
+    start: Option<&Path>,
+) -> Result<FileDialogJob, String> {
+    open(ctx, Pick::OpenImage, title, start)
 }
 
 /// Ask where to save a WAV file. `suggested` is the whole proposed path; the answer ends in `.wav`.
@@ -188,6 +199,9 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
             match pick {
                 Pick::Folder => command.arg("--directory"),
                 Pick::OpenWav => command.arg("--file-filter=WAV audio | *.wav *.WAV"),
+                Pick::OpenImage => {
+                    command.arg("--file-filter=Images | *.png *.jpg *.jpeg *.PNG *.JPG *.JPEG")
+                }
                 // zenity 4 always asks before overwriting; its old flag for that is on the way out.
                 Pick::SaveWav => command
                     .arg("--save")
@@ -207,12 +221,18 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
             let mut command = Command::new("kdialog");
             command.arg("--title").arg(title).arg(match pick {
                 Pick::Folder => "--getexistingdirectory",
-                Pick::OpenWav => "--getopenfilename",
+                Pick::OpenWav | Pick::OpenImage => "--getopenfilename",
                 Pick::SaveWav => "--getsavefilename",
             });
             command.arg(start.unwrap_or(Path::new(".")));
-            if pick != Pick::Folder {
-                command.arg("WAV audio (*.wav *.WAV)");
+            match pick {
+                Pick::Folder => {}
+                Pick::OpenImage => {
+                    command.arg("Images (*.png *.jpg *.jpeg *.PNG *.JPG *.JPEG)");
+                }
+                Pick::OpenWav | Pick::SaveWav => {
+                    command.arg("WAV audio (*.wav *.WAV)");
+                }
             }
             command
         }
@@ -226,6 +246,10 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                 Pick::Folder => "choose folder with prompt (item 1 of argv)".to_owned(),
                 Pick::OpenWav => {
                     "choose file with prompt (item 1 of argv) of type {\"wav\", \"wave\"}".into()
+                }
+                Pick::OpenImage => {
+                    "choose file with prompt (item 1 of argv) of type {\"png\", \"jpg\", \"jpeg\"}"
+                        .into()
                 }
                 Pick::SaveWav => {
                     "choose file name with prompt (item 1 of argv) default name (item 3 of argv)"
@@ -255,6 +279,13 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                     "$d = New-Object System.Windows.Forms.OpenFileDialog; \
                      $d.Title = $env:NADA_DIALOG_TITLE; \
                      $d.Filter = 'WAV audio (*.wav)|*.wav'; \
+                     if ($env:NADA_DIALOG_FOLDER) { $d.InitialDirectory = $env:NADA_DIALOG_FOLDER }; \
+                     if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) } else { exit 1 }"
+                }
+                Pick::OpenImage => {
+                    "$d = New-Object System.Windows.Forms.OpenFileDialog; \
+                     $d.Title = $env:NADA_DIALOG_TITLE; \
+                     $d.Filter = 'Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg'; \
                      if ($env:NADA_DIALOG_FOLDER) { $d.InitialDirectory = $env:NADA_DIALOG_FOLDER }; \
                      if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) } else { exit 1 }"
                 }
@@ -935,6 +966,31 @@ pub fn import_wav_into_project(
     let seconds = f64::from(reader.duration()) / f64::from(spec.sample_rate);
     drop(reader);
 
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let (name, path, mut file) = claim_sound(project_dir, project, &stem)?;
+    let copied = fs::File::open(source).and_then(|mut from| io::copy(&mut from, &mut file));
+    drop(file);
+    if let Err(error) = copied {
+        let _ = fs::remove_file(path);
+        return Err(format!("Could not copy {shown}: {error}"));
+    }
+    Ok(ImportedSound {
+        sound: Sound {
+            file: format!("sounds/{name}.wav"),
+            ..Sound::default()
+        },
+        name,
+        seconds,
+    })
+}
+
+/// Make `<project>/sounds` and claim a name in it that no sound or file there has yet. The
+/// claim is the empty `<name>.wav` itself, so two arrivals can never be given the same name.
+fn claim_sound(
+    project_dir: &Path,
+    project: &Project,
+    base: &str,
+) -> Result<(String, PathBuf, fs::File), String> {
     let folder = project_dir.join("sounds");
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let inside = folder.canonicalize().and_then(|folder| {
@@ -945,8 +1001,8 @@ pub fn import_wav_into_project(
     if !inside.map_err(|e| e.to_string())? {
         return Err("The sounds directory must be inside the project.".into());
     }
-    let base = slug(&source.file_stem().unwrap_or_default().to_string_lossy());
-    let (name, mut file) = (1..)
+    let base = slug(base);
+    (1..)
         .find_map(|i| {
             let name = if i == 1 {
                 base.clone()
@@ -956,26 +1012,130 @@ pub fn import_wav_into_project(
             if project.sounds.contains_key(&name) {
                 return None;
             }
-            match fs::File::create_new(folder.join(format!("{name}.wav"))) {
-                Ok(file) => Some(Ok((name, file))),
+            let path = folder.join(format!("{name}.wav"));
+            match fs::File::create_new(&path) {
+                Ok(file) => Some(Ok((name, path, file))),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
                 Err(e) => Some(Err(e.to_string())),
             }
         })
-        .expect("a free name")?;
-    let copied = fs::File::open(source).and_then(|mut from| io::copy(&mut from, &mut file));
-    drop(file);
-    if let Err(error) = copied {
-        let _ = fs::remove_file(folder.join(format!("{name}.wav")));
-        return Err(format!("Could not copy {shown}: {error}"));
+        .expect("a free name")
+}
+
+/// Write a sound painted in Nada into `<project>/sounds` as a stereo 48 kHz float WAV, under a
+/// name made from `base_name` that no sound or file there has yet. The audio is written beside
+/// its place and moved in, so the name never holds half a sound. `prompt_note` says how it was
+/// made, and adding the sound to the project is up to the caller.
+pub fn save_painted_wav_into_project(
+    project_dir: &Path,
+    project: &Project,
+    base_name: &str,
+    frames: &[nada_core::Frame],
+    prompt_note: Option<&str>,
+) -> Result<ImportedSound, String> {
+    let audio = nada_gen::Audio::from_stereo(frames.to_vec())
+        .map_err(|e| format!("The painted sound cannot be saved: {e}"))?;
+    let (name, path, claim) = claim_sound(project_dir, project, base_name)?;
+    drop(claim);
+    let draft = path.with_extension("wav.new");
+    let _ = fs::remove_file(&draft);
+    let written = audio
+        .save_wav(&draft)
+        .map_err(|e| e.to_string())
+        .and_then(|()| fs::rename(&draft, &path).map_err(|e| e.to_string()));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&draft);
+        let _ = fs::remove_file(&path);
+        return Err(format!("Could not write {}: {error}", path.display()));
     }
     Ok(ImportedSound {
         sound: Sound {
             file: format!("sounds/{name}.wav"),
+            prompt: prompt_note
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+                .map(str::to_owned),
+            provider: Some("Nada".into()),
+            model: Some("paint".into()),
             ..Sound::default()
         },
         name,
-        seconds,
+        seconds: audio.seconds(),
+    })
+}
+
+/// A picture decoded for the Paint canvas: 8-bit RGBA with straight alpha, row by row from the
+/// top, at most `IMAGE_CANVAS_SIDE` pixels on its longest side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedImage {
+    /// The file's stem as a name a sound made from it can carry.
+    pub name: String,
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// The largest image file Nada opens, and the largest picture it decodes.
+const IMAGE_FILE_BYTES: u64 = 32 << 20;
+const IMAGE_SOURCE_SIDE: u32 = 8192;
+/// What a larger picture is scaled down to: enough for the canvas, and quick to load.
+const IMAGE_CANVAS_SIDE: u32 = 1024;
+
+/// Whether the file's name says PNG or JPEG. For choosing what to do with a dropped file;
+/// `load_image_rgba` itself goes by what is in the file.
+pub fn is_supported_image(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Read a PNG or JPEG for the Paint canvas. A file that is too large, broken, or no image at
+/// all is refused with a message for the person; a large photo comes back scaled down.
+pub fn load_image_rgba(path: &Path) -> Result<LoadedImage, String> {
+    use image::ImageDecoder;
+    let shown = path.display();
+    let unreadable =
+        |error: &dyn std::fmt::Display| format!("{shown} is not an image Nada can read: {error}");
+    let file = fs::File::open(path).map_err(|e| unreadable(&e))?;
+    if file.metadata().map_err(|e| unreadable(&e))?.len() > IMAGE_FILE_BYTES {
+        return Err(format!(
+            "{shown} is larger than {} MB",
+            IMAGE_FILE_BYTES >> 20
+        ));
+    }
+    // The format is read from the file's first bytes, whatever its name says.
+    let mut decoder = image::ImageReader::new(io::BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|e| unreadable(&e))?
+        .into_decoder()
+        .map_err(|e| unreadable(&e))?;
+    let (width, height) = decoder.dimensions();
+    if width.max(height) > IMAGE_SOURCE_SIDE {
+        return Err(format!(
+            "{shown} is {width} × {height} pixels; the most is {IMAGE_SOURCE_SIDE} on a side"
+        ));
+    }
+    // A photo says beside its pixels which way is up.
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| unreadable(&e))?;
+    image.apply_orientation(orientation);
+    if image.width().max(image.height()) > IMAGE_CANVAS_SIDE {
+        image = image.resize(
+            IMAGE_CANVAS_SIDE,
+            IMAGE_CANVAS_SIDE,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let image = image.into_rgba8();
+    Ok(LoadedImage {
+        name: slug(&path.file_stem().unwrap_or_default().to_string_lossy()),
+        width: image.width() as usize,
+        height: image.height() as usize,
+        rgba: image.into_raw(),
     })
 }
 
@@ -1085,7 +1245,7 @@ mod tests {
         let bare = arguments(&command(Chooser::Osascript, Pick::Folder, "Open", None));
         assert!(bare[1].contains("choose folder") && !bare[1].contains("default location"));
 
-        for pick in [Pick::Folder, Pick::OpenWav, Pick::SaveWav] {
+        for pick in [Pick::Folder, Pick::OpenWav, Pick::OpenImage, Pick::SaveWav] {
             let windows = command(Chooser::PowerShell, pick, HOSTILE, Some(suggested));
             let args = arguments(&windows);
             assert_eq!(windows.get_program(), "powershell");
@@ -1094,7 +1254,7 @@ mod tests {
             assert!(!args[3].contains("rm -rf") && !args[3].contains("mine"));
             assert!(args[3].contains(match pick {
                 Pick::Folder => "FolderBrowserDialog",
-                Pick::OpenWav => "OpenFileDialog",
+                Pick::OpenWav | Pick::OpenImage => "OpenFileDialog",
                 Pick::SaveWav => "SaveFileDialog",
             }));
             let title = windows
@@ -1103,6 +1263,60 @@ mod tests {
                 .and_then(|(_, value)| value);
             assert_eq!(title, Some(HOSTILE.as_ref()));
         }
+    }
+
+    #[test]
+    fn the_image_chooser_lists_png_and_jpeg_and_runs_nothing_as_code() {
+        let start = Path::new("/pictures/it's \"mine\" $(x)");
+        let zenity = command(Chooser::Zenity, Pick::OpenImage, HOSTILE, Some(start));
+        assert_eq!(zenity.get_program(), "zenity");
+        assert_eq!(
+            arguments(&zenity),
+            [
+                "--file-selection".to_owned(),
+                format!("--title={HOSTILE}"),
+                "--file-filter=Images | *.png *.jpg *.jpeg *.PNG *.JPG *.JPEG".into(),
+                format!("--filename={}/", start.display()),
+            ]
+        );
+        let kdialog = command(Chooser::Kdialog, Pick::OpenImage, HOSTILE, Some(start));
+        assert_eq!(kdialog.get_program(), "kdialog");
+        assert_eq!(
+            arguments(&kdialog),
+            [
+                "--title",
+                HOSTILE,
+                "--getopenfilename",
+                &start.display().to_string(),
+                "Images (*.png *.jpg *.jpeg *.PNG *.JPG *.JPEG)"
+            ]
+        );
+
+        let mac = command(Chooser::Osascript, Pick::OpenImage, HOSTILE, Some(start));
+        let args = arguments(&mac);
+        assert_eq!(mac.get_program(), "osascript");
+        assert_eq!(args[0], "-e");
+        assert!(args[1].contains("choose file with prompt (item 1 of argv)"));
+        assert!(args[1].contains("of type {\"png\", \"jpg\", \"jpeg\"}"));
+        assert!(args[1].contains("default location (POSIX file (item 2 of argv))"));
+        assert!(!args[1].contains("rm -rf") && !args[1].contains("mine"));
+        assert_eq!(args[2], HOSTILE);
+        assert_eq!(args[3], start.display().to_string());
+
+        let windows = command(Chooser::PowerShell, Pick::OpenImage, HOSTILE, Some(start));
+        let args = arguments(&windows);
+        assert_eq!(args.len(), 4);
+        assert!(args[3].contains("OpenFileDialog"));
+        assert!(args[3].contains("$d.Filter = 'Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg';"));
+        assert!(!args[3].contains("rm -rf") && !args[3].contains("mine"));
+        let sent = |wanted: &str| {
+            windows
+                .get_envs()
+                .find(|(name, _)| *name == wanted)
+                .and_then(|(_, value)| value.map(|value| value.to_owned()))
+        };
+        assert_eq!(sent("NADA_DIALOG_TITLE"), Some(HOSTILE.into()));
+        assert_eq!(sent("NADA_DIALOG_FOLDER"), Some(start.into()));
     }
 
     #[test]
@@ -1483,5 +1697,301 @@ mod tests {
             !dir.join("sounds").exists()
                 || fs::read_dir(dir.join("sounds")).unwrap().next().is_none()
         );
+    }
+
+    /// A picture with a different colour in every corner, so a turn or a flip shows.
+    fn picture(width: u32, height: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([
+                (x * 255 / width.max(2).saturating_sub(1)) as u8,
+                (y * 255 / height.max(2).saturating_sub(1)) as u8,
+                90,
+                255,
+            ])
+        })
+    }
+
+    fn write_jpeg(path: &Path, picture: &image::RgbaImage, exif: Option<Vec<u8>>) {
+        use image::ImageEncoder;
+        let rgb = image::DynamicImage::ImageRgba8(picture.clone()).into_rgb8();
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(fs::File::create(path).unwrap(), 95);
+        if let Some(exif) = exif {
+            encoder.set_exif_metadata(exif).unwrap();
+        }
+        encoder
+            .write_image(
+                &rgb,
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_png_and_a_jpeg_load_as_rgba_with_a_name_from_the_file() {
+        let scratch = Scratch::new();
+        let mut drawn = picture(40, 24);
+        drawn.put_pixel(3, 2, image::Rgba([10, 200, 30, 0]));
+        drawn.put_pixel(4, 2, image::Rgba([250, 20, 30, 128]));
+        let png = scratch.0.join("Sunset Over Sea (1).PNG");
+        drawn.save(&png).unwrap();
+        let loaded = load_image_rgba(&png).unwrap();
+        assert_eq!(loaded.name, "sunset-over-sea-1");
+        assert_eq!((loaded.width, loaded.height), (40, 24));
+        // Small pictures are left exactly as they are, alpha and all.
+        assert_eq!(loaded.rgba, drawn.as_raw().as_slice());
+
+        let jpeg = scratch.0.join("holiday.jpeg");
+        write_jpeg(&jpeg, &picture(40, 24), None);
+        let loaded = load_image_rgba(&jpeg).unwrap();
+        assert_eq!(loaded.name, "holiday");
+        assert_eq!((loaded.width, loaded.height), (40, 24));
+        assert_eq!(loaded.rgba.len(), 40 * 24 * 4);
+        let corner = |x: usize, y: usize| &loaded.rgba[(y * 40 + x) * 4..][..4];
+        let near = |pixel: &[u8], wanted: [u8; 4]| {
+            pixel
+                .iter()
+                .zip(wanted)
+                .all(|(got, want)| got.abs_diff(want) <= 24)
+        };
+        assert!(near(corner(0, 0), [0, 0, 90, 255]));
+        assert!(near(corner(39, 0), [255, 0, 90, 255]));
+        assert!(near(corner(0, 23), [0, 255, 90, 255]));
+
+        // What is in the file decides, not what it is called.
+        let misnamed = scratch.0.join("really-a-png.jpg");
+        fs::copy(&png, &misnamed).unwrap();
+        assert_eq!(
+            load_image_rgba(&misnamed).unwrap().rgba,
+            drawn.as_raw().as_slice()
+        );
+
+        for name in ["a.png", "b.JPG", "c.Jpeg", "/pictures/d.e.PNG"] {
+            assert!(is_supported_image(Path::new(name)), "{name}");
+        }
+        for name in ["a.wav", "png", "b.png.txt", "c.gif", "jpeg/d"] {
+            assert!(!is_supported_image(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_large_picture_is_scaled_down_to_the_canvas() {
+        let scratch = Scratch::new();
+        for (name, (width, height), fitted) in [
+            ("wide.png", (2048, 1000), (1024, 500)),
+            ("tall.jpg", (300, 3000), (102, 1024)),
+            ("sliver.png", (4000, 2), (1024, 1)),
+            ("exact.png", (1024, 700), (1024, 700)),
+        ] {
+            let path = scratch.0.join(name);
+            if name.ends_with(".jpg") {
+                write_jpeg(&path, &picture(width, height), None);
+            } else {
+                picture(width, height).save(&path).unwrap();
+            }
+            let loaded = load_image_rgba(&path).unwrap();
+            assert_eq!((loaded.width, loaded.height), fitted, "{name}");
+            assert_eq!(loaded.rgba.len(), fitted.0 * fitted.1 * 4, "{name}");
+            // Still the same picture: red grows to the right, green grows downwards.
+            let at = |x: usize, y: usize| &loaded.rgba[(y * fitted.0 + x) * 4..][..4];
+            assert!(at(0, 0)[0] < 40 && at(fitted.0 - 1, 0)[0] > 215, "{name}");
+            if fitted.1 > 1 {
+                assert!(at(0, 0)[1] < 40 && at(0, fitted.1 - 1)[1] > 215, "{name}");
+            }
+            assert_eq!(at(fitted.0 / 2, fitted.1 / 2)[3], 255, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_photo_held_upright_loads_upright() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("portrait.jpg");
+        // Exif, little-endian: one entry, Orientation (0x0112) = 6, turn a quarter clockwise.
+        let exif = [
+            b"II*\0".as_slice(),
+            &8_u32.to_le_bytes(),
+            &1_u16.to_le_bytes(),
+            &0x0112_u16.to_le_bytes(),
+            &3_u16.to_le_bytes(),
+            &1_u32.to_le_bytes(),
+            &6_u32.to_le_bytes(),
+            &0_u32.to_le_bytes(),
+        ]
+        .concat();
+        write_jpeg(&path, &picture(48, 32), Some(exif));
+        let loaded = load_image_rgba(&path).unwrap();
+        assert_eq!((loaded.width, loaded.height), (32, 48));
+        // The stored top-left corner (dark) is now top-right; stored bottom-left (green) is top-left.
+        let at = |x: usize, y: usize| &loaded.rgba[(y * 32 + x) * 4..][..4];
+        assert!(at(31, 0)[0] < 40 && at(31, 0)[1] < 40);
+        assert!(at(0, 0)[0] < 40 && at(0, 0)[1] > 215);
+        assert!(at(31, 47)[0] > 215 && at(31, 47)[1] < 40);
+    }
+
+    #[test]
+    fn what_is_not_a_picture_nada_can_take_is_refused() {
+        let scratch = Scratch::new();
+        let text = scratch.0.join("notes.png");
+        fs::write(&text, "not a picture at all").unwrap();
+        let whole = scratch.0.join("whole.png");
+        picture(64, 64).save(&whole).unwrap();
+        let cut = scratch.0.join("cut.png");
+        let bytes = fs::read(&whole).unwrap();
+        fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        let empty = scratch.0.join("empty.jpg");
+        fs::write(&empty, "").unwrap();
+        for path in [
+            &text,
+            &cut,
+            &empty,
+            &scratch.0.join("absent.png"),
+            &scratch.0,
+        ] {
+            let error = load_image_rgba(path).unwrap_err();
+            assert!(error.contains("is not an image Nada can read"), "{error}");
+        }
+
+        // Too many bytes: refused before anything is decoded, even with a picture at the front.
+        let heavy = scratch.0.join("heavy.png");
+        fs::copy(&whole, &heavy).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&heavy).unwrap();
+        file.set_len(IMAGE_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let error = load_image_rgba(&heavy).unwrap_err();
+        assert!(error.ends_with("is larger than 32 MB"), "{error}");
+        // At the limit it loads: a PNG ends at its last chunk, whatever follows it.
+        let file = fs::OpenOptions::new().write(true).open(&heavy).unwrap();
+        file.set_len(IMAGE_FILE_BYTES).unwrap();
+        drop(file);
+        let loaded = load_image_rgba(&heavy).unwrap();
+        assert_eq!((loaded.width, loaded.height), (64, 64));
+
+        // Too many pixels: refused on the header alone.
+        let vast = scratch.0.join("vast.png");
+        image::GrayImage::new(IMAGE_SOURCE_SIDE + 1, 1)
+            .save(&vast)
+            .unwrap();
+        let error = load_image_rgba(&vast).unwrap_err();
+        assert!(error.contains("8193 × 1 pixels"), "{error}");
+        let widest = scratch.0.join("widest.png");
+        image::GrayImage::new(IMAGE_SOURCE_SIDE, 1)
+            .save(&widest)
+            .unwrap();
+        let loaded = load_image_rgba(&widest).unwrap();
+        assert_eq!((loaded.width, loaded.height), (1024, 1));
+    }
+
+    #[test]
+    fn a_painted_sound_lands_whole_under_a_name_of_its_own() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("song");
+        fs::create_dir_all(&dir).unwrap();
+        let mut project = Project::default();
+        let frames: Vec<nada_core::Frame> = (0..12_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.;
+                [
+                    (t * 440. * std::f32::consts::TAU).sin() * 0.5,
+                    (t * 660. * std::f32::consts::TAU).sin() * 1.5,
+                ]
+            })
+            .collect();
+
+        let first = save_painted_wav_into_project(
+            &dir,
+            &project,
+            "Sunset Over Sea",
+            &frames,
+            Some("  image: sunset.jpg, 8 s, warm  "),
+        )
+        .unwrap();
+        assert_eq!(first.name, "sunset-over-sea");
+        assert_eq!(first.seconds, 0.25);
+        assert_eq!(
+            first.sound,
+            Sound {
+                file: "sounds/sunset-over-sea.wav".into(),
+                prompt: Some("image: sunset.jpg, 8 s, warm".into()),
+                provider: Some("Nada".into()),
+                model: Some("paint".into()),
+                ..Sound::default()
+            }
+        );
+        let mut wav = hound::WavReader::open(dir.join(&first.sound.file)).unwrap();
+        assert_eq!(
+            wav.spec(),
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            }
+        );
+        // Float all the way: nothing is clipped or rounded on the way to disk.
+        let samples: Vec<f32> = wav.samples::<f32>().map(Result::unwrap).collect();
+        assert_eq!(samples, frames.as_flattened());
+        project.sounds.insert(first.name, first.sound);
+
+        // The same name again, a name only the project has, and a name only a file has.
+        let second =
+            save_painted_wav_into_project(&dir, &project, "Sunset Over Sea", &frames, None)
+                .unwrap();
+        assert_eq!(second.sound.file, "sounds/sunset-over-sea-2.wav");
+        assert_eq!(second.sound.prompt, None);
+        project
+            .sounds
+            .insert("sunset-over-sea-3".into(), Sound::default());
+        fs::write(dir.join("sounds/sunset-over-sea-4.wav"), "kept").unwrap();
+        let third =
+            save_painted_wav_into_project(&dir, &project, "sunset over sea", &frames, Some(" "))
+                .unwrap();
+        assert_eq!(third.name, "sunset-over-sea-5");
+        assert_eq!(third.sound.prompt, None);
+        assert_eq!(
+            fs::read(dir.join("sounds/sunset-over-sea-4.wav")).unwrap(),
+            b"kept"
+        );
+        assert_eq!(
+            save_painted_wav_into_project(&dir, &project, "", &frames, None)
+                .unwrap()
+                .name,
+            "sound"
+        );
+
+        // Nothing but the four sounds and the file that was there: no drafts left behind.
+        let mut files: Vec<String> = fs::read_dir(dir.join("sounds"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "sound.wav",
+                "sunset-over-sea-2.wav",
+                "sunset-over-sea-4.wav",
+                "sunset-over-sea-5.wav",
+                "sunset-over-sea.wav",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_painted_sound_that_is_empty_or_broken_never_lands_in_the_project() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("song");
+        fs::create_dir_all(&dir).unwrap();
+        let project = Project::default();
+        for frames in [vec![], vec![[0.1, f32::NAN]], vec![[f32::INFINITY, 0.]]] {
+            let error =
+                save_painted_wav_into_project(&dir, &project, "paint", &frames, None).unwrap_err();
+            assert!(
+                error.starts_with("The painted sound cannot be saved"),
+                "{error}"
+            );
+        }
+        assert!(!dir.join("sounds").exists());
     }
 }
