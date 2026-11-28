@@ -113,3 +113,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 18
 
 > kijk inderdaad lekker af bij de beste open source daw's niet nessecarily(alleen) ai daw's maar gewoon om de basis goed te krijgen.
+
+### 19
+
+> open nada zodat ik het kan proberen
