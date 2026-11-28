@@ -335,7 +335,7 @@ fn inserting_an_effect_keeps_automation_on_the_named_echo() {
 }
 
 #[test]
-fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
+fn audio_clip_offset_loop_reverse_gain_and_fades_land_on_samples() {
     let dir = Session::new(SAMPLE_RATE, [1., 2., 3., 4., 5., 6.]);
     let render = |fields| {
         dir.render(&format!("{AUDIO}{fields}"), 8, None)
@@ -352,42 +352,84 @@ fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
         [0., 5., 4., 0., 0., 0., 0., 0.]
     );
     assert_eq!(
-        render("transpose_semitones=12"),
-        [0., 3., 0., 0., 0., 0., 0., 0.]
-    );
-    assert_eq!(
         render("gain_db=-6.020599913\nfade_in_ms=0.04166667\nfade_out_ms=0.04166667"),
         [0., 0.5, 1.5, 2., 1.25, 0., 0., 0.]
     );
 }
 
+fn fitted_loop() -> (Session, String) {
+    let dir = Session::new(
+        SAMPLE_RATE,
+        (0..115_200).map(|n| {
+            let tone = 0.16 * (TAU * 440. * n as f32 / SAMPLE_RATE as f32).sin();
+            let from_beat = n % 28_800;
+            let click = if from_beat < 120 {
+                0.75 * (1. - from_beat as f32 / 120.) * (-1.0f32).powi(n % 2)
+            } else {
+                0.
+            };
+            tone + click
+        }),
+    );
+    let text = AUDIO
+        .replace("file =", "source_tempo_bpm=100\nfile =")
+        .replace("length_beats = 1", "length_beats = 10");
+    (dir, text)
+}
+
+fn assert_pitch(frames: &[[f32; 2]], hz: f64) {
+    let samples = &frames[4_000..20_000];
+    let crossings = samples
+        .windows(2)
+        .filter(|w| w[0][0] < 0. && w[1][0] >= 0.)
+        .count();
+    let actual = crossings as f64 * f64::from(SAMPLE_RATE) / samples.len() as f64;
+    assert!(
+        (actual - hz).abs() <= 4.0,
+        "expected {hz} Hz, measured {actual} Hz"
+    );
+}
+
 #[test]
-fn tempo_fit_uses_source_tempo_and_shares_one_transform_across_previews() {
-    use nada_core::{Assets, Frame};
-    static FITS: AtomicUsize = AtomicUsize::new(0);
-    fn fit(input: &[Frame], ratio: f64, pitch: f64) -> Result<Vec<Frame>, String> {
-        assert_eq!(ratio, 2.);
-        assert_eq!(pitch, 7.);
-        assert_eq!(input, [[0.2; 2], [0.4; 2]]);
-        FITS.fetch_add(1, Ordering::Relaxed);
-        Ok(vec![[0.75; 2]; 4])
-    }
-    let dir = Session::new(SAMPLE_RATE, [0.1, 0.2, 0.4]);
+fn tempo_fit_puts_the_clicks_on_the_project_grid_and_keeps_pitch() {
+    let (dir, text) = fitted_loop();
     assert!(Project::parse(&format!("{AUDIO}tempo_fit=true")).is_err());
-    let text = AUDIO.replace("file =", "source_tempo_bpm=240\nfile =")
-        + "tempo_fit=true\noffset_s=0.00002083333\n";
-    let actual = dir.render(&text, 5, None);
-    assert_eq!(actual, [[0.; 2], [0.3; 2], [0.4; 2], [0.; 2], [0.; 2]]);
-    let mut p = Project::parse(&(text + "transpose_semitones=7")).unwrap();
-    let assets = Assets::load(&p, &dir.0).unwrap().with_fitter(fit);
-    for _ in 0..3 {
-        let mut engine = Engine::with_assets(&p, &assets, None).unwrap();
-        let mut out = [[0.; 2]; 5];
-        engine.render(&mut out);
-        assert_eq!(out, [[0.; 2], [0.75; 2], [0.75; 2], [0.; 2], [0.; 2]]);
-        p.key.push('x');
+    let frames = dir.render(&(text + "tempo_fit=true"), 120_000, None);
+    for beat in 0usize..4 {
+        let grid = beat * 24_000;
+        let attack = (grid.saturating_sub(2_400).max(1)..grid + 2_400)
+            .max_by(|&a, &b| {
+                let diff = |i: usize| (frames[i][0] - frames[i - 1][0]).abs();
+                diff(a).total_cmp(&diff(b))
+            })
+            .unwrap();
+        assert!(
+            (frames[attack][0] - frames[attack - 1][0]).abs() > 0.1,
+            "lost click {beat}"
+        );
+        assert!(
+            attack.abs_diff(grid) < 480,
+            "click {beat} at {attack}, grid at {grid}"
+        );
     }
-    assert_eq!(FITS.load(Ordering::Relaxed), 1);
+    assert_eq!(peak(&frames[96_000..]), 0.);
+    assert_pitch(&frames, 440.);
+}
+
+#[test]
+fn transposing_keeps_length_with_or_without_tempo_fit() {
+    let (dir, text) = fitted_loop();
+    for (fit, length, semitones, hz) in [
+        (false, 115_200, 12, 880.),
+        (true, 96_000, 12, 880.),
+        (true, 96_000, -48, 27.5),
+    ] {
+        let text = format!("{text}tempo_fit={fit}\ntranspose_semitones={semitones}");
+        let frames = dir.render(&text, 120_000, None);
+        assert_eq!(peak(&frames[length..]), 0.);
+        assert!(rms(&frames[length - 2000..length]) > 0.03);
+        assert_pitch(&frames, hz);
+    }
 }
 
 #[test]

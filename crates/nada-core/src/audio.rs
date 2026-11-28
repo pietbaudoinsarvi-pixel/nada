@@ -19,26 +19,8 @@ use crate::{
 
 pub type Frame = [f32; 2];
 
-/// Output duration multiplier at neutral pitch. The fallback is a tape-speed change.
-pub type Fit = fn(&[Frame], f64, f64) -> Result<Vec<Frame>, String>;
 type FitKey = (usize, usize, u64, u64);
 type FitCache = Arc<Mutex<BTreeMap<FitKey, Arc<[Frame]>>>>;
-
-fn tape_fit(input: &[Frame], stretch: f64, semitones: f64) -> Result<Vec<Frame>, String> {
-    let step = 2f64.powf(semitones / 12.) / stretch;
-    let len = (input.len() as f64 / step).ceil() as usize;
-    let mut out = Vec::new();
-    out.try_reserve_exact(len).map_err(|e| e.to_string())?;
-    for n in 0..len {
-        let pos = n as f64 * step;
-        let i = (pos as usize).min(input.len() - 1);
-        let j = (i + 1).min(input.len() - 1);
-        out.push(std::array::from_fn(|c| {
-            input[i][c] + (input[j][c] - input[i][c]) * pos.fract() as f32
-        }));
-    }
-    Ok(out)
-}
 
 type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
 
@@ -46,7 +28,6 @@ type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
 #[derive(Clone)]
 pub struct Assets {
     pub(crate) samples: Arc<Vec<Arc<[Frame]>>>,
-    pub(crate) fit: Fit,
     fitted: FitCache,
     waves: Arc<Vec<Waveform>>,
     samplers: SamplerCache,
@@ -87,7 +68,6 @@ impl Assets {
         Ok(Self {
             waves: Arc::new(samples.iter().cloned().map(Waveform::new).collect()),
             samples: Arc::new(samples),
-            fit: tape_fit,
             fitted: Default::default(),
             samplers: Default::default(),
             files: Arc::new(files),
@@ -102,12 +82,12 @@ impl Assets {
         (wave.clone(), Sinc::prepared())
     }
 
-    /// Install a fitter on the preparation thread. A new algorithm starts a fresh cache.
-    pub fn with_fitter(mut self, fit: Fit) -> Self {
-        self.fit = fit;
-        self.fitted = Default::default();
-        self
+    pub(crate) fn reuse_fits(&mut self, previous: &Self) {
+        if self.files == previous.files && self.samples == previous.samples {
+            self.fitted = previous.fitted.clone();
+        }
     }
+
     pub fn waveform(&self, name: &str) -> Option<&Waveform> {
         self.files
             .keys()
@@ -133,7 +113,7 @@ impl Assets {
         if let Some(wave) = cache.get(&key) {
             return Ok((wave.clone(), 0));
         }
-        let frames = (self.fit)(&raw[offset..], stretch, pitch)?;
+        let frames = nada_fit::fit(&raw[offset..], SAMPLE_RATE, stretch, pitch)?;
         if frames.is_empty() || frames.iter().flatten().any(|x| !x.is_finite()) {
             return Err("fitter returned empty or non-finite audio".into());
         }
@@ -343,5 +323,44 @@ impl Waveform {
             }
         }
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+
+    #[test]
+    fn fitted_region_is_reused_after_preparation_and_a_knob_edit() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+        let text = std::fs::read_to_string(dir.join(crate::PROJECT_FILE)).unwrap();
+        let text = text.replace("tempo_bpm = 100", "tempo_bpm = 120").replace(
+            "sound = \"reed\"\n\n[returns.room]",
+            "sound = \"reed\"\ntempo_fit = true\ntranspose_semitones = -12\n\n[returns.room]",
+        );
+        let session = Session::from_text(&dir, &text).unwrap();
+        session.engine(None).unwrap();
+        let reed = session
+            .project
+            .sounds
+            .keys()
+            .position(|name| name == "reed")
+            .unwrap();
+        let region = |session: &Session| {
+            session
+                .assets()
+                .region(reed, 0, 100. / 120., -12.)
+                .unwrap()
+                .0
+        };
+        let first = region(&session);
+        assert!(Arc::ptr_eq(&first, &region(&session)));
+
+        let edited = session
+            .refresh(&text.replace("gain_db = -18", "gain_db = -21"))
+            .unwrap();
+        edited.engine(None).unwrap();
+        assert!(Arc::ptr_eq(&first, &region(&edited)));
     }
 }

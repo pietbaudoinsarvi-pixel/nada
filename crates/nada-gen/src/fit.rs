@@ -1,6 +1,5 @@
 use crate::analysis::{active_range, peak};
 use crate::{Audio, Result, SAMPLE_RATE};
-use timestretch::{Parameters, PitchRatio, RatioConstraint, SessionConfig, TempoRate, render};
 
 const FADE: usize = SAMPLE_RATE as usize * 3 / 1000;
 
@@ -32,44 +31,7 @@ pub(crate) fn fade_edge(frames: &mut [[f32; 2]], start: bool, length: usize) {
 
 /// Tempo rate is target BPM divided by source BPM. Semitones may be fractional.
 pub fn stretch_and_shift(audio: &Audio, tempo_rate: f64, semitones: f64) -> Result<Audio> {
-    let tempo = TempoRate::new(tempo_rate).map_err(|_| "Tempo rate must be between 1/32 and 4")?;
-    let pitch = PitchRatio::from_semitones(semitones)
-        .map_err(|_| "Pitch shift must be between -24 and 24 semitones")?;
-    if tempo == TempoRate::UNITY && pitch == PitchRatio::UNITY {
-        return Ok(audio.clone());
-    }
-    let parameters = Parameters {
-        tempo,
-        pitch,
-        constraint: RatioConstraint::PreserveDuration,
-    };
-    parameters
-        .validate()
-        .map_err(|_| "Combined tempo and pitch change is outside the supported range")?;
-    let expected = (audio.frames.len() as f64 / tempo_rate).round().max(1.0) as usize;
-    if expected > (u32::MAX as usize - 68) / 8 {
-        return Err("Stretched audio is too long for a standard float WAV file".into());
-    }
-    let result = render(
-        audio.frames.as_flattened(),
-        SessionConfig {
-            source_sample_rate: SAMPLE_RATE,
-            output_sample_rate: SAMPLE_RATE,
-            parameters,
-            ..SessionConfig::default()
-        },
-    )?;
-    let (rendered, _) = result.samples.as_chunks::<2>();
-    let mut frames = rendered[..expected.min(rendered.len())].to_vec();
-    // The renderer computes duration in f32. Absorb frame rounding at the tail.
-    if frames.len().abs_diff(expected) > 32 {
-        return Err(format!(
-            "Stretch returned {} frames, expected {expected}",
-            frames.len()
-        )
-        .into());
-    }
-    frames.resize(expected, frames.last().copied().unwrap_or_default());
+    let frames = nada_fit::fit(audio.frames(), SAMPLE_RATE, 1.0 / tempo_rate, semitones)?;
     Audio::from_stereo(frames)
 }
 

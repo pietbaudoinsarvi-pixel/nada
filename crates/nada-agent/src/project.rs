@@ -15,6 +15,7 @@ pub(crate) struct Draft<'a> {
     pub dir: &'a Path,
     pub text: String,
     original: String,
+    session: Option<Session>,
     pub generated: Vec<PathBuf>,
 }
 
@@ -26,12 +27,16 @@ impl<'a> Draft<'a> {
             dir,
             original: text.clone(),
             text,
+            session: None,
             generated: Vec::new(),
         })
     }
 
     pub fn replace(&mut self, text: String) -> Result<()> {
-        Session::from_text(self.dir, &text)?;
+        self.session = Some(match &self.session {
+            Some(session) => session.refresh(&text)?,
+            None => Session::from_text(self.dir, &text)?,
+        });
         self.text = text;
         Ok(())
     }
@@ -69,7 +74,6 @@ impl<'a> Draft<'a> {
                     "project.toml changed while the assistant was working; reload and retry".into(),
                 );
             }
-            Session::from_text(self.dir, &self.text)?;
             return Ok(false);
         }
         commit_if_current(self.dir, &self.original, &self.text)?;
@@ -92,7 +96,14 @@ impl<'a> Draft<'a> {
         }
     }
 
-    pub fn measure(&self, input: Measure) -> Result<String> {
+    fn session(&mut self) -> Result<&Session> {
+        if self.session.is_none() {
+            self.session = Some(Session::from_text(self.dir, &self.text)?);
+        }
+        Ok(self.session.as_ref().unwrap())
+    }
+
+    pub fn measure(&mut self, input: Measure) -> Result<String> {
         if [input.start, input.end]
             .into_iter()
             .flatten()
@@ -100,8 +111,7 @@ impl<'a> Draft<'a> {
         {
             return Err("Measure needs finite beat positions at or above zero.".into());
         }
-        let session = Session::from_text(self.dir, &self.text)?;
-        let mut engine = session.engine(input.track.as_deref())?;
+        let mut engine = self.session()?.engine(input.track.as_deref())?;
         let start = input.start.map_or(0, |beat| engine.frames_at(beat));
         let end = input
             .end
@@ -127,12 +137,11 @@ impl<'a> Draft<'a> {
         input: SoundRequest,
         generate: impl FnOnce(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
     ) -> Result<Vec<ProjectSound>> {
-        let session = Session::from_text(self.dir, &self.text)?;
-        let project = session.project;
         let root = self
             .dir
             .canonicalize()
             .map_err(|e| format!("Could not open the project folder ({e})."))?;
+        let project = &self.session()?.project;
         let source = |name: &str| -> Result<PathBuf> {
             let sound = project
                 .sounds
@@ -148,6 +157,11 @@ impl<'a> Draft<'a> {
             Ok(path)
         };
         let shape = input.shape(source)?;
+        let hints = AnalysisHints {
+            bpm: Some(project.tempo_bpm),
+            key: project.key.parse().ok(),
+        };
+        let [numerator, denominator] = project.time_signature;
         let mut doc: DocumentMut = self
             .text
             .parse()
@@ -188,11 +202,7 @@ impl<'a> Draft<'a> {
             loop_audio: input.loop_audio,
             ..GenerationOptions::default()
         };
-        request.hints = AnalysisHints {
-            bpm: Some(project.tempo_bpm),
-            key: project.key.parse().ok(),
-        };
-        let [numerator, denominator] = project.time_signature;
+        request.hints = hints;
         request.beats_per_bar = Some(f64::from(numerator) * 4.0 / f64::from(denominator));
         let generated = generate(&request).map_err(|e| e.to_string())?;
         self.generated
@@ -246,24 +256,17 @@ impl<'a> Draft<'a> {
             if let Some(root) = sound.analysis.root_note {
                 entry.insert("root_note", value(i64::from(root.midi)));
             }
-            if let Some(bpm) = sound
-                .processing
-                .source_bpm
-                .or_else(|| sound.analysis.tempo.first().map(|t| t.bpm))
-            {
+            // A measured tempo that was fitted is now the project tempo.
+            let bpm = if sound.processing.source_bpm.is_some() {
+                request.hints.bpm
+            } else {
+                sound.analysis.tempo.first().map(|candidate| candidate.bpm)
+            };
+            if let Some(bpm) = bpm {
                 entry.insert("source_tempo_bpm", value(bpm));
             }
-            // The core schema is closed. Keep the extra readings beside the sound as TOML comments.
             sound.path = PathBuf::from(format!("sounds/{file}"));
             sound.provenance.source_sounds = input.sources.iter().map(PathBuf::from).collect();
-            let report = serde_json::to_string(&sound)
-                .map_err(|e| e.to_string())?
-                .replace(char::from(127), "\\u007f");
-            entry
-                .key_mut("file")
-                .ok_or("Missing sound file field.")?
-                .leaf_decor_mut()
-                .set_prefix(format!("# Generation report {report}\n"));
             sounds.insert(&name, Item::Table(entry));
             results.push(ProjectSound { name, sound });
         }

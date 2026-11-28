@@ -204,6 +204,7 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         .run(&dir.0, "A bit less", &api, |_| unreachable!(), |_| ())
         .unwrap();
     assert_eq!(dir.revisions(), 1);
+    assert_eq!(dir.text(), original);
     let requests = server.join().unwrap();
     let first = &requests[0];
     assert_eq!(first.line, "POST /v1/messages HTTP/1.1");
@@ -460,10 +461,14 @@ fn an_external_edit_is_preserved() {
 }
 
 #[test]
-fn make_sound_runs_the_provider_and_preserves_reports_and_undo() {
+fn make_sound_runs_the_provider_and_registers_the_saved_wav() {
     let dir = ProjectDir::new();
     // Inline tables are valid inputs to the core and already occur in hand-written projects.
-    nada_core::commit(&dir.0, "tempo_bpm=120\nsounds = {} # my empty sounds\n").unwrap();
+    nada_core::commit(
+        &dir.0,
+        "tempo_bpm=120\nkey='D Dorian'\nsounds = {} # my empty sounds\n",
+    )
+    .unwrap();
     let original = dir.text();
     let dir_path = &dir.0;
     let audio = nada_gen::Audio::from_stereo(
@@ -492,6 +497,8 @@ fn make_sound_runs_the_provider_and_preserves_reports_and_undo() {
             PROMPT,
             &api(url),
             |request| {
+                assert_eq!(request.hints.bpm, Some(120.));
+                assert_eq!(request.hints.key.unwrap().to_string(), "D Dorian");
                 nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
                     Ok(Some(KEY.into()))
                 })
@@ -503,10 +510,26 @@ fn make_sound_runs_the_provider_and_preserves_reports_and_undo() {
     assert_eq!(dir.revisions(), 3);
     let project = nada_core::load(dir_path).unwrap();
     assert_eq!(project.sounds["dark-drone"].root_note, Some(50));
+    assert_eq!(project.sounds["dark-drone"].source_tempo_bpm, None);
     let text = dir.text();
     assert!(text.contains("[sounds.dark-drone]") && text.contains("my empty sounds"));
-    assert!(text.contains("\"seed\":177") && text.contains("\"gain_db\":-"));
+    assert!(!text.contains("Generation report"));
     assert!(dir_path.join("sounds/dark-drone.wav").is_file());
+    let sampler = format!(
+        "order=['sampler']\n{text}\n[tracks.sampler.instrument]\nkind='sampler'\nsound='dark-drone'\n\
+         [[tracks.sampler.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=1\nnotes='0 A3 1 1'"
+    );
+    let mut engine = nada_core::Session::from_text(dir_path, &sampler)
+        .unwrap()
+        .engine(None)
+        .unwrap();
+    let mut frames = vec![[0.; 2]; 18_000];
+    engine.render(&mut frames);
+    let crossings = frames[6_000..]
+        .windows(2)
+        .filter(|w| w[0][0] < 0. && w[1][0] >= 0.)
+        .count();
+    assert!((crossings as i32 * 4 - 220).abs() <= 4);
     let requests = provider.join().unwrap();
     assert_eq!(http::part(&requests[0], "seed"), Some(b"177".as_slice()));
     let requests = messages.join().unwrap();
@@ -520,6 +543,50 @@ fn make_sound_runs_the_provider_and_preserves_reports_and_undo() {
     assert_eq!(follow_up["messages"][2]["content"][1]["content"], text);
     nada_core::undo(dir_path).unwrap();
     assert_eq!(dir.text(), original);
+}
+
+#[test]
+fn a_generated_loop_registers_its_fitted_tempo() {
+    let dir = ProjectDir::new();
+    let take = nada_gen::Audio::from_stereo(
+        (0..230_400)
+            .map(|i| {
+                let from_beat = i % 28_800;
+                let click = if from_beat < 120 {
+                    (1. - from_beat as f32 / 120.) * 0.75f32.copysign((i % 2) as f32 - 0.5)
+                } else {
+                    0.
+                };
+                [click; 2]
+            })
+            .collect(),
+    )
+    .unwrap();
+    let (provider_url, provider) = serve(vec![
+        http::started(),
+        Reply::new(200, take.to_wav().unwrap()),
+    ]);
+    let input = serde_json::from_value(json!({
+        "mode": "text", "name": "clicks", "prompt": "Rhythmic clicks", "provider": "stability"
+    }))
+    .unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let sounds = draft
+        .make_sound(input, |request| {
+            nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
+                Ok(Some(KEY.into()))
+            })
+        })
+        .unwrap();
+    let original_bpm = sounds[0].sound.processing.source_bpm.unwrap();
+    assert!(
+        (original_bpm - 100.).abs() < 1.,
+        "measured {original_bpm} BPM"
+    );
+    assert!(draft.commit().unwrap());
+    let project = nada_core::load(&dir.0).unwrap();
+    assert_eq!(project.sounds["clicks"].source_tempo_bpm, Some(120.));
+    provider.join().unwrap();
 }
 
 #[test]

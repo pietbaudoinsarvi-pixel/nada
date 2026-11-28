@@ -25,8 +25,8 @@ impl Snapshot {
 pub(super) fn play(dir: &Path, device: Option<&str>) -> Result<(), String> {
     let path = dir.join(PROJECT_FILE);
     let mut previous = Snapshot::read(&path)?;
-    let prepare = |s: &Snapshot| Session::from_text(dir, &s.text)?.engine(None);
-    let engine = prepare(&previous)?;
+    let mut session = Session::from_text(dir, &previous.text)?;
+    let engine = session.engine(None)?;
     let duration = engine.duration();
     let mut live = Live::open(engine, device)?;
     let set_loop = |live: &mut Live, n| live.loop_range((n > 0).then_some(0..n));
@@ -65,11 +65,15 @@ pub(super) fn play(dir: &Path, device: Option<&str>) -> Result<(), String> {
                 } else if pending {
                     // A truncate-and-rewrite can briefly look like a valid empty arrangement.
                     pending = false;
-                    match prepare(&previous) {
-                        Ok(engine) => {
+                    match session.refresh(&previous.text).and_then(|next| {
+                        let engine = next.engine(None)?;
+                        Ok((next, engine))
+                    }) {
+                        Ok((next, engine)) => {
                             let end = engine.duration();
                             live.swap(engine)?;
                             set_loop(&mut live, end)?;
+                            session = next;
                             eprintln!("Playing updated project.");
                         }
                         Err(e) => eprintln!("Edit rejected. Continuing previous project.\n{e}"),
