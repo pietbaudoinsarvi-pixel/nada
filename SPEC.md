@@ -4,11 +4,13 @@ Status: 28 November 2026. Decided in an interview; the first version was built t
 
 ## What it is
 
-- An all-round studio with a focus on music and room for experiment.
+- An all-round studio with a focus on music, sound invention and room for experiment.
+- Experimental and free by design: no rigid time-signature or meter-map bureaucracy. Grids and snapping are optional aids, not cages — Nada is built to invent new music, not repeat the same formulas.
 - It does not generate whole songs. It generates single instrument lines ("a guitar riff", "a sitar drone") and sounds that do not exist yet: unique colors and textures.
 - The music is built from those samples and MIDI, the way a person builds a track.
 - Person and AI both build, per track. Everything the AI does stays editable by hand.
-- One prompt must be able to change many settings deeply at once.
+- One prompt must be able to change many settings deeply at once, with live A/B preview (Before vs After audition, human diff, Keep or Discard) before committing.
+- Generated sounds land in a staging tray first so you can audition and compare takes before keeping what belongs in the piece.
 - The assistant also advises. Ask it for ideas on song development, key changes, arrangement or sound, and it answers from what is in the piece without changing anything. Say which idea you want and it carries it out.
 
 ## How it is built
@@ -53,7 +55,7 @@ All permissive, checked on 28 November 2026.
 | Resampling | rubato |
 | Stretch and tune | The pure Rust `timestretch` crate. Signalsmith Stretch needs a C++ toolchain and libclang to build |
 | Tempo and key | Our own analysis. stratum-dsp pulls in an MPL dependency |
-| Assistant | Claude through the Messages API, each maker's own key |
+| Assistant | Multi-provider (Anthropic Claude, Google Gemini, OpenAI) via native streaming REST, each maker's own key |
 
 
 ## Providers
@@ -64,22 +66,29 @@ Read in the official API docs on 28 November 2026.
 |---|---|---|
 | Stability, Stable Audio 3 | Instrument lines, textures, transform a sound, variations | Text to audio up to 380 s, audio to audio with a strength knob, inpaint, seed. Stereo WAV. About $0.08 a generation |
 | ElevenLabs, Sound Effects v3 | One-shots, short loops, textures | 0.5 to 30 s, has a loop setting, no seed. WAV only on the higher plans, MP3 otherwise |
-| Google, Lyria RealTime | Later: live lines with tempo and key | The only one with real tempo and key settings. Experimental, streams over a websocket |
-| fal.ai | Later: one key for many models | Hosts Stable Audio, ElevenLabs and others |
+| Google, Lyria RealTime | Live/experimental instrumental lines with real tempo, scale, density & brightness steering | Streams 48 kHz stereo 16-bit PCM over WebSocket (`lyria-realtime-exp`, uses `GEMINI_API_KEY`) |
+| fal.ai | One key for many models (Stable Audio 2.5, ElevenLabs, experimental audio models) | Queue REST API (`queue.fal.run`, uses `FAL_KEY`) |
 | Suno, Udio | None | No official public API |
 
 How the five ways of shaping map onto this:
 
-- **Text prompt:** Stability or ElevenLabs.
-- **Transform a sound:** Stability audio to audio.
-- **Blend two sounds:** no API does this. Nada mixes the two sounds and sends the mix through audio to audio with a prompt.
-- **Voice as sketch:** record the hum, send it through audio to audio with the instrument as prompt. Not yet tried.
-- **Variations and families:** the same prompt with other seeds, or audio to audio at low strength.
+- **Text prompt:** Stability, ElevenLabs, Google Lyria RealTime, or fal.ai.
+- **Transform a sound:** Stability audio to audio (or fal.ai audio-to-audio).
+- **Blend two sounds:** no API does this. Nada mixes the two sounds (with adjustable A/B balance) and sends the mix through audio to audio with a prompt.
+- **Voice as sketch:** record the hum with live level feedback, send it through audio to audio with the instrument as prompt.
+- **Variations and families:** parallel generations with distinct seeds, or audio to audio at controllable strength, auditioned in the staging tray before keeping.
+
+## Studio & Visuals
+
+- **Dedicated Mixer tab** alongside Arrangement (vertical faders, pan, sends, M/S/R, peak-hold + clip-latch + RMS/LUFS meters, returns & master) plus draggable inline faders/pan in track headers.
+- **Visual Devices** in the rack: interactive EQ frequency curve, compressor gain-reduction meter + sidechain selector, sampler/texture waveform with start/end/loop handles, 4×4 clickable Drum Pad grid.
+- **Clip Inspector & Handles:** direct fade-in/out handles and inspector for clip gain, reverse, transpose, tempo-fit, and loop.
+- **Free & Experimental:** no time-signature maps or rigid meter workflows; snap/grid is optional and flexible.
 
 ## Open
 
-- **Listening.** Everything was proven by measuring rendered audio. Nobody has heard it yet, so the reverb, the stretch and the instruments still need ears.
-- **Real hardware.** Sound card, MIDI keyboard, recording and latency are untested. So is opening the window on Windows.
+- **Listening.** Core DSP upgraded (lookahead true-peak limiting, oversampled saturation, musical envelopes, antialiased resampling), still benefits from real-ear studio sessions.
+- **Real hardware.** Sound card, MIDI keyboard, live monitoring and latency calibration need hands-on sessions across Linux and Windows.
 - **Vocals.** Left out of the first version.
-- **Later, from reading the mature DAWs:** tempo and time signature changes within a piece, sends before the fader, true peak metering, latency compensation, takes when recording a loop.
+- **Later:** sends before the fader, multi-take loop comping, latency calibration.
 - **The mark.** Four directions are in `artwork/`. Number 1 is in use until one is chosen.

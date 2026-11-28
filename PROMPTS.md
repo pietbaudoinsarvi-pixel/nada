@@ -133,3 +133,17 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 23
 
 > je kan evt afkijken bij allerlei open source projecten die al bestaan DAW's en AI integrated DAW's maar onze word natuurlijk een stuk beter
+
+### 24: interview, round four
+
+**Hoe ver willen we gaan met de Studio-UI en visuele feedback?**
+
+> 1. En ik bedenk me net laten we maatsoorten en allerlei van dat soort dingen achterwege laten dit platform is om muziek opnieuw uit te vinden het moet experimenteel zijn en vrij want anders blijven we telkens hetzelfde maken
+
+**Hoe moet de AI-workflow (assistent + sound generation) aanvoelen?**
+
+> (Recommended) A/B-preview voor beide: live Before/After luisteren + diff bij de assistent, en een staging-tray om gegenereerde sounds eerst te beluisteren vóór je ze bewaart
+
+**Welke AI- en audio-providers wil je ondersteunen? (SPEC.md noemt Claude + Stability/ElevenLabs, met Lyria/fal.ai voor later)**
+
+> Volledig multi-provider: zowel meerdere LLM's voor de assistent als extra audio-gen providers (Lyria / fal.ai) nu al inbouwen
