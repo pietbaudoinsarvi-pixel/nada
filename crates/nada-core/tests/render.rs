@@ -566,6 +566,43 @@ fn alive_breathes_each_loop_repeat_after_the_first_and_zero_repeats_exactly() {
         assert!(f[0] != f[1], "pan sways");
         assert!(f.iter().all(|x| (0.35..0.6).contains(x)), "{f:?}");
     }
+
+    // Explicit alive = 0.0 must be 100% bit-identical to omitting alive, and extreme alive = 1.0
+    // with beat-0 short loops and 0/1 velocities must stay finite, non-clipping, and silent at vel 0.
+    let omitted_text = "tempo_bpm=120\norder=['keys','loop']\n[sounds.tone]\nfile='tone.wav'\n[tracks.keys.instrument]\nkind='sampler'\nsound='tone'\nparams={attack_ms=0,release_ms=0}\n[[tracks.keys.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=4\nloop_beats=1\nnotes='0.25 C4 0.25 0.8'\n[[tracks.loop.clips]]\nkind='audio'\nsound='tone'\nstart_beats=0\nlength_beats=2\nloop_on=true";
+    let zero_text = format!("alive=0.0\n{omitted_text}");
+    assert_eq!(
+        dir.render(omitted_text, 4 * 24000, None),
+        dir.render(&zero_text, 4 * 24000, None),
+        "alive = 0.0 must be bit-identical to omitted alive"
+    );
+    let silent_zero_vel = "tempo_bpm=120\nalive=1.0\norder=['k']\n[sounds.tone]\nfile='tone.wav'\n[tracks.k.instrument]\nkind='sampler'\nsound='tone'\nparams={attack_ms=0,release_ms=0}\n[[tracks.k.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=0.3\nloop_beats=0.05\nnotes='0 C4 0.02 0'";
+    let silent = dir.render(silent_zero_vel, 8000, None);
+    assert!(
+        silent.iter().flatten().all(|&x| x == 0.0),
+        "zero-velocity note must stay silent under alive = 1.0"
+    );
+    let max_vel = silent_zero_vel.replace("0.02 0'", "0.02 1'");
+    let hot = dir.render(&max_vel, 8000, None);
+    assert!(
+        hot.iter()
+            .flatten()
+            .all(|x| x.is_finite() && x.abs() <= 1.0)
+    );
+}
+
+#[test]
+fn kala_short_midi_clip_note_rings_out_past_its_gate_in_engine() {
+    let dir = Session::new(SAMPLE_RATE, [0.0; 128]);
+    // 0.2 beats at 120 BPM = 0.1 s MIDI gate, with 1400 ms decay_ms and autonomous off.
+    let text = "tempo_bpm=120\norder=['pool']\n[tracks.pool.instrument]\nkind='kala'\nparams={law='cycle',matter='bronze',decay_ms=1400,alive=0,autonomous=false}\n[[tracks.pool.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=4\nnotes='0 C3 0.2 0.9'";
+    let out = dir.render(text, 48_000, None);
+    assert!(out.iter().flatten().all(|x| x.is_finite() && x.abs() < 1.0));
+    let tail_peak = peak(&out[24_000..36_000]);
+    assert!(
+        tail_peak > 0.02,
+        "0.1 s MIDI note on Kala must ring naturally past 0.5 s (peak={tail_peak:.5})"
+    );
 }
 
 #[test]

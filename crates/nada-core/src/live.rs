@@ -132,26 +132,41 @@ struct KalaSlot {
     seq: AtomicU64,
     /// Track index plus one being watched; zero watches nothing.
     watch: AtomicU32,
-    /// Track index plus one of the stored snapshot.
-    track: AtomicU32,
+    /// `(generation << 32) | (track_index + 1)` of the stored snapshot; zero is empty.
+    tag: AtomicU64,
     floats: [AtomicU32; KALA_FLOATS],
 }
 const KALA_FLOATS: usize = 12 + 6 + 8 * 5 + 3;
+
+#[inline]
+fn kala_tag(generation: u32, track_slot: u32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(track_slot)
+}
 
 impl KalaSlot {
     fn new() -> Self {
         Self {
             seq: AtomicU64::new(0),
             watch: AtomicU32::new(0),
-            track: AtomicU32::new(0),
+            tag: AtomicU64::new(0),
             floats: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
-    fn write(&self, track: u32, s: &KalaSnapshot) {
+    fn clear(&self) {
+        if self.tag.load(Relaxed) == 0 {
+            return;
+        }
         let seq = self.seq.load(Relaxed);
         self.seq.store(seq + 1, Relaxed);
         fence(Release);
-        self.track.store(track, Relaxed);
+        self.tag.store(0, Relaxed);
+        self.seq.store(seq + 2, Release);
+    }
+    fn write(&self, tag: u64, s: &KalaSnapshot) {
+        let seq = self.seq.load(Relaxed);
+        self.seq.store(seq + 1, Relaxed);
+        fence(Release);
+        self.tag.store(tag, Relaxed);
         let ripples = s
             .ripples
             .iter()
@@ -169,15 +184,15 @@ impl KalaSlot {
         }
         self.seq.store(seq + 2, Release);
     }
-    fn read(&self, track: u32) -> Option<KalaSnapshot> {
+    fn read(&self, tag: u64) -> Option<KalaSnapshot> {
         let before = self.seq.load(Acquire);
-        if before % 2 == 1 || before == 0 || self.track.load(Relaxed) != track {
+        if before % 2 == 1 || before == 0 || self.tag.load(Relaxed) != tag {
             return None;
         }
         let f: [f32; KALA_FLOATS] =
             std::array::from_fn(|i| f32::from_bits(self.floats[i].load(Relaxed)));
         fence(Acquire);
-        if self.seq.load(Relaxed) != before {
+        if self.seq.load(Relaxed) != before || !f.iter().all(|x| x.is_finite()) {
             return None;
         }
         let mut s = KalaSnapshot::default();
@@ -216,9 +231,10 @@ struct Deck {
     engine: Engine,
     meters: Meters,
     fx_gr: FxGrMeters,
+    kala_gen: u32,
 }
 impl Deck {
-    fn new(engine: Engine) -> Box<Self> {
+    fn new(engine: Engine, kala_gen: u32) -> Box<Self> {
         let meters = Arc::new(
             (0..=engine.track_names().len() + engine.return_meters().0.len())
                 .map(|_| AtomicChannelMeter::default())
@@ -234,6 +250,7 @@ impl Deck {
             meters,
             fx_gr,
             edit: None,
+            kala_gen,
         })
     }
     fn publish(&mut self, audible_master: Frame, master_rms_sq: [f64; 2], block_frames: usize) {
@@ -396,7 +413,12 @@ impl Player {
                     if edit.discontinuity {
                         self.cut.start(TRANSITION);
                     }
+                    let old_gen = self.current.kala_gen;
+                    let new_gen = next.kala_gen;
                     let old = std::mem::replace(&mut self.current, next);
+                    if new_gen != old_gen {
+                        self.kala.clear();
+                    }
                     self.retired.push(old).expect("free retirement slot");
                 }
             }
@@ -475,7 +497,10 @@ impl Player {
                 .checked_sub(1)
                 .and_then(|i| self.current.engine.kala_snapshot(i as usize))
             {
-                self.kala.write(watch, &snapshot);
+                self.kala
+                    .write(kala_tag(self.current.kala_gen, watch), &snapshot);
+            } else {
+                self.kala.clear();
             }
             if self.running
                 && let Some(range) = &self.range
@@ -529,7 +554,8 @@ pub struct Live {
     retired_sounds: Consumer<Arc<[Frame]>>,
     retired_monitors: Consumer<Consumer<Frame>>,
     position: Arc<AtomicU64>,
-    tracks: Vec<(String, bool)>,
+    tracks: Vec<(String, bool, bool)>,
+    kala_gen: u32,
     returns: Vec<String>,
     layout: Arc<EditLayout>,
     meters: Meters,
@@ -553,7 +579,7 @@ impl Live {
             .iter()
             .map(|(o, n, _)| (o.clone(), n.clone()))
             .collect();
-        let deck = Deck::new(engine);
+        let deck = Deck::new(engine, 1);
         let tracks = Self::tracks(&deck.engine);
         let position = Arc::new(AtomicU64::new(deck.engine.position()));
         let (commands, rx) = RingBuffer::new(COMMANDS);
@@ -571,6 +597,7 @@ impl Live {
             retired_monitors,
             position: position.clone(),
             tracks,
+            kala_gen: 1,
             returns: deck.engine.return_meters().0.to_vec(),
             layout: deck.engine.layout(),
             meters: deck.meters.clone(),
@@ -640,12 +667,12 @@ impl Live {
         }
         Ok(live)
     }
-    fn tracks(engine: &Engine) -> Vec<(String, bool)> {
+    fn tracks(engine: &Engine) -> Vec<(String, bool, bool)> {
         engine
             .track_names()
             .iter()
             .enumerate()
-            .map(|(i, n)| (n.clone(), engine.playable(i)))
+            .map(|(i, n)| (n.clone(), engine.playable(i), engine.is_kala(i)))
             .collect()
     }
     fn send(&mut self, c: Command) -> Result<(), String> {
@@ -746,13 +773,25 @@ impl Live {
             .iter()
             .map(|(o, n, _)| (o.clone(), n.clone()))
             .collect();
-        let mut deck = Deck::new(engine);
+        let kala_layout_changed = tracks.len() != self.tracks.len()
+            || tracks
+                .iter()
+                .zip(&self.tracks)
+                .any(|((n1, _, k1), (n2, _, k2))| n1 != n2 || k1 != k2);
+        let next_gen = if kala_layout_changed {
+            let g = self.kala_gen.wrapping_add(1);
+            if g == 0 { 1 } else { g }
+        } else {
+            self.kala_gen
+        };
+        let mut deck = Deck::new(engine, next_gen);
         deck.edit = Some(layout.edit_from(&self.layout));
         let meters = deck.meters.clone();
         let fx_gr = deck.fx_gr.clone();
         self.send(Command::Swap(deck))?;
         self.layout = layout;
         self.tracks = tracks;
+        self.kala_gen = next_gen;
         self.returns = returns;
         self.meters = meters;
         self.fx_gr = fx_gr;
@@ -766,7 +805,7 @@ impl Live {
         let i = self
             .tracks
             .iter()
-            .position(|(s, _)| s == track)
+            .position(|(s, _, _)| s == track)
             .ok_or_else(|| format!("no track named {track:?}"))?;
         if !self.tracks[i].1 {
             return Err(format!("track {track:?} has no instrument"));
@@ -777,7 +816,7 @@ impl Live {
         let i = self
             .tracks
             .iter()
-            .position(|(s, _)| s == track)
+            .position(|(s, _, _)| s == track)
             .ok_or_else(|| format!("no track named {track:?}"))?;
         if !self.tracks[i].1 || pitch > 127 || velocity.is_some_and(|v| !(0.0..=1.).contains(&v)) {
             return Err("note needs an instrument, MIDI 0..127 and velocity 0..1".into());
@@ -823,15 +862,20 @@ impl Live {
     /// The latest pool of a Kala track. Asking watches the track, so the first
     /// call after switching tracks returns None until the next audio block.
     pub fn take_kala_snapshot(&self, track: &str) -> Option<KalaSnapshot> {
-        let i = self.tracks.iter().position(|(s, _)| s == track)? as u32 + 1;
-        self.kala.watch.store(i, Relaxed);
-        self.kala.read(i)
+        let i = self.tracks.iter().position(|(s, _, _)| s == track)?;
+        if !self.tracks[i].2 {
+            self.kala.watch.store(0, Relaxed);
+            return None;
+        }
+        let slot = i as u32 + 1;
+        self.kala.watch.store(slot, Relaxed);
+        self.kala.read(kala_tag(self.kala_gen, slot))
     }
     /// Stereo peaks since the previous reading. None reads the master.
     pub fn take_peak(&self, track: Option<&str>) -> Option<Frame> {
         let i = match track {
             None => self.tracks.len() + self.returns.len(),
-            Some(t) => self.tracks.iter().position(|(s, _)| s == t)?,
+            Some(t) => self.tracks.iter().position(|(s, _, _)| s == t)?,
         };
         Some(std::array::from_fn(|c| {
             f32::from_bits(self.meters[i].peak[c].swap(0, Relaxed))
@@ -849,7 +893,7 @@ impl Live {
     pub fn take_meter(&self, track: Option<&str>) -> Option<ChannelMeter> {
         let i = match track {
             None => self.tracks.len() + self.returns.len(),
-            Some(t) => self.tracks.iter().position(|(s, _)| s == t)?,
+            Some(t) => self.tracks.iter().position(|(s, _, _)| s == t)?,
         };
         Some(self.read_channel_meter(i))
     }
@@ -874,7 +918,7 @@ impl Live {
     pub fn take_effect_gr_db(&self, track: Option<&str>, effect_name: &str) -> Option<f32> {
         let owner = match track {
             None => FxOwner::Master,
-            Some(name) => FxOwner::Track(self.tracks.iter().position(|(s, _)| s == name)?),
+            Some(name) => FxOwner::Track(self.tracks.iter().position(|(s, _, _)| s == name)?),
         };
         let slot = self
             .fx_gr_map

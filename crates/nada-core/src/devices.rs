@@ -220,7 +220,7 @@ devices! {
     }
     Instrument kala {
         law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
-        matter("matter", 0., 5., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a falling pitch, ice glitters bright and brittle.", ["skin", "wood", "bronze", "obsidian", "water", "ice"]),
+        matter("matter", 0., 5., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle.", ["skin", "wood", "bronze", "obsidian", "water", "ice"]),
         cohesion("fraction", 0., 1., 0.6, "Pulls the six swarm nodes toward one shared pulse; low values let each drift in its own time."),
         tension("fraction", 0., 1., 0.45, "Raises the stakes: more tihai cadences in cycle, denser cross-ratios in weave, stiffer bounces in drop, livelier signals in mycelium."),
         body("fraction", 0., 1., 0.55, "Sets the size of the struck body: larger rings longer, darker and with a heavier sub."),

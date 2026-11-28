@@ -13,6 +13,11 @@ const CONTROL: u32 = 16;
 const DT: f32 = 1.0 / RATE;
 const RIPPLE_SECONDS: f32 = 0.8;
 const RELEASE_FRAMES: u32 = 1_920;
+/// Output calibration gain so Kala sits with visceral chest presence alongside
+/// Synth, Chimera and Drums while keeping linear transient headroom up to `SOFT_KNEE`.
+const OUTPUT_GAIN: f32 = 2.0;
+/// Transparent linear ceiling before smooth soft-saturation safety engages.
+const SOFT_KNEE: f32 = 0.92;
 const ROLE_PITCH: [f32; NODES] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
 const ANCHORS: [[f32; 2]; NODES] = [
     [0.48, 0.15],
@@ -994,31 +999,10 @@ impl KalaEngine {
         }
     }
 
-    /// Fade any ringing strikes on this MIDI key and cancel its queued descendants.
-    pub fn note_off(&mut self, pitch: u8) {
-        for slot in &mut self.voices {
-            if let Some(voice) = &mut slot.voice
-                && voice.hit.note == Some(pitch)
-            {
-                voice.release.get_or_insert(0);
-            }
-        }
-        for bounce in &mut self.bounces {
-            if bounce.is_some_and(|bounce| bounce.hit.note == Some(pitch)) {
-                *bounce = None;
-            }
-        }
-        for impulse in &mut self.mycelium.impulses {
-            if impulse.is_some_and(|signal| signal.hit.note == Some(pitch)) {
-                *impulse = None;
-            }
-        }
-        for entry in &mut self.queue {
-            if entry.is_some_and(|(hit, _)| hit.note == Some(pitch)) {
-                *entry = None;
-            }
-        }
-    }
+    /// Struck percussion rings out naturally according to `decay_ms`; lifting a
+    /// key does not choke the ringing modes or cut off Drop/Mycelium descendants.
+    /// Use [`Self::all_notes_off`] for an explicit panic fade-out.
+    pub fn note_off(&mut self, _pitch: u8) {}
 
     /// Fade the voices and cancel outstanding impacts and law descendants.
     pub fn all_notes_off(&mut self) {
@@ -1100,7 +1084,7 @@ impl KalaEngine {
             }
         }
         self.clock = self.clock.wrapping_add(1);
-        sum.map(|x| zap(x / (1.0 + x.abs())))
+        sum.map(calibrate_output)
     }
 
     /// Copy the live pool state without touching the heap.
@@ -1385,6 +1369,21 @@ impl KalaEngine {
             slot.edge.start(EDGE);
         }
         slot.voice = Some(Voice::new(hit, p, &mut self.sound_rng));
+    }
+}
+
+#[inline]
+fn calibrate_output(x: f32) -> f32 {
+    let y = x * OUTPUT_GAIN;
+    let a = y.abs();
+    if a <= SOFT_KNEE {
+        zap(y)
+    } else {
+        let head = 1.0 - SOFT_KNEE;
+        let excess = a - SOFT_KNEE;
+        // C1-smooth hyperbolic soft saturation above ±0.92, strictly < 1.0 for all finite inputs.
+        let limited = SOFT_KNEE + head * (excess / (head + excess));
+        zap(limited.copysign(y))
     }
 }
 
@@ -1783,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn release_cancels_pending_descendants_and_leaves_a_smooth_tail() {
+    fn all_notes_off_cancels_pending_descendants_and_leaves_a_smooth_tail() {
         for law in [KalaLaw::Drop, KalaLaw::Mycelium] {
             let mut engine = KalaEngine::new();
             let p = KalaParams {
@@ -1794,13 +1793,140 @@ mod tests {
             for _ in 0..256 {
                 engine.render_frame(&p, false);
             }
-            engine.note_off(36);
+            engine.all_notes_off();
             assert!(engine.sounding());
             let onsets = capture_onsets(&mut engine, &p, false, SECOND);
             assert!(onsets.is_empty());
             assert!(!engine.sounding());
             assert_eq!(engine.render_frame(&p, false), [0.0; 2]);
         }
+    }
+
+    #[test]
+    fn short_midi_note_rings_out_naturally_according_to_decay_ms() {
+        for matter in [KalaMatter::Bronze, KalaMatter::Skin, KalaMatter::Water] {
+            let mut engine = KalaEngine::new();
+            let p = KalaParams {
+                matter,
+                decay_ms: 1200.0,
+                alive: 0.0,
+                autonomous: false,
+                ..Default::default()
+            };
+            engine.note_on(48, 0.0, 0.9);
+            // Hold for only 0.1 s (4,800 frames), then lift the key.
+            let mut prev = [0.0f32; 2];
+            for _ in 0..(SECOND / 10) {
+                prev = engine.render_frame(&p, false);
+            }
+            engine.note_off(48);
+            // No click at note_off and must still ring strongly well past 0.5 s.
+            let after_off = engine.render_frame(&p, false);
+            assert!(
+                (after_off[0] - prev[0]).abs() < 0.2 && (after_off[1] - prev[1]).abs() < 0.2,
+                "{matter:?}: click on note_off"
+            );
+            let mut early_rms = 0.0f32;
+            let mut mid_rms = 0.0f32;
+            let mut late_rms = 0.0f32;
+            for i in 0..SECOND {
+                let [l, r] = engine.render_frame(&p, false);
+                let e = l * l + r * r;
+                if i < SECOND / 10 {
+                    early_rms += e;
+                } else if (SECOND * 4 / 10..SECOND * 5 / 10).contains(&i) {
+                    mid_rms += e;
+                } else if i >= SECOND * 9 / 10 {
+                    late_rms += e;
+                }
+            }
+            assert!(engine.sounding(), "{matter:?}: choked prematurely");
+            assert!(
+                mid_rms > 0.05,
+                "{matter:?}: tail at 0.5-0.6s too quiet ({mid_rms})"
+            );
+            assert!(
+                early_rms > mid_rms && mid_rms > late_rms,
+                "{matter:?}: expected natural decay ({early_rms} > {mid_rms} > {late_rms})"
+            );
+        }
+
+        // Drop & Mycelium descendants triggered by a short MIDI note must also unfold after note_off.
+        for law in [KalaLaw::Drop, KalaLaw::Mycelium] {
+            let mut engine = KalaEngine::new();
+            let p = KalaParams {
+                law,
+                autonomous: false,
+                ..Default::default()
+            };
+            engine.note_on(36, 0.0, 0.9);
+            for _ in 0..256 {
+                engine.render_frame(&p, false);
+            }
+            engine.note_off(36);
+            let onsets = capture_onsets(&mut engine, &p, false, SECOND);
+            assert!(
+                !onsets.is_empty(),
+                "{law:?}: short MIDI note_off should not cancel struck descendants"
+            );
+        }
+    }
+
+    #[test]
+    fn calibrated_output_has_presence_and_headroom_across_all_laws_and_materials() {
+        for law in LAWS {
+            for matter in MATTERS {
+                let mut engine = KalaEngine::new();
+                let p = KalaParams {
+                    law,
+                    matter,
+                    ..Default::default()
+                };
+                let mut peak = 0.0f32;
+                for _ in 0..2 * SECOND {
+                    for x in engine.render_frame(&p, true) {
+                        assert!(
+                            x.is_finite() && x.abs() < 1.0 && !x.is_subnormal(),
+                            "{law:?}/{matter:?}: sample {x} out of safe bounds"
+                        );
+                        peak = peak.max(x.abs());
+                    }
+                }
+                let floor = if law == KalaLaw::Cycle && matter == KalaMatter::Skin {
+                    0.50
+                } else {
+                    0.20
+                };
+                assert!(
+                    peak > floor && peak < 1.0,
+                    "{law:?}/{matter:?}: peak {peak:.4} outside calibrated range ({floor}..1.0)"
+                );
+            }
+        }
+        // Dense 6-node cascade must sit hot and clean under soft saturation without clipping.
+        let mut cascade = KalaEngine::new();
+        let p = KalaParams {
+            law: KalaLaw::Mycelium,
+            matter: KalaMatter::Bronze,
+            tension: 1.0,
+            density: 1.0,
+            sub_weight: 1.0,
+            ..Default::default()
+        };
+        for i in 0..NODES {
+            cascade.drop_stone((i as f32 + 0.5) / NODES as f32, i as f32 / 5.0, 1.0);
+        }
+        let mut peak = 0.0f32;
+        for _ in 0..SECOND {
+            for x in cascade.render_frame(&p, true) {
+                assert!(x.is_finite() && x.abs() < 1.0 && !x.is_subnormal());
+                peak = peak.max(x.abs());
+            }
+        }
+        assert!(
+            peak > 0.75 && peak < 1.0,
+            "dense cascade peak {peak:.4} unexpected"
+        );
     }
 
     #[test]

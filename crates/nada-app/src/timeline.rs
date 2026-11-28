@@ -285,17 +285,22 @@ impl Studio {
                 egui::Button::new(strong(text, 12.).color(color))
                     .fill(RAISED)
                     .stroke(Stroke::new(1., LINE))
-                    .sense(Sense::drag()),
+                    .sense(Sense::click_and_drag()),
             )
             .on_hover_cursor(CursorIcon::ResizeHorizontal)
             .on_hover_text(
-                "Living loops · drag sideways so every repeat breathes a little differently",
+                "Living loops · drag sideways so every repeat breathes a little differently · double-click to reset",
             );
         let with = |alive: f64| {
             let mut project = doc.project.clone();
             project.alive = (alive * 100.).round() / 100.;
             project
         };
+        if r.double_clicked() && doc.project.alive != 0. {
+            ui.data_mut(|d| d.remove::<[f64; 2]>(id));
+            self.edit(doc, with(0.));
+            return;
+        }
         if r.dragged()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some(pointer) = r.interact_pointer_pos()
@@ -303,12 +308,15 @@ impl Studio {
             let from = held.map_or(doc.project.alive, |[from, _]| from);
             let now = (from + f64::from(pointer.x - origin.x) / 240.).clamp(0., 1.);
             ui.data_mut(|d| d.insert_temp(id, [from, now]));
-            self.preview(doc, || with(now));
+            if (now * 100.).round() != percent {
+                self.preview(doc, || with(now));
+            }
         }
         if r.drag_stopped() {
             ui.data_mut(|d| d.remove::<[f64; 2]>(id));
-            if percent / 100. != doc.project.alive {
-                self.edit(doc, with(alive));
+            let snapped = (alive * 100.).round() / 100.;
+            if (snapped - doc.project.alive).abs() > 1e-9 {
+                self.edit(doc, with(snapped));
             }
         }
     }

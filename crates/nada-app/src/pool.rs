@@ -14,6 +14,24 @@ const TAP: f32 = 0.9;
 const TRAIL: f32 = 0.6;
 /// How far, as a fraction of the pool, a drag travels between stones.
 const STRIDE: f32 = 0.09;
+/// Minimum seconds between dragged trail stones so a swift swipe doesn't starve the 12-voice pool.
+const MIN_DRAG_INTERVAL: f64 = 0.08;
+
+/// Tracks where and when the previous stone fell during a drag gesture.
+#[derive(Clone, Copy, Debug)]
+pub struct StoneTrail {
+    pos: [f32; 2],
+    time: f64,
+}
+
+impl Default for StoneTrail {
+    fn default() -> Self {
+        Self {
+            pos: [0.5; 2],
+            time: f64::NEG_INFINITY,
+        }
+    }
+}
 
 /// The pool of a Kala that has not been heard yet.
 pub fn resting() -> KalaSnapshot {
@@ -28,17 +46,21 @@ pub fn xy(pool: Rect, pointer: Pos2) -> [f32; 2] {
 }
 
 /// The stone the hand drops this frame, if any: a tap, the start of a drag, and
-/// one every stride along it. `last` remembers where the previous one fell.
-pub fn stone(response: &Response, pool: Rect, last: &mut [f32; 2]) -> Option<([f32; 2], f32)> {
+/// throttled trail stones along a drag (`>= STRIDE` and `>= MIN_DRAG_INTERVAL`).
+pub fn stone(response: &Response, pool: Rect, trail: &mut StoneTrail) -> Option<([f32; 2], f32)> {
     let at = xy(pool, response.interact_pointer_pos()?);
+    let now = response.ctx.input(|i| i.time);
     let velocity = if response.clicked() || response.drag_started() {
         TAP
-    } else if response.dragged() && (at[0] - last[0]).hypot(at[1] - last[1]) > STRIDE {
+    } else if response.dragged()
+        && (at[0] - trail.pos[0]).hypot(at[1] - trail.pos[1]) > STRIDE
+        && now - trail.time >= MIN_DRAG_INTERVAL
+    {
         TRAIL
     } else {
         return None;
     };
-    *last = at;
+    *trail = StoneTrail { pos: at, time: now };
     Some((at, velocity))
 }
 
@@ -92,7 +114,11 @@ pub fn paint(painter: &Painter, rect: Rect, s: &KalaSnapshot, law: u8, presence:
                 }
             }
         }
-        _ => {}
+        // Weave, Drop, Swarm: a quiet circular pond horizon so the pool stays serene at rest.
+        _ => {
+            painter.circle_stroke(rect.center(), span * 0.4, Stroke::new(0.8, gold(0.10)));
+            painter.circle_stroke(rect.center(), span * 0.22, Stroke::new(0.7, gold(0.06)));
+        }
     }
     for ripple in s.ripples.iter().filter(|r| r.age < 1.) {
         let fade = (1. - ripple.age) * ripple.strength.clamp(0., 1.);
@@ -149,5 +175,62 @@ mod tests {
         let s = resting();
         assert!(s.nodes.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
         assert!(s.ripples.iter().all(|r| r.age >= 1.));
+    }
+
+    #[test]
+    fn dragging_across_the_pool_throttles_stones_by_time_and_distance() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton, RawInput, Sense};
+
+        let ctx = egui::Context::default();
+        let pool = Rect::from_min_size(pos2(0., 0.), vec2(200., 200.));
+        let mut trail = StoneTrail::default();
+        let mut drops = Vec::new();
+        let mut step = |time: f64, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(pool),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let response =
+                    ui.interact(pool, ui.scope_id().with("pool"), Sense::click_and_drag());
+                if let Some(hit) = stone(&response, pool, &mut trail) {
+                    drops.push((time, hit));
+                }
+            });
+            out.textures_delta.clear();
+        };
+
+        let press = |p: Pos2, down: bool| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed: down,
+            modifiers: Modifiers::NONE,
+        };
+
+        // Start drag at t = 0.0, then swipe briskly every 16 ms across the pool.
+        step(0.0, vec![Event::PointerMoved(pos2(10., 100.))]);
+        step(0.016, vec![press(pos2(10., 100.), true)]);
+        for i in 1..=10 {
+            let t = 0.016 + i as f64 * 0.016;
+            let x = 10. + i as f32 * 18.;
+            step(t, vec![Event::PointerMoved(pos2(x, 100.))]);
+        }
+        step(0.20, vec![press(pos2(190., 100.), false)]);
+
+        // Over ~160 ms of rapid 60 Hz swiping, at most 3 stones should drop (start + ~2 throttled trail stones),
+        // never 10 stones/160ms.
+        assert!(
+            (2..=3).contains(&drops.len()),
+            "expected smooth throttled drops (2..=3), got {}: {drops:?}",
+            drops.len()
+        );
+        for pair in drops.windows(2) {
+            assert!(
+                pair[1].0 - pair[0].0 >= MIN_DRAG_INTERVAL - 1e-6,
+                "drops too close in time: {pair:?}"
+            );
+        }
     }
 }
