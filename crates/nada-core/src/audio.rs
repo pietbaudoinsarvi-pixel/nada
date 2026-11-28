@@ -408,9 +408,9 @@ fn load_or_reuse(
 fn decode_wav(path: &Path, file: &str) -> Result<Vec<Frame>, String> {
     let mut reader = WavReader::open(path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
     let spec = reader.spec();
-    if !(1..=2).contains(&spec.channels) || spec.sample_rate == 0 {
+    if !(1..=2).contains(&spec.channels) || !(1_000..=768_000).contains(&spec.sample_rate) {
         return Err(format!(
-            "{file:?}: expected mono or stereo audio with a positive sample rate"
+            "{file:?}: expected mono or stereo audio with sample rate in 1000..=768000 Hz"
         ));
     }
     let audio = match (spec.sample_format, spec.bits_per_sample) {
@@ -612,5 +612,33 @@ mod tests {
         ));
         edited.engine(None).unwrap();
         assert!(Arc::ptr_eq(&first, &region(&edited)));
+    }
+
+    #[test]
+    fn chimera_corner_dna_cache_reuses_unchanged_wavs_across_refresh() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+        let text = include_str!("../tests/data/neural_fx.toml");
+        let session = Session::from_text(&dir, text).unwrap();
+        let lead = session.project.tracks["lead"].instrument.as_ref().unwrap();
+        let before = session.assets().chimera_corners(&session.project, lead);
+
+        // Editing an unrelated knob via Session::refresh must reuse the exact same
+        // Arc<TimbreDna> for every unchanged WAV corner without re-analyzing.
+        let refreshed = session
+            .refresh(&text.replace("morph_x = 0.3", "morph_x = 0.7"))
+            .unwrap();
+        let lead_after = refreshed.project.tracks["lead"]
+            .instrument
+            .as_ref()
+            .unwrap();
+        let after = refreshed
+            .assets()
+            .chimera_corners(&refreshed.project, lead_after);
+        for i in 0..4 {
+            assert!(
+                Arc::ptr_eq(&before[i], &after[i]),
+                "chimera corner {i} was needlessly re-analyzed on refresh"
+            );
+        }
     }
 }

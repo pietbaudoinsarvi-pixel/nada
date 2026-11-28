@@ -50,6 +50,10 @@ impl DelayLine {
         }
     }
     #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.buf.len()
+    }
+    #[inline]
     fn process(&mut self, input: Frame) -> Frame {
         if self.buf.is_empty() {
             return input;
@@ -1021,7 +1025,9 @@ impl Engine {
         let fx_gr_values = vec![0.0f32; fx_gr_slots.len()];
 
         let stem = track.and_then(|n| project.order.iter().position(|s| s == n));
-        let layout = Arc::new(EditLayout::new(project, assets, &sources, stem));
+        let layout = Arc::new(EditLayout::new(
+            project, assets, &sources, &returns, &master, stem,
+        ));
         let track_count = project.order.len();
         let return_count = project.returns.len();
         Ok(Self {

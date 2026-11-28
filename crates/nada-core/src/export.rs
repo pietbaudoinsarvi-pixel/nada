@@ -102,6 +102,22 @@ fn validate_options(options: &ExportOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_output_path(output_path: &Path) -> Result<(), String> {
+    if output_path.as_os_str().is_empty() || output_path.file_name().is_none() {
+        return Err(format!(
+            "invalid export file path: {:?}",
+            output_path.display()
+        ));
+    }
+    if output_path.is_dir() {
+        return Err(format!(
+            "{}: export path is an existing directory",
+            output_path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Deterministic xorshift64 PRNG for triangular TPDF dither.
 struct TpdfRng(u64);
 impl TpdfRng {
@@ -132,6 +148,7 @@ pub fn export_wav(
     mut progress: Option<&mut dyn FnMut(f32)>,
 ) -> Result<ExportResult, String> {
     validate_options(options)?;
+    validate_output_path(output_path)?;
     let mut engine = session.engine(options.track.as_deref())?;
     let start_frame = options.start_beats.map_or(0, |b| engine.frames_at(b));
     let body_end = options
@@ -160,8 +177,16 @@ pub fn export_wav(
         TailMode::Fixed(secs) => (f64::from(secs) * f64::from(SAMPLE_RATE)).round() as u64,
         TailMode::Auto => 0,
     };
-    let estimated_total = (body_frames + fixed_tail).max(1);
-    let mut rendered: Vec<Frame> = Vec::with_capacity((body_frames + fixed_tail) as usize);
+    const MAX_WAV_FRAMES: u64 = (u32::MAX as u64 - 68) / 8;
+    let planned_frames = body_frames
+        .checked_add(fixed_tail)
+        .filter(|&n| n <= MAX_WAV_FRAMES)
+        .ok_or_else(|| "export duration exceeds maximum standard stereo WAV length".to_string())?;
+    let estimated_total = planned_frames.max(1);
+    let mut rendered: Vec<Frame> = Vec::new();
+    rendered
+        .try_reserve(planned_frames as usize)
+        .map_err(|e| format!("unable to allocate export buffer: {e}"))?;
 
     // Render main body.
     while engine.position() < body_end {
@@ -569,6 +594,70 @@ notes = "0 C4 0.4 0.8"
             auto_res.frames >= 12_000 && auto_res.frames < 48_000 * 2,
             "auto tail frames={}",
             auto_res.frames
+        );
+    }
+
+    #[test]
+    fn export_handles_empty_projects_and_rejects_invalid_paths_cleanly() {
+        let out_dir = TempDir::new();
+        let empty = Session::from_text(&out_dir.0, "tempo_bpm = 120\n").unwrap();
+
+        // Zero-length Fixed(0.0) across all supported sample rates & normalization.
+        for rate in [44_100, 48_000, 96_000] {
+            let dest = out_dir.0.join(format!("empty_{rate}.wav"));
+            let opts = ExportOptions {
+                bit_depth: BitDepth::Int16,
+                sample_rate: rate,
+                start_beats: None,
+                end_beats: None,
+                tail_mode: TailMode::Fixed(0.0),
+                normalize_peak_db: Some(-1.0),
+                track: None,
+            };
+            let res = export_wav(&empty, &dest, &opts, None).unwrap();
+            assert_eq!(res.frames, 0);
+            assert!(dest.is_file());
+        }
+
+        // Empty project with TailMode::Auto completes cleanly without panic.
+        let auto_dest = out_dir.0.join("empty_auto.wav");
+        let auto_res = export_wav(
+            &empty,
+            &auto_dest,
+            &ExportOptions {
+                tail_mode: TailMode::Auto,
+                ..ExportOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(auto_res.frames <= 48_000);
+        assert!(auto_dest.is_file());
+
+        // Empty project stem export returns empty Vec without panic.
+        let stems = export_all_stems(
+            &empty,
+            &out_dir.0.join("empty_stems"),
+            &ExportOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert!(stems.is_empty());
+
+        // Invalid output paths fail cleanly before rendering.
+        assert!(export_wav(&empty, Path::new(""), &ExportOptions::default(), None).is_err());
+        assert!(export_wav(&empty, &out_dir.0, &ExportOptions::default(), None).is_err());
+        assert!(
+            export_wav(
+                &empty,
+                &out_dir.0.join("huge.wav"),
+                &ExportOptions {
+                    end_beats: Some(1e12),
+                    ..ExportOptions::default()
+                },
+                None,
+            )
+            .is_err()
         );
     }
 }

@@ -234,7 +234,7 @@ impl Matrix {
 
 #[inline]
 fn bounded(x: f32, limit: f32) -> f32 {
-    if x.abs() >= 1.0e-30 {
+    if x.is_finite() && x.abs() >= 1.0e-30 {
         x.clamp(-limit, limit)
     } else {
         0.0
@@ -257,7 +257,13 @@ fn sigmoid(x: f32) -> f32 {
 
 #[inline]
 fn fast_tanh(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     let a = x.abs();
+    if a > 1.0e8 {
+        return x.signum();
+    }
     let x2 = x * x;
     x * (2.455_507_5 + 2.455_507_5 * a + (0.893_229_84 + 0.821_226_66 * a) * x2)
         / (2.445_066_5 + (2.445_066_5 + x2) * (x + 0.814_642_7 * x * a).abs())
@@ -626,8 +632,8 @@ fn bend(x: f32, mutate: f32) -> f32 {
     let x = bounded(x, STATE_LIMIT);
     // The triangle is symmetric about its trough, so positive phase suffices.
     let phase = (2.6 * x + 0.43 * x.abs() + 2.0).abs();
-    let cycles = (phase * 0.125) as u32;
-    let fold = 2.0 - (phase - (8 * cycles) as f32 - 4.0).abs();
+    let wrapped = phase - 8.0 * (phase * 0.125).floor();
+    let fold = 2.0 - (wrapped - 4.0).abs();
     x + mutate * (0.54 * fold - x)
 }
 
@@ -1270,7 +1276,11 @@ impl NeuralAmpProcessor {
             return Vec::new();
         }
         let live = &self.channels[0].amp;
-        let mut amp = AmpPair::new(live.a.model(), live.b.as_ref().map(NamInstance::model));
+        let mut amp = AmpPair::new(
+            live.a.model(),
+            live.b.as_ref().map(NamInstance::model),
+            DEFAULT_RATE,
+        );
         let controls = Controls::new(params);
         let start: f32 = if points == 1 { 0.0 } else { -1.0 };
         let input = start * controls.input_gain;
@@ -1308,28 +1318,87 @@ impl Default for NeuralAmpProcessor {
 struct AmpPair {
     a: NamInstance,
     b: Option<NamInstance>,
+    route: Option<CrossRoute>,
+    prev_route: CrossRoute,
+    route_fade: f32,
+    route_fade_step: f32,
+    series_mix: f32,
 }
 
 impl AmpPair {
-    fn new(a: &Arc<NamModel>, b: Option<&Arc<NamModel>>) -> Self {
+    fn new(a: &Arc<NamModel>, b: Option<&Arc<NamModel>>, sample_rate: f32) -> Self {
         Self {
             a: NamInstance::new(Arc::clone(a)),
             b: b.map(|model| NamInstance::new(Arc::clone(model))),
+            route: None,
+            prev_route: CrossRoute::Parallel,
+            route_fade: 1.0,
+            route_fade_step: 1.0 / (0.010 * sample_rate).max(1.0),
+            series_mix: 0.0,
+        }
+    }
+
+    #[inline]
+    fn route_target(route: CrossRoute, a: f32, b: f32) -> f32 {
+        match route {
+            CrossRoute::Parallel | CrossRoute::Series => b,
+            CrossRoute::RingCross => 2.5 * soft_saturate(a) * soft_saturate(b),
         }
     }
 
     fn process(&mut self, x: f32, bias: f32, params: &Controls) -> f32 {
         let a = self.a.process_sample(x, bias, params.mutate);
         let Some(b) = &mut self.b else { return a };
-        let b_input = match params.route {
-            CrossRoute::Series => lerp(x, a, params.morph),
-            _ => x,
+        let cur_route = match self.route {
+            None => {
+                self.route = Some(params.route);
+                self.prev_route = params.route;
+                self.route_fade = 1.0;
+                self.series_mix = if params.route == CrossRoute::Series {
+                    1.0
+                } else {
+                    0.0
+                };
+                params.route
+            }
+            Some(cur) if cur != params.route => {
+                self.prev_route = cur;
+                self.route = Some(params.route);
+                self.route_fade = 0.0;
+                params.route
+            }
+            Some(cur) => cur,
+        };
+        let series_goal = if cur_route == CrossRoute::Series {
+            1.0
+        } else {
+            0.0
+        };
+        if self.route_fade < 1.0 {
+            self.route_fade = (self.route_fade + self.route_fade_step).min(1.0);
+            let step =
+                (series_goal - self.series_mix).clamp(-self.route_fade_step, self.route_fade_step);
+            self.series_mix = (self.series_mix + step).clamp(0.0, 1.0);
+        } else {
+            self.series_mix = series_goal;
+        }
+        let b_input = if self.series_mix > 0.0 {
+            lerp(x, a, params.morph * self.series_mix)
+        } else {
+            x
         };
         // Keep B in time even at the A endpoint of the morph.
         let b = b.process_sample(b_input, bias, params.mutate);
-        let target = match params.route {
-            CrossRoute::Parallel | CrossRoute::Series => b,
-            CrossRoute::RingCross => 2.5 * soft_saturate(a) * soft_saturate(b),
+        let target = if self.route_fade < 1.0 {
+            let t = self.route_fade;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            lerp(
+                Self::route_target(self.prev_route, a, b),
+                Self::route_target(cur_route, a, b),
+                smooth,
+            )
+        } else {
+            Self::route_target(cur_route, a, b)
         };
         lerp(a, target, params.morph)
     }
@@ -1361,25 +1430,49 @@ struct AmpChannel {
     feedback: Vec<f32>,
     feedback_pos: usize,
     feedback_lp: f32,
-    cabinet: CabinetKind,
+    cabinet: Option<CabinetKind>,
     cabinet_state: [BiquadState; 4],
+    prev_cabinet: CabinetKind,
+    prev_cabinet_state: [BiquadState; 4],
+    cabinet_fade: f32,
+    cabinet_fade_step: f32,
     tone_lp: f32,
 }
 
 impl AmpChannel {
     fn new(a: &Arc<NamModel>, b: Option<&Arc<NamModel>>, sample_rate: f32) -> Self {
         Self {
-            amp: AmpPair::new(a, b),
+            amp: AmpPair::new(a, b, sample_rate),
             envelope: 0.0,
             dc_input: 0.0,
             dc_output: 0.0,
             feedback: vec![0.0; (0.0063 * sample_rate).round() as usize],
             feedback_pos: 0,
             feedback_lp: 0.0,
-            cabinet: CabinetKind::Off,
+            cabinet: None,
             cabinet_state: [BiquadState::default(); 4],
+            prev_cabinet: CabinetKind::Off,
+            prev_cabinet_state: [BiquadState::default(); 4],
+            cabinet_fade: 1.0,
+            cabinet_fade_step: 1.0 / (0.012 * sample_rate).max(1.0),
             tone_lp: 0.0,
         }
+    }
+
+    #[inline]
+    fn run_cabinet(
+        kind: CabinetKind,
+        state: &mut [BiquadState; 4],
+        mut x: f32,
+        dsp: &DspCoefficients,
+    ) -> f32 {
+        if kind != CabinetKind::Off {
+            let filters = &dsp.cabinets[kind as usize - 1];
+            for (s, filter) in state.iter_mut().zip(filters) {
+                x = s.process(x, filter);
+            }
+        }
+        x
     }
 
     fn process(&mut self, input: f32, params: &Controls, dsp: &DspCoefficients) -> f32 {
@@ -1410,17 +1503,34 @@ impl AmpChannel {
             self.feedback_pos = 0;
         }
 
-        if self.cabinet != params.cabinet {
-            self.cabinet = params.cabinet;
-            self.cabinet_state.fill(BiquadState::default());
-        }
-        let mut wet = dc;
-        if self.cabinet != CabinetKind::Off {
-            let filters = &dsp.cabinets[self.cabinet as usize - 1];
-            for (state, filter) in self.cabinet_state.iter_mut().zip(filters) {
-                wet = state.process(wet, filter);
+        let cur_cabinet = match self.cabinet {
+            None => {
+                self.cabinet = Some(params.cabinet);
+                self.prev_cabinet = params.cabinet;
+                self.cabinet_fade = 1.0;
+                params.cabinet
             }
-        }
+            Some(cur) if cur != params.cabinet => {
+                self.prev_cabinet = cur;
+                self.prev_cabinet_state = self.cabinet_state;
+                self.cabinet = Some(params.cabinet);
+                self.cabinet_state.fill(BiquadState::default());
+                self.cabinet_fade = 0.0;
+                params.cabinet
+            }
+            Some(cur) => cur,
+        };
+        let next_wet = Self::run_cabinet(cur_cabinet, &mut self.cabinet_state, dc, dsp);
+        let wet = if self.cabinet_fade < 1.0 {
+            let prev_wet =
+                Self::run_cabinet(self.prev_cabinet, &mut self.prev_cabinet_state, dc, dsp);
+            let t = self.cabinet_fade;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            self.cabinet_fade = (self.cabinet_fade + self.cabinet_fade_step).min(1.0);
+            lerp(prev_wet, next_wet, smooth)
+        } else {
+            next_wet
+        };
 
         self.tone_lp = bounded(lerp(self.tone_lp, wet, dsp.tone), STATE_LIMIT);
         let tilt = wet + 0.62 * params.tone * (wet - 2.0 * self.tone_lp);
@@ -2231,5 +2341,50 @@ mod tests {
         }
         assert_eq!(ALLOC_CALLS.replace(None), Some(0));
         black_box((mono, block));
+    }
+
+    #[test]
+    fn mid_stream_cabinet_and_route_switches_crossfade_without_clicking() {
+        let mut amp = NeuralAmpProcessor::default();
+        let mut params = NeuralAmpParams {
+            morph: 0.75,
+            route: CrossRoute::Parallel,
+            cabinet: CabinetKind::Open1x12,
+            ..Default::default()
+        };
+        let mut signal = Vec::with_capacity(4096);
+        for i in 0..4096 {
+            if i == 1500 {
+                params.cabinet = CabinetKind::Vintage4x12;
+            }
+            if i == 2500 {
+                params.route = CrossRoute::RingCross;
+            }
+            if i == 3200 {
+                params.cabinet = CabinetKind::Off;
+                params.route = CrossRoute::Series;
+            }
+            let x = 0.45 * (TAU * 220.0 * i as f32 / DEFAULT_RATE).sin();
+            signal.push(amp.process_frame([x, x], &params)[0]);
+        }
+        assert!(signal.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        let max_step = |slice: &[f32]| {
+            slice
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let steady = max_step(&signal[500..1400]);
+        for (label, at) in [
+            ("cabinet switch", 1500),
+            ("route switch", 2500),
+            ("cabinet+route switch", 3200),
+        ] {
+            let step = max_step(&signal[at - 16..at + 16]);
+            assert!(
+                step < steady * 2.5 + 0.05,
+                "{label} clicked: step={step:.4} vs steady={steady:.4}"
+            );
+        }
     }
 }

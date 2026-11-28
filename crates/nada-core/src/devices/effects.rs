@@ -465,6 +465,8 @@ impl CompressorState {
     #[inline]
     fn process(&mut self, x: Frame, detector: Frame, p: &[f64]) -> Frame {
         use compressor::Slot::*;
+        let x = x.map(|v| if v.is_finite() { v } else { 0.0 });
+        let detector = detector.map(|v| if v.is_finite() { v } else { 0.0 });
         let hp_hz = p[sc_hp_hz as usize];
         let det_frame = if hp_hz > 0.0 {
             if hp_hz != self.last_hp_hz {
@@ -694,6 +696,7 @@ impl SaturatorChannel {
         tone_hz: f64,
         coeffs: &HalfbandCoeffs,
     ) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let s2x = self.up_stage1(x, &coeffs.stage1);
         let mut d2x = [0.0f32; 2];
         for (idx, &sample_2x) in s2x.iter().enumerate() {
@@ -742,6 +745,7 @@ impl Saturator {
     #[inline]
     fn process(&mut self, x: Frame, p: &[f64]) -> Frame {
         use saturation::Slot::*;
+        let x = x.map(|v| if v.is_finite() { v } else { 0.0 });
         let mix_val = p[mix as usize];
         if !self.oversample {
             return x;
@@ -935,6 +939,7 @@ impl LookaheadLimiter {
     #[inline]
     fn process(&mut self, x: Frame, p: &[f64]) -> Frame {
         use limiter::Slot::*;
+        let x = x.map(|v| if v.is_finite() { v } else { 0.0 });
         let c_db = p[ceiling_db as usize];
         if c_db != self.last_ceiling_db {
             self.last_ceiling_db = c_db;
@@ -1204,6 +1209,7 @@ struct Room {
     phases: [f64; 8],
     shimmer: OctaveShifter,
     shimmer_out: Frame,
+    shimmer_lp: Frame,
 }
 impl Room {
     fn new() -> Self {
@@ -1222,6 +1228,7 @@ impl Room {
             phases: [0.09, 0.73, 0.31, 0.61, 0.93, 0.17, 0.42, 0.86],
             shimmer: OctaveShifter::new(),
             shimmer_out: [0.; 2],
+            shimmer_lp: [0.; 2],
         }
     }
     fn process(&mut self, x: Frame, p: &[f64]) -> Frame {
@@ -1278,14 +1285,33 @@ impl Room {
             (fdn_taps[1] - fdn_taps[3] + fdn_taps[5] - fdn_taps[7]) * 0.5,
         ];
         if shimmer_amt > 0.0 {
-            self.shimmer_out = self.shimmer.process(wet);
+            let shifted = self.shimmer.process(wet);
+            // Gently band-limit the octave-up shimmer feedback (~9 kHz) so repeated
+            // shifts cannot alias back down and explode with low damping + long decay.
+            const SHIMMER_LP_ALPHA: f32 = 0.692_128_5; // 1 - exp(-TAU * 9000 / 48000)
+            for (lp, s) in self.shimmer_lp.iter_mut().zip(shifted) {
+                *lp = zap(*lp + SHIMMER_LP_ALPHA * (s - *lp));
+            }
+            self.shimmer_out = self.shimmer_lp;
         } else {
             self.shimmer_out = [0.; 2];
+            self.shimmer_lp = [0.; 2];
         }
+        // Tame the base FDN loop gain slightly when shimmer injects energy so
+        // maximum decay + zero damping + full shimmer stays bounded and musical.
+        let shimmer_trim = if frozen {
+            1.0
+        } else {
+            1.0 - 0.15 * shimmer_amt
+        };
         for (i, t) in fdn_taps.iter_mut().enumerate() {
             self.damp[i] = zap(*t + pole * (self.damp[i] - *t));
             let coefficient = if i % 2 == 0 { 0.61 } else { -0.61 };
-            let g = if frozen { 1.0 } else { self.gains[i] };
+            let g = if frozen {
+                1.0
+            } else {
+                self.gains[i] * shimmer_trim
+            };
             *t = self.scatter[i].allpass(self.damp[i], coefficient) * g;
         }
         for stride in [1, 2, 4] {
@@ -1302,7 +1328,19 @@ impl Room {
         for (i, (path, t)) in self.lines.iter_mut().zip(fdn_taps).enumerate() {
             let side_in = diffused[i % 2] + self.shimmer_out[i % 2] * shimmer_inject;
             let input = side_in * [0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5][i];
-            path.push(input + t * 0.35355338);
+            let next = input + t * 0.35355338;
+            // Transparent soft knee above ±2.0 keeps extreme shimmer/resonance bounded
+            // while remaining bit-identical at normal signal levels.
+            let mag = next.abs();
+            let safe = if !next.is_finite() {
+                0.0
+            } else if mag > 2.0 {
+                let over = mag - 2.0;
+                next.signum() * (2.0 + over / (1.0 + 0.5 * over))
+            } else {
+                next
+            };
+            path.push(safe);
         }
         let low_cut = p[low_cut_hz as usize];
         let low_alpha = if low_cut > 0. {

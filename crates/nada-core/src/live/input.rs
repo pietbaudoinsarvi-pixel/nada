@@ -116,6 +116,12 @@ impl Input {
         let indices = numbers.map(|n| usize::from(n - 1));
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
+        if config.channels == 0 || config.sample_rate == 0 {
+            return Err(format!(
+                "Unsupported audio input configuration: {} channels at {} Hz",
+                config.channels, config.sample_rate
+            ));
+        }
         let (tx, queue) = RingBuffer::new(config.sample_rate as usize * 4);
         let failed = Arc::new(AtomicBool::new(false));
         let peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
@@ -190,6 +196,12 @@ where
     f32: cpal::FromSample<T>,
 {
     let channels = config.channels as usize;
+    if channels == 0 || indices[0] >= channels || indices[1] >= channels {
+        return Err(format!(
+            "Selected input channels {:?} out of range for {channels}-channel stream",
+            indices
+        ));
+    }
     let overrun = failed.clone();
     let mut ftz_set = false;
     device
@@ -229,9 +241,12 @@ fn select_frames<T: SizedSample>(
 where
     f32: cpal::FromSample<T>,
 {
-    samples
-        .chunks_exact(width)
-        .map(move |frame| indices.map(|index| f32::from_sample(frame[index])))
+    samples.chunks_exact(width).map(move |frame| {
+        indices.map(|index| {
+            let s = f32::from_sample(frame[index]);
+            if s.is_finite() { s } else { 0.0 }
+        })
+    })
 }
 
 #[cfg(test)]
@@ -247,5 +262,20 @@ mod tests {
         assert_eq!(mono, [[0.5, 0.5], [-0.5, -0.5]]);
         let stereo: Vec<_> = select_frames(&samples, 6, [5, 2]).collect();
         assert_eq!(stereo, [[0.6, 0.3], [-0.6, 0.9]]);
+    }
+
+    #[test]
+    fn handles_unusual_channel_counts_and_sanitizes_nonfinite_input() {
+        assert!(!InputChannels::Mono(1).fits(0));
+        assert!(InputChannels::Mono(1).fits(1));
+        assert!(!InputChannels::Stereo(1, 2).fits(1));
+        assert!(InputChannels::Stereo(3, 1).fits(3));
+        assert!(!InputChannels::Stereo(2, 2).fits(8));
+        assert_eq!(InputChannels::first(1), InputChannels::Mono(1));
+        assert_eq!(InputChannels::first(3), InputChannels::Stereo(1, 2));
+
+        let dirty = [f32::NAN, 0.25, f32::INFINITY, -0.5, f32::NEG_INFINITY, 0.75];
+        let frames: Vec<_> = select_frames(&dirty, 3, [0, 2]).collect();
+        assert_eq!(frames, [[0.0, 0.0], [-0.5, 0.75]]);
     }
 }

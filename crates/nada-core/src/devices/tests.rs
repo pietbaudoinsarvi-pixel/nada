@@ -517,3 +517,66 @@ fn texture_non_looping_grains_do_not_click_at_sample_boundary() {
         "non-looping grain clicked at boundary: max_step={max_step}"
     );
 }
+
+#[test]
+fn reverb_shimmer_stays_bounded_at_extreme_decay_and_dynamics_sanitize_nonfinite() {
+    // 1. Extreme reverb shimmer (max decay, zero damping, full shimmer) must never blow up.
+    let mut rev = Effect::new("reverb", 120.);
+    let p_shimmer = parameters(
+        "reverb",
+        &[
+            ("size", 1.0),
+            ("decay_s", 14.0),
+            ("damping", 0.0),
+            ("shimmer", 1.0),
+            ("mix", 1.0),
+        ],
+    );
+    let mut max_peak = 0.0f32;
+    for n in 0..240_000 {
+        let x = if n < 4800 {
+            let s = 0.5 * (std::f64::consts::TAU * 440. * n as f64 / RATE).sin() as f32;
+            [s, s]
+        } else {
+            [0.0; 2]
+        };
+        let y = rev.process(x, &p_shimmer, 120., None);
+        assert!(
+            y[0].is_finite() && y[1].is_finite(),
+            "reverb shimmer produced non-finite at frame {n}: {y:?}"
+        );
+        max_peak = max_peak.max(y[0].abs()).max(y[1].abs());
+    }
+    assert!(
+        max_peak > 0.1 && max_peak < 8.0,
+        "reverb shimmer runaway or silent: max_peak={max_peak}"
+    );
+
+    // 2. Non-finite samples must not poison saturation, limiter or compressor.
+    let mut sat = Effect::new("saturation", 120.);
+    let p_sat = parameters(
+        "saturation",
+        &[("drive_db", 18.), ("mix", 1.), ("character", 3.)],
+    );
+    let mut lim = Effect::new("limiter", 120.);
+    let p_lim = parameters("limiter", &[("ceiling_db", -1.), ("release_ms", 50.)]);
+    let mut comp = Effect::new("compressor", 120.);
+    let p_comp = parameters("compressor", &[("threshold_db", -18.), ("ratio", 4.)]);
+    for n in 0..512 {
+        let x = match n {
+            10 => [f32::NAN, f32::INFINITY],
+            11 => [f32::NEG_INFINITY, f32::NAN],
+            _ => [0.25, -0.25],
+        };
+        for y in [
+            sat.process(x, &p_sat, 120., None),
+            lim.process(x, &p_lim, 120., None),
+            comp.process(x, &p_comp, 120., Some(x)),
+        ] {
+            assert!(
+                y[0].is_finite() && y[1].is_finite(),
+                "non-finite leak at {n}: {y:?}"
+            );
+        }
+    }
+}

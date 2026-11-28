@@ -102,9 +102,10 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let output = self.output.take().expect("owned audio player");
-        // There is exactly one writer for the single empty return slot.
-        self.returned.push(output).expect("free player return slot");
+        if let Some(output) = self.output.take() {
+            // There is exactly one writer for the single empty return slot.
+            let _ = self.returned.push(output);
+        }
     }
 }
 
@@ -384,6 +385,12 @@ fn stream<T: SizedSample + FromSample<f32>>(
     fault: Arc<Fault>,
     counters: Arc<Counters>,
 ) -> Result<Stream, String> {
+    if config.channels == 0 || config.sample_rate == 0 {
+        return Err(format!(
+            "unsupported audio output stream config: {} channels at {} Hz",
+            config.channels, config.sample_rate
+        ));
+    }
     let channels = config.channels as usize;
     let output = lease.output.as_mut().unwrap();
     output.step = SAMPLE_RATE as f64 / config.sample_rate as f64;
@@ -429,7 +436,8 @@ fn open_device(
         .supported_output_configs()
         .map_err(|e| e.to_string())?
         .filter(|c| {
-            c.min_sample_rate() <= SAMPLE_RATE
+            c.channels() > 0
+                && c.min_sample_rate() <= SAMPLE_RATE
                 && SAMPLE_RATE <= c.max_sample_rate()
                 && !c.sample_format().is_dsd()
         })
