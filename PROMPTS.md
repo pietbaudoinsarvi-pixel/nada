@@ -404,3 +404,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > ja we moeten ook de kadans van de stem inderdaad analyseren en die in de muziek stoppen daar moeten opties voor zijn..
 > die pauzes van osho
+
+### 81
+
+> ja en de kadans van sg en die maharishi
