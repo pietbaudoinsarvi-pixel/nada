@@ -477,3 +477,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 95
 
 > De guide mode leert je ook muziek maken eigenlijk gespecialiseerd in nada shesha zelf
+
+### 96
+
+> ja en de agent leert ook langzaam je ervaringsniveau en begint dan complexere tips te geven etc maar lekker langzaam ook op commando als je zegt dit is me te beginner of te basic dan schroeft hij het wat op. Iets waar ik bijvoorbeeld moeite mee heb is HELE nummers componeren en alles automaten enzo dat de volumes goed bewegen en er altijd wat gebeurt. Jij hebt bewezen dat je dat kan met alle 6 de proefnummers dus de agent moet dat ook kunnen maar dan dat hij het mij laat doen met veel verschillende opties en je kan ook altijd tussendoor een vraag stellen als je iets niet weet of extra info wil. Ik denk ook dat er inderdaad een voice opname functie in moet die je ook door kan sturen naar lyria of die ander en die maken dan van je geneurie een volledige instrumentenpartij of solo of wat je hebt gespecificeerd maar dat is even een tweede ding. MAar alle opties die in de volledige studio zitten moeten ook langs kunnen komen in de guide niet altijd allemaal maar potentieel wel en de guide laat je ook weten als je eventueel nog andere effecten erbij kan nemen of dsp's die hij zelf niet in het plan had gezet
