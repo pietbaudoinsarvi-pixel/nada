@@ -525,6 +525,7 @@ fn make_sound_runs_the_provider_and_registers_the_saved_wav() {
     assert_eq!(project.sounds["dark-drone"].source_tempo_bpm, None);
     let text = dir.text();
     assert!(text.contains("[sounds.dark-drone]") && text.contains("my empty sounds"));
+    assert!(text.contains("# seed = 177"));
     assert!(!text.contains("Generation report"));
     assert!(dir_path.join("sounds/dark-drone.wav").is_file());
     let sampler = format!(
@@ -558,6 +559,124 @@ fn make_sound_runs_the_provider_and_registers_the_saved_wav() {
 }
 
 #[test]
+fn make_sound_accepts_fal_and_lyria_controls() {
+    let dir = ProjectDir::new();
+    fs::create_dir(dir.0.join("sounds")).unwrap();
+    let audio = nada_gen::Audio::from_stereo(vec![[0.1; 2]; 48_000]).unwrap();
+    fs::write(dir.0.join("sounds/source.wav"), audio.to_wav().unwrap()).unwrap();
+    nada_core::commit(
+        &dir.0,
+        "key='D Dorian'\n[sounds.first]\nfile='sounds/source.wav'\n[sounds.second]\nfile='sounds/source.wav'\n",
+    )
+    .unwrap();
+    let properties = &crate::tools::definitions()[3]["input_schema"]["properties"];
+    assert_eq!(
+        properties["provider"]["enum"],
+        json!(["auto", "stability", "elevenlabs", "fal", "lyria"])
+    );
+    for (mode, fields) in [
+        (
+            "blend",
+            json!({"provider":"fal","sources":["first","second"],"strength":0.25,"blend_ratio":0.75}),
+        ),
+        (
+            "sketch",
+            json!({"provider":"fal","sources":["first"],"strength":0.25}),
+        ),
+        (
+            "variations",
+            json!({"provider":"fal","sources":["first"],"strength":0.25}),
+        ),
+        (
+            "text",
+            json!({"provider":"lyria","fit_key":true,"density":0.25,"brightness":0.75,"pitch_shift_semitones":-3.5}),
+        ),
+    ] {
+        let mut input = fields.clone();
+        input["mode"] = json!(mode);
+        input["name"] = json!("take");
+        input["prompt"] = json!("Ambient texture");
+        let mut draft = Draft::open(&dir.0).unwrap();
+        let result = crate::tools::run(
+            &mut draft,
+            &json!({"id":"test","name":"make_sound","input":input}),
+            None,
+            &|request| {
+                if mode == "text" {
+                    assert_eq!(request.provider, Provider::Lyria);
+                    assert!(request.fit_key);
+                    assert_eq!(request.target_scale.as_deref(), Some("D Dorian"));
+                    assert_eq!(request.options.density, Some(0.25));
+                    assert_eq!(request.options.brightness, Some(0.75));
+                    assert_eq!(request.options.pitch_shift_semitones, Some(-3.5));
+                    return Ok(Vec::new());
+                }
+                assert_eq!(request.provider, Provider::Fal);
+                assert!(!request.fit_key);
+                assert_eq!(request.target_scale, None);
+                assert_eq!(request.options.strength, Some(0.25));
+                assert_eq!(
+                    request.options.blend_ratio,
+                    (mode == "blend").then_some(0.75)
+                );
+                if mode != "blend" {
+                    return Ok(Vec::new());
+                }
+                let path = request.output_dir.join("take.wav");
+                fs::write(&path, audio.to_wav()?)?;
+                Ok(vec![GeneratedSound {
+                    path,
+                    provenance: nada_gen::Provenance {
+                        prompt: request.prompt.clone(),
+                        provider: request.provider,
+                        model: "default-model",
+                        model_id: Some("fal-ai/example-model".into()),
+                        seed: Some(128),
+                        strength: request.options.strength,
+                        source_sounds: Vec::new(),
+                        generated_at_utc: "2026-11-28T00:00:00Z".into(),
+                        density: None,
+                        brightness: None,
+                        blend_ratio: request.options.blend_ratio,
+                    },
+                    analysis: nada_gen::analyse(&audio, request.hints),
+                    processing: nada_gen::AudioProcessing {
+                        requested_seconds: None,
+                        received_seconds: 1.0,
+                        cropped_seconds: 0.0,
+                        trimmed_seconds: 0.0,
+                        gain_db: 0.0,
+                        source_bpm: None,
+                        tempo_rate: 1.0,
+                        pitch_shift_cents: 0.0,
+                        loop_cut_seconds: 0.0,
+                        warnings: Vec::new(),
+                    },
+                }])
+            },
+            &mut |_| (),
+        )
+        .unwrap();
+        assert!(result.get("is_error").is_none(), "{result}");
+        if mode == "blend" {
+            let project = nada_core::Session::from_text(&dir.0, &draft.text)
+                .unwrap()
+                .project;
+            assert_eq!(
+                project.sounds["take"].model.as_deref(),
+                Some("fal-ai/example-model")
+            );
+            assert!(draft.text.contains("# strength = 0.25"));
+            assert!(
+                draft
+                    .text
+                    .contains("# source_sounds = [\"first\", \"second\"]")
+            );
+        }
+    }
+}
+
+#[test]
 fn a_generated_loop_registers_its_fitted_tempo() {
     let dir = ProjectDir::new();
     let take = nada_gen::Audio::from_stereo(
@@ -584,7 +703,7 @@ fn a_generated_loop_registers_its_fitted_tempo() {
     .unwrap();
     let mut draft = Draft::open(&dir.0).unwrap();
     let sounds = draft
-        .make_sound(input, |request| {
+        .make_sound(input, SoundOptions::default(), |request| {
             nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
                 Ok(Some(KEY.into()))
             })
@@ -604,16 +723,31 @@ fn a_generated_loop_registers_its_fitted_tempo() {
 #[test]
 fn replays_the_captured_opus_tool_stream() {
     let dir = ProjectDir::new();
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
-    let sounds = dir.0.join("sounds");
-    fs::create_dir(&sounds).unwrap();
-    for entry in fs::read_dir(example.join("sounds")).unwrap() {
-        let entry = entry.unwrap();
-        fs::copy(entry.path(), sounds.join(entry.file_name())).unwrap();
-    }
-    fs::copy(
-        example.join(nada_core::PROJECT_FILE),
-        dir.0.join(nada_core::PROJECT_FILE),
+    // The capture measures the mix and these two tracks without a range. A short
+    // arrangement keeps the three real renders within the mock server's deadline.
+    nada_core::commit(
+        &dir.0,
+        r#"
+tempo_bpm = 100
+key = "D Dorian"
+order = ["glass", "bass"]
+
+[tracks.glass.instrument]
+kind = "synth"
+[[tracks.glass.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0 D4 0.25 0.9"
+
+[tracks.bass.instrument]
+kind = "synth"
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0 D2 0.5 0.8"
+"#,
     )
     .unwrap();
     let recording = include_bytes!("../tests/fixtures/opus-5-5-tool-use.sse");
@@ -646,11 +780,10 @@ fn replays_the_captured_opus_tool_stream() {
     assert_eq!(thought["signature"], "REDACTEDREDACTED");
     let results = second["messages"][2]["content"].as_array().unwrap();
     assert_eq!(results.len(), 4);
-    assert!(
-        results[..3]
-            .iter()
-            .all(|result| result.get("is_error").is_none())
-    );
+    for (result, source) in results[..3].iter().zip(["mix", "glass", "bass"]) {
+        assert!(result.get("is_error").is_none(), "{result}");
+        assert!(result["content"].as_str().unwrap().starts_with(source));
+    }
     assert_eq!(results[3]["is_error"], true);
     assert_eq!(
         results[3]["content"],
@@ -1217,13 +1350,21 @@ fn measure_reports_crest_and_compares_two_tracks() {
     let report = draft.measure(input).unwrap();
     let lines: Vec<&str> = report.lines().collect();
     assert!(lines[0].starts_with("bass vs pocket"));
+    assert!(lines[1].contains("true_peak_dBTP"));
     assert!(lines[1].contains("crest_dB"));
     assert!(lines[2].starts_with("bass\t") && lines[3].starts_with("pocket\t"));
-    let crest: f64 = lines[2].split('\t').nth(3).unwrap().parse().unwrap();
-    assert!(crest > 0.0 && crest < 30.0, "{crest}");
+    let mut engine = nada_core::Session::open(&dir.0)
+        .unwrap()
+        .engine(Some("bass"))
+        .unwrap();
+    let end = engine.frames_at(2.0);
+    let metrics = nada_core::measure::Measurements::analyze_range(&mut engine, 0, end);
+    let values: Vec<_> = lines[2].split('\t').collect();
+    assert_eq!(values[2], format!("{:.2}", metrics.true_peak_db));
+    assert_eq!(values[4], format!("{:.2}", metrics.crest_db));
     assert!(lines[4].starts_with("band gap"));
     // The bass is louder below 120 Hz than the high line.
-    let gap: f64 = lines[4].split('\t').nth(5).unwrap().parse().unwrap();
+    let gap: f64 = lines[4].split('\t').nth(6).unwrap().parse().unwrap();
     assert!(gap > 0.0, "{report}");
 }
 

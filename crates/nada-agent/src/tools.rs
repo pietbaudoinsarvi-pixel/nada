@@ -1,10 +1,10 @@
 use crate::{
     Event, Result, Update,
-    project::{Draft, Measure, Replacement, SoundRequest},
+    project::{Draft, Measure, Replacement, SoundOptions, SoundRequest},
 };
 use nada_gen::{GeneratedSound, GenerationRequest};
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 fn definition(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
@@ -53,16 +53,21 @@ pub(crate) fn definitions() -> Value {
                 "seconds": {"type":"number","minimum":0.5,"maximum":380},
                 "loop": {"type":"boolean","description":"Fit a seamless loop in whole project bars."},
                 "sources": {"type":"array","items":{"type":"string"},"maxItems":2},
-                "strength": {"type":"number","minimum":0,"maximum":1,"description":"For transform or blend. Default 0.5."},
+                "strength": {"type":"number","minimum":0,"maximum":1,"description":"For transform or blend (default 0.5), sketch (0.35), or variations with a source (0.20)."},
                 "count": {"type":"integer","minimum":1,"maximum":255,"description":"For variations. Each generation costs credits. Default 3."},
-                "provider": {"type":"string","enum":["auto","stability","elevenlabs"]},
+                "provider": {"type":"string","enum":["auto","stability","elevenlabs","fal","lyria"]},
                 "seed": {"type":"integer","minimum":0,"maximum":4294967294u32,"description":"Use a previous Stability seed to repeat a take. Zero chooses a seed."},
+                "fit_key": {"type":"boolean","default":false,"description":"Fit to the project key when requested. Otherwise preserve free pitch."},
+                "blend_ratio": {"type":"number","minimum":0,"maximum":1,"description":"In blend mode, 0 favors the first source and 1 the second. Default 0.5."},
+                "density": {"type":"number","minimum":0,"maximum":1,"description":"Lyria musical density."},
+                "brightness": {"type":"number","minimum":0,"maximum":1,"description":"Lyria timbral brightness."},
+                "pitch_shift_semitones": {"type":"number","minimum":-48,"maximum":48,"description":"Intentional pitch warp in semitones. Fractional values are allowed."},
             }),
             &["mode", "name", "prompt"]
         ),
         definition(
             "measure",
-            "Measure stereo peak, loudness, crest factor, width and band power from the draft's mix or one track. Give compare_track to measure a second track over the same range and see where their bands overlap, for masking. Range is absolute quarter-note beats, start inclusive and end exclusive. Omit the range for the whole arrangement and tail.",
+            "Measure stereo sample peak, true peak, loudness, crest factor, width and band power from the draft's mix or one track. Give compare_track to measure a second track over the same range and see where their bands overlap, for masking. Range is absolute quarter-note beats, start inclusive and end exclusive. Omit the range for the whole arrangement and tail.",
             json!({
                 "track": {"type":"string"},
                 "compare_track": {"type":"string"},
@@ -162,8 +167,9 @@ fn execute(
             ))
         }
         "make_sound" => {
-            let request: SoundRequest = parse(input)?;
-            let results = draft.make_sound(request, generate)?;
+            let MakeSound { options, request } = parse(input)?;
+            let request: SoundRequest = parse(&Value::Object(request))?;
+            let results = draft.make_sound(request, options, generate)?;
             let names = results
                 .iter()
                 .map(|result| result.name.as_str())
@@ -204,4 +210,13 @@ struct Write {
 #[serde(deny_unknown_fields)]
 struct Edit {
     replacements: Vec<Replacement>,
+}
+
+#[derive(Deserialize)]
+struct MakeSound {
+    #[serde(flatten)]
+    options: SoundOptions,
+    // All remaining fields go through SoundRequest's strict parser.
+    #[serde(flatten)]
+    request: Map<String, Value>,
 }

@@ -9,7 +9,7 @@ use std::{
     num::NonZeroU8,
     path::{Path, PathBuf},
 };
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 pub(crate) struct Draft<'a> {
     pub dir: &'a Path,
@@ -155,29 +155,19 @@ impl<'a> Draft<'a> {
             .join(" vs ");
         let mut report = format!(
             "{names} (frames {start} to {end}, end excluded)\n\
-             track\tpeak_dBFS\tloudness_LUFS\tcrest_dB\twidth_pct\t0-120Hz\t120-500Hz\t500-2000Hz\t2000-24000Hz"
+             track\tpeak_dBFS\ttrue_peak_dBTP\tloudness_LUFS\tcrest_dB\twidth_pct\t0-120Hz\t120-500Hz\t500-2000Hz\t2000-24000Hz"
         );
         for (name, m) in &rows {
-            // The bands add up to the mean-square power, so their sum is the RMS level.
-            let rms = 10.0
-                * m.band_power_dbfs
-                    .iter()
-                    .map(|db| 10f64.powf(db / 10.0))
-                    .sum::<f64>()
-                    .log10();
             let [sub, low, mid, high] = m.band_power_dbfs;
             report += &format!(
-                "\n{name}\t{:.2}\t{:.2}\t{:.2}\t{:.1}\t{sub:.2}\t{low:.2}\t{mid:.2}\t{high:.2}",
-                m.peak_dbfs,
-                m.loudness_lufs,
-                m.peak_dbfs - rms,
-                m.width_percent,
+                "\n{name}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.1}\t{sub:.2}\t{low:.2}\t{mid:.2}\t{high:.2}",
+                m.peak_dbfs, m.true_peak_db, m.loudness_lufs, m.crest_db, m.width_percent,
             );
         }
         if let [(_, a), (_, b)] = &rows[..] {
             let gap = |i: usize| a.band_power_dbfs[i] - b.band_power_dbfs[i];
             report += &format!(
-                "\nband gap dB (first minus second; near zero where both are loud means masking)\t\t\t\t\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
+                "\nband gap dB (first minus second; near zero where both are loud means masking)\t\t\t\t\t\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
                 gap(0),
                 gap(1),
                 gap(2),
@@ -190,6 +180,7 @@ impl<'a> Draft<'a> {
     pub fn make_sound(
         &mut self,
         input: SoundRequest,
+        options: SoundOptions,
         generate: impl FnOnce(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
     ) -> Result<Vec<ProjectSound>> {
         let root = self
@@ -216,6 +207,8 @@ impl<'a> Draft<'a> {
             bpm: Some(project.tempo_bpm),
             key: project.key.parse().ok(),
         };
+        let fit_key = options.fit_key.unwrap_or(false);
+        let target_scale = (fit_key && !project.key.trim().is_empty()).then(|| project.key.clone());
         let [numerator, denominator] = project.time_signature;
         let mut doc: DocumentMut = self
             .text
@@ -255,10 +248,17 @@ impl<'a> Draft<'a> {
             seconds: input.seconds,
             seed: input.seed,
             loop_audio: input.loop_audio,
+            strength: input.strength,
+            blend_ratio: options.blend_ratio,
+            density: options.density,
+            brightness: options.brightness,
+            pitch_shift_semitones: options.pitch_shift_semitones,
             ..GenerationOptions::default()
         };
         request.hints = hints;
         request.beats_per_bar = Some(f64::from(numerator) * 4.0 / f64::from(denominator));
+        request.fit_key = fit_key;
+        request.target_scale = target_scale;
         let generated = generate(&request).map_err(|e| e.to_string())?;
         self.generated
             .extend(generated.iter().map(|sound| sound.path.clone()));
@@ -289,6 +289,7 @@ impl<'a> Draft<'a> {
             }
             let mut entry = Table::new();
             entry.insert("file", value(format!("sounds/{file}")));
+            sound.provenance.source_sounds = input.sources.iter().map(PathBuf::from).collect();
             let provenance = &sound.provenance;
             for (field, text) in [
                 ("prompt", provenance.prompt.as_str()),
@@ -302,10 +303,25 @@ impl<'a> Draft<'a> {
                         Provider::Auto => "auto",
                     },
                 ),
-                ("model", provenance.model),
+                ("model", provenance.effective_model()),
                 ("date", &provenance.generated_at_utc),
             ] {
                 entry.insert(field, value(text));
+            }
+            // The core Sound schema rejects these keys. Keep them with the table as TOML comments.
+            let mut metadata = String::new();
+            if let Some(seed) = provenance.seed {
+                metadata.push_str(&format!("\n# seed = {seed}"));
+            }
+            if let Some(strength) = provenance.strength {
+                metadata.push_str(&format!("\n# strength = {strength:?}"));
+            }
+            if !input.sources.is_empty() {
+                let sources: Array = input.sources.iter().map(String::as_str).collect();
+                metadata.push_str(&format!("\n# source_sounds = {sources}"));
+            }
+            if !metadata.is_empty() {
+                entry.decor_mut().set_suffix(metadata);
             }
             if let Some(key) = sound.analysis.keys.first() {
                 entry.insert("key", value(key.key.to_string()));
@@ -323,7 +339,6 @@ impl<'a> Draft<'a> {
                 entry.insert("source_tempo_bpm", value(bpm));
             }
             sound.path = PathBuf::from(format!("sounds/{file}"));
-            sound.provenance.source_sounds = input.sources.iter().map(PathBuf::from).collect();
             sounds.insert(&name, Item::Table(entry));
             results.push(ProjectSound { name, sound });
         }
@@ -391,14 +406,26 @@ pub struct SoundRequest {
     pub seed: Option<u32>,
 }
 
+/// Optional generation controls, separate so existing `SoundRequest` literals remain valid.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SoundOptions {
+    pub fit_key: Option<bool>,
+    pub blend_ratio: Option<f32>,
+    pub density: Option<f32>,
+    pub brightness: Option<f32>,
+    pub pitch_shift_semitones: Option<f32>,
+}
+
 impl SoundRequest {
     fn shape(&self, source: impl Fn(&str) -> Result<PathBuf>) -> Result<Shape> {
         let strength = self.strength.unwrap_or(0.5);
-        if (self.count.is_some() && !matches!(self.mode, SoundMode::Variations))
-            || (self.strength.is_some()
-                && !matches!(self.mode, SoundMode::Transform | SoundMode::Blend))
-        {
-            return Err("Count is for variations, and strength is for transform and blend.".into());
+        if self.count.is_some() && !matches!(self.mode, SoundMode::Variations) {
+            return Err("Count is for variations.".into());
+        }
+        if self.strength.is_some() && matches!(self.mode, SoundMode::Text) {
+            return Err(
+                "Strength is for transform, blend, sketch and variations with a source.".into(),
+            );
         }
         let count = self.count.unwrap_or(NonZeroU8::MIN.saturating_add(2));
         match (self.mode, self.sources.as_slice()) {
