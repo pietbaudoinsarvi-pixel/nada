@@ -293,3 +293,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 53
 
 > ok hoe maak je het zeker dat de agent die erbij hoort weet wat hij doet in de instellingen onder het oppervlakte
+
+### 54
+
+> ok ja stuur die namlijst maar

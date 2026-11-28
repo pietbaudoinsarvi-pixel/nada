@@ -339,9 +339,15 @@ impl Conversation {
     ) -> Result<Outcome> {
         let mut draft = Draft::open(dir)?;
         let label = api.label();
+        let mut reference = nada_core::describe();
+        if !api.url.starts_with("http://127.0.0.1:")
+            && let Some(rigs) = installed_nam_rigs_note(dir)
+        {
+            reference.push_str(&rigs);
+        }
         let system = json!([
             {"type":"text", "text":include_str!("../assistant.md")},
-            {"type":"text", "text":nada_core::describe(), "cache_control":{"type":"ephemeral"}},
+            {"type":"text", "text":reference, "cache_control":{"type":"ephemeral"}},
         ]);
         let tools = tools::definitions();
         let mut messages = self.messages.clone();
@@ -512,6 +518,33 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn installed_nam_rigs_note(dir: &Path) -> Option<String> {
+    use nada_core::devices::neural_amp::{RigEntry, discover_rigs};
+    let mut names: Vec<String> = discover_rigs(Some(dir))
+        .into_iter()
+        .filter_map(|entry| match entry {
+            RigEntry::File(path) => path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned),
+            RigEntry::BuiltIn(_) => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "\n\nINSTALLED .NAM RIGS ON THIS MACHINE (usable as neural_amp model_a / model_b)\n{}\n",
+        names
+            .iter()
+            .map(|n| format!("  - {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 #[cfg(test)]
