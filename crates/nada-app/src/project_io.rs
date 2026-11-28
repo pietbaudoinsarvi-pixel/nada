@@ -1,7 +1,7 @@
 use crate::{audio::AudioCommand, model::clip_range};
 use eframe::egui::Context;
-use nada_core::project::{Clip, Note, Sound, parse_notes};
-use nada_core::{Assets, Engine, Frame, PROJECT_FILE, Project, SAMPLE_RATE, Session};
+use nada_core::project::{Clip, Note, Sound};
+use nada_core::{Assets, Frame, PROJECT_FILE, Project, Session};
 use std::{
     collections::BTreeMap,
     fs,
@@ -29,13 +29,20 @@ pub struct Document {
 #[derive(Default)]
 pub struct Notes {
     pub notes: Vec<Note>,
+    /// Cents beside each note, by index; empty when every note sits on its pitch.
+    pub cents: Vec<f32>,
     by_start: Vec<(usize, f64)>,
     pub low: u8,
     pub high: u8,
 }
 
 impl Notes {
-    fn new(notes: Vec<Note>) -> Self {
+    fn new((notes, cents): (Vec<Note>, Vec<f32>)) -> Self {
+        let cents = if cents.iter().all(|c| *c == 0.) {
+            Vec::new()
+        } else {
+            cents
+        };
         let mut order: Vec<_> = (0..notes.len()).collect();
         order.sort_by(|&a, &b| notes[a].start_beats.total_cmp(&notes[b].start_beats));
         let mut end = 0_f64;
@@ -51,6 +58,7 @@ impl Notes {
         let high = notes.iter().map(|n| n.pitch).max().unwrap_or(72);
         Self {
             notes,
+            cents,
             by_start,
             low,
             high,
@@ -71,7 +79,21 @@ impl Notes {
 
 impl Document {
     fn new(dir: PathBuf, text: String, session: &Session) -> Self {
-        let project = session.project.clone();
+        Self::derive(dir, text, session.project.clone(), session.assets().clone())
+    }
+
+    /// This document showing an edit that is still waiting to be saved. The text stays the
+    /// file's, so the edit is later saved against what is on disk.
+    pub fn with_project(&self, project: Project) -> Self {
+        Self::derive(
+            self.dir.clone(),
+            self.text.clone(),
+            project,
+            self.assets.clone(),
+        )
+    }
+
+    fn derive(dir: PathBuf, text: String, project: Project, assets: Assets) -> Self {
         let notes = project
             .tracks
             .iter()
@@ -80,9 +102,7 @@ impl Document {
                     .clips
                     .iter()
                     .map(|clip| match clip {
-                        Clip::Notes(notes) => {
-                            Notes::new(parse_notes(&notes.notes).unwrap_or_default())
-                        }
+                        Clip::Notes(notes) => Notes::new(crate::model::tuned_notes(&notes.notes)),
                         Clip::Audio(_) => Notes::default(),
                     })
                     .collect();
@@ -143,7 +163,7 @@ impl Document {
             dir,
             text,
             project,
-            assets: session.assets().clone(),
+            assets,
             notes,
             clip_layers,
             clip_layer_count,
@@ -157,8 +177,13 @@ pub enum Command {
     New(PathBuf),
     Example,
     SaveAs(PathBuf),
-    Export(PathBuf),
     Edit(Arc<Document>, Box<Project>),
+    /// Hear a project text that is not on disk, such as the assistant's draft.
+    PreviewText(String),
+    /// Move a staged take into sounds/ and add it to the project as one step.
+    Keep(Staged),
+    /// Copy WAV files into the project, optionally as clips on a track from a beat.
+    Import(Vec<PathBuf>, Option<(String, f64)>),
     Preview(Arc<Document>, Box<Project>),
     Restore,
     RestartAudio,
@@ -183,6 +208,17 @@ pub enum Event {
     Failed(String),
     Sketch(String),
     Preferences(crate::panels::Preferences),
+    /// A staged take is now this project sound.
+    Kept(PathBuf, String),
+}
+
+/// A generated take waiting in `.nada/staging`, with what the project should remember of it.
+#[derive(Clone)]
+pub struct Staged {
+    pub path: PathBuf,
+    pub name: String,
+    pub sound: Sound,
+    pub frames: Arc<[Frame]>,
 }
 
 pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Receiver<Event>) {
@@ -360,27 +396,19 @@ impl Worker {
                 copy_project(doc, &path)?;
                 self.open(path, emit)
             }
-            Command::Export(path) => {
-                let (doc, session) = self.current.as_ref().ok_or("Open a project first.")?;
-                if let Some(error) = doc
-                    .project
-                    .sounds
-                    .keys()
-                    .find_map(|name| doc.assets.media_error(name))
-                {
-                    return Err(format!(
-                        "Restore the missing audio before exporting. {error}"
-                    ));
+            Command::Edit(base, project) => self.edit(&base, &project, emit),
+            Command::PreviewText(text) => {
+                if let Some((doc, _)) = &self.current {
+                    let session = Session::for_studio(&doc.dir, &text)?;
+                    self.audio
+                        .send(AudioCommand::Engine(Box::new(session.engine(None)?), false))
+                        .map_err(|e| e.to_string())?;
+                    self.previewed = true;
                 }
-                export(session.engine(None)?, &path)?;
-                emit(Event::Status(format!(
-                    "Exported {} · {}",
-                    path.file_name().unwrap_or_default().to_string_lossy(),
-                    doc.dir.display()
-                )));
                 Ok(())
             }
-            Command::Edit(base, project) => self.edit(&base, &project, emit),
+            Command::Keep(take) => self.keep(take, emit),
+            Command::Import(files, place) => self.import(files, place, emit),
             Command::Preview(base, project) => {
                 if let Ok(session) = self.active(&base)
                     && let Ok(engine) = session.preview(&project)
@@ -414,6 +442,98 @@ impl Worker {
             Command::Record(capture) => self.record(capture, emit),
             Command::SavePreferences(prefs) => prefs.save(),
         }
+    }
+
+    /// The open document as it is on disk now, after any outside change.
+    fn fresh(&mut self, emit: &impl Fn(Event)) -> Result<Arc<Document>, String> {
+        self.reload(emit)?;
+        self.current
+            .as_ref()
+            .map(|(doc, _)| doc.clone())
+            .ok_or_else(|| "Open a project first.".into())
+    }
+
+    fn keep(&mut self, take: Staged, emit: &impl Fn(Event)) -> Result<(), String> {
+        let current = self.fresh(emit)?;
+        let mut project = current.project.clone();
+        let folder = current.dir.join("sounds");
+        fs::create_dir_all(&folder).map_err(io_error)?;
+        let base = crate::model::unique(&take.name, |n| {
+            project.sounds.contains_key(n) || folder.join(format!("{n}.wav")).exists()
+        });
+        let target = folder.join(format!("{base}.wav"));
+        fs::rename(&take.path, &target)
+            .or_else(|_| fs::copy(&take.path, &target).map(|_| ()))
+            .map_err(io_error)?;
+        project.sounds.insert(
+            base.clone(),
+            Sound {
+                file: format!("sounds/{base}.wav"),
+                ..take.sound
+            },
+        );
+        let result = edited_text(&current, &project)
+            .and_then(|text| nada_core::commit_if_current(&current.dir, &current.text, &text))
+            .and_then(|()| self.reload(emit));
+        match result {
+            Ok(()) => {
+                let _ = fs::remove_file(&take.path);
+                emit(Event::Kept(take.path, base));
+                Ok(())
+            }
+            Err(error) => {
+                // Put the take back in the tray's folder so nothing is lost.
+                let _ = fs::rename(&target, &take.path);
+                Err(error)
+            }
+        }
+    }
+
+    fn import(
+        &mut self,
+        files: Vec<PathBuf>,
+        place: Option<(String, f64)>,
+        emit: &impl Fn(Event),
+    ) -> Result<(), String> {
+        let current = self.fresh(emit)?;
+        let mut project = current.project.clone();
+        let mut copied = Vec::new();
+        let mut beat = place.as_ref().map_or(0., |(_, beat)| *beat);
+        let result = (|| {
+            for file in &files {
+                let sound = crate::dialogs::import_wav_into_project(&current.dir, &project, file)?;
+                copied.push(current.dir.join(&sound.sound.file));
+                if let Some(track) = place
+                    .as_ref()
+                    .and_then(|(track, _)| project.tracks.get_mut(track))
+                {
+                    let length = sound.seconds * project.tempo_bpm / 60.;
+                    track.clips.push(Clip::Audio(nada_core::project::AudioClip {
+                        start_beats: beat,
+                        length_beats: length,
+                        sound: sound.name.clone(),
+                        ..Default::default()
+                    }));
+                    beat += length;
+                }
+                project.sounds.insert(sound.name, sound.sound);
+            }
+            let text = edited_text(&current, &project)?;
+            nada_core::commit_if_current(&current.dir, &current.text, &text)?;
+            self.reload(emit)
+        })();
+        if result.is_err() {
+            for file in copied {
+                let _ = fs::remove_file(file);
+            }
+        } else {
+            emit(Event::Status(format!(
+                "Added {} sound{}",
+                files.len(),
+                if files.len() == 1 { "" } else { "s" }
+            )));
+        }
+        result
     }
 
     fn record(&mut self, capture: Capture, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -651,35 +771,6 @@ fn example() -> Result<PathBuf, String> {
     );
     nada_core::new_project_from_text(&path, &text)?;
     Ok(path)
-}
-
-fn export(mut engine: Engine, path: &Path) -> Result<(), String> {
-    let end = engine.duration();
-    if end > (u32::MAX as u64 - 128) / 8 {
-        return Err("The mix exceeds the WAV size limit.".into());
-    }
-    let file = fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut block = [[0.; 2]; 512];
-    let mut i = block.len();
-    let mut n = block.len();
-    let iter = std::iter::from_fn(|| {
-        if i == n {
-            n = (end - engine.position()).min(block.len() as u64) as usize;
-            if n == 0 {
-                return None;
-            }
-            engine.render(&mut block[..n]);
-            i = 0;
-        }
-        let frame = block[i];
-        i += 1;
-        Some(frame)
-    });
-    let result = write_wave(file, SAMPLE_RATE, 2, iter);
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    result
 }
 
 fn write_wave(

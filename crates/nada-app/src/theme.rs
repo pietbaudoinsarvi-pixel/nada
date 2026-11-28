@@ -26,6 +26,14 @@ pub const COLORS: [Color32; 6] = [
     Color32::from_rgb(176, 168, 128),
 ];
 
+/// A track keeps its colour by name, wherever it moves in the order.
+pub fn track_color(name: &str) -> Color32 {
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    COLORS[hash as usize % COLORS.len()]
+}
+
 fn bold_family() -> FontFamily {
     FontFamily::Name("Lato Bold".into())
 }

@@ -7,7 +7,7 @@ use eframe::egui::{
 use nada_core::{
     SAMPLE_RATE,
     devices::{Control, Param, Scale, spec, specs},
-    project::{Device, Pad, Setting},
+    project::{Device, Pad, Setting, parse_notes},
 };
 
 pub struct KnobDrag {
@@ -608,7 +608,13 @@ Click to audition · Drop a sound to replace"
                 "eq" => self.eq_display(ui, doc, channel, i, effect, &path),
                 "compressor" | "limiter" => {
                     let shown = self.device_with_drag(channel, &path, effect);
-                    dynamics_display(ui, &shown, None);
+                    let gr = self
+                        .position
+                        .gr
+                        .iter()
+                        .find(|(effect, _)| effect == name)
+                        .map(|(_, db)| *db);
+                    dynamics_display(ui, &shown, gr);
                     shown
                 }
                 _ => std::borrow::Cow::Borrowed(effect),

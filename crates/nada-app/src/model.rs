@@ -1,6 +1,6 @@
 use nada_core::{
     Project,
-    project::{Automation, Bus, Clip, Device, Note, Track, parse_notes},
+    project::{Automation, Bus, Clip, Device, Note, Track, parse_tuned_notes},
 };
 use std::collections::BTreeMap;
 
@@ -197,13 +197,68 @@ pub fn set_start(c: &mut Clip, beat: f64) {
     }
 }
 pub fn note_text(notes: &[Note]) -> String {
+    tuned_text(notes, &[])
+}
+
+/// Notes with their cents beside them by index. A note without cents keeps the plain format.
+pub fn tuned_text(notes: &[Note], cents: &[f32]) -> String {
     notes
         .iter()
-        .map(|n| {
+        .enumerate()
+        .map(|(i, n)| {
+            let c = cents.get(i).copied().unwrap_or(0.);
+            let pitch = if c == 0. {
+                n.pitch.to_string()
+            } else {
+                format!("{}{:+}c", n.pitch, (f64::from(c) * 10.).round() / 10.)
+            };
             format!(
                 "{} {} {} {}\n",
-                n.start_beats, n.pitch, n.length_beats, n.velocity
+                n.start_beats, pitch, n.length_beats, n.velocity
             )
+        })
+        .collect()
+}
+
+/// Notes and cents of a notes block, index for index.
+pub fn tuned_notes(text: &str) -> (Vec<Note>, Vec<f32>) {
+    parse_tuned_notes(text)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| {
+            (
+                Note {
+                    start_beats: n.start_beats,
+                    pitch: n.pitch,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                },
+                n.cents,
+            )
+        })
+        .unzip()
+}
+
+/// Carry each note's cents from `old` to an edited copy `new`. Edits either keep the order and
+/// change notes in place, append notes, or remove some; removals are matched in order.
+pub fn carry_cents(old: &[Note], cents: &[f32], new: &[Note]) -> Vec<f32> {
+    if cents.iter().all(|c| *c == 0.) {
+        return Vec::new();
+    }
+    if new.len() >= old.len() {
+        return (0..new.len())
+            .map(|i| cents.get(i).copied().unwrap_or(0.))
+            .collect();
+    }
+    let mut from = old.iter().zip(cents);
+    new.iter()
+        .map(|note| {
+            for (o, c) in from.by_ref() {
+                if o == note {
+                    return *c;
+                }
+            }
+            0.
         })
         .collect()
 }
@@ -248,13 +303,14 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
         Clip::Notes(notes) => {
             let before = notes.start_beats;
             let length = end - start;
-            let raw = parse_notes(&notes.notes).unwrap_or_default();
+            let (raw, cents) = tuned_notes(&notes.notes);
             if notes.loop_beats.is_some() && start == before {
                 notes.length_beats = length;
                 return clip;
             }
             let mut kept = Vec::new();
-            for n in raw {
+            let mut kept_cents = Vec::new();
+            for (n, c) in raw.into_iter().zip(cents) {
                 let first = before + n.start_beats;
                 let period = notes.loop_beats.unwrap_or(f64::INFINITY);
                 let lap = ((start - first - n.length_beats) / period).floor().max(0.);
@@ -279,6 +335,7 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
                                 length_beats: duration,
                                 ..n
                             });
+                            kept_cents.push(c);
                         }
                     }
                     if kept.len() >= 50_000 || on + period <= on {
@@ -289,7 +346,7 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
             }
             notes.start_beats = start;
             notes.length_beats = length;
-            notes.notes = note_text(&kept);
+            notes.notes = tuned_text(&kept, &kept_cents);
             notes.loop_beats = None;
         }
     }
@@ -325,5 +382,26 @@ pub fn device(kind: &str, sounds: &BTreeMap<String, nada_core::project::Sound>) 
             None
         },
         ..Device::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cents_survive_edits_and_plain_notes_keep_their_format() {
+        let (notes, cents) = tuned_notes("0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n");
+        assert_eq!(cents, [35., 0., -12.5]);
+        assert_eq!(
+            tuned_text(&notes, &cents),
+            "0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n"
+        );
+        assert_eq!(note_text(&notes), "0 62 1 0.8\n1 64 1 0.8\n2 65 1 0.8\n");
+        let removed = [notes[0], notes[2]];
+        assert_eq!(carry_cents(&notes, &cents, &removed), [35., -12.5]);
+        let mut appended = notes.clone();
+        appended.push(notes[1]);
+        assert_eq!(carry_cents(&notes, &cents, &appended), [35., 0., -12.5, 0.]);
     }
 }
