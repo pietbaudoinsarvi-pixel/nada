@@ -3,15 +3,17 @@ mod audio;
 pub mod devices;
 mod dsp;
 mod engine;
+pub mod export;
 mod history;
 pub mod live;
 pub mod measure;
 pub mod project;
 
 pub use audio::{Assets, Frame, Peaks, Waveform};
-pub use engine::Engine;
+pub use engine::{ChannelMeter, Engine};
+pub use export::{BitDepth, ExportOptions, ExportResult, TailMode, export_all_stems, export_wav};
 pub use history::{commit, commit_if_current, new_project, new_project_from_text, redo, undo};
-pub use project::{Project, describe};
+pub use project::{Project, TunedNote, describe};
 
 use std::path::{Path, PathBuf};
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -61,11 +63,21 @@ impl Session {
         })
     }
 
-    /// Reload a changed document and reuse fitted regions if its source audio is unchanged.
+    /// Reload a changed document, reusing unchanged decoded WAVs and fitted regions.
     pub fn refresh(&self, text: &str) -> Result<Self, String> {
-        let mut next = Self::from_text(&self.dir, text)?;
-        next.assets.reuse_fits(&self.assets);
-        Ok(next)
+        let (project, mut errors) = Project::inspect(text)?;
+        match Assets::load_media_reusing(&project, &self.dir, false, Some(&self.assets)) {
+            Ok(assets) if errors.is_empty() => Ok(Self {
+                project,
+                assets,
+                dir: self.dir.clone(),
+            }),
+            Ok(_) => Err(errors.join("\n")),
+            Err(e) => {
+                errors.push(e);
+                Err(errors.join("\n"))
+            }
+        }
     }
 
     pub fn assets(&self) -> &Assets {
@@ -78,7 +90,7 @@ impl Session {
             Engine::with_assets(candidate, &self.assets, None)
         } else {
             candidate.validate()?;
-            let assets = Assets::load(candidate, &self.dir)?;
+            let assets = Assets::load_media_reusing(candidate, &self.dir, false, Some(&self.assets))?;
             Engine::with_assets(candidate, &assets, None)
         }
     }

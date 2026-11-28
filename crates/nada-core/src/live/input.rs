@@ -1,4 +1,5 @@
 //! A bounded input stream. Drain it on the control thread while recording.
+use super::device::enable_ftz_daz;
 use crate::Frame;
 use cpal::{
     Device, Sample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
@@ -8,7 +9,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
 };
 
 /// One-based input numbers, in the order they should appear in the take.
@@ -80,6 +81,7 @@ pub struct Input {
     stream: Stream,
     queue: Consumer<Frame>,
     failed: Arc<AtomicBool>,
+    peaks: Arc<[AtomicU32; 2]>,
     pub sample_rate: u32,
     pub channels: u16,
 }
@@ -90,6 +92,15 @@ impl Input {
     }
 
     pub fn open(name: Option<&str>, choice: Option<InputChannels>) -> Result<Self, String> {
+        Self::open_monitored(name, choice, None)
+    }
+
+    /// Open an input stream with optional lock-free passthrough monitoring into `Live`.
+    pub fn open_monitored(
+        name: Option<&str>,
+        choice: Option<InputChannels>,
+        monitor: Option<Producer<Frame>>,
+    ) -> Result<Self, String> {
         let (device, supported) = input_config(name)?;
         let available = supported.channels();
         let choice = choice.unwrap_or_else(|| InputChannels::first(available));
@@ -107,9 +118,10 @@ impl Input {
         let config: StreamConfig = supported.into();
         let (tx, queue) = RingBuffer::new(config.sample_rate as usize * 4);
         let failed = Arc::new(AtomicBool::new(false));
+        let peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
         macro_rules! build {
             ($($variant:ident => $sample:ty),* $(,)?) => { match format {
-                $(SampleFormat::$variant => stream::<$sample>(&device, config, indices, tx, failed.clone()),)*
+                $(SampleFormat::$variant => stream::<$sample>(&device, config, indices, tx, monitor, peaks.clone(), failed.clone()),)*
                 _ => Err(format!("Unsupported input sample format {format}")),
             } }
         }
@@ -123,9 +135,18 @@ impl Input {
             stream,
             queue,
             failed,
+            peaks,
             sample_rate: config.sample_rate,
             channels,
         })
+    }
+
+    /// Stereo peak levels (`0.0..`) captured since the previous call, atomically reset.
+    pub fn input_peaks(&self) -> [f32; 2] {
+        [
+            f32::from_bits(self.peaks[0].swap(0, Relaxed)),
+            f32::from_bits(self.peaks[1].swap(0, Relaxed)),
+        ]
     }
 
     pub fn drain(&mut self, target: &mut Vec<Frame>) -> Result<(), String> {
@@ -161,6 +182,8 @@ fn stream<T: SizedSample>(
     config: StreamConfig,
     indices: [usize; 2],
     mut queue: Producer<Frame>,
+    mut monitor: Option<Producer<Frame>>,
+    peaks: Arc<[AtomicU32; 2]>,
     failed: Arc<AtomicBool>,
 ) -> Result<Stream, String>
 where
@@ -168,16 +191,29 @@ where
 {
     let channels = config.channels as usize;
     let overrun = failed.clone();
+    let mut ftz_set = false;
     device
         .build_input_stream(
             config,
             move |samples: &[T], _| {
+                if !ftz_set {
+                    enable_ftz_daz();
+                    ftz_set = true;
+                }
+                let mut peak = [0.0f32; 2];
                 for frame in select_frames(samples, channels, indices) {
+                    peak[0] = peak[0].max(frame[0].abs());
+                    peak[1] = peak[1].max(frame[1].abs());
+                    if let Some(mon) = &mut monitor {
+                        let _ = mon.push(frame);
+                    }
                     if queue.push(frame).is_err() {
                         overrun.store(true, Relaxed);
                         break;
                     }
                 }
+                peaks[0].fetch_max(peak[0].to_bits(), Relaxed);
+                peaks[1].fetch_max(peak[1].to_bits(), Relaxed);
             },
             move |_| failed.store(true, Relaxed),
             None,

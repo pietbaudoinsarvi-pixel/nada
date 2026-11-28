@@ -4,7 +4,7 @@ mod input;
 use crate::{
     Engine, Frame, SAMPLE_RATE,
     dsp::{Declick, EDGE, TRANSITION, fade},
-    engine::{Edit, EditLayout},
+    engine::{ChannelMeter, Edit, EditLayout, FxOwner},
 };
 pub use device::{DeviceInfo, Devices, OutputStatus, devices};
 pub use input::{Input, InputChannels};
@@ -21,58 +21,116 @@ use std::{
 
 const BLOCK: usize = 128;
 const COMMANDS: usize = 256;
+const MONITOR_CAPACITY: usize = 8192;
+const MONITOR_MAX_LAG: usize = 2048;
 const MAX_FRAME: u64 = (1 << 53) - 1;
-type Meters = Arc<Vec<[AtomicU32; 2]>>;
+
+#[derive(Default)]
+struct AtomicChannelMeter {
+    peak: [AtomicU32; 2],
+    rms: [AtomicU32; 2],
+    /// Stored as positive magnitude `-gr_db >= 0.0` so `fetch_max` tracks peak gain reduction.
+    gr_pos: AtomicU32,
+}
+
+type Meters = Arc<Vec<AtomicChannelMeter>>;
+type FxGrMeters = Arc<Vec<AtomicU32>>;
 
 struct Deck {
     edit: Option<Edit>,
     engine: Engine,
     meters: Meters,
+    fx_gr: FxGrMeters,
 }
 impl Deck {
     fn new(engine: Engine) -> Box<Self> {
         let meters = Arc::new(
             (0..=engine.track_names().len() + engine.return_meters().0.len())
-                .map(|_| Default::default())
+                .map(|_| AtomicChannelMeter::default())
+                .collect(),
+        );
+        let fx_gr = Arc::new(
+            (0..engine.fx_gr_descriptors().len())
+                .map(|_| AtomicU32::new(0))
                 .collect(),
         );
         Box::new(Self {
             engine,
             meters,
+            fx_gr,
             edit: None,
         })
     }
-    fn publish(&mut self, audible_master: Frame) {
+    fn publish(&mut self, audible_master: Frame, master_rms_sq: [f64; 2], block_frames: usize) {
         let (tracks, _) = self.engine.meter_peaks();
-        for (pair, peak) in self.meters.iter().zip(
-            tracks
-                .iter()
-                .chain(self.engine.return_meters().1)
-                .chain([&audible_master]),
-        ) {
-            for (cell, v) in pair.iter().zip(peak) {
-                cell.fetch_max(v.to_bits(), Relaxed);
+        let (_, returns) = self.engine.return_meters();
+        let n = self.engine.meter_rms_frames().max(1) as f64;
+        let master_n = block_frames.max(1) as f64;
+        let (track_gr, return_gr, master_gr) = self.engine.strip_gr_db();
+
+        let track_count = tracks.len();
+        let return_count = returns.len();
+        for (i, peak) in tracks.iter().enumerate() {
+            let slot = &self.meters[i];
+            for (c, &p) in peak.iter().enumerate() {
+                slot.peak[c].fetch_max(p.to_bits(), Relaxed);
+                let rms = (self.engine.track_rms_sq()[i][c] / n).sqrt() as f32;
+                slot.rms[c].store(rms.to_bits(), Relaxed);
             }
+            slot.gr_pos
+                .fetch_max((-track_gr[i]).max(0.0).to_bits(), Relaxed);
+        }
+        for (i, peak) in returns.iter().enumerate() {
+            let slot = &self.meters[track_count + i];
+            for (c, &p) in peak.iter().enumerate() {
+                slot.peak[c].fetch_max(p.to_bits(), Relaxed);
+                let rms = (self.engine.return_rms_sq()[i][c] / n).sqrt() as f32;
+                slot.rms[c].store(rms.to_bits(), Relaxed);
+            }
+            slot.gr_pos
+                .fetch_max((-return_gr[i]).max(0.0).to_bits(), Relaxed);
+        }
+        let master_slot = &self.meters[track_count + return_count];
+        for c in 0..2 {
+            master_slot.peak[c].fetch_max(audible_master[c].to_bits(), Relaxed);
+            let rms = (master_rms_sq[c] / master_n).sqrt() as f32;
+            master_slot.rms[c].store(rms.to_bits(), Relaxed);
+        }
+        master_slot
+            .gr_pos
+            .fetch_max((-master_gr).max(0.0).to_bits(), Relaxed);
+
+        for (cell, &gr) in self.fx_gr.iter().zip(self.engine.fx_gr_values()) {
+            cell.fetch_max((-gr).max(0.0).to_bits(), Relaxed);
         }
         self.engine.clear_peaks();
     }
 }
+
 enum Command {
     Running(bool),
     Seek(u64),
     Loop(Option<Range<u64>>),
     Note(usize, u8, Option<f64>),
+    Sustain { track: usize, down: bool },
+    PitchBend { track: usize, semitones: f64 },
     Swap(Box<Deck>),
     Audition(Option<Arc<[Frame]>>),
+    Monitor(Option<Consumer<Frame>>),
 }
+
 struct Player {
     current: Box<Deck>,
     cut: Declick,
     commands: Consumer<Command>,
     retired: Producer<Box<Deck>>,
     retired_sounds: Producer<Arc<[Frame]>>,
+    retired_monitors: Producer<Consumer<Frame>>,
     audition: Option<(Arc<[Frame]>, usize)>,
     audition_cut: Declick,
+    monitor_rx: Option<Consumer<Frame>>,
+    monitor_enabled: Arc<AtomicBool>,
+    monitor_gain: Arc<AtomicU32>,
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
@@ -86,6 +144,12 @@ impl Player {
             if self.audition.is_some()
                 && self.retired_sounds.is_full()
                 && matches!(self.commands.peek(), Ok(Command::Audition(_)))
+            {
+                break;
+            }
+            if self.monitor_rx.is_some()
+                && self.retired_monitors.is_full()
+                && matches!(self.commands.peek(), Ok(Command::Monitor(_)))
             {
                 break;
             }
@@ -103,12 +167,24 @@ impl Player {
                 Command::Seek(pos) => self.current.engine.seek(pos, self.running, TRANSITION),
                 Command::Loop(range) => self.range = range,
                 Command::Note(i, p, v) => self.current.engine.note(i, p, v),
+                Command::Sustain { track, down } => self.current.engine.sustain(track, down),
+                Command::PitchBend { track, semitones } => {
+                    self.current.engine.pitch_bend(track, semitones)
+                }
                 Command::Audition(sound) => {
                     if let Some((previous, _)) = self.audition.take() {
                         self.retired_sounds.push(previous).expect("free sound slot");
                     }
                     self.audition_cut.start(EDGE);
                     self.audition = sound.map(|samples| (samples, 0));
+                }
+                Command::Monitor(rx) => {
+                    if let Some(previous) = self.monitor_rx.take() {
+                        self.retired_monitors
+                            .push(previous)
+                            .expect("free monitor slot");
+                    }
+                    self.monitor_rx = rx;
                 }
                 Command::Swap(mut next) => {
                     let previous = &mut self.current.engine;
@@ -147,8 +223,30 @@ impl Player {
             }
             let (block, rest) = frames.split_at_mut(n);
             engine.render_transport(block, self.running);
+            let mon_on = self.monitor_enabled.load(Relaxed);
+            let mon_gain = f32::from_bits(self.monitor_gain.load(Relaxed));
+            if let Some(rx) = &mut self.monitor_rx {
+                if !mon_on {
+                    // Drain silently so enabling monitor later hears live audio, not stale samples.
+                    let avail = rx.slots();
+                    if avail > 0
+                        && let Ok(chunk) = rx.read_chunk(avail)
+                    {
+                        chunk.commit_all();
+                    }
+                } else {
+                    // Bound monitor latency if input clock slightly outpaces output.
+                    let excess = rx.slots().saturating_sub(MONITOR_MAX_LAG);
+                    if excess > 0
+                        && let Ok(chunk) = rx.read_chunk(excess)
+                    {
+                        chunk.commit_all();
+                    }
+                }
+            }
             let mut master = [0f32; 2];
-            for frame in block {
+            let mut master_rms_sq = [0f64; 2];
+            for frame in block.iter_mut() {
                 let audition = self.audition.as_mut().map_or([0.; 2], |(samples, cursor)| {
                     let Some(sample) = samples.get(*cursor) else {
                         return [0.; 2];
@@ -158,14 +256,23 @@ impl Player {
                     sample.map(|x| x * gain)
                 });
                 let audition = self.audition_cut.process(audition);
+                let mon = if mon_on {
+                    self.monitor_rx
+                        .as_mut()
+                        .and_then(|rx| rx.pop().ok())
+                        .map_or([0.; 2], |f| [f[0] * mon_gain, f[1] * mon_gain])
+                } else {
+                    [0.; 2]
+                };
                 let signal = self.cut.process(*frame);
-                let mixed = std::array::from_fn(|c| signal[c] + audition[c]);
+                let mixed = std::array::from_fn(|c| signal[c] + audition[c] + mon[c]);
                 for c in 0..2 {
                     master[c] = master[c].max(mixed[c].abs());
+                    master_rms_sq[c] += f64::from(mixed[c]) * f64::from(mixed[c]);
                 }
                 *frame = safety(mixed);
             }
-            self.current.publish(master);
+            self.current.publish(master, master_rms_sq, block.len());
             if self.running
                 && let Some(range) = &self.range
                 && self.current.engine.position() == range.end
@@ -216,11 +323,16 @@ pub struct Live {
     commands: Producer<Command>,
     retired: Consumer<Box<Deck>>,
     retired_sounds: Consumer<Arc<[Frame]>>,
+    retired_monitors: Consumer<Consumer<Frame>>,
     position: Arc<AtomicU64>,
     tracks: Vec<(String, bool)>,
     returns: Vec<String>,
     layout: Arc<EditLayout>,
     meters: Meters,
+    fx_gr: FxGrMeters,
+    fx_gr_map: Vec<(FxOwner, String)>,
+    monitor_enabled: Arc<AtomicBool>,
+    monitor_gain: Arc<AtomicU32>,
     counters: Arc<device::Counters>,
     quit: Arc<AtomicBool>,
     hardware: Option<device::Hardware>,
@@ -230,21 +342,34 @@ impl Live {
     pub fn null(mut engine: Engine) -> (Self, NullOutput) {
         engine.silence_sequence();
         engine.clear_peaks();
+        let fx_gr_map: Vec<_> = engine
+            .fx_gr_descriptors()
+            .iter()
+            .map(|(o, n, _)| (o.clone(), n.clone()))
+            .collect();
         let deck = Deck::new(engine);
         let tracks = Self::tracks(&deck.engine);
         let position = Arc::new(AtomicU64::new(deck.engine.position()));
         let (commands, rx) = RingBuffer::new(COMMANDS);
         let (tx, retired) = RingBuffer::new(COMMANDS + 2);
         let (sound_tx, retired_sounds) = RingBuffer::new(COMMANDS);
+        let (mon_tx, retired_monitors) = RingBuffer::new(COMMANDS);
+        let monitor_enabled = Arc::new(AtomicBool::new(false));
+        let monitor_gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let live = Self {
             commands,
             retired,
             retired_sounds,
+            retired_monitors,
             position: position.clone(),
             tracks,
             returns: deck.engine.return_meters().0.to_vec(),
             layout: deck.engine.layout(),
             meters: deck.meters.clone(),
+            fx_gr: deck.fx_gr.clone(),
+            fx_gr_map,
+            monitor_enabled: monitor_enabled.clone(),
+            monitor_gain: monitor_gain.clone(),
             counters: Default::default(),
             quit: Default::default(),
             hardware: None,
@@ -256,8 +381,12 @@ impl Live {
             commands: rx,
             retired: tx,
             retired_sounds: sound_tx,
+            retired_monitors: mon_tx,
             audition: None,
             audition_cut: Default::default(),
+            monitor_rx: None,
+            monitor_enabled,
+            monitor_gain,
             position,
             running: false,
             range: None,
@@ -279,6 +408,7 @@ impl Live {
         if device == Some("null") {
             let quit = live.quit.clone();
             live.thread = Some(thread::spawn(move || {
+                device::enable_ftz_daz();
                 let mut block = [[0.; 2]; BLOCK];
                 let interval = Duration::from_secs_f64(BLOCK as f64 / SAMPLE_RATE as f64);
                 let mut next = Instant::now();
@@ -316,6 +446,7 @@ impl Live {
     pub fn check(&mut self) -> Result<(), String> {
         while self.retired.pop().is_ok() {}
         while self.retired_sounds.pop().is_ok() {}
+        while self.retired_monitors.pop().is_ok() {}
         if let Some(hardware) = &mut self.hardware {
             hardware.check(&self.counters)?;
         }
@@ -327,6 +458,40 @@ impl Live {
     }
     pub fn output_status(&self) -> OutputStatus {
         self.counters.status()
+    }
+
+    /// Create a lock-free stereo input monitoring ring buffer wired into the live callback.
+    /// Pass the returned producer to `Input::open_monitored`.
+    pub fn attach_monitor(&mut self) -> Result<Producer<Frame>, String> {
+        let (tx, rx) = RingBuffer::new(MONITOR_CAPACITY);
+        self.send(Command::Monitor(Some(rx)))?;
+        Ok(tx)
+    }
+
+    /// Disconnect live input monitoring passthrough.
+    pub fn detach_monitor(&mut self) -> Result<(), String> {
+        self.send(Command::Monitor(None))
+    }
+
+    pub fn set_monitor(&self, enabled: bool) {
+        self.monitor_enabled.store(enabled, Relaxed);
+    }
+
+    pub fn monitor_enabled(&self) -> bool {
+        self.monitor_enabled.load(Relaxed)
+    }
+
+    pub fn set_monitor_gain(&self, gain: f32) {
+        let g = if gain.is_finite() {
+            gain.clamp(0.0, 4.0)
+        } else {
+            1.0
+        };
+        self.monitor_gain.store(g.to_bits(), Relaxed);
+    }
+
+    pub fn monitor_gain(&self) -> f32 {
+        f32::from_bits(self.monitor_gain.load(Relaxed))
     }
 
     pub fn play(&mut self) -> Result<(), String> {
@@ -364,18 +529,37 @@ impl Live {
         let tracks = Self::tracks(&engine);
         let returns = engine.return_meters().0.to_vec();
         let layout = engine.layout();
+        let fx_gr_map: Vec<_> = engine
+            .fx_gr_descriptors()
+            .iter()
+            .map(|(o, n, _)| (o.clone(), n.clone()))
+            .collect();
         let mut deck = Deck::new(engine);
         deck.edit = Some(layout.edit_from(&self.layout));
         let meters = deck.meters.clone();
+        let fx_gr = deck.fx_gr.clone();
         self.send(Command::Swap(deck))?;
         self.layout = layout;
         self.tracks = tracks;
         self.returns = returns;
         self.meters = meters;
+        self.fx_gr = fx_gr;
+        self.fx_gr_map = fx_gr_map;
         Ok(())
     }
     pub fn position(&self) -> u64 {
         self.position.load(Relaxed)
+    }
+    fn playable_track(&self, track: &str) -> Result<usize, String> {
+        let i = self
+            .tracks
+            .iter()
+            .position(|(s, _)| s == track)
+            .ok_or_else(|| format!("no track named {track:?}"))?;
+        if !self.tracks[i].1 {
+            return Err(format!("track {track:?} has no instrument"));
+        }
+        Ok(i)
     }
     fn note(&mut self, track: &str, pitch: u8, velocity: Option<f64>) -> Result<(), String> {
         let i = self
@@ -394,22 +578,89 @@ impl Live {
     pub fn note_off(&mut self, track: &str, pitch: u8) -> Result<(), String> {
         self.note(track, pitch, None)
     }
+    /// MIDI sustain pedal (CC64) on a playable instrument track.
+    pub fn sustain(&mut self, track: &str, down: bool) -> Result<(), String> {
+        let i = self.playable_track(track)?;
+        self.send(Command::Sustain { track: i, down })
+    }
+    /// MIDI pitch bend in semitones (`-24..=24`) on a playable instrument track.
+    pub fn pitch_bend(&mut self, track: &str, semitones: f64) -> Result<(), String> {
+        let i = self.playable_track(track)?;
+        if !semitones.is_finite() || !(-24.0..=24.0).contains(&semitones) {
+            return Err("pitch bend must be finite in -24..=24 semitones".into());
+        }
+        self.send(Command::PitchBend {
+            track: i,
+            semitones,
+        })
+    }
     /// Stereo peaks since the previous reading. None reads the master.
     pub fn take_peak(&self, track: Option<&str>) -> Option<Frame> {
         let i = match track {
             None => self.tracks.len() + self.returns.len(),
             Some(t) => self.tracks.iter().position(|(s, _)| s == t)?,
         };
-        self.take_meter(i)
+        Some(std::array::from_fn(|c| {
+            f32::from_bits(self.meters[i].peak[c].swap(0, Relaxed))
+        }))
     }
     pub fn take_return_peak(&self, name: &str) -> Option<Frame> {
         let i = self.returns.iter().position(|track| track == name)?;
-        self.take_meter(i + self.tracks.len())
-    }
-    fn take_meter(&self, i: usize) -> Option<Frame> {
+        let slot = &self.meters[i + self.tracks.len()];
         Some(std::array::from_fn(|c| {
-            f32::from_bits(self.meters[i][c].swap(0, Relaxed))
+            f32::from_bits(slot.peak[c].swap(0, Relaxed))
         }))
+    }
+    /// Stereo peak, RMS and peak dynamics gain reduction dB (`<= 0.0`) since the previous reading.
+    /// `None` reads the master bus.
+    pub fn take_meter(&self, track: Option<&str>) -> Option<ChannelMeter> {
+        let i = match track {
+            None => self.tracks.len() + self.returns.len(),
+            Some(t) => self.tracks.iter().position(|(s, _)| s == t)?,
+        };
+        Some(self.read_channel_meter(i))
+    }
+    /// Stereo peak, RMS and peak dynamics gain reduction dB (`<= 0.0`) for a return bus.
+    pub fn take_return_meter(&self, name: &str) -> Option<ChannelMeter> {
+        let i = self.returns.iter().position(|track| track == name)?;
+        Some(self.read_channel_meter(i + self.tracks.len()))
+    }
+    fn read_channel_meter(&self, i: usize) -> ChannelMeter {
+        let slot = &self.meters[i];
+        let peak = std::array::from_fn(|c| f32::from_bits(slot.peak[c].swap(0, Relaxed)));
+        let rms = std::array::from_fn(|c| f32::from_bits(slot.rms[c].load(Relaxed)));
+        let gr_pos = f32::from_bits(slot.gr_pos.swap(0, Relaxed));
+        ChannelMeter {
+            peak,
+            rms,
+            gr_db: if gr_pos > 0.0 { -gr_pos } else { 0.0 },
+        }
+    }
+    /// Peak gain reduction in dB (`<= 0.0`) since the last reading for a named dynamics effect
+    /// (compressor/limiter) on a track (`Some(track)`) or master (`None`).
+    pub fn take_effect_gr_db(&self, track: Option<&str>, effect_name: &str) -> Option<f32> {
+        let owner = match track {
+            None => FxOwner::Master,
+            Some(name) => FxOwner::Track(self.tracks.iter().position(|(s, _)| s == name)?),
+        };
+        let slot = self
+            .fx_gr_map
+            .iter()
+            .position(|(o, n)| *o == owner && n == effect_name)?;
+        let gr_pos = f32::from_bits(self.fx_gr[slot].swap(0, Relaxed));
+        Some(if gr_pos > 0.0 { -gr_pos } else { 0.0 })
+    }
+    /// Peak gain reduction in dB (`<= 0.0`) since the last reading for a named dynamics effect
+    /// on a return bus.
+    pub fn take_return_effect_gr_db(&self, return_name: &str, effect_name: &str) -> Option<f32> {
+        let idx = self.returns.iter().position(|s| s == return_name)?;
+        let owner = FxOwner::Return(idx);
+        let slot = self
+            .fx_gr_map
+            .iter()
+            .position(|(o, n)| *o == owner && n == effect_name)?;
+        let gr_pos = f32::from_bits(self.fx_gr[slot].swap(0, Relaxed));
+        Some(if gr_pos > 0.0 { -gr_pos } else { 0.0 })
     }
 }
 impl Drop for Live {

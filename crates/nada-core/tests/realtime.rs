@@ -243,3 +243,66 @@ params={mix=0}
     assert_eq!(&actual[1740..], &reference[1740..]);
     live.check().unwrap();
 }
+
+#[test]
+fn telemetry_monitor_sustain_and_pitch_bend_are_allocation_free() {
+    use nada_core::live::Live;
+    let text = r#"
+tempo_bpm = 120
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, release_ms = 5, cutoff_hz = 18000 }
+[[tracks.lead.fx]]
+name = "comp"
+kind = "compressor"
+params = { threshold_db = -20, ratio = 4, attack_ms = 0.5, release_ms = 40, sc_hp_hz = 0 }
+[[master.fx]]
+name = "lim"
+kind = "limiter"
+params = { ceiling_db = -6, release_ms = 40 }
+"#;
+    let engine = Engine::prepare(&Project::parse(text).unwrap(), Path::new("."), None).unwrap();
+    let (mut live, mut null) = Live::null(engine);
+    let mut frames = [[0.; 2]; 512];
+
+    // 1. Sustain pedal (CC64) holds a released note until pedal lifts, with zero allocations.
+    live.sustain("lead", true).unwrap();
+    live.note_on("lead", 69, 1.0).unwrap();
+    callback(&mut null, &mut frames);
+    live.note_off("lead", 69).unwrap();
+    callback(&mut null, &mut frames);
+    assert!(level(&frames) > 0.05, "sustain pedal must hold released note");
+
+    // Telemetry: peak, RMS and compressor GR dB reported lock-free.
+    let m = live.take_meter(Some("lead")).unwrap();
+    assert!(m.peak[0] > 0.05 && m.rms[0] > 0.01);
+    assert!(m.gr_db < -1.0, "expected track GR < -1 dB, got {}", m.gr_db);
+    let comp_gr = live.take_effect_gr_db(Some("lead"), "comp").unwrap();
+    assert!(comp_gr < -1.0, "expected comp GR < -1 dB, got {comp_gr}");
+
+    // 2. Pitch bend works allocation-free while note is sustained.
+    live.pitch_bend("lead", 12.0).unwrap();
+    callback(&mut null, &mut frames);
+    assert!(level(&frames) > 0.05);
+
+    // Releasing sustain pedal ends the held note.
+    live.sustain("lead", false).unwrap();
+    callback(&mut null, &mut frames);
+    callback(&mut null, &mut frames);
+    assert_eq!(level(&frames), 0.0);
+
+    // 3. Live input monitoring passthrough mixes into master allocation-free.
+    let mut mon_tx = live.attach_monitor().unwrap();
+    live.set_monitor(true);
+    live.set_monitor_gain(0.5);
+    for _ in 0..512 {
+        mon_tx.push([0.4, -0.6]).unwrap();
+    }
+    callback(&mut null, &mut frames);
+    assert!((frames[256][0] - 0.2).abs() < 1e-5);
+    assert!((frames[256][1] + 0.3).abs() < 1e-5);
+    live.detach_monitor().unwrap();
+    callback(&mut null, &mut frames);
+    live.check().unwrap();
+}

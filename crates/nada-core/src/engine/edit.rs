@@ -202,7 +202,10 @@ impl StripEdit {
             next.dsp.inherit(&mut old.dsp);
         }
         for (index, previous) in self.fx.iter().enumerate() {
-            if let Some(i) = previous {
+            if let Some(i) = previous
+                && next.effects[index].dsp.latency_frames()
+                    == old.effects[*i].dsp.latency_frames()
+            {
                 next.effects[index].inherit(&mut old.effects[*i]);
                 std::mem::swap(&mut next.bypassed[index].1, &mut old.bypassed[*i].1);
             }
@@ -219,6 +222,8 @@ impl StripEdit {
 impl Engine {
     pub(crate) fn apply_edit(&mut self, old: &mut Self, edit: &Edit, position: u64, running: bool) {
         self.position = position;
+        self.dsp_position = position;
+        self.preroll_done = true;
         for (next, change) in self.sources.iter_mut().zip(&edit.tracks) {
             next.strip.automate(position, true);
             if let Some(change) = change {
@@ -255,6 +260,7 @@ impl Engine {
                             if let Some(next) = &mut next.strip.instrument {
                                 next.dsp.note_on(
                                     pitch,
+                                    0.0,
                                     velocity,
                                     u64::MAX,
                                     &next.values,

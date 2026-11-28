@@ -497,7 +497,7 @@ fn sidechain_ducks_before_the_detector_track_is_mixed_in_any_track_order() {
             "[tracks.one]\ngain_db=-18\n[[tracks.one.clips]]",
         );
     let text = format!(
-        "{source}\n[[tracks.one.fx]]\nname='duck'\nkind='compressor'\nsidechain='kick'\nparams={{threshold_db=-18,ratio=12,attack_ms=0.1}}\n[tracks.kick]\nmute=true\n[[tracks.kick.clips]]\nkind='audio'\nsound='tone'\nstart_beats=0.05\nlength_beats=0.1"
+        "{source}\n[[tracks.one.fx]]\nname='duck'\nkind='compressor'\nsidechain='kick'\nparams={{threshold_db=-18,ratio=12,attack_ms=0.1,sc_hp_hz=0}}\n[tracks.kick]\nmute=true\n[[tracks.kick.clips]]\nkind='audio'\nsound='tone'\nstart_beats=0.05\nlength_beats=0.1"
     );
     let a = dir.render(&text, 4000, Some("one"));
     assert!(a[1199][0] > 0.12 && a[1600][0] < 0.024);
@@ -621,13 +621,34 @@ fn choice_and_switch_lanes_step_on_the_addressed_frame() {
     let base = format!(
         "{AUDIO}\n[[tracks.one.fx]]\nname='color'\nkind='saturation'\nparams={{drive_db=18,mix=1,character='tape'}}"
     );
-    let at=dir.render(&(base.clone()+"\n[tracks.one.automation]\n\"fx.color.character\"=[[0,'tube'],[0.001,'fold']]\nmute=[[0.002,true]]"),320,None);
+    let at = dir.render(
+        &(base.clone()
+            + "\n[tracks.one.automation]\n\"fx.color.character\"=[[0,'tube'],[0.001,'fold']]\nmute=[[0.002,true]]"),
+        320,
+        None,
+    );
     let tube = dir.render(&base.replace("'tape'", "'tube'"), 60, None);
     let fold = dir.render(&base.replace("'tape'", "'fold'"), 60, None);
-    assert_eq!(&at[..24], &tube[..24]);
-    assert_eq!(&at[24..48], &fold[24..48]);
-    assert!(at[48][0].abs() > 0.1);
+    // Before the 4x halfband FIR window touches frame 24, output matches pure tube identically.
+    assert_eq!(&at[..12], &tube[..12]);
+    // After the switch to fold at frame 24, output diverges cleanly from tube toward fold.
+    assert!((at[24][0] - tube[24][0]).abs() > 0.05);
+    assert!((at[40][0] - fold[40][0]).abs() < 0.08);
+    assert!(at[48][0].abs() > 0.05);
     assert_eq!(peak(&at[287..]), 0.);
+    // Exact-frame stepping on a zero-latency choice lane (filter.mode).
+    let fbase = format!(
+        "{AUDIO}\n[[tracks.one.fx]]\nname='flt'\nkind='filter'\nparams={{cutoff_hz=1200,mode='low_pass'}}"
+    );
+    let fstep = dir.render(
+        &(fbase.clone()
+            + "\n[tracks.one.automation]\n\"fx.flt.mode\"=[[0,'low_pass'],[0.001,'high_pass']]"),
+        60,
+        None,
+    );
+    let flp = dir.render(&fbase, 60, None);
+    assert_eq!(&fstep[..24], &flp[..24]);
+    assert_ne!(fstep[24], flp[24]);
     let error = Project::parse(&base.replace("'tape'", "'overdrive'")).unwrap_err();
     assert!(
         error.contains("tracks.one.fx[0].params.character")
@@ -676,4 +697,103 @@ fn bypass_keeps_automation_addressable_and_passes_the_signal_unchanged() {
         b.render(&mut out_b);
         assert_eq!(out_a, out_b);
     }
+}
+
+#[test]
+fn parallel_pdc_aligns_tracks_with_lookahead_limiter_without_comb_filtering() {
+    let dir = Session::new(SAMPLE_RATE, [0., 0.5, 0.]);
+    // Track `wet` has a 144-frame lookahead limiter (ceiling 0 dB so no gain reduction on 0.5),
+    // track `dry` has no effects. PDC must align both so their impulses land on the exact same frame!
+    let text = r#"
+tempo_bpm = 120
+order = ["wet", "dry"]
+[sounds.tone]
+file = "tone.wav"
+[[tracks.wet.clips]]
+kind = "audio"
+sound = "tone"
+start_beats = 0
+length_beats = 1
+[[tracks.wet.fx]]
+name = "lim"
+kind = "limiter"
+params = { ceiling_db = 0 }
+[[tracks.dry.clips]]
+kind = "audio"
+sound = "tone"
+start_beats = 0
+length_beats = 1
+"#;
+    let frames = dir.render(text, 512, None);
+    // Both tracks must sum cleanly to 1.0 on exact frame 1, with zero double-impulse anywhere else!
+    assert!((frames[1][0] - 1.0).abs() < 1e-5, "frame 1 = {:?}", frames[1]);
+    assert_eq!(peak(&frames[2..]), 0.0);
+}
+
+#[test]
+fn per_note_cents_detunes_synth_and_sampler_continuously() {
+    let text = r#"
+tempo_bpm = 120
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, cutoff_hz = 20000 }
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0 A4+50c 1 1"
+"#;
+    let p = Project::parse(text).unwrap();
+    let mut engine = Engine::prepare(&p, Path::new("."), None).unwrap();
+    let mut frames = vec![[0.; 2]; 24_000];
+    engine.render(&mut frames);
+    // A4 + 50 cents = 440 * 2^(50/1200) = 452.893 Hz.
+    let expected = 440.0 * 2f64.powf(50.0 / 1200.0);
+    assert_pitch(&frames, expected);
+
+    // Out-of-range cents must fail validation cleanly.
+    assert!(Project::parse(&text.replace("A4+50c", "A4+1500c")).is_err());
+}
+
+#[test]
+fn sampler_loop_xfade_smooths_discontinuous_loop_seam() {
+    // Discontinuous ramp from -0.6 to +0.6 over 2400 frames (50 ms).
+    let dir = Session::new(
+        SAMPLE_RATE,
+        (0..2400).map(|i| -0.6 + 1.2 * (i as f32 / 2399.0)),
+    );
+    let make = |xfade_ms: f64| {
+        format!(
+            r#"
+tempo_bpm = 120
+order = ["s"]
+[sounds.tone]
+file = "tone.wav"
+[tracks.s.instrument]
+kind = "sampler"
+sound = "tone"
+params = {{ attack_ms = 0, loop_on = true, loop_start = 0, loop_end = 1, loop_xfade_ms = {xfade_ms} }}
+[[tracks.s.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 0.5
+notes = "0 C4 0.5 1"
+"#
+        )
+    };
+    let hard = dir.render(&make(0.0), 4000, None);
+    let smooth = dir.render(&make(20.0), 4000, None);
+    let max_jump = |w: &[[f32; 2]]| {
+        w[2000..3000]
+            .windows(2)
+            .map(|p| (p[1][0] - p[0][0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(
+        max_jump(&smooth) < max_jump(&hard) * 0.1,
+        "xfade should eliminate loop click: hard={}, smooth={}",
+        max_jump(&hard),
+        max_jump(&smooth)
+    );
 }
