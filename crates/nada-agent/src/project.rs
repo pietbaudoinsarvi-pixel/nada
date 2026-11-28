@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Result, diff::ProjectDiff};
 use nada_core::{PROJECT_FILE, Session, commit_if_current, measure::Measurements};
 use nada_gen::{
     AnalysisHints, GeneratedSound, GenerationOptions, GenerationRequest, Provider, Shape,
@@ -80,6 +80,20 @@ impl<'a> Draft<'a> {
         Ok(true)
     }
 
+    pub fn changed(&self) -> bool {
+        self.text != self.original
+    }
+
+    pub fn pending(&self) -> PendingChange {
+        PendingChange {
+            dir: self.dir.to_path_buf(),
+            original_text: self.original.clone(),
+            proposed_text: self.text.clone(),
+            generated_files: self.generated.clone(),
+            diff: ProjectDiff::between(&self.original, &self.text),
+        }
+    }
+
     pub fn failure(&self, error: String) -> String {
         if self.generated.is_empty() {
             error
@@ -111,25 +125,66 @@ impl<'a> Draft<'a> {
         {
             return Err("Measure needs finite beat positions at or above zero.".into());
         }
-        let mut engine = self.session()?.engine(input.track.as_deref())?;
-        let start = input.start.map_or(0, |beat| engine.frames_at(beat));
-        let end = input
-            .end
-            .map_or(engine.duration(), |beat| engine.frames_at(beat));
-        if end < start || end >= 1 << 53 {
-            return Err(
-                "The end of the measurement must follow the start and fit on the timeline.".into(),
+        let mut rows = Vec::new();
+        let mut range = (0, 0);
+        for track in
+            std::iter::once(input.track.as_deref()).chain(input.compare_track.as_deref().map(Some))
+        {
+            let mut engine = self.session()?.engine(track)?;
+            let start = input.start.map_or(0, |beat| engine.frames_at(beat));
+            let end = input
+                .end
+                .map_or(engine.duration(), |beat| engine.frames_at(beat));
+            if end < start || end >= 1 << 53 {
+                return Err(
+                    "The end of the measurement must follow the start and fit on the timeline."
+                        .into(),
+                );
+            }
+            range = (start, end);
+            rows.push((
+                track.unwrap_or("mix"),
+                Measurements::analyze_range(&mut engine, start, end),
+            ));
+        }
+        let (start, end) = range;
+        let names = rows
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(" vs ");
+        let mut report = format!(
+            "{names} (frames {start} to {end}, end excluded)\n\
+             track\tpeak_dBFS\tloudness_LUFS\tcrest_dB\twidth_pct\t0-120Hz\t120-500Hz\t500-2000Hz\t2000-24000Hz"
+        );
+        for (name, m) in &rows {
+            // The bands add up to the mean-square power, so their sum is the RMS level.
+            let rms = 10.0
+                * m.band_power_dbfs
+                    .iter()
+                    .map(|db| 10f64.powf(db / 10.0))
+                    .sum::<f64>()
+                    .log10();
+            let [sub, low, mid, high] = m.band_power_dbfs;
+            report += &format!(
+                "\n{name}\t{:.2}\t{:.2}\t{:.2}\t{:.1}\t{sub:.2}\t{low:.2}\t{mid:.2}\t{high:.2}",
+                m.peak_dbfs,
+                m.loudness_lufs,
+                m.peak_dbfs - rms,
+                m.width_percent,
             );
         }
-        let m = Measurements::analyze_range(&mut engine, start, end);
-        let [sub, low, mid, high] = m.band_power_dbfs;
-        Ok(format!(
-            "{} (frames {start} to {end}, end excluded)\npeak_dBFS\tloudness_LUFS\twidth_pct\t0-120Hz\t120-500Hz\t500-2000Hz\t2000-24000Hz\n{:.2}\t{:.2}\t{:.1}\t{sub:.2}\t{low:.2}\t{mid:.2}\t{high:.2}",
-            input.track.as_deref().unwrap_or("mix"),
-            m.peak_dbfs,
-            m.loudness_lufs,
-            m.width_percent,
-        ))
+        if let [(_, a), (_, b)] = &rows[..] {
+            let gap = |i: usize| a.band_power_dbfs[i] - b.band_power_dbfs[i];
+            report += &format!(
+                "\nband gap dB (first minus second; near zero where both are loud means masking)\t\t\t\t\t{:.2}\t{:.2}\t{:.2}\t{:.2}",
+                gap(0),
+                gap(1),
+                gap(2),
+                gap(3),
+            );
+        }
+        Ok(report)
     }
 
     pub fn make_sound(
@@ -288,6 +343,7 @@ pub(crate) struct Replacement {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Measure {
     pub track: Option<String>,
+    pub compare_track: Option<String>,
     pub start: Option<f64>,
     pub end: Option<f64>,
 }
@@ -362,4 +418,59 @@ pub struct ProjectSound {
     pub name: String,
     #[serde(flatten)]
     pub sound: GeneratedSound,
+}
+
+/// A finished assistant draft that has not touched the project yet, for A/B listening.
+#[derive(Clone, Debug)]
+pub struct PendingChange {
+    pub dir: PathBuf,
+    pub original_text: String,
+    pub proposed_text: String,
+    /// WAVs the draft generated. Already in sounds/, referenced only by the draft.
+    pub generated_files: Vec<PathBuf>,
+    pub diff: ProjectDiff,
+}
+
+impl PendingChange {
+    /// Keep the draft as one undoable revision. When project.toml changed meanwhile,
+    /// the draft's changes are merged into it section by section; when both changed the
+    /// same thing, this fails and leaves everything, generated WAVs included, in place.
+    pub fn commit(&self) -> Result<bool> {
+        let current = self.current()?;
+        if current == self.proposed_text {
+            return Ok(false);
+        }
+        if current == self.original_text {
+            commit_if_current(&self.dir, &self.original_text, &self.proposed_text)?;
+            return Ok(true);
+        }
+        let merged = crate::diff::merge(&self.original_text, &self.proposed_text, &current)
+            .ok_or("project.toml changed during the preview in the same place as the assistant's draft. Keep the draft anyway or discard it.")?;
+        if merged == current {
+            return Ok(false);
+        }
+        commit_if_current(&self.dir, &current, &merged)?;
+        Ok(true)
+    }
+
+    /// Keep the draft exactly, over any edit made meanwhile. That edit stays in the history.
+    pub fn force_commit(&self) -> Result<bool> {
+        if self.current()? == self.proposed_text {
+            return Ok(false);
+        }
+        nada_core::commit(&self.dir, &self.proposed_text)?;
+        Ok(true)
+    }
+
+    /// Throw the draft away and delete the WAVs it generated. Use instead of committing.
+    pub fn discard(&self) {
+        for file in &self.generated_files {
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    fn current(&self) -> Result<String> {
+        let path = self.dir.join(PROJECT_FILE);
+        fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    }
 }

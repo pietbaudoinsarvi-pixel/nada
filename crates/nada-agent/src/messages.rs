@@ -1,4 +1,5 @@
-use crate::{Event, Result, Usage, check_cancel};
+use crate::providers::{self, AssistantProvider};
+use crate::{Event, Result, Update, Usage, check_cancel};
 use chrono::{DateTime, NaiveDateTime};
 use serde_json::{Value, json};
 use std::{
@@ -10,9 +11,62 @@ use std::{
 
 pub(crate) const URL: &str = "https://api.anthropic.com/v1/messages";
 pub(crate) const DEFAULT_MODEL: &str = "claude-opus-5-5";
-const PRICES: &[(&str, [f64; 4])] = &[(DEFAULT_MODEL, [4.0, 20.0, 5.0, 0.20])];
+
+/// List prices in USD per million tokens: input, output, cache write, cache read.
+/// A model matches its own id or a dated or named variant of it; the longest id wins.
+const PRICES: &[(&str, [f64; 4])] = &[
+    ("claude-fable-5-2", [8.0, 40.0, 10.0, 0.20]),
+    ("claude-fable-5-1", [10.0, 50.0, 12.5, 1.0]),
+    ("claude-fable-5", [10.0, 50.0, 12.5, 1.0]),
+    (DEFAULT_MODEL, [4.0, 20.0, 5.0, 0.20]),
+    ("claude-opus-5", [5.0, 25.0, 6.25, 0.50]),
+    ("claude-opus-4-8", [5.0, 25.0, 6.25, 0.50]),
+    ("claude-opus-4-7", [5.0, 25.0, 6.25, 0.50]),
+    ("claude-opus-4-6", [5.0, 25.0, 6.25, 0.50]),
+    ("claude-sonnet-5-5", [2.0, 10.0, 2.5, 0.10]),
+    ("claude-sonnet-5", [2.0, 10.0, 2.5, 0.20]),
+    ("claude-sonnet-4-6", [3.0, 15.0, 3.75, 0.30]),
+    ("claude-sonnet-4-5", [3.0, 15.0, 3.75, 0.30]),
+    ("claude-haiku-5-5", [0.10, 0.50, 0.125, 0.01]),
+    ("claude-haiku-4-5", [1.0, 5.0, 1.25, 0.10]),
+    // Gemini caches implicitly: no write charge. Prices for prompts up to 200k tokens.
+    ("gemini-2.5-pro", [1.25, 10.0, 0.0, 0.125]),
+    ("gemini-2.5-flash", [0.30, 2.50, 0.0, 0.03]),
+    ("gemini-2.5-flash-lite", [0.10, 0.40, 0.0, 0.01]),
+    // OpenAI caches automatically: no write charge.
+    ("gpt-5", [1.25, 10.0, 0.0, 0.125]),
+    ("gpt-5-mini", [0.25, 2.0, 0.0, 0.025]),
+    ("gpt-5-nano", [0.05, 0.40, 0.0, 0.005]),
+    ("gpt-4.1", [2.0, 8.0, 0.0, 0.50]),
+    ("gpt-4.1-mini", [0.40, 1.60, 0.0, 0.10]),
+    ("gpt-4o", [2.50, 10.0, 0.0, 1.25]),
+    ("gpt-4o-mini", [0.15, 0.60, 0.0, 0.075]),
+    ("o3", [2.0, 8.0, 0.0, 0.50]),
+    ("o4-mini", [1.10, 4.40, 0.0, 0.275]),
+];
+
+pub(crate) fn price(model: &str) -> Option<[f64; 4]> {
+    PRICES
+        .iter()
+        .filter(|(id, _)| {
+            model.strip_prefix(id).is_some_and(|rest| {
+                // "claude-sonnet-4-5-20250929" is Sonnet 4.5; "claude-opus-5-5" is not Opus 5.
+                let next = rest
+                    .trim_start_matches(['-', '@'])
+                    .split('-')
+                    .next()
+                    .unwrap_or("");
+                rest.is_empty()
+                    || (rest.starts_with(['-', '@'])
+                        && !(next.len() <= 2 && next.bytes().all(|b| b.is_ascii_digit())))
+            })
+        })
+        .max_by_key(|(id, _)| id.len())
+        .map(|(_, rates)| *rates)
+}
 
 pub(crate) struct Messages {
+    pub provider: AssistantProvider,
     pub url: String,
     pub key: String,
     pub model: String,
@@ -20,44 +74,71 @@ pub(crate) struct Messages {
 }
 
 impl Messages {
-    pub fn fake(url: &str) -> Result<Self> {
+    /// A local test endpoint with a dummy credential. The path must match the provider's.
+    pub fn fake(url: &str, provider: AssistantProvider) -> Result<Self> {
+        let provider = match provider {
+            AssistantProvider::Auto => AssistantProvider::Anthropic,
+            other => other,
+        };
+        let path = providers::url(provider)
+            .splitn(4, '/')
+            .nth(3)
+            .unwrap_or_default();
         if !url
             .strip_prefix("http://127.0.0.1:")
             .and_then(|local| local.split_once('/'))
-            .is_some_and(|(port, path)| port.parse::<u16>().is_ok() && path == "v1/messages")
+            .is_some_and(|(port, rest)| port.parse::<u16>().is_ok() && rest == path)
         {
-            return Err("The fake Claude endpoint must be on 127.0.0.1.".into());
+            return Err(format!(
+                "The fake {} endpoint must be on 127.0.0.1.",
+                providers::label(provider)
+            ));
         }
         Ok(Self {
+            provider,
             url: url.into(),
             key: "nada-test-key".into(),
-            model: DEFAULT_MODEL.into(),
+            model: providers::default_model(provider).into(),
             effort: "medium".into(),
         })
     }
+
     pub fn from_settings() -> Result<Self> {
-        let key = nada_gen::api_key("ANTHROPIC_API_KEY").map_err(|e| e.to_string())?;
+        Self::configured(AssistantProvider::Auto, None)
+    }
+
+    /// Resolve the provider from settings and keys. A model id names its own provider.
+    pub fn configured(provider: AssistantProvider, model: Option<&str>) -> Result<Self> {
+        let provider = providers::resolve(provider, model)?;
+        let (key_name, model_name, effort_name) = providers::setting_names(provider);
+        let key = nada_gen::api_key(key_name).map_err(|e| e.to_string())?;
         let Some(key) = key else {
             let path = nada_gen::config_path().map_or_else(
                 || "Nada's config folder (keys.toml)".into(),
                 |path| path.display().to_string(),
             );
             return Err(format!(
-                "Missing API key. Set ANTHROPIC_API_KEY from https://platform.claude.com/settings/keys in the environment or add the same name as a TOML string in {path}"
+                "Missing API key. Set {key_name} from {} in the environment or add the same name as a TOML string in {path}",
+                providers::key_page(provider)
             ));
         };
-        let model = nada_gen::setting("ANTHROPIC_MODEL")
+        let model = nada_gen::setting(model_name)
             .map_err(|e| e.to_string())?
-            .unwrap_or_else(|| DEFAULT_MODEL.into());
-        let effort = nada_gen::setting("ANTHROPIC_EFFORT")
+            .unwrap_or_else(|| providers::default_model(provider).into());
+        let effort = nada_gen::setting(effort_name)
             .map_err(|e| e.to_string())?
             .unwrap_or_else(|| "medium".into());
         Ok(Self {
-            url: URL.into(),
+            provider,
+            url: providers::url(provider).into(),
             key,
             model,
             effort,
         })
+    }
+
+    pub fn label(&self) -> &'static str {
+        providers::label(self.provider)
     }
 
     pub fn turn(
@@ -66,9 +147,38 @@ impl Messages {
         tools: &Value,
         messages: &[Value],
         usage: &mut Usage,
-        emit: &mut impl FnMut(Event),
+        emit: &mut impl FnMut(Update),
         cancel: Option<&AtomicBool>,
     ) -> Result<Turn> {
+        match self.provider {
+            AssistantProvider::Gemini => {
+                return providers::gemini_turn(self, system, tools, messages, usage, emit, cancel);
+            }
+            AssistantProvider::OpenAI => {
+                return providers::openai_turn(self, system, tools, messages, usage, emit, cancel);
+            }
+            AssistantProvider::Anthropic | AssistantProvider::Auto => {}
+        }
+        let mut messages = messages.to_vec();
+        for block in messages
+            .iter_mut()
+            .filter_map(|message| message["content"].as_array_mut())
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            block.remove("thought_signature"); // Gemini's, in a conversation that switched.
+        }
+        // A rolling breakpoint: the previous request already cached everything up to here.
+        let users: Vec<usize> = (0..messages.len())
+            .filter(|&i| messages[i]["role"] == "user")
+            .collect();
+        if let [.., earlier, _] = users[..]
+            && let Some(last) = messages[earlier]["content"]
+                .as_array_mut()
+                .and_then(|content| content.last_mut())
+        {
+            last["cache_control"] = json!({"type":"ephemeral"});
+        }
         let body = json!({
             "model": self.model, "max_tokens": 64000, "stream": true,
             "thinking": {"type":"adaptive","display":"summarized"},
@@ -77,28 +187,64 @@ impl Messages {
             "system": system, "tools": tools, "messages": messages,
         })
         .to_string();
+        let response = self.post(
+            &self.url,
+            &[
+                ("x-api-key", &self.key),
+                ("anthropic-version", "2026-10-21"),
+                ("anthropic-beta", "server-side-fallback-2026-07-01"),
+            ],
+            &body,
+            cancel,
+        )?;
+        let mut stream = Stream::default();
+        let result = read_sse(BufReader::new(response), "Claude", cancel, |data| {
+            let event: Value =
+                serde_json::from_str(data).map_err(|_| "Claude sent an invalid stream event.")?;
+            stream.event(&event, emit, &self.key)
+        })
+        .and_then(|done| {
+            if done {
+                Ok(())
+            } else {
+                Err("Claude's response ended before the final event.".into())
+            }
+        });
+        stream.record_usage(usage);
+        result.map(|()| stream.finish())
+    }
+
+    /// POST a streaming request, retrying rate limits and server errors with the same body.
+    pub fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<minreq::ResponseLazy> {
+        let label = self.label();
         for retry in 0..=2 {
             check_cancel(cancel)?;
-            let response = minreq::post(&self.url)
-                .with_header("x-api-key", &self.key)
-                .with_header("anthropic-version", "2026-10-21")
-                .with_header("anthropic-beta", "server-side-fallback-2026-07-01")
+            let mut request = minreq::post(url);
+            for (name, value) in headers {
+                request = request.with_header(*name, *value);
+            }
+            let response = request
                 .with_header("content-type", "application/json")
                 .with_header("accept", "text/event-stream")
                 .with_follow_redirects(false)
                 .with_timeout(900)
                 .with_body(body.as_bytes())
                 .send_lazy()
-                .map_err(|_| "Could not connect to the Claude Messages API.")?;
+                .map_err(|_| {
+                    format!(
+                        "Could not connect to {}.",
+                        providers::service(self.provider)
+                    )
+                })?;
             match response.status_code {
-                200 => {
-                    let mut stream = Stream::default();
-                    let result =
-                        stream.read_controlled(BufReader::new(response), emit, &self.key, cancel);
-                    stream.record_usage(usage);
-                    return result.map(|()| stream.finish());
-                }
-                429 | 529 if retry < 2 => {
+                200 => return Ok(response),
+                429 | 500 | 502 | 503 | 504 | 529 if retry < 2 => {
                     let delay = response
                         .headers
                         .iter()
@@ -108,18 +254,32 @@ impl Messages {
                     drop(response);
                     thread::sleep(delay);
                 }
-                401 => return Err("Claude rejected the API key.".into()),
-                429 => return Err("Claude is still rate limiting requests after retries.".into()),
-                529 => return Err("Claude is still overloaded after retries.".into()),
+                401 | 403 => return Err(format!("{label} rejected the API key.")),
+                429 => {
+                    return Err(format!(
+                        "{label} is still rate limiting requests after retries."
+                    ));
+                }
+                529 => return Err(format!("{label} is still overloaded after retries.")),
+                status @ (500 | 502 | 503 | 504) => {
+                    return Err(format!(
+                        "{label} still returns HTTP {status} after retries."
+                    ));
+                }
                 status => {
                     let mut bytes = Vec::new();
                     let detail = response
                         .take(32 * 1024)
                         .read_to_end(&mut bytes)
                         .ok()
-                        .and_then(|_| serde_json::from_slice::<Value>(&bytes).ok());
+                        .and_then(|_| serde_json::from_slice::<Value>(&bytes).ok())
+                        .map(|value| match value {
+                            // Gemini can wrap its error in a one-element array.
+                            Value::Array(mut items) if !items.is_empty() => items.swap_remove(0),
+                            other => other,
+                        });
                     return Err(api_error(
-                        &format!("Claude returned HTTP {status}"),
+                        &format!("{label} returned HTTP {status}"),
                         detail.as_ref(),
                         &self.key,
                     ));
@@ -127,6 +287,42 @@ impl Messages {
             }
         }
         unreachable!()
+    }
+}
+
+/// Feed each server-sent event's data to `on_data` until it returns true.
+/// Returns false when the stream ends without that.
+pub(crate) fn read_sse(
+    mut reader: impl BufRead,
+    label: &str,
+    cancel: Option<&AtomicBool>,
+    mut on_data: impl FnMut(&str) -> Result<bool>,
+) -> Result<bool> {
+    let mut line = String::new();
+    let mut data = String::new();
+    loop {
+        check_cancel(cancel)?;
+        line.clear();
+        let count = reader
+            .read_line(&mut line)
+            .map_err(|_| format!("The connection to {label} ended during the response."))?;
+        let text = line.trim_end_matches(['\r', '\n']);
+        if count == 0 || text.is_empty() {
+            if !data.is_empty() {
+                if on_data(&data)? {
+                    return Ok(true);
+                }
+                data.clear();
+            }
+            if count == 0 {
+                return Ok(false);
+            }
+        } else if let Some(fragment) = text.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(fragment.strip_prefix(' ').unwrap_or(fragment));
+        }
     }
 }
 
@@ -149,7 +345,7 @@ fn retry_after(value: &str) -> Option<Duration> {
     )
 }
 
-fn api_error(prefix: &str, body: Option<&Value>, key: &str) -> String {
+pub(crate) fn api_error(prefix: &str, body: Option<&Value>, key: &str) -> String {
     if let Some(message) = body.and_then(|value| value["error"]["message"].as_str()) {
         let message = message
             .replace(key, "[redacted]")
@@ -163,7 +359,7 @@ fn api_error(prefix: &str, body: Option<&Value>, key: &str) -> String {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Tokens([u64; 4]);
+pub(crate) struct Tokens(pub [u64; 4]);
 
 impl Tokens {
     fn update(&mut self, value: &Value) {
@@ -181,23 +377,20 @@ impl Tokens {
 }
 
 impl Usage {
-    fn record(&mut self, model: &str, tokens: Tokens) {
+    pub(crate) fn record(&mut self, model: &str, tokens: Tokens) {
         let [input, output, created, read] = tokens.0;
         self.input_tokens += input;
         self.output_tokens += output;
         self.cache_creation_input_tokens += created;
         self.cache_read_input_tokens += read;
-        let price = PRICES
-            .iter()
-            .find(|(id, _)| *id == model)
-            .map(|(_, rates)| {
-                tokens
-                    .0
-                    .iter()
-                    .zip(rates)
-                    .map(|(&count, rate)| count as f64 * rate / 1_000_000.0)
-                    .sum::<f64>()
-            });
+        let price = price(model).map(|rates| {
+            tokens
+                .0
+                .iter()
+                .zip(&rates)
+                .map(|(&count, rate)| count as f64 * rate / 1_000_000.0)
+                .sum::<f64>()
+        });
         self.cost_usd = self
             .cost_usd
             .zip(price)
@@ -228,45 +421,7 @@ pub(crate) struct Turn {
 }
 
 impl Stream {
-    fn read_controlled(
-        &mut self,
-        mut reader: impl BufRead,
-        emit: &mut impl FnMut(Event),
-        key: &str,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<()> {
-        let mut line = String::new();
-        let mut data = String::new();
-        loop {
-            check_cancel(cancel)?;
-            line.clear();
-            let count = reader
-                .read_line(&mut line)
-                .map_err(|_| "The connection to Claude ended during the response.")?;
-            if count == 0 {
-                return Err("Claude's response ended before the final event.".into());
-            }
-            let line = line.trim_end_matches(['\r', '\n']);
-            if line.is_empty() {
-                if data.is_empty() {
-                    continue;
-                }
-                let event: Value = serde_json::from_str(&data)
-                    .map_err(|_| "Claude sent an invalid stream event.")?;
-                if self.event(&event, emit, key)? {
-                    return Ok(());
-                }
-                data.clear();
-            } else if let Some(fragment) = line.strip_prefix("data:") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data.push_str(fragment.strip_prefix(' ').unwrap_or(fragment));
-            }
-        }
-    }
-
-    fn event(&mut self, event: &Value, emit: &mut impl FnMut(Event), key: &str) -> Result<bool> {
+    fn event(&mut self, event: &Value, emit: &mut impl FnMut(Update), key: &str) -> Result<bool> {
         let malformed = "Claude sent an incomplete or out-of-order stream event.";
         let index = || {
             event["index"]
@@ -291,7 +446,7 @@ impl Stream {
                 if value["type"] == "text"
                     && let Some(text) = value["text"].as_str().filter(|text| !text.is_empty())
                 {
-                    emit(Event::Text(text.replace(key, "[redacted]")));
+                    emit(Event::Text(text.replace(key, "[redacted]")).into());
                 }
                 self.blocks.push(Block {
                     value,
@@ -328,8 +483,11 @@ impl Stream {
                         let mut joined = block.value[field].as_str().unwrap_or_default().to_owned();
                         joined.push_str(part);
                         block.value[field] = Value::String(joined);
-                        if field == "text" {
-                            emit(Event::Text(part.replace(key, "[redacted]")));
+                        let part = part.replace(key, "[redacted]");
+                        match field {
+                            "text" => emit(Event::Text(part).into()),
+                            "thinking" if !part.is_empty() => emit(Update::Thinking(part)),
+                            _ => {}
                         }
                     }
                 }
