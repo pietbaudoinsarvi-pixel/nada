@@ -237,3 +237,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 41
 
 > ja minder opties zichtbaar is een goed idee, choice paralysis is very real for digital producers. Oh je hebt eleganter als uiterlijk geinterpreteerd je voorstellen zijn goed en cool doe dat maar maar als ik elegant zeg dan bedoel ik precies de juiste balans tussen complex en simpel zegmaar. Ik bedoel ermee dat het precies goed is
+
+### 42
+
+> ja eigenlijk moet je met die 4-6 ziel knoppen en een paar simpele dingen en prompts hele nieuwe werelden kunnen scheppen met een oneindige variatie
