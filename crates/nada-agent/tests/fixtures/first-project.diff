@@ -1,0 +1,115 @@
+--- before/project.toml
++++ after/project.toml
+@@ -2,7 +2,7 @@
+ tempo_bpm = 100
+ time_signature = [4, 4]
+ key = "D Dorian"
+-order = ["glass", "pocket", "bass", "cloud", "breath"]
++order = ["glass", "pocket", "bass", "sitar", "cloud", "breath"]
+ 
+ [sounds.glass]
+ file = "sounds/glass.wav"
+@@ -31,8 +31,18 @@
+ source_tempo_bpm = 100
+ key = "D"
+ 
++[sounds.sitar_drone]
++# Generation report {"path":"sounds/sitar_drone.wav","provenance":{"prompt":"Slow sitar drone on a single low D, sustained resonant sympathetic strings shimmering, gentle buzzing jawari, no rhythm, no melody, steady sustained tone, 100 BPM, key of D","provider":"stability","model":"stable-audio-3","seed":3006626194,"strength":null,"source_sounds":[],"generated_at_utc":"2026-11-28T01:52:12Z"},"analysis":{"seconds":9.708708333333334,"peak":0.89234775,"rms_dbfs":-16.549260595160334,"loudness_lufs":-13.916166673966172,"leading_silence_seconds":0.003,"trailing_silence_seconds":0.003,"kind":"sustained_tone","tempo":[{"bpm":96.25507180458787,"score":0.42715567562683765},{"bpm":49.07077228329311,"score":0.3535777402615076},{"bpm":291.69049604029124,"score":0.6287628686579876},{"bpm":218.55690984390293,"score":0.5806630327859281},{"bpm":175.4528438132368,"score":0.5504705406319363}],"keys":[],"root_note":{"midi":38,"hz":73.5026117960612,"cents_from_midi":2.0366752602363647}},"processing":{"requested_seconds":10.0,"received_seconds":10.0,"cropped_seconds":0.0,"trimmed_seconds":0.29129166666666606,"gain_db":0.0,"source_bpm":null,"tempo_rate":1.0,"pitch_shift_cents":0.0,"loop_cut_seconds":0.0}}
++file = "sounds/sitar_drone.wav"
++prompt = "Slow sitar drone on a single low D, sustained resonant sympathetic strings shimmering, gentle buzzing jawari, no rhythm, no melody, steady sustained tone, 100 BPM, key of D"
++provider = "stability"
++model = "stable-audio-3"
++date = "2026-11-28T01:52:12Z"
++root_note = 38
++source_tempo_bpm = 96.25507180458787
++
+ [tracks.glass]
+-gain_db = -7
++gain_db = -6
+ pan = -0.13
+ mute = false
+ solo = false
+@@ -43,7 +53,7 @@
+ [tracks.glass.instrument.params]
+ attack_ms = 2
+ release_ms = 160
+-cutoff_hz = 7800
++cutoff_hz = 3000
+ voices = 8
+ 
+ [[tracks.glass.fx]]
+@@ -51,15 +61,21 @@
+ [tracks.glass.fx.params]
+ sync = 1
+ time_beats = 0.75
+-feedback = 0.27
+-mix = 0.16
++feedback = 0.38
++mix = 0.28
++
++[[tracks.glass.fx]]
++kind = "eq"
++[tracks.glass.fx.params]
++mid_db = -1
++high_db = -5
+ 
+ [tracks.glass.sends]
+-room = -12
++room = -7
+ [tracks.glass.automation]
+-"instrument.cutoff_hz" = [[0, 3800], [7, 9500], [12, 6200]]
+-"fx.0.mix" = [[8, 0.16], [14, 0.29]]
+-"sends.room.gain_db" = [[0, -16], [15, -9]]
++"instrument.cutoff_hz" = [[0, 2000], [7, 4200], [12, 2800]]
++"fx.0.mix" = [[8, 0.28], [14, 0.4]]
++"sends.room.gain_db" = [[0, -9], [15, -4]]
+ 
+ [[tracks.glass.clips]]
+ kind = "notes"
+@@ -169,6 +185,10 @@
+ [tracks.bass.fx.params]
+ low_db = 1
+ high_db = -2
++[tracks.bass.automation]
++# Kick ducking: dip ~2.5 dB on each kick, recover over a sixteenth-ish.
++"gain_db" = [[0, -12.5], [0.35, -10], [1.98, -10], [2, -12.5], [2.35, -10], [2.73, -10], [2.75, -12.5], [3.1, -10], [3.98, -10], [4, -12.5], [4.35, -10], [5.98, -10], [6, -12.5], [6.35, -10], [7.98, -10], [8, -12.5], [8.35, -10], [9.98, -10], [10, -12.5], [10.35, -10], [10.73, -10], [10.75, -12.5], [11.1, -10], [11.98, -10], [12, -12.5], [12.35, -10], [13.98, -10], [14, -12.5], [14.35, -10]]
++
+ [[tracks.bass.clips]]
+ kind = "notes"
+ start_beats = 0
+@@ -188,6 +208,35 @@
+ 15   D2  0.83 0.77
+ """
+ 
++[tracks.sitar]
++gain_db = -13
++pan = -0.08
++[tracks.sitar.instrument]
++kind = "sampler"
++sound = "sitar_drone"
++[tracks.sitar.instrument.params]
++attack_ms = 1800
++release_ms = 3000
++cutoff_hz = 5000
++loop_on = 1
++loop_start = 0.3
++loop_end = 0.9
++voices = 4
++[[tracks.sitar.fx]]
++kind = "eq"
++[tracks.sitar.fx.params]
++low_db = -3
++[tracks.sitar.sends]
++room = -14
++[[tracks.sitar.clips]]
++kind = "notes"
++start_beats = 0
++length_beats = 16
++notes = """
++0  D2  16  0.75
++0  A2  16  0.4
++"""
++
+ [tracks.cloud]
+ gain_db = -15
+ pan = 0.2

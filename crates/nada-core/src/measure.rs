@@ -157,12 +157,24 @@ impl Measurements {
     /// Analyze the remaining arrangement, including its default tail, through the
     /// ordinary renderer. This advances the supplied transport to its end.
     pub fn analyze(engine: &mut Engine) -> Self {
+        Self::analyze_range(engine, engine.position(), engine.duration())
+    }
+
+    /// Render through the start so that effects retain their state, and meter
+    /// the half-open frame range. Can include silence and tails past the end.
+    pub fn analyze_range(engine: &mut Engine, start: u64, end: u64) -> Self {
         let mut meter = Meter::new();
         let mut buffer = [[0.0; 2]; 512];
-        while engine.position() < engine.duration() {
-            let count = (engine.duration() - engine.position()).min(buffer.len() as u64) as usize;
-            engine.render(&mut buffer[..count]);
-            meter.add(&buffer[..count]);
+        if start < end {
+            while engine.position() < start {
+                let count = (start - engine.position()).min(buffer.len() as u64) as usize;
+                engine.render(&mut buffer[..count]);
+            }
+            while engine.position() < end {
+                let count = (end - engine.position()).min(buffer.len() as u64) as usize;
+                engine.render(&mut buffer[..count]);
+                meter.add(&buffer[..count]);
+            }
         }
         Self {
             peak_dbfs: 20.0 * meter.peak.log10(),

@@ -1,0 +1,360 @@
+use crate::Result;
+use nada_core::{PROJECT_FILE, Session, commit_if_current, measure::Measurements};
+use nada_gen::{
+    AnalysisHints, GeneratedSound, GenerationOptions, GenerationRequest, Provider, Shape,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    num::NonZeroU8,
+    path::{Path, PathBuf},
+};
+use toml_edit::{DocumentMut, Item, Table, value};
+
+pub(crate) struct Draft<'a> {
+    pub dir: &'a Path,
+    pub text: String,
+    original: String,
+    pub generated: Vec<PathBuf>,
+}
+
+impl<'a> Draft<'a> {
+    pub fn open(dir: &'a Path) -> Result<Self> {
+        let path = dir.join(PROJECT_FILE);
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self {
+            dir,
+            original: text.clone(),
+            text,
+            generated: Vec::new(),
+        })
+    }
+
+    pub fn replace(&mut self, text: String) -> Result<()> {
+        Session::from_text(self.dir, &text)?;
+        self.text = text;
+        Ok(())
+    }
+
+    pub fn edit(&mut self, replacements: Vec<Replacement>) -> Result<()> {
+        if replacements.is_empty() {
+            return Err("Supply at least one replacement.".into());
+        }
+        let mut text = self.text.clone();
+        for (i, replacement) in replacements.into_iter().enumerate() {
+            let match_start = replacement.old.chars().next().and_then(|first| {
+                let start = text.find(&replacement.old)?;
+                (!text[start + first.len_utf8()..].contains(&replacement.old)).then_some(start)
+            });
+            let Some(start) = match_start else {
+                return Err(format!(
+                    "Replacement {} needs nonempty old text that occurs exactly once.",
+                    i + 1
+                ));
+            };
+            text.replace_range(start..start + replacement.old.len(), &replacement.new);
+        }
+        self.replace(text)
+    }
+
+    pub fn commit(&self) -> Result<bool> {
+        if self.text == self.original {
+            // A read-only answer can depend on the original, too.
+            if fs::read_to_string(self.dir.join(PROJECT_FILE))
+                .ok()
+                .as_deref()
+                != Some(&self.original)
+            {
+                return Err(
+                    "project.toml changed while the assistant was working; reload and retry".into(),
+                );
+            }
+            Session::from_text(self.dir, &self.text)?;
+            return Ok(false);
+        }
+        commit_if_current(self.dir, &self.original, &self.text)?;
+        Ok(true)
+    }
+
+    pub fn failure(&self, error: String) -> String {
+        if self.generated.is_empty() {
+            error
+        } else {
+            format!(
+                "{error}\nGenerated WAVs remain in sounds/: {}.",
+                self.generated
+                    .iter()
+                    .filter_map(|path| path.file_name())
+                    .map(|name| name.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
+    pub fn measure(&self, input: Measure) -> Result<String> {
+        if [input.start, input.end]
+            .into_iter()
+            .flatten()
+            .any(|beat| !beat.is_finite() || beat < 0.0)
+        {
+            return Err("Measure needs finite beat positions at or above zero.".into());
+        }
+        let session = Session::from_text(self.dir, &self.text)?;
+        let mut engine = session.engine(input.track.as_deref())?;
+        let start = input.start.map_or(0, |beat| engine.frames_at(beat));
+        let end = input
+            .end
+            .map_or(engine.duration(), |beat| engine.frames_at(beat));
+        if end < start || end >= 1 << 53 {
+            return Err(
+                "The end of the measurement must follow the start and fit on the timeline.".into(),
+            );
+        }
+        let m = Measurements::analyze_range(&mut engine, start, end);
+        let [sub, low, mid, high] = m.band_power_dbfs;
+        Ok(format!(
+            "{} (frames {start} to {end}, end excluded)\npeak_dBFS\tloudness_LUFS\twidth_pct\t0-120Hz\t120-500Hz\t500-2000Hz\t2000-24000Hz\n{:.2}\t{:.2}\t{:.1}\t{sub:.2}\t{low:.2}\t{mid:.2}\t{high:.2}",
+            input.track.as_deref().unwrap_or("mix"),
+            m.peak_dbfs,
+            m.loudness_lufs,
+            m.width_percent,
+        ))
+    }
+
+    pub fn make_sound(
+        &mut self,
+        input: SoundRequest,
+        generate: impl FnOnce(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
+    ) -> Result<Vec<ProjectSound>> {
+        let session = Session::from_text(self.dir, &self.text)?;
+        let project = session.project;
+        let root = self
+            .dir
+            .canonicalize()
+            .map_err(|e| format!("Could not open the project folder ({e})."))?;
+        let source = |name: &str| -> Result<PathBuf> {
+            let sound = project
+                .sounds
+                .get(name)
+                .ok_or_else(|| format!("No project sound named {name:?}."))?;
+            let path = root
+                .join(&sound.file)
+                .canonicalize()
+                .map_err(|e| format!("Could not open sound {name:?} ({e})."))?;
+            if !path.starts_with(&root) {
+                return Err(format!("Sound {name:?} resolves outside the project."));
+            }
+            Ok(path)
+        };
+        let shape = input.shape(source)?;
+        let mut doc: DocumentMut = self
+            .text
+            .parse()
+            .map_err(|_| "Could not edit the sound table.")?;
+        let sounds = doc.entry("sounds").or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        });
+        if let Some(inline) = sounds.as_inline_table() {
+            let mut table = inline.clone().into_table();
+            if let Some(comment) = inline.decor().suffix().and_then(|raw| raw.as_str())
+                && comment.contains('#')
+            {
+                table.decor_mut().set_suffix(comment.to_owned());
+            } else {
+                table.set_implicit(true);
+            }
+            *sounds = Item::Table(table);
+        }
+        let sounds = sounds
+            .as_table_mut()
+            .ok_or("Could not edit the sound table.")?;
+        let output = root.join("sounds");
+        fs::create_dir_all(&output)
+            .map_err(|e| format!("Could not create the sounds folder ({e})."))?;
+        let output = output
+            .canonicalize()
+            .map_err(|e| format!("Could not open the sounds folder ({e})."))?;
+        if !output.starts_with(&root) {
+            return Err("The sounds folder resolves outside the project.".into());
+        }
+        let mut request = GenerationRequest::new(input.name, input.prompt, shape, output);
+        request.provider = input.provider;
+        request.options = GenerationOptions {
+            seconds: input.seconds,
+            seed: input.seed,
+            loop_audio: input.loop_audio,
+            ..GenerationOptions::default()
+        };
+        request.hints = AnalysisHints {
+            bpm: Some(project.tempo_bpm),
+            key: project.key.parse().ok(),
+        };
+        let [numerator, denominator] = project.time_signature;
+        request.beats_per_bar = Some(f64::from(numerator) * 4.0 / f64::from(denominator));
+        let generated = generate(&request).map_err(|e| e.to_string())?;
+        self.generated
+            .extend(generated.iter().map(|sound| sound.path.clone()));
+        let mut results = Vec::new();
+        for mut sound in generated {
+            let file = sound
+                .path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .ok_or("Generated sound has an invalid filename.")?;
+            let stem = sound
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or("Generated sound has an invalid name.")?;
+            let ascii: String = stem
+                .chars()
+                .map(|c| if c.is_ascii() { c } else { '-' })
+                .collect();
+            let stem = ascii.trim_matches('-');
+            let stem = if stem.is_empty() { "sound" } else { stem };
+            let mut name = stem.to_owned();
+            for suffix in 2.. {
+                if !sounds.contains_key(&name) {
+                    break;
+                }
+                name = format!("{stem}-{suffix}");
+            }
+            let mut entry = Table::new();
+            entry.insert("file", value(format!("sounds/{file}")));
+            let provenance = &sound.provenance;
+            for (field, text) in [
+                ("prompt", provenance.prompt.as_str()),
+                (
+                    "provider",
+                    match provenance.provider {
+                        Provider::Stability => "stability",
+                        Provider::ElevenLabs => "elevenlabs",
+                        Provider::Auto => "auto",
+                    },
+                ),
+                ("model", provenance.model),
+                ("date", &provenance.generated_at_utc),
+            ] {
+                entry.insert(field, value(text));
+            }
+            if let Some(key) = sound.analysis.keys.first() {
+                entry.insert("key", value(key.key.to_string()));
+            }
+            if let Some(root) = sound.analysis.root_note {
+                entry.insert("root_note", value(i64::from(root.midi)));
+            }
+            if let Some(bpm) = sound
+                .processing
+                .source_bpm
+                .or_else(|| sound.analysis.tempo.first().map(|t| t.bpm))
+            {
+                entry.insert("source_tempo_bpm", value(bpm));
+            }
+            // The core schema is closed. Keep the extra readings beside the sound as TOML comments.
+            sound.path = PathBuf::from(format!("sounds/{file}"));
+            sound.provenance.source_sounds = input.sources.iter().map(PathBuf::from).collect();
+            let report = serde_json::to_string(&sound)
+                .map_err(|e| e.to_string())?
+                .replace(char::from(127), "\\u007f");
+            entry
+                .key_mut("file")
+                .ok_or("Missing sound file field.")?
+                .leaf_decor_mut()
+                .set_prefix(format!("# Generation report {report}\n"));
+            sounds.insert(&name, Item::Table(entry));
+            results.push(ProjectSound { name, sound });
+        }
+        self.replace(doc.to_string())?;
+        Ok(results)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replacement {
+    old: String,
+    new: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Measure {
+    pub track: Option<String>,
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundMode {
+    Text,
+    Transform,
+    Blend,
+    Sketch,
+    Variations,
+}
+
+impl std::str::FromStr for SoundMode {
+    type Err = &'static str;
+
+    fn from_str(mode: &str) -> std::result::Result<Self, Self::Err> {
+        match mode {
+            "text" => Ok(Self::Text),
+            "transform" => Ok(Self::Transform),
+            "blend" => Ok(Self::Blend),
+            "sketch" => Ok(Self::Sketch),
+            "variations" => Ok(Self::Variations),
+            _ => Err("Expected text, transform, blend, sketch or variations"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundRequest {
+    pub mode: SoundMode,
+    pub name: String,
+    pub prompt: String,
+    pub seconds: Option<f64>,
+    #[serde(default, rename = "loop")]
+    pub loop_audio: bool,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub strength: Option<f32>,
+    pub count: Option<NonZeroU8>,
+    #[serde(default)]
+    pub provider: Provider,
+    pub seed: Option<u32>,
+}
+
+impl SoundRequest {
+    fn shape(&self, source: impl Fn(&str) -> Result<PathBuf>) -> Result<Shape> {
+        let strength = self.strength.unwrap_or(0.5);
+        if (self.count.is_some() && !matches!(self.mode, SoundMode::Variations))
+            || (self.strength.is_some()
+                && !matches!(self.mode, SoundMode::Transform | SoundMode::Blend))
+        {
+            return Err("Count is for variations, and strength is for transform and blend.".into());
+        }
+        let count = self.count.unwrap_or(NonZeroU8::MIN.saturating_add(2));
+        match (self.mode, self.sources.as_slice()) {
+            (SoundMode::Text, []) => Ok(Shape::Text),
+            (SoundMode::Transform, [name]) => Ok(Shape::Transform { source: source(name)?, strength }),
+            (SoundMode::Sketch, [name]) => Ok(Shape::Sketch { voice: source(name)? }),
+            (SoundMode::Blend, [first, second]) => Ok(Shape::Blend { first: source(first)?, second: source(second)?, strength }),
+            (SoundMode::Variations, []) => Ok(Shape::Variations { source: None, count }),
+            (SoundMode::Variations, [name]) => Ok(Shape::Variations { source: Some(source(name)?), count }),
+            _ => Err("Text needs no source, transform and sketch need one, blend needs two, and variations take zero or one.".into()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ProjectSound {
+    pub name: String,
+    #[serde(flatten)]
+    pub sound: GeneratedSound,
+}

@@ -1,3 +1,4 @@
+mod assistant;
 mod live;
 mod measure;
 
@@ -18,6 +19,8 @@ nada describe
 nada render <dir> -o <file.wav> [--start <beat>] [--end <beat>] [--track <name>]
 nada play <dir>
 nada measure <dir>
+nada ask <dir> \"<prompt>\"
+nada sound <dir> <mode> <name> \"<prompt>\" [--help]
 nada undo <dir>
 nada redo <dir>
 
@@ -160,15 +163,18 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
             return Ok(());
         }
-        "new" | "check" | "render" | "play" | "measure" | "undo" | "redo" => {}
+        "new" | "check" | "render" | "play" | "measure" | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let dir = PathBuf::from(
         args.next()
             .ok_or_else(|| format!("{command} requires <dir>"))?,
     );
-    if command == "render" {
-        return render(&dir, RenderOptions::parse(args)?);
+    match command {
+        "render" => return render(&dir, RenderOptions::parse(args)?),
+        "ask" => return assistant::ask(&dir, args),
+        "sound" => return assistant::sound(&dir, args),
+        _ => {}
     }
     if args.next().is_some() {
         return Err(format!("{command} takes one project directory"));
