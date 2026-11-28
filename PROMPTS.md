@@ -473,3 +473,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 94
 
 > Heb je nog meer suggesties denk eerst eens mee met me
+
+### 95
+
+> De guide mode leert je ook muziek maken eigenlijk gespecialiseerd in nada shesha zelf
