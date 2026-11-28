@@ -459,3 +459,77 @@ fn kala_renders_offline_and_live_with_stones_snapshots_and_edits_allocation_free
     assert!(live.drop_stone("pool", 1.5, 0.2, 0.7).is_err());
     live.check().unwrap();
 }
+
+#[test]
+fn kala_knob_edits_preserve_live_state_and_snapshots_switch_tracks_cleanly() {
+    use nada_core::live::Live;
+    let project = |decay_a: f64, kind_a: &str| {
+        let params_a = if kind_a == "kala" {
+            format!("params={{law='cycle',matter='bronze',decay_ms={decay_a},autonomous=false}}")
+        } else {
+            "params={attack_ms=0}".into()
+        };
+        let text = format!(
+            "tempo_bpm=120\norder=['a','b','keys']\n\
+             [tracks.a.instrument]\nkind='{kind_a}'\n{params_a}\n\
+             [tracks.b.instrument]\nkind='kala'\nparams={{law='mycelium',matter='water',autonomous=false}}\n\
+             [tracks.keys.instrument]\nkind='synth'\n"
+        );
+        Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
+    };
+
+    let (mut live, mut null) = Live::null(project(1400.0, "kala"));
+    let mut frames = [[0.; 2]; 512];
+
+    // Drop a stone on Kala track A and start watching A.
+    live.drop_stone("a", 0.25, 0.75, 0.95).unwrap();
+    assert!(live.take_kala_snapshot("a").is_none());
+    callback(&mut null, &mut frames);
+    let before = live.take_kala_snapshot("a").expect("snapshot of a");
+    assert!(before.ripples[0].age < 0.2);
+    assert!((before.ripples[0].x - 0.25).abs() < 1e-5);
+
+    // Turning a Kala knob preserves the live KalaEngine (active ripple + ringing strike).
+    live.swap(project(1800.0, "kala")).unwrap();
+    callback(&mut null, &mut frames);
+    assert!(
+        level(&frames) > 0.01,
+        "ringing strike survives Kala knob edit"
+    );
+    let after = live
+        .take_kala_snapshot("a")
+        .expect("no flicker on knob edit");
+    assert!(
+        after.ripples[0].age > before.ripples[0].age && after.ripples[0].age < 1.0,
+        "active ripple survives Kala knob edit"
+    );
+    assert!((after.ripples[0].x - 0.25).abs() < 1e-5);
+
+    // Switching to another Kala track B drops A's snapshot and streams B's distinct pool.
+    live.drop_stone("b", 0.8, 0.2, 0.9).unwrap();
+    assert!(
+        live.take_kala_snapshot("b").is_none(),
+        "must not leak track a's snapshot as track b"
+    );
+    callback(&mut null, &mut frames);
+    let snap_b = live.take_kala_snapshot("b").expect("snapshot of b");
+    assert!((snap_b.ripples[0].x - 0.8).abs() < 1e-5);
+
+    // Switching to a non-Kala track returns None immediately without leaking stale state.
+    assert!(live.take_kala_snapshot("keys").is_none());
+    callback(&mut null, &mut frames);
+    assert!(live.take_kala_snapshot("keys").is_none());
+
+    // Replacing Kala track A with a Synth never leaks A's old snapshot even before next block.
+    assert!(live.take_kala_snapshot("a").is_none());
+    callback(&mut null, &mut frames);
+    assert!(live.take_kala_snapshot("a").is_some());
+    live.swap(project(1400.0, "synth")).unwrap();
+    assert!(
+        live.take_kala_snapshot("a").is_none(),
+        "replaced Kala track must never return stale snapshot"
+    );
+    callback(&mut null, &mut frames);
+    assert!(live.take_kala_snapshot("a").is_none());
+    live.check().unwrap();
+}

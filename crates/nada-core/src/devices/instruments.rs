@@ -86,7 +86,7 @@ enum Kind {
     Synth,
     /// Voices here only track gates and sequence events; the engine renders.
     Chimera(Box<ChimeraEngine>),
-    /// Like Chimera, but voices also follow the sustain pedal through their gates.
+    /// Struck percussion engine: voices ring out naturally on note-off.
     Kala(Box<KalaEngine>),
 }
 impl Kind {
@@ -224,6 +224,9 @@ impl Instrument {
             Kind::Kala(engine) => Some(engine.snapshot()),
             _ => None,
         }
+    }
+    pub(crate) fn is_kala(&self) -> bool {
+        matches!(self.kind, Kind::Kala(_))
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn note_on(

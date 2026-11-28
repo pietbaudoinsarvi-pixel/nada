@@ -191,15 +191,21 @@ impl ProjectDiff {
             changes(before.get("tracks"), after.get("tracks"));
         let [sounds_added, sounds_removed, sounds_modified] =
             changes(before.get("sounds"), after.get("sounds"));
-        let tempo = |doc: &DocumentMut| {
-            doc.get("tempo_bpm")
+        let number = |doc: &DocumentMut, key: &str, default: f64| {
+            doc.get(key)
                 .and_then(|item| {
                     item.as_float()
                         .or_else(|| item.as_integer().map(|i| i as f64))
                 })
-                .unwrap_or(120.0)
+                .unwrap_or(default)
         };
-        let tempo_change = Some((tempo(&before), tempo(&after))).filter(|(a, b)| a != b);
+        let tempo_change = Some((
+            number(&before, "tempo_bpm", 120.0),
+            number(&after, "tempo_bpm", 120.0),
+        ))
+        .filter(|(a, b)| a != b);
+        let alive_change = Some((number(&before, "alive", 0.0), number(&after, "alive", 0.0)))
+            .filter(|(a, b)| a != b);
         let mut lines = Vec::new();
         for name in &tracks_added {
             let details = track_details(None, table_entry(after.get("tracks"), name));
@@ -235,6 +241,9 @@ impl ProjectDiff {
         if let Some((from, to)) = tempo_change {
             lines.push(format!("Tempo {from} to {to} BPM"));
         }
+        if let Some((from, to)) = alive_change {
+            lines.push(format!("Alive: {:.0}% → {:.0}%", from * 100.0, to * 100.0));
+        }
         let [added, removed, modified] = changes(
             Some(&Item::Table(before.as_table().clone())),
             Some(&Item::Table(after.as_table().clone())),
@@ -244,7 +253,7 @@ impl ProjectDiff {
                 .into_iter()
                 .chain(removed)
                 .chain(modified)
-                .filter(|key| !["tracks", "sounds", "tempo_bpm"].contains(&key.as_str()))
+                .filter(|key| !["tracks", "sounds", "tempo_bpm", "alive"].contains(&key.as_str()))
                 .map(|key| format!("Changed {key}")),
         );
         Self {

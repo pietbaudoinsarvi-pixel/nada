@@ -92,8 +92,8 @@ pub struct StillnessState {
     toast: f32,
     at: [f32; 2],
     hold: f32,
-    /// Where the last stone fell, so a dragging hand leaves a trail of them.
-    stone: [f32; 2],
+    /// Where and when the last stone fell, so a dragging hand leaves a smooth trail.
+    stone: crate::pool::StoneTrail,
 }
 
 impl Default for StillnessState {
@@ -109,7 +109,7 @@ impl Default for StillnessState {
             toast: 0.,
             at: [0.5; 2],
             hold: 0.,
-            stone: [0.5; 2],
+            stone: crate::pool::StoneTrail::default(),
         }
     }
 }
@@ -218,9 +218,12 @@ pub fn draw_stillness(
     painter.rect_filled(rect, 0., OBSIDIAN);
     paint_shesha(&painter, rect, state);
 
-    // Without keyboard focus, so Tab and Space stay ours.
+    // Without keyboard focus, so Tab and Space stay ours. Keep the bottom hint
+    // strip strictly outside the hand interaction rect so clicking buttons never
+    // drops a stone or drags the Chimera pad.
+    let hand_rect = rect.with_max_y((rect.bottom() - BAR).max(rect.top()));
     let hand = ui.interact(
-        rect.with_max_y(rect.bottom() - BAR),
+        hand_rect,
         ui.scope_id().with("stillness"),
         Sense::DRAG | Sense::CLICK,
     );
@@ -229,21 +232,24 @@ pub fn draw_stillness(
         Vec2::splat(rect.width().min(rect.height()) * 0.62),
     );
     if let Some(pool) = &scene.kala {
-        // Anywhere the hand falls, a stone falls in the pool beneath it.
-        if let Some((xy, velocity)) = crate::pool::stone(&hand, area, &mut state.stone) {
+        // Anywhere the hand falls above the hint bar, a stone falls in the pool beneath it.
+        if hand_rect.height() > 0.
+            && let Some((xy, velocity)) = crate::pool::stone(&hand, area, &mut state.stone)
+        {
             actions.push(DropStone(xy[0], xy[1], velocity));
         }
         crate::pool::paint(&painter, area, &pool.snapshot, pool.law, 0.85);
     }
     if let Some(pad) = &scene.chimera {
-        if hand.dragged()
+        if hand_rect.height() > 0.
+            && hand.dragged()
             && let Some(pointer) = hand.interact_pointer_pos()
         {
             let to = pad_xy(area, pointer);
             state.at = [0, 1].map(|i| toward(state.at[i], to[i], dt, GLIDE));
             state.hold = HOLD;
             actions.push(PreviewChimeraXy(state.at[0], state.at[1]));
-        } else if hand.drag_stopped() {
+        } else if hand_rect.height() > 0. && hand.drag_stopped() {
             actions.push(CommitChimeraXy(state.at[0], state.at[1]));
         } else if state.hold > 0. {
             // The saved point is on its way back to us.
@@ -266,9 +272,6 @@ pub fn draw_stillness(
     } else {
         toward(state.hint, 0.07, dt, 0.8)
     };
-    if !awake {
-        ui.ctx().set_cursor_icon(CursorIcon::None);
-    }
 
     if scene.status != state.seen {
         state.seen = scene.status.to_owned();
@@ -323,13 +326,14 @@ pub fn draw_stillness(
     for (i, (name, key, action)) in ghosts.into_iter().enumerate() {
         x += gap;
         let size = vec2(name.size().x + key_gap + key.size().x, 30.);
-        let ghost = ui
-            .interact(
-                Rect::from_min_size(pos2(x - 8., middle - 15.), size + vec2(16., 0.)),
-                ui.scope_id().with(("stillness", i)),
-                Sense::CLICK,
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
+        let mut ghost = ui.interact(
+            Rect::from_min_size(pos2(x - 8., middle - 15.), size + vec2(16., 0.)),
+            ui.scope_id().with(("stillness", i)),
+            Sense::CLICK,
+        );
+        if awake {
+            ghost = ghost.on_hover_cursor(CursorIcon::PointingHand);
+        }
         if ghost.clicked() {
             actions.push(action);
         }
@@ -349,6 +353,11 @@ pub fn draw_stillness(
             key,
             MOLTEN.gamma_multiply(if lit { 0.8 } else { 0.4 }),
         );
+    }
+    if actions.contains(&Exit) {
+        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    } else if !awake {
+        ui.ctx().set_cursor_icon(CursorIcon::None);
     }
     actions
 }
@@ -488,6 +497,9 @@ pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
 
 impl Studio {
     pub(crate) fn enter_stillness(&mut self) {
+        if self.doc.is_none() {
+            return;
+        }
         self.cancel_gestures();
         self.stillness = true;
         self.stillness_state = StillnessState {
@@ -500,6 +512,10 @@ impl Studio {
     pub(crate) fn stillness_frame(&mut self, ui: &mut Ui) -> bool {
         let ctx = ui.ctx().clone();
         let Some(doc) = self.doc.clone() else {
+            if self.stillness {
+                self.stillness = false;
+                ctx.set_cursor_icon(CursorIcon::Default);
+            }
             return false;
         };
         if !self.stillness {
@@ -560,6 +576,8 @@ impl Studio {
                 (StillnessAction::Exit, _) => {
                     self.cancel_gestures();
                     self.stillness = false;
+                    ctx.set_cursor_icon(CursorIcon::Default);
+                    ctx.request_repaint();
                 }
                 (StillnessAction::PreviewChimeraXy(x, y), Some(track)) => {
                     self.preview(&doc, || morphed(&doc.project, track, [x, y]));
@@ -573,9 +591,11 @@ impl Studio {
                 _ => {}
             }
         }
-        // The computer keyboard still plays the selected instrument.
-        self.shortcuts(&ctx);
-        ctx.request_repaint_after(Duration::from_millis(16));
+        if self.stillness {
+            // The computer keyboard still plays the selected instrument.
+            self.shortcuts(&ctx);
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         true
     }
 }
@@ -882,5 +902,78 @@ mod tests {
         assert_eq!(chimera_pad(device).xy, [0.123, 0.5]);
         assert_eq!(chimera_pad(device).corners[0], "Bowed Glass");
         assert_eq!(morphed(&project, "nobody", [0., 0.]), project);
+    }
+
+    #[test]
+    fn clicking_hint_bar_buttons_never_drops_stones_or_morphs_chimera() {
+        let kala_scene = StillnessScene {
+            kala: Some(KalaPool {
+                snapshot: crate::pool::resting(),
+                law: 0,
+            }),
+            ..scene(0.2, false)
+        };
+        let chimera_scene = scene(0.2, true);
+        let mut saw_kala_button = false;
+        let mut saw_chimera_button = false;
+        for x in (400..1050).step_by(12) {
+            let at = pos2(x as f32, 768.);
+            let events = || {
+                vec![
+                    vec![Event::PointerMoved(at)],
+                    vec![button(at, true)],
+                    vec![button(at, false)],
+                    vec![],
+                ]
+            };
+            let (kala_actions, _) = frames(&mut StillnessState::default(), &kala_scene, events());
+            assert!(
+                !kala_actions
+                    .iter()
+                    .any(|a| matches!(a, StillnessAction::DropStone(..))),
+                "hint bar click at x={x} leaked DropStone: {kala_actions:?}"
+            );
+            saw_kala_button |= !kala_actions.is_empty();
+
+            let (chimera_actions, _) =
+                frames(&mut StillnessState::default(), &chimera_scene, events());
+            assert!(
+                !chimera_actions.iter().any(|a| matches!(
+                    a,
+                    StillnessAction::PreviewChimeraXy(..) | StillnessAction::CommitChimeraXy(..)
+                )),
+                "hint bar click at x={x} leaked Chimera drag: {chimera_actions:?}"
+            );
+            saw_chimera_button |= !chimera_actions.is_empty();
+        }
+        assert!(saw_kala_button && saw_chimera_button);
+    }
+
+    #[test]
+    fn exiting_stillness_restores_cursor_visibility_when_hidden() {
+        let ctx = egui::Context::default();
+        let mut state = StillnessState {
+            awake: 0.0,
+            ..Default::default()
+        };
+        let s = scene(0.0, false);
+        let run = |events: Vec<Event>, state: &mut StillnessState| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                actions = draw_stillness(ui, state, &s);
+            });
+            out.textures_delta.clear();
+            (actions, out.platform_output.cursor_icon)
+        };
+        let (_, hidden_icon) = run(Vec::new(), &mut state);
+        assert_eq!(hidden_icon, CursorIcon::None);
+        let (actions, restored_icon) = run(vec![key(Key::Tab)], &mut state);
+        assert_eq!(actions, [StillnessAction::Exit]);
+        assert_eq!(restored_icon, CursorIcon::Default);
     }
 }

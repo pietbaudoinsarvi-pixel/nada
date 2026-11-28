@@ -180,9 +180,11 @@ impl Studio {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(175., 150.), Sense::click_and_drag());
             let id = response.id.with("stone");
-            let mut last = ui.data(|m| m.get_temp(id)).unwrap_or([0.5; 2]);
+            let mut trail = ui
+                .data(|m| m.get_temp::<crate::pool::StoneTrail>(id))
+                .unwrap_or_default();
             if let (Some((xy, velocity)), Channel::Track(track)) =
-                (crate::pool::stone(&response, rect, &mut last), channel)
+                (crate::pool::stone(&response, rect, &mut trail), channel)
             {
                 self.audio(AudioCommand::DropStone(
                     track.clone(),
@@ -190,17 +192,41 @@ impl Studio {
                     xy[1],
                     velocity,
                 ));
-                ui.data_mut(|m| m.insert_temp(id, last));
+                ui.data_mut(|m| m.insert_temp(id, trail));
             }
             response
                 .on_hover_cursor(CursorIcon::Crosshair)
                 .on_hover_text("Click or drag to drop stones into the pool");
             let painter = ui.painter_at(rect.expand(1.));
-            painter.rect(rect, 6., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
+            painter.rect(
+                rect,
+                6.,
+                crate::stillness::OBSIDIAN,
+                Stroke::new(1., LINE),
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                rect.shrink(2.),
+                5.,
+                Stroke::new(1., FIELD),
+                StrokeKind::Inside,
+            );
             // The audio thread watches the selected track, which is the one in the rack.
             let live = self.position.kala.as_deref().copied();
             let snapshot = live.unwrap_or_else(crate::pool::resting);
-            crate::pool::paint(&painter, rect.shrink(4.), &snapshot, law, 1.);
+            let pond = rect.shrink(4.);
+            crate::pool::paint(&painter, pond, &snapshot, law, 1.);
+            let at_rest = snapshot.ripples.iter().all(|r| r.age >= 1.)
+                && snapshot.node_glow.iter().all(|&g| g < 0.05);
+            if at_rest {
+                painter.text(
+                    pos2(rect.center().x, rect.bottom() - 10.),
+                    Align2::CENTER_BOTTOM,
+                    "Click to drop a stone",
+                    FontId::proportional(10.),
+                    BONE.gamma_multiply(0.32),
+                );
+            }
             if live.is_some() {
                 ui.ctx().request_repaint();
             }

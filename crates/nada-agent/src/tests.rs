@@ -1619,6 +1619,26 @@ kind = "synth"
 }
 
 #[test]
+fn project_diff_reports_alive_percentage_changes_cleanly() {
+    let base = "tempo_bpm = 120\norder = []\n";
+    let raised = "tempo_bpm = 120\nalive = 0.45\norder = []\n";
+    let explicit_zero = "tempo_bpm = 120\nalive = 0.0\norder = []\n";
+
+    let diff = ProjectDiff::between(base, raised);
+    assert_eq!(diff.summary_lines, ["Alive: 0% → 45%"]);
+
+    let lowered = ProjectDiff::between(raised, base);
+    assert_eq!(lowered.summary_lines, ["Alive: 45% → 0%"]);
+
+    let unchanged = ProjectDiff::between(base, explicit_zero);
+    assert!(
+        unchanged.summary_lines.is_empty(),
+        "explicit alive = 0.0 should not emit a spurious diff: {:?}",
+        unchanged.summary_lines
+    );
+}
+
+#[test]
 fn pending_merge_handles_absent_tables_inline_tables_and_safe_discard() {
     // 1. Disjoint additions into a previously absent [tracks] table merge cleanly.
     let base = "tempo_bpm = 120\n";

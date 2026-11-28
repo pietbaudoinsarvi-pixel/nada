@@ -651,7 +651,11 @@ impl NoteOn {
         let [t, v, c] = alive::breath(self.seed, lap).map(|x| x * self.alive);
         (
             (t * 0.010 * f64::from(SAMPLE_RATE)).round() as i64,
-            (self.velocity * (1. + 0.09 * v)).clamp(0.05, 1.),
+            if self.velocity == 0. {
+                0.
+            } else {
+                (self.velocity * (1. + 0.09 * v)).clamp(0.0, 1.)
+            },
             self.cents + (7. * c) as f32,
         )
     }
@@ -1131,6 +1135,12 @@ impl Engine {
     }
     pub(crate) fn playable(&self, index: usize) -> bool {
         self.sources[index].strip.instrument.is_some()
+    }
+    pub(crate) fn is_kala(&self, index: usize) -> bool {
+        self.sources
+            .get(index)
+            .and_then(|s| s.strip.instrument.as_ref())
+            .is_some_and(|inst| inst.dsp.is_kala())
     }
     pub(crate) fn note(&mut self, track: usize, pitch: u8, velocity: Option<f64>) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
