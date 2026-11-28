@@ -1,0 +1,71 @@
+# Prompts
+
+Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
+
+## 28 November 2026
+
+### 1
+
+> Are there any open source AI native DAW's that have audio gen capbilities or plugins and can change settings and sounds just by prompting?
+
+### 2
+
+> ok but we can do it better. We'll use api keys of the best audio generation platforms not locally. Interview me with multiple choice questions to get te specs right we will call this audio program (AIDAW) : AIDAW is actually a good name for now. Or are there cool sanskrit or modernpeople like names for it.
+
+### 3: interview, round one
+
+**What will you mainly make with AIDAW?**
+
+> all round studio but with focus on music but room for experimentation.
+
+**What should AIDAW be built on?** (extend MAGDA, a browser app, an agent on top of Reaper, or chat first with no timeline)
+
+> What can't you make your own framework? Cant we make something even better than GPLv3?
+
+**Which kinds of cloud audio generation must AIDAW have in version one?**
+
+> "single intrument lines like \"a guitar riff\" or \" a sitar drone\" or whatever. Then you build the music as a human from uniquely generated samples and midi"
+
+**Which name do we use?** (AIDAW for now, Nada, Dhvani or Shruti)
+
+> Nada
+
+### 4: interview, round two
+
+**Which license do you want for Nada?**
+
+> Open and permissive
+
+**Who does the building in Nada?**
+
+> Both and I just thought to myself it should not only generate instruments but also sounds that dont exist yet. Unique colors nd textures
+
+**Where should Nada run?**
+
+> Native with plugins and it should work on windows and linux atleast
+
+**Who is Nada for in its first version?**
+
+> Me and a few makers
+
+### 5: interview, round three
+
+**Which ways of shaping a sound should Nada have, next to a plain text prompt?** (transform a sound, blend two sounds, voice as sketch, variations and families)
+
+> All those things
+
+**How do you want to play and record in Nada, besides mouse and prompts?**
+
+> MIDI and audio recording
+
+**What should work first?**
+
+> Actually i dont think VST plugins will be nessecary for the forseeable future i believe in choice paralysis and there are to many we should make incorporated VST's that arent plugins but hardwired into the program. But 1. for the rest (generate play arrange) A single prompt should be able to deeply change all kinds of settings.
+
+### 6
+
+> make it a github from the start etc. Save all my prompts
+
+### 7
+
+> ok go dont forget you can use codex and codex has image generation for proprietary artwork.

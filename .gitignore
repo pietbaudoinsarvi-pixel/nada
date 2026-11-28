@@ -1,0 +1,7 @@
+# API keys never go in the repo
+.env
+.env.*
+*.key
+
+# Build output
+/target
