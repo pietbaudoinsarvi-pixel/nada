@@ -370,3 +370,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 72
 
 > maak er maar mp3's van.
+
+### 73
+
+> /grill-me we gaan een grote slag maken ik wil meer gestructureerde delen afwisselen met totale chaos en het laten fluctueren. Ik hou zelf van Midwest EMO klankkleuren en van het album imagine van armin van buuren en het album lovers van anna of the north
