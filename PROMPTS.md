@@ -399,3 +399,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 79
 
 > Wat nou als we stemsamples nemen van gurus zoals sadhguru mahrishi mahesh en osho waar echte opnames van zijn en die neural dspen in dronende geluiden?? is dat niet vet
+
+### 80
+
+> ja we moeten ook de kadans van de stem inderdaad analyseren en die in de muziek stoppen daar moeten opties voor zijn..
+> die pauzes van osho
