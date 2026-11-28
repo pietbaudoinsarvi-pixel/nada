@@ -7,7 +7,7 @@ Status: 28 November 2026. Decided in interviews; built the same day. The README 
 ## What it is
 
 - An all-round studio with a focus on music, sound invention and room for experiment.
-- Experimental and free by design: **minimalist in options, paradoxically freer and more unique in outcome.** Let go of rigid timing and pitch theory frameworks — no time-signature clutter, no academic tuning/scale menus, no mandatory grids.
+- Experimental and free by design: **minimalist in options, paradoxically freer and more unique in outcome.** Elegance means the exact right balance between simplicity and depth: every surface exposes only the 4–6 expressive controls that move the music (zero choice paralysis), while deeper parameters stay one quiet disclosure (`Deep`) or one assistant prompt away. Let go of rigid timing and pitch theory frameworks — no time-signature clutter, no academic tuning/scale menus, no mandatory grids.
 - Pitch and time are continuous, tactile spaces: place notes and sounds anywhere in time, bend/drift/nudge pitch continuously by ear (`cents` on notes, free pitch-warping, unquantized sound generation), and bend timbre with tactile experimental DSP (frequency shifting, ring modulation, granular/delay/reverb freeze, reverb shimmer, sound blending, Lyria multi-prompt morphing). Keep `project.toml` backwards-compatible with existing pieces, while keeping the studio calm, uncluttered, and free.
 - It does not generate whole songs. It generates single instrument lines ("a guitar riff", "a sitar drone") and sounds that do not exist yet: unique colors and textures.
 - The music is built from those samples and MIDI, the way a person builds a track.

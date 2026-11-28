@@ -233,3 +233,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 40
 
 > snap je m. Als je daarop vrij associeert en creatief bent wat zou je dan toevoegen aan de app of beter maken of weghalen juist of eleganter maken?
+
+### 41
+
+> ja minder opties zichtbaar is een goed idee, choice paralysis is very real for digital producers. Oh je hebt eleganter als uiterlijk geinterpreteerd je voorstellen zijn goed en cool doe dat maar maar als ik elegant zeg dan bedoel ik precies de juiste balans tussen complex en simpel zegmaar. Ik bedoel ermee dat het precies goed is
