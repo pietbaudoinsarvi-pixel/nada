@@ -326,3 +326,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > and the whole canvas controls should be more like ableton lives with zooming and navigating. The sound was stuttering hopelessly. Ussualy my audio interface doesnt have that problem with the system sounds so its the software
 > But it sounded great
+
+### 62
+
+> hoe beweeg ik de time indicator terug of vooruit>
