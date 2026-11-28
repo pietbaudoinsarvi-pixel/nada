@@ -6,8 +6,18 @@ use std::{
     io::{BufRead, BufReader, Read},
     sync::atomic::AtomicBool,
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
+
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+pub(crate) fn redact(text: &str, key: &str) -> String {
+    if key.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(key, "[redacted]")
+    }
+}
 
 pub(crate) const URL: &str = "https://api.anthropic.com/v1/messages";
 pub(crate) const DEFAULT_MODEL: &str = "claude-opus-5-5";
@@ -211,7 +221,7 @@ impl Messages {
             }
         });
         stream.record_usage(usage);
-        result.map(|()| stream.finish())
+        result.map(|()| stream.finish(&self.key))
     }
 
     /// POST a streaming request, retrying rate limits and server errors with the same body.
@@ -252,7 +262,7 @@ impl Messages {
                         .and_then(|(_, value)| retry_after(value.trim()))
                         .unwrap_or_else(|| Duration::from_secs(1 << retry));
                     drop(response);
-                    thread::sleep(delay);
+                    sleep_interruptible(delay.min(MAX_RETRY_AFTER), cancel)?;
                 }
                 401 | 403 => return Err(format!("{label} rejected the API key.")),
                 429 => {
@@ -345,17 +355,40 @@ fn retry_after(value: &str) -> Option<Duration> {
     )
 }
 
+fn sleep_interruptible(duration: Duration, cancel: Option<&AtomicBool>) -> Result<()> {
+    if duration.is_zero() {
+        return check_cancel(cancel);
+    }
+    let end = Instant::now() + duration;
+    loop {
+        check_cancel(cancel)?;
+        let remaining = end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
 pub(crate) fn api_error(prefix: &str, body: Option<&Value>, key: &str) -> String {
-    if let Some(message) = body.and_then(|value| value["error"]["message"].as_str()) {
-        let message = message
-            .replace(key, "[redacted]")
+    let raw = body.and_then(|value| {
+        value["error"]["message"]
+            .as_str()
+            .or_else(|| value["error"].as_str())
+    });
+    if let Some(message) = raw {
+        let message = redact(message, key)
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        format!("{prefix}: {}.", message.trim_end_matches('.'))
-    } else {
-        format!("{prefix}.")
+        if !message.is_empty() {
+            return format!("{prefix}: {}.", message.trim_end_matches('.'));
+        }
     }
+    format!("{prefix}.")
 }
 
 #[derive(Clone, Copy, Default)]
@@ -442,11 +475,19 @@ impl Stream {
                 if index()? != self.blocks.len() || !event["content_block"].is_object() {
                     return Err(malformed.into());
                 }
-                let value = event["content_block"].clone();
+                let mut value = event["content_block"].clone();
                 if value["type"] == "text"
                     && let Some(text) = value["text"].as_str().filter(|text| !text.is_empty())
                 {
-                    emit(Event::Text(text.replace(key, "[redacted]")).into());
+                    let shown = redact(text, key);
+                    value["text"] = Value::String(shown.clone());
+                    emit(Event::Text(shown).into());
+                } else if value["type"] == "thinking"
+                    && let Some(thought) = value["thinking"].as_str().filter(|t| !t.is_empty())
+                {
+                    let shown = redact(thought, key);
+                    value["thinking"] = Value::String(shown.clone());
+                    emit(Update::Thinking(shown));
                 }
                 self.blocks.push(Block {
                     value,
@@ -483,7 +524,7 @@ impl Stream {
                         let mut joined = block.value[field].as_str().unwrap_or_default().to_owned();
                         joined.push_str(part);
                         block.value[field] = Value::String(joined);
-                        let part = part.replace(key, "[redacted]");
+                        let part = redact(part, key);
                         match field {
                             "text" => emit(Event::Text(part).into()),
                             "thinking" if !part.is_empty() => emit(Update::Thinking(part)),
@@ -563,11 +604,24 @@ impl Stream {
         }
     }
 
-    fn finish(self) -> Turn {
+    fn finish(self, key: &str) -> Turn {
         let (content, input_errors) = self
             .blocks
             .into_iter()
-            .map(|block| (block.value, block.input_error))
+            .map(|mut block| {
+                if !key.is_empty() {
+                    if block.value["type"] == "text"
+                        && let Some(text) = block.value["text"].as_str()
+                    {
+                        block.value["text"] = Value::String(redact(text, key));
+                    } else if block.value["type"] == "thinking"
+                        && let Some(thought) = block.value["thinking"].as_str()
+                    {
+                        block.value["thinking"] = Value::String(redact(thought, key));
+                    }
+                }
+                (block.value, block.input_error)
+            })
             .unzip();
         Turn {
             reason: self.stop_reason.unwrap_or_default(),

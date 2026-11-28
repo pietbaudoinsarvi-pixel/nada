@@ -83,15 +83,19 @@ pub(crate) fn run(
     draft: &mut Draft<'_>,
     block: &Value,
     input_error: Option<&str>,
+    provider_label: &str,
+    secret_key: &str,
     generate: &impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
     emit: &mut impl FnMut(Update),
 ) -> Result<Value> {
     let id = block["id"]
         .as_str()
-        .ok_or("Claude sent a tool call without an ID.")?;
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| format!("{provider_label} sent a tool call without an ID."))?;
     let name = block["name"]
         .as_str()
-        .ok_or("Claude sent a tool call without a name.")?;
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("{provider_label} sent a tool call without a name."))?;
     let input = &block["input"];
     let sound_name = input["name"]
         .as_str()
@@ -122,10 +126,13 @@ pub(crate) fn run(
     );
     Ok(match result {
         Ok((content, progress)) => {
+            let content = crate::messages::redact(&content, secret_key);
+            let progress = crate::messages::redact(&progress, secret_key);
             emit(Event::ToolFinished(progress).into());
             json!({"type":"tool_result","tool_use_id":id,"content":content})
         }
         Err(error) => {
+            let error = crate::messages::redact(&error, secret_key);
             emit(
                 Event::ToolFinished(format!(
                     "Tool returned an error: {}",

@@ -490,9 +490,38 @@ impl PendingChange {
     }
 
     /// Throw the draft away and delete the WAVs it generated. Use instead of committing.
+    /// Any file already referenced by the current `project.toml` is left intact.
     pub fn discard(&self) {
+        let root = self.dir.canonicalize().ok();
+        let referenced: std::collections::HashSet<PathBuf> = self
+            .current()
+            .ok()
+            .and_then(|text| text.parse::<DocumentMut>().ok())
+            .and_then(|doc| {
+                let sounds = doc.get("sounds")?.as_table_like()?;
+                let root = root.as_ref()?;
+                Some(
+                    sounds
+                        .iter()
+                        .filter_map(|(_, item)| item.as_table_like()?.get("file")?.as_str())
+                        .filter_map(|rel| root.join(rel).canonicalize().ok())
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
         for file in &self.generated_files {
-            let _ = fs::remove_file(file);
+            let Ok(canonical) = file.canonicalize() else {
+                continue;
+            };
+            if let Some(root) = &root
+                && !canonical.starts_with(root)
+            {
+                continue;
+            }
+            if referenced.contains(&canonical) {
+                continue;
+            }
+            let _ = fs::remove_file(&canonical);
         }
     }
 

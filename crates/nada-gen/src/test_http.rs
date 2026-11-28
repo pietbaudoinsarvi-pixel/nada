@@ -32,7 +32,7 @@ impl Reply {
 }
 
 fn accept_one(listener: &TcpListener) -> TcpStream {
-    let timeout = Duration::from_secs(10);
+    let timeout = Duration::from_secs(30);
     let end = Instant::now() + timeout;
     loop {
         match listener.accept() {

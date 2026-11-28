@@ -366,6 +366,15 @@ fn toml_escape(value: &str) -> String {
         match ch {
             '\\' => escaped.push_str("\\\\"),
             '"' => escaped.push_str("\\\""),
+            '\u{0008}' => escaped.push_str("\\b"),
+            '\t' => escaped.push_str("\\t"),
+            '\n' => escaped.push_str("\\n"),
+            '\u{000C}' => escaped.push_str("\\f"),
+            '\r' => escaped.push_str("\\r"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(escaped, "\\u{:04X}", c as u32);
+            }
             other => escaped.push(other),
         }
     }
@@ -477,7 +486,13 @@ fn write_private_file(path: &Path, content: &str) -> std::result::Result<(), Str
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let serial = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".keys.toml.tmp-{}-{serial}", std::process::id()));
+    let mut nonce = [0_u8; 8];
+    let _ = getrandom::fill(&mut nonce);
+    let temp = parent.join(format!(
+        ".keys.toml.tmp-{}-{serial}-{:016x}",
+        std::process::id(),
+        u64::from_ne_bytes(nonce)
+    ));
 
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -604,6 +619,20 @@ mod tests {
         let err = KeyStore::save_key_at(&path, FAL_KEY, secret).unwrap_err();
         assert!(!err.contains("super-secret"));
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_key_escapes_toml_special_characters_and_inserts_before_sections() {
+        let dir = temp_dir("escape");
+        let path = dir.join("keys.toml");
+        fs::write(&path, "# header\n[extra]\nFAL_KEY = \"nested\"\n").unwrap();
+        let tricky = r#"sk-"quote"\slash#hash'tick=eq$dollar"#;
+        KeyStore::save_key_at(&path, FAL_KEY, tricky).unwrap();
+        let loaded = key_from_sources(FAL_KEY, Err(VarError::NotPresent), Some(&path)).unwrap();
+        assert_eq!(loaded.as_deref(), Some(tricky));
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("[extra]\nFAL_KEY = \"nested\""));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -169,6 +169,9 @@ pub(crate) fn stability(
         )?;
         match response.status_code {
             200 => {
+                if is_cancelled(cancel) {
+                    return Err("Generation cancelled".into());
+                }
                 on_progress("Downloading Stability audio", Some(0.9));
                 let bytes = read_audio(&mut response, provider)?;
                 if header(&response, "finish-reason").is_some_and(|reason| reason != "SUCCESS") {
@@ -258,6 +261,9 @@ pub(crate) fn elevenlabs(
     )?;
     if response.status_code != 200 {
         return Err(status_error(response, provider, "generate audio", key));
+    }
+    if is_cancelled(cancel) {
+        return Err("Generation cancelled".into());
     }
     on_progress("Downloading ElevenLabs audio", Some(0.9));
     Ok(ProviderAudio {
@@ -457,7 +463,12 @@ pub(crate) fn fal(
         .or_else(|| result_json["response"]["audio"]["url"].as_str())
         .ok_or("fal.ai result did not contain an audio URL")?
         .to_owned();
-    if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
+    let allowed_scheme = if base_trimmed.starts_with("https://") {
+        audio_url.starts_with("https://")
+    } else {
+        audio_url.starts_with("https://") || audio_url.starts_with("http://")
+    };
+    if !allowed_scheme {
         return Err("fal.ai returned an unsupported audio download URL".into());
     }
     let seed = result_json["seed"]
@@ -484,6 +495,9 @@ pub(crate) fn fal(
             "download generated audio",
             key,
         ));
+    }
+    if is_cancelled(cancel) {
+        return Err("Generation cancelled".into());
     }
     let bytes = read_audio(&mut download_resp, provider)?;
     Ok(ProviderAudio { bytes, seed })
@@ -572,23 +586,54 @@ fn sleep_interruptible(duration: Duration, cancel: Option<&AtomicBool>) -> Resul
     }
 }
 
-fn origin(url: &str) -> Option<(&str, &str)> {
+fn origin(url: &str) -> Option<(&str, &str, u16)> {
     let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split('/').next()?;
-    if authority.is_empty() {
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return None;
     }
-    Some((scheme, authority))
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => p.parse::<u16>().ok()?,
+            None if after.is_empty() => default_port,
+            None => return None,
+        };
+        (host, port)
+    } else if let Some((host, p)) = authority.rsplit_once(':') {
+        (host, p.parse::<u16>().ok()?)
+    } else {
+        (authority, default_port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port))
 }
 
 fn same_origin(base: &str, target: &str) -> bool {
-    let Some((b_scheme, b_auth)) = origin(base) else {
+    let Some((b_scheme, b_host, b_port)) = origin(base) else {
         return false;
     };
-    let Some((t_scheme, t_auth)) = origin(target) else {
+    let Some((t_scheme, t_host, t_port)) = origin(target) else {
         return false;
     };
-    b_scheme.eq_ignore_ascii_case(t_scheme) && b_auth.eq_ignore_ascii_case(t_auth)
+    b_scheme.eq_ignore_ascii_case(t_scheme)
+        && b_host.eq_ignore_ascii_case(t_host)
+        && b_port == t_port
 }
 
 fn header<'a>(response: &'a ResponseLazy, name: &str) -> Option<&'a str> {
@@ -637,6 +682,17 @@ fn extract_error_text(body: &Value, secret: &str) -> String {
     let candidate = body["detail"]["message"]
         .as_str()
         .or_else(|| body["detail"].as_str())
+        .or_else(|| {
+            body["detail"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|item| {
+                    item["msg"]
+                        .as_str()
+                        .or_else(|| item["message"].as_str())
+                        .or_else(|| item.as_str())
+                })
+        })
         .or_else(|| body["message"].as_str())
         .or_else(|| body["error"]["message"].as_str())
         .or_else(|| body["error"].as_str())

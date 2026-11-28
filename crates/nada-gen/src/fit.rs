@@ -31,6 +31,9 @@ pub(crate) fn fade_edge(frames: &mut [[f32; 2]], start: bool, length: usize) {
 
 /// Tempo rate is target BPM divided by source BPM. Semitones may be fractional.
 pub fn stretch_and_shift(audio: &Audio, tempo_rate: f64, semitones: f64) -> Result<Audio> {
+    if !tempo_rate.is_finite() || tempo_rate <= 0.0 || !semitones.is_finite() {
+        return Err("Tempo rate must be positive and pitch shift must be finite".into());
+    }
     let frames = nada_fit::fit(audio.frames(), SAMPLE_RATE, 1.0 / tempo_rate, semitones)?;
     Audio::from_stereo(frames)
 }

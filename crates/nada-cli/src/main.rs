@@ -14,6 +14,8 @@ use std::{
 };
 
 const USAGE: &str = "\
+Nada Shesha — Sounds from another universe
+
 nada                       (open the studio)
 nada new <dir>
 nada check <dir>
@@ -52,6 +54,20 @@ impl RenderOptions {
         let mut options = Self::default();
         while let Some(arg) = args.next() {
             let flag = arg.to_str().ok_or("expected a render option")?;
+            let known = matches!(
+                flag,
+                "-o" | "--stems"
+                    | "--start"
+                    | "--end"
+                    | "--tail"
+                    | "--track"
+                    | "--bits"
+                    | "--rate"
+                    | "--normalize"
+            );
+            if !known {
+                return Err(format!("unknown render option {flag}"));
+            }
             let value = args
                 .next()
                 .ok_or_else(|| format!("missing value for {flag}"))?;
@@ -105,7 +121,7 @@ impl RenderOptions {
                         .ok_or("--normalize requires dBFS in -60..=0")?;
                     options.normalize = Some(db as f32);
                 }
-                _ => return Err(format!("unknown or repeated render option {flag}")),
+                _ => return Err(format!("repeated render option {flag}")),
             }
         }
         if options.end.is_some() && options.tail.is_some() {
@@ -153,6 +169,18 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
         (Some(_), Some(_)) => return Err("-o and --stems cannot be used together".into()),
         (_, Some(_)) if options.track.is_some() => {
             return Err("--track selects one track and cannot be used with --stems".into());
+        }
+        (Some(out_path), None) if out_path.is_dir() => {
+            return Err(format!(
+                "{} is a directory; supply a WAV file path for -o",
+                out_path.display()
+            ));
+        }
+        (None, Some(stems_dir)) if stems_dir.is_file() => {
+            return Err(format!(
+                "{} is a file; supply a directory path for --stems",
+                stems_dir.display()
+            ));
         }
         _ => {}
     }
@@ -285,10 +313,20 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "new" | "check" | "render" | "play" | "measure" | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
-    let dir = PathBuf::from(
-        args.next()
-            .ok_or_else(|| format!("{command} requires <dir>"))?,
-    );
+    let first = args
+        .next()
+        .ok_or_else(|| format!("{command} requires <dir>"))?;
+    if first == "--help" || first == "-h" {
+        return match command {
+            "ask" => assistant::ask(Path::new("."), std::iter::once(first)),
+            "sound" => assistant::sound(Path::new("."), std::iter::once(first)),
+            _ => {
+                println!("{USAGE}");
+                Ok(())
+            }
+        };
+    }
+    let dir = PathBuf::from(first);
     match command {
         "render" => return render(&dir, RenderOptions::parse(args)?),
         "ask" => return assistant::ask(&dir, args),
@@ -301,7 +339,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             Some(flag) if flag == "--device" => Some(
                 args.next()
                     .and_then(|s| s.into_string().ok())
-                    .ok_or("--device requires a device name")?,
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("--device requires a nonempty device name")?,
             ),
             _ => return Err("play accepts --device <name>".into()),
         };
@@ -536,5 +575,49 @@ params={sync=false,time_ms=3000,feedback=0,mix=1}
                 .contains(&end),
             "{end}"
         );
+    }
+
+    #[test]
+    fn render_rejects_unknown_flags_and_mismatched_output_paths() {
+        let temp = TestDir::new("render-errors");
+        let dir = &temp.0;
+        fs::write(dir.join(PROJECT_FILE), "tempo_bpm = 120\n").unwrap();
+
+        let err = run([
+            "render".into(),
+            dir.as_os_str().to_owned(),
+            "--bogus".into(),
+        ]
+        .into_iter())
+        .unwrap_err();
+        assert!(err.contains("unknown render option --bogus"), "{err}");
+
+        let err = run([
+            "render".into(),
+            dir.as_os_str().to_owned(),
+            "-o".into(),
+            dir.as_os_str().to_owned(),
+        ]
+        .into_iter())
+        .unwrap_err();
+        assert!(err.contains("is a directory"), "{err}");
+
+        let existing_file = dir.join("not_a_dir");
+        fs::write(&existing_file, b"occupied").unwrap();
+        let err = run([
+            "render".into(),
+            dir.as_os_str().to_owned(),
+            "--stems".into(),
+            existing_file.as_os_str().to_owned(),
+        ]
+        .into_iter())
+        .unwrap_err();
+        assert!(err.contains("is a file"), "{err}");
+
+        // Help works both at top level and directly on subcommands without a dummy <dir>.
+        run(["--help".into()].into_iter()).unwrap();
+        run(["ask".into(), "--help".into()].into_iter()).unwrap();
+        run(["sound".into(), "--help".into()].into_iter()).unwrap();
+        run(["render".into(), "--help".into()].into_iter()).unwrap();
     }
 }
