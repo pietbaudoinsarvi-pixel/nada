@@ -8,9 +8,13 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Counts reported by the audio backend and successful stream rebuilds.
@@ -155,6 +159,7 @@ impl Hardware {
         buffer: Option<u32>,
         counters: &Arc<Counters>,
     ) -> Result<Self, String> {
+        await_release(name);
         let (output, started) = Connection::start(Output::new(player), |lease, fault| {
             open_device(lease, fault, counters.clone(), name, buffer)
         });
@@ -189,6 +194,18 @@ pub struct Devices {
     pub inputs: Vec<DeviceInfo>,
     pub outputs: Vec<DeviceInfo>,
 }
+// ALSA offers every sound card a dozen ways (raw, surround layouts, software mixers), all
+// under the card's own name. Each card is listed once, in the form that takes any format.
+// The system default, which other programs can share, is the chooser's own first entry.
+fn listed(device: &Device) -> bool {
+    !cfg!(target_os = "linux")
+        || device.id().is_ok_and(|id| {
+            id.id()
+                .strip_prefix("plughw:CARD=")
+                .is_some_and(|card| !card.starts_with(|c: char| c.is_ascii_digit()))
+        })
+}
+
 pub fn devices() -> Result<Devices, String> {
     let host = cpal::default_host();
     let info = |d: Device| -> Result<DeviceInfo, String> {
@@ -204,11 +221,13 @@ pub fn devices() -> Result<Devices, String> {
     let inputs = host
         .input_devices()
         .map_err(|e| e.to_string())?
+        .filter(listed)
         .map(info)
         .collect::<Result<_, _>>()?;
     let mut outputs: Vec<_> = host
         .output_devices()
         .map_err(|e| e.to_string())?
+        .filter(listed)
         .map(info)
         .collect::<Result<_, _>>()?;
     outputs.push(DeviceInfo {
@@ -216,6 +235,38 @@ pub fn devices() -> Result<Devices, String> {
         id: "null".into(),
     });
     Ok(Devices { inputs, outputs })
+}
+
+fn output_device(name: Option<&str>) -> Result<Device, String> {
+    let host = cpal::default_host();
+    let Some(name) = name else {
+        return host
+            .default_output_device()
+            .ok_or_else(|| "no default audio output device".into());
+    };
+    host.output_devices()
+        .map_err(|e| e.to_string())?
+        .find(|d| {
+            d.description().is_ok_and(|info| info.name() == name)
+                || d.id().is_ok_and(|id| id.to_string() == name)
+        })
+        .ok_or_else(|| format!("no output device named {name:?}"))
+}
+
+// A sound server keeps a card for a few seconds after its last stream closes, so a card
+// chosen by name may need a moment before it is free.
+fn await_release(name: Option<&str>) {
+    let Some(device) = name.and_then(|name| output_device(Some(name)).ok()) else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline
+        && device
+            .supported_output_configs()
+            .is_err_and(|e| e.kind() == ErrorKind::DeviceBusy)
+    {
+        thread::sleep(Duration::from_millis(250));
+    }
 }
 
 // Prefer a native 48 kHz device stream. Some shared-mode devices expose only their
@@ -309,19 +360,7 @@ fn open_device(
     name: Option<&str>,
     buffer: Option<u32>,
 ) -> Result<Stream, String> {
-    let host = cpal::default_host();
-    let device = if let Some(name) = name {
-        host.output_devices()
-            .map_err(|e| e.to_string())?
-            .find(|d| {
-                d.description().is_ok_and(|info| info.name() == name)
-                    || d.id().is_ok_and(|id| id.to_string() == name)
-            })
-            .ok_or_else(|| format!("no output device named {name:?}"))?
-    } else {
-        host.default_output_device()
-            .ok_or("no default audio output device")?
-    };
+    let device = output_device(name)?;
     let native = device
         .supported_output_configs()
         .map_err(|e| e.to_string())?

@@ -117,3 +117,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 19
 
 > open nada zodat ik het kan proberen
+
+### 20
+
+> [Image #1] why are there two options for zoom l12 which one is which the input is even worse it isnt specific

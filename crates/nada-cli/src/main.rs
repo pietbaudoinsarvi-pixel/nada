@@ -19,6 +19,7 @@ nada check <dir>
 nada describe
 nada render <dir> -o <file.wav> [--start <beat>] [--end <beat> | --tail auto] [--track <name>]
 nada play <dir> [--device <name>]
+nada devices
 nada measure <dir>
 nada ask <dir> \"<prompt>\"
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -244,6 +245,16 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 println!("{}", nada_core::describe());
             } else {
                 println!("{USAGE}");
+            }
+            return Ok(());
+        }
+        "devices" if args.next().is_none() => {
+            let devices = nada_core::live::devices()?;
+            for (title, list) in [("Outputs", devices.outputs), ("Inputs", devices.inputs)] {
+                println!("{title} (besides the system default)");
+                for device in list {
+                    println!("  {}    {}", device.name, device.id);
+                }
             }
             return Ok(());
         }

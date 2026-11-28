@@ -83,6 +83,7 @@ nada new my-piece
 nada check examples/first
 nada render examples/first -o first.wav --tail auto
 nada play examples/first --device null
+nada devices
 nada measure examples/first
 nada sound my-piece text drone "a slow sitar drone in D" --seconds 12
 nada ask my-piece "make the chorus hit harder"

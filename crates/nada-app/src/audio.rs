@@ -163,6 +163,8 @@ impl Audio {
                     } else {
                         output
                     };
+                    // Let go of the old device first: a card can have one owner.
+                    self.live = None;
                     let opened = match Live::open_buffered(*engine, output, self.prefs.buffer) {
                         Ok(live) => live,
                         Err(error) if output != Some("null") => {
