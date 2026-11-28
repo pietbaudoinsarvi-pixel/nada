@@ -1,8 +1,9 @@
-use crate::{Event, Result, Usage};
+use crate::{Event, Result, Usage, check_cancel};
 use chrono::{DateTime, NaiveDateTime};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read},
+    sync::atomic::AtomicBool,
     thread,
     time::{Duration, SystemTime},
 };
@@ -19,6 +20,21 @@ pub(crate) struct Messages {
 }
 
 impl Messages {
+    pub fn fake(url: &str) -> Result<Self> {
+        if !url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|local| local.split_once('/'))
+            .is_some_and(|(port, path)| port.parse::<u16>().is_ok() && path == "v1/messages")
+        {
+            return Err("The fake Claude endpoint must be on 127.0.0.1.".into());
+        }
+        Ok(Self {
+            url: url.into(),
+            key: "nada-test-key".into(),
+            model: DEFAULT_MODEL.into(),
+            effort: "medium".into(),
+        })
+    }
     pub fn from_settings() -> Result<Self> {
         let key = nada_gen::api_key("ANTHROPIC_API_KEY").map_err(|e| e.to_string())?;
         let Some(key) = key else {
@@ -51,6 +67,7 @@ impl Messages {
         messages: &[Value],
         usage: &mut Usage,
         emit: &mut impl FnMut(Event),
+        cancel: Option<&AtomicBool>,
     ) -> Result<Turn> {
         let body = json!({
             "model": self.model, "max_tokens": 64000, "stream": true,
@@ -61,6 +78,7 @@ impl Messages {
         })
         .to_string();
         for retry in 0..=2 {
+            check_cancel(cancel)?;
             let response = minreq::post(&self.url)
                 .with_header("x-api-key", &self.key)
                 .with_header("anthropic-version", "2026-10-21")
@@ -75,7 +93,8 @@ impl Messages {
             match response.status_code {
                 200 => {
                     let mut stream = Stream::default();
-                    let result = stream.read(BufReader::new(response), emit, &self.key);
+                    let result =
+                        stream.read_controlled(BufReader::new(response), emit, &self.key, cancel);
                     stream.record_usage(usage);
                     return result.map(|()| stream.finish());
                 }
@@ -209,15 +228,17 @@ pub(crate) struct Turn {
 }
 
 impl Stream {
-    fn read(
+    fn read_controlled(
         &mut self,
         mut reader: impl BufRead,
         emit: &mut impl FnMut(Event),
         key: &str,
+        cancel: Option<&AtomicBool>,
     ) -> Result<()> {
         let mut line = String::new();
         let mut data = String::new();
         loop {
+            check_cancel(cancel)?;
             line.clear();
             let count = reader
                 .read_line(&mut line)

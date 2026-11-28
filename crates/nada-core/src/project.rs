@@ -82,10 +82,20 @@ record!(Project {
     time_signature: [u8;2] = [4,4], false;
     key: String = String::new(), false;
     order: Vec<String> = Vec::new(), false;
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sections: BTreeMap<String, Section> = BTreeMap::new(), false;
     sounds: BTreeMap<String, Sound> = BTreeMap::new(), false;
     tracks: BTreeMap<String, Track> = BTreeMap::new(), false;
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    return_order: Vec<String> = Vec::new(), false;
     returns: BTreeMap<String, Bus> = BTreeMap::new(), false;
     master: Bus = Bus::default(), false;
+});
+
+record!(Section {
+    start_beats: f64 = 0., true;
+    length_beats: f64 = 4., true;
+    key: Option<String> = None, false;
 });
 
 record!(Sound {
@@ -133,6 +143,8 @@ record!(Bus {
 record!(Device {
     name: Option<String> = None, false;
     sidechain: Option<String> = None, false;
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    bypass: bool = false, false;
     kind: String = String::new(), true;
     sound: Option<String> = None, false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -309,6 +321,26 @@ pub fn parse_notes(text: &str) -> Result<Vec<Note>, String> {
 }
 
 impl Project {
+    pub fn ordered_returns(&self) -> impl Iterator<Item = &String> {
+        self.return_order.iter().chain(
+            self.return_order
+                .is_empty()
+                .then(|| self.returns.keys())
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    /// An explicit section key applies from its start up to its end.
+    pub fn key_at(&self, beat: f64) -> &str {
+        self.sections
+            .values()
+            .filter(|s| s.start_beats <= beat && beat < s.start_beats + s.length_beats)
+            .max_by(|a, b| a.start_beats.total_cmp(&b.start_beats))
+            .and_then(|s| s.key.as_deref())
+            .unwrap_or(&self.key)
+    }
+
     /// Recover as many independent diagnostics as possible from well-formed TOML.
     /// Only use the partial model for further diagnostics when errors are present.
     pub(crate) fn inspect(text: &str) -> Result<(Self, Vec<String>), String> {
@@ -352,6 +384,33 @@ impl Default for Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_sections_round_trip_and_change_key_only_inside_their_range() {
+        let text = r#"
+key = "D Dorian"
+[sections.opening]
+start_beats = 0
+length_beats = 8
+[sections.bridge]
+start_beats = 8
+length_beats = 4
+key = "F minor"
+"#;
+        let project = Project::parse(text).unwrap();
+        assert_eq!(project.key_at(7.99), "D Dorian");
+        assert_eq!(project.key_at(8.), "F minor");
+        assert_eq!(project.key_at(12.), "D Dorian");
+        assert_eq!(
+            Project::parse(&project.to_text().unwrap()).unwrap(),
+            project
+        );
+        assert!(
+            Project::parse(&text.replace("length_beats = 4", "length_beats = 0"))
+                .unwrap_err()
+                .contains("sections.bridge.length_beats")
+        );
+    }
+
     #[test]
     fn reference_example_is_complete_and_canonical_round_trip_is_exact() {
         let reference = describe();

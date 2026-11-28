@@ -99,6 +99,10 @@ impl Assets {
             .position(|k| k == name)
             .map(|i| &self.waves[i])
     }
+    /// Share the decoded 48 kHz sound for independent audition.
+    pub fn sound_frames(&self, name: &str) -> Option<Arc<[Frame]>> {
+        self.waveform(name).map(|wave| wave.samples.clone())
+    }
     pub(crate) fn region(
         &self,
         id: usize,

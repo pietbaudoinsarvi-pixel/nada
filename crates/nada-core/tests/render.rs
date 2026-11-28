@@ -608,3 +608,28 @@ fn mono_below_centers_bass_and_preserves_high_stereo_detail() {
         assert!(((side / mid).sqrt() - want).abs() < 0.015);
     }
 }
+
+#[test]
+fn bypass_keeps_automation_addressable_and_passes_the_signal_unchanged() {
+    use nada_core::Session as ProjectSession;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+    let session = ProjectSession::open(&dir).unwrap();
+    let mut bypassed = session.project.clone();
+    for effect in &mut bypassed.tracks.get_mut("glass").unwrap().fx {
+        effect.bypass = true;
+    }
+    let mut removed = bypassed.clone();
+    let track = removed.tracks.get_mut("glass").unwrap();
+    track.fx.clear();
+    track.automation.retain(|path, _| !path.starts_with("fx."));
+    let roundtrip = Project::parse(&bypassed.to_text().unwrap()).unwrap();
+    let mut a = Engine::with_assets(&roundtrip, session.assets(), None).unwrap();
+    let mut b = Engine::with_assets(&removed, session.assets(), None).unwrap();
+    let mut out_a = [[0.; 2]; 256];
+    let mut out_b = [[0.; 2]; 256];
+    for _ in 0..800 {
+        a.render(&mut out_a);
+        b.render(&mut out_b);
+        assert_eq!(out_a, out_b);
+    }
+}

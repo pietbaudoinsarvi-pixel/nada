@@ -110,6 +110,7 @@ impl Mixer {
 struct Strip {
     instrument: Option<Processor<Instrument>>,
     effects: Vec<Processor<Effect>>,
+    bypassed: Vec<bool>,
     detectors: Vec<Option<usize>>,
     mixer: Mixer,
     sends: Vec<Send>,
@@ -213,6 +214,7 @@ impl Strip {
         Ok(Self {
             instrument,
             effects,
+            bypassed: fx.iter().map(|device| device.bypass).collect(),
             detectors: fx
                 .iter()
                 .map(|d| {
@@ -260,10 +262,15 @@ impl Strip {
     }
 
     fn process(&mut self, mut frame: Frame, tempo: f64, dry: &[Frame]) -> Frame {
-        for (fx, detector) in self.effects.iter_mut().zip(&self.detectors) {
-            frame = fx
-                .dsp
-                .process(frame, &fx.values, tempo, detector.map(|i| dry[i]));
+        for (i, fx) in self.effects.iter_mut().enumerate() {
+            if !self.bypassed[i] {
+                frame = fx.dsp.process(
+                    frame,
+                    &fx.values,
+                    tempo,
+                    self.detectors[i].map(|track| dry[track]),
+                );
+            }
         }
         if self.mixer.muted() {
             [0.; 2]
@@ -494,6 +501,8 @@ pub struct Engine {
     dry: Vec<Frame>,
     track_names: Vec<String>,
     peaks: Vec<Frame>,
+    return_names: Vec<String>,
+    return_peaks: Vec<Frame>,
     master_peak: Frame,
 }
 
@@ -579,6 +588,8 @@ impl Engine {
             stem: track.and_then(|n| project.order.iter().position(|s| s == n)),
             dry: vec![[0.; 2]; project.order.len()],
             peaks: vec![[0.; 2]; project.order.len()],
+            return_names: project.returns.keys().cloned().collect(),
+            return_peaks: vec![[0.; 2]; project.returns.len()],
             master_peak: [0.; 2],
             track_names: project.order.clone(),
         })
@@ -634,8 +645,15 @@ impl Engine {
     pub fn meter_peaks(&self) -> (&[Frame], Frame) {
         (&self.peaks, self.master_peak)
     }
+    pub fn return_names(&self) -> &[String] {
+        &self.return_names
+    }
+    pub(crate) fn return_meters(&self) -> (&[String], &[Frame]) {
+        (&self.return_names, &self.return_peaks)
+    }
     pub fn clear_peaks(&mut self) {
         self.peaks.fill([0.; 2]);
+        self.return_peaks.fill([0.; 2]);
         self.master_peak = [0.; 2];
     }
     pub fn position(&self) -> u64 {
@@ -693,9 +711,10 @@ impl Engine {
                     );
                 }
             }
-            for (bus, input) in self.returns.iter_mut().zip(&self.inputs) {
+            for (i, (bus, input)) in self.returns.iter_mut().zip(&self.inputs).enumerate() {
                 let signal = bus.process(*input, self.tempo, &self.dry);
                 if !return_solo || bus.mixer.solo() {
+                    accumulate_peak(&mut self.return_peaks[i], signal);
                     add(&mut mix, signal);
                 }
             }

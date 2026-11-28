@@ -173,3 +173,23 @@ fn stopping_and_changing_tempo_at_the_loop_boundary_preserves_its_first_beat() {
     callback(&mut null, &mut [[0.; 2]; 30]);
     assert_eq!(live.position(), 130);
 }
+
+#[test]
+fn audition_uses_the_same_output_and_retires_audio_outside_the_callback() {
+    use std::sync::Arc;
+    let (mut live, mut null) = nada_core::live::Live::null(keys(120., 0.));
+    let mut block = [[0.; 2]; 128];
+    live.audition(Some(Arc::from(vec![[0.4, -0.8]; 160])))
+        .unwrap();
+    callback(&mut null, &mut block);
+    assert_eq!(block[0], [0.2, -0.4]);
+    assert_eq!(live.position(), 0);
+    assert_eq!(live.take_peak(None), Some([0.2, 0.4]));
+    callback(&mut null, &mut block);
+    assert_eq!(block[31], [0.2, -0.4]);
+    assert_eq!(block[32], [0.; 2]);
+    live.audition(None).unwrap();
+    callback(&mut null, &mut block);
+    assert!(block.iter().all(|f| *f == [0.; 2]));
+    live.check().unwrap();
+}

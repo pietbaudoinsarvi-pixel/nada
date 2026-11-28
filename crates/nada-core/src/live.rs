@@ -1,8 +1,10 @@
 //! Control calls enqueue bounded commands. Only prepared DSP and atomics cross the callback.
 mod device;
+mod input;
 use crate::{Engine, Frame, SAMPLE_RATE};
 use cpal::traits::StreamTrait;
 pub use device::{DeviceInfo, Devices, devices};
+pub use input::Input;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     ops::Range,
@@ -27,7 +29,7 @@ struct Deck {
 impl Deck {
     fn new(engine: Engine) -> Box<Self> {
         let meters = Arc::new(
-            (0..=engine.track_names().len())
+            (0..=engine.track_names().len() + engine.return_meters().0.len())
                 .map(|_| Default::default())
                 .collect(),
         );
@@ -39,11 +41,12 @@ impl Deck {
     }
     fn publish(&mut self, audible_master: Frame) {
         let (tracks, _) = self.engine.meter_peaks();
-        for (pair, peak) in self
-            .meters
-            .iter()
-            .zip(tracks.iter().chain([&audible_master]))
-        {
+        for (pair, peak) in self.meters.iter().zip(
+            tracks
+                .iter()
+                .chain(self.engine.return_meters().1)
+                .chain([&audible_master]),
+        ) {
             for (cell, v) in pair.iter().zip(peak) {
                 cell.fetch_max(v.to_bits(), Relaxed);
             }
@@ -57,6 +60,7 @@ enum Command {
     Loop(Option<Range<u64>>),
     Note(usize, u8, Option<f64>),
     Swap(Box<Deck>),
+    Audition(Option<Arc<[Frame]>>),
 }
 struct Player {
     current: Box<Deck>,
@@ -64,6 +68,8 @@ struct Player {
     remaining: usize,
     commands: Consumer<Command>,
     retired: Producer<Box<Deck>>,
+    retired_sounds: Producer<Arc<[Frame]>>,
+    audition: Option<(Arc<[Frame]>, usize)>,
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
@@ -78,6 +84,12 @@ impl Player {
         }
         for _ in 0..self.commands.slots() {
             if self.old.is_some() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
+                break;
+            }
+            if self.audition.is_some()
+                && self.retired_sounds.is_full()
+                && matches!(self.commands.peek(), Ok(Command::Audition(_)))
+            {
                 break;
             }
             match self.commands.pop().expect("peeked command") {
@@ -99,6 +111,12 @@ impl Player {
                 }
                 Command::Loop(range) => self.range = range,
                 Command::Note(i, p, v) => self.current.engine.note(i, p, v),
+                Command::Audition(sound) => {
+                    if let Some((previous, _)) = self.audition.take() {
+                        self.retired_sounds.push(previous).expect("free sound slot");
+                    }
+                    self.audition = sound.map(|samples| (samples, 0));
+                }
                 Command::Swap(mut next) => {
                     let previous = &self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
@@ -160,6 +178,15 @@ impl Player {
                     self.remaining -= 1;
                 }
             }
+            if let Some((samples, cursor)) = &mut self.audition {
+                let n = block.len().min(samples.len() - *cursor);
+                for (output, sample) in block.iter_mut().zip(&samples[*cursor..*cursor + n]) {
+                    for (output, source) in output.iter_mut().zip(sample) {
+                        *output += source * 0.5;
+                    }
+                }
+                *cursor += n;
+            }
             let master = block.iter().fold([0f32; 2], |p, x| {
                 std::array::from_fn(|c| p[c].max(x[c].abs()))
             });
@@ -198,8 +225,10 @@ pub struct Live {
     tempo: f64,
     commands: Producer<Command>,
     retired: Consumer<Box<Deck>>,
+    retired_sounds: Consumer<Arc<[Frame]>>,
     position: Arc<AtomicU64>,
     tracks: Vec<(String, bool)>,
+    returns: Vec<String>,
     meters: Meters,
     failed: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -215,12 +244,15 @@ impl Live {
         let position = Arc::new(AtomicU64::new(deck.engine.position()));
         let (commands, rx) = RingBuffer::new(COMMANDS);
         let (tx, retired) = RingBuffer::new(COMMANDS + 2);
+        let (sound_tx, retired_sounds) = RingBuffer::new(COMMANDS);
         let live = Self {
             tempo: deck.engine.tempo_bpm(),
             commands,
             retired,
+            retired_sounds,
             position: position.clone(),
             tracks,
+            returns: deck.engine.return_meters().0.to_vec(),
             meters: deck.meters.clone(),
             failed: Default::default(),
             quit: Default::default(),
@@ -233,6 +265,8 @@ impl Live {
             remaining: 0,
             commands: rx,
             retired: tx,
+            retired_sounds: sound_tx,
+            audition: None,
             position,
             running: false,
             range: None,
@@ -242,6 +276,14 @@ impl Live {
 
     /// None selects the system default. "null" runs the same callback against a clock.
     pub fn open(engine: Engine, device: Option<&str>) -> Result<Self, String> {
+        Self::open_buffered(engine, device, None)
+    }
+
+    pub fn open_buffered(
+        engine: Engine,
+        device: Option<&str>,
+        buffer: Option<u32>,
+    ) -> Result<Self, String> {
         let (mut live, mut output) = Self::null(engine);
         if device == Some("null") {
             let quit = live.quit.clone();
@@ -256,7 +298,7 @@ impl Live {
                 }
             }));
         } else {
-            let stream = device::open_device(output.0, live.failed.clone(), device)?;
+            let stream = device::open_device(output.0, live.failed.clone(), device, buffer)?;
             stream.play().map_err(|e| e.to_string())?;
             live.stream = Some(stream);
         }
@@ -278,6 +320,7 @@ impl Live {
     }
     pub fn check(&mut self) -> Result<(), String> {
         while self.retired.pop().is_ok() {}
+        while self.retired_sounds.pop().is_ok() {}
         if self.failed.load(Relaxed) || self.commands.is_abandoned() {
             Err("audio output stopped".into())
         } else {
@@ -289,6 +332,10 @@ impl Live {
     }
     pub fn stop(&mut self) -> Result<(), String> {
         self.send(Command::Running(false))
+    }
+    /// Play a sound at half amplitude without moving the transport.
+    pub fn audition(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
+        self.send(Command::Audition(sound))
     }
     pub fn seek(&mut self, frame: u64) -> Result<(), String> {
         if frame >= 1 << 53 {
@@ -323,6 +370,7 @@ impl Live {
     pub fn swap(&mut self, engine: Engine) -> Result<(), String> {
         let tracks = Self::tracks(&engine);
         let tempo = engine.tempo_bpm();
+        let returns = engine.return_meters().0.to_vec();
         let mut deck = Deck::new(engine);
         deck.previous_tracks = tracks
             .iter()
@@ -332,6 +380,7 @@ impl Live {
         self.send(Command::Swap(deck))?;
         self.tempo = tempo;
         self.tracks = tracks;
+        self.returns = returns;
         self.meters = meters;
         Ok(())
     }
@@ -358,9 +407,16 @@ impl Live {
     /// Stereo peaks since the previous reading. None reads the master.
     pub fn take_peak(&self, track: Option<&str>) -> Option<Frame> {
         let i = match track {
-            None => self.tracks.len(),
+            None => self.tracks.len() + self.returns.len(),
             Some(t) => self.tracks.iter().position(|(s, _)| s == t)?,
         };
+        self.take_meter(i)
+    }
+    pub fn take_return_peak(&self, name: &str) -> Option<Frame> {
+        let i = self.returns.iter().position(|track| track == name)?;
+        self.take_meter(i + self.tracks.len())
+    }
+    fn take_meter(&self, i: usize) -> Option<Frame> {
         Some(std::array::from_fn(|c| {
             f32::from_bits(self.meters[i][c].swap(0, Relaxed))
         }))

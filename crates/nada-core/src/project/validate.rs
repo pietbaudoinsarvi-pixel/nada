@@ -161,6 +161,9 @@ impl Project {
         if is_instrument && d.name.is_some() {
             errors.push(format!("{path}.name: only inserts have a chain name"));
         }
+        if is_instrument && d.bypass {
+            errors.push(format!("{path}.bypass: bypass applies to effects"));
+        }
         let needs_sound = matches!(d.kind.as_str(), "sampler" | "texture");
         match &d.sound {
             Some(name) if needs_sound => self.check_sound(&format!("{path}.sound"), name, errors),
@@ -278,6 +281,9 @@ impl Project {
                 (*start_beats, *length_beats)
             }
         };
+        self.check_range(path, start, len, errors);
+    }
+    fn check_range(&self, path: &str, start: f64, len: f64, errors: &mut Vec<String>) {
         if !self.beat_valid(start) {
             errors.push(format!(
                 "{path}.start_beats: expected a nonnegative beat within the 2^53-frame timeline"
@@ -360,6 +366,26 @@ impl Project {
         }
         if !self.time_signature[1].is_power_of_two() {
             errors.push("time_signature[1]: expected a power of two in 1..128".into());
+        }
+        for (name, section) in &self.sections {
+            let path = child("sections", name);
+            check_name(&path, errors, name);
+            self.check_range(&path, section.start_beats, section.length_beats, errors);
+            if section.key.as_ref().is_some_and(|k| k.trim().is_empty()) {
+                errors.push(format!("{path}.key: provide a key or omit the field"));
+            }
+        }
+        if !self.return_order.is_empty() {
+            let listed: BTreeSet<_> = self.return_order.iter().collect();
+            if listed.len() != self.return_order.len()
+                || listed.len() != self.returns.len()
+                || self.returns.keys().any(|name| !listed.contains(name))
+            {
+                errors.push(
+                    "return_order: include every return name exactly once or omit this field"
+                        .into(),
+                );
+            }
         }
         for (name, s) in &self.sounds {
             let p = child("sounds", name);

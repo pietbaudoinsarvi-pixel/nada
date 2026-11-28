@@ -195,13 +195,18 @@ fn validate(dir: &Path, text: &str) -> Result<(), String> {
 }
 
 pub fn new_project(dir: &Path) -> Result<(), String> {
+    new_project_from_text(dir, &Project::default().to_text()?)
+}
+
+/// Start a new history around a complete project and its existing assets.
+pub fn new_project_from_text(dir: &Path, text: &str) -> Result<(), String> {
     let mut h = History::open(dir, true)?;
     if h.current.is_some() || !h.idx.revisions.is_empty() {
         return Err(format!("{} already contains a Nada project", dir.display()));
     }
-    let text = Project::default().to_text()?;
-    append(&h.store, &mut h.idx, &text)?;
-    h.apply(&text)
+    validate(dir, text)?;
+    append(&h.store, &mut h.idx, text)?;
+    h.apply(text)
 }
 /// Commit the complete candidate once, preserving its exact spelling and comments.
 pub fn commit(dir: &Path, text: &str) -> Result<(), String> {

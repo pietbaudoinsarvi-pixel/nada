@@ -131,6 +131,7 @@ pub(super) fn open_device(
     player: Player,
     failed: Arc<AtomicBool>,
     name: Option<&str>,
+    buffer: Option<u32>,
 ) -> Result<Stream, String> {
     let host = cpal::default_host();
     let device = if let Some(name) = name {
@@ -160,7 +161,10 @@ pub(super) fn open_device(
         None => device.default_output_config().map_err(|e| e.to_string())?,
     };
     let format = config.sample_format();
-    let config = config.into();
+    let mut config: StreamConfig = config.into();
+    if let Some(size) = buffer {
+        config.buffer_size = cpal::BufferSize::Fixed(size);
+    }
     match format {
         SampleFormat::F32 => stream::<f32>(&device, config, player, failed),
         SampleFormat::F64 => stream::<f64>(&device, config, player, failed),

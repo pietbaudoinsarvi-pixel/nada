@@ -12,10 +12,14 @@ tempo_bpm = 120.0       # 1..999
 time_signature = [4, 4] # numerator 1..255, denominator a power of two in 1..128
 key = ""                # free text, e.g. "D minor", for musical context
 order = []              # every track name exactly once, in playback/display order
+return_order = []       # optional display order, every return once or alphabetical when empty
 sounds, tracks and returns are tables keyed by unique names within each table. Names use ASCII letters, digits, _ and -. master is a single bus table. An empty project may omit every root field. Unless marked required, a collection defaults to empty, an optional field to absent, and a knob to its listed default.
 
 SOUNDS
 [sounds.NAME] needs file = "sounds/pluck.wav". Use a path under the project folder with / separators and no . or .. components. Symlinks must resolve inside the project. Mono/stereo integer PCM (8, 16, 24, 32 bit) or 32-bit float WAV, resampled on load. Optional string fields are prompt, provider, model, date and key. Optional root_note is MIDI 0..127 (playback default 60). Optional source_tempo_bpm is 1..999. Tempo fit reads source_tempo_bpm.
+
+SECTIONS
+[sections.NAME] marks a named range such as verse or chorus. Set start_beats >= 0 and length_beats > 0 within the timeline, and optionally key = "F minor". Omit key to inherit the project key. Where ranges overlap, the latest starting section applies, with equal starts resolved by alphabetical last name.
 
 TRACKS AND CLIPS
 [tracks.NAME] accepts gain_db, pan, mute, solo, instrument, clips, fx, sends, automation. Static mute and solo are TOML booleans. Other mixer controls are numbers. Omit instrument for an audio-only track. Clips can overlap and are mixed. Each [[tracks.NAME.clips]] needs kind, start_beats >= 0 and length_beats > 0. Clips and notes must span at least one frame after rounding. The end must fit below 2^53 frames.
@@ -26,7 +30,7 @@ TRACKS AND CLIPS
 
 DEVICES AND ROUTING
 [tracks.NAME.instrument] needs kind = "sampler", "drums", "texture" or "synth". Sampler and texture also need sound = "NAME". In [tracks.NAME.instrument.params], set any knob listed for that kind. For sampler, start < end; when loop_on = true keep start <= loop_start < loop_end <= end, including during automation. Drums map decimal MIDI numbers in [tracks.NAME.instrument.pads."36"] with required sound and optional pad knobs; each note must use a mapped pad.
-[[tracks.NAME.fx]] needs name = "NAME" (unique within this chain, same name alphabet) and kind = an effect type. Put its knobs in params = { ... } within that entry. Insert effects process in listed order. A compressor may set sidechain = "TRACK" beside kind to detect that track before inserts, gain, mute or solo. Omit it for the compressor’s own input. The mixer follows inserts. Pan is stereo balance: center preserves level and either extreme silences the opposite channel. [tracks.NAME.sends] maps return names to gain in dB, e.g. hall = -14.0. Sends follow the track mixer. Omit a send to disconnect it.
+[[tracks.NAME.fx]] needs name = "NAME" (unique within this chain, same name alphabet) and kind = an effect type. Put its knobs in params = { ... } within that entry. Insert effects process in listed order. Set bypass = true on an effect to skip it while keeping its settings and automation. A compressor may set sidechain = "TRACK" beside kind to detect that track before inserts, gain, mute or solo. Omit it for the compressor’s own input. The mixer follows inserts. Pan is stereo balance: center preserves level and either extreme silences the opposite channel. [tracks.NAME.sends] maps return names to gain in dB, e.g. hall = -14.0. Sends follow the track mixer. Omit a send to disconnect it.
 [returns.NAME] accepts gain_db, pan, mute, solo, fx and automation. The dry tracks and processed returns feed [master], with the same fields except solo must stay false. Muted tracks silence dry output and sends. Track solos isolate source tracks. A solo return suppresses dry tracks and other returns. A single-track render isolates the chosen source, honors mute, and includes its sends and the master. Default render duration is the last clip end plus two seconds for tails; an empty arrangement has zero frames. Set an explicit end for longer tails.
 
 AUTOMATION

@@ -9,6 +9,7 @@ name = "nada"
 path = "src/main.rs"
 
 [dependencies]
+nada-app = { path = "../nada-app" }
 nada-core = { path = "../nada-core" }
 hound = "3.5"
 nada-agent = { path = "../nada-agent" }

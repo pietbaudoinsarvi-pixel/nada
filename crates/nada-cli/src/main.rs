@@ -13,6 +13,7 @@ use std::{
 };
 
 const USAGE: &str = "\
+nada                       (open the studio)
 nada new <dir>
 nada check <dir>
 nada describe
@@ -152,7 +153,9 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
 }
 
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let command = args.next().ok_or(USAGE)?;
+    let Some(command) = args.next() else {
+        return nada_app::launch();
+    };
     let command = command.to_str().ok_or(USAGE)?;
     match command {
         "describe" | "--help" | "-h" if args.next().is_none() => {
