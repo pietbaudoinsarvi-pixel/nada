@@ -21,7 +21,7 @@ Status: 28 November 2026. Decided in interviews; built the same day. The README 
 - Our own framework, open and permissive (MIT).
 - A native engine, on Windows and Linux at least.
 - MIDI and audio recording.
-- **No plugin hosting.** A small fixed set of built-in instruments and effects, hardwired, because too much choice paralyses — including **Chimera** (NSynth Super × DDSP 4-corner harmonic/formant/noise cross-hybridizer with autonomous Lissajous orbit and inharmonic body warping), **NeuralAmp** (native MIT `.nam` WaveNet/LSTM engine with dual-amp morphing, sag, circuit mutation, and resonant feedback), and five original experimental effects (**Memory**, **Gravity**, **Erosion**, **Mirror**, **Symbiosis**).
+- **No plugin hosting.** A small fixed set of built-in instruments and effects, hardwired, because too much choice paralyses — including **Chimera** (NSynth Super × DDSP 4-corner harmonic/formant/noise cross-hybridizer with autonomous Lissajous orbit and inharmonic body warping), **Kala** (rhythm-without-rhythm living modal percussion spanning five laws of time — `Cycle` Sam/Khali/Tihai, `Weave` African cross-rhythm interlock, `Drop` bouncing gravity across the 20 Hz rhythm-to-pitch veil, `Swarm` Kuramoto/Reich phasing, and `Mycelium` living network with acoustic time-dilation — striking six trans-material physical bodies with a live interactive Ripple Pool), **NeuralAmp** (native MIT `.nam` WaveNet/LSTM engine with dual-amp morphing, sag, circuit mutation, and resonant feedback), and five original experimental effects (**Memory**, **Gravity**, **Erosion**, **Mirror**, **Symbiosis**).
 - Generation through API keys of cloud platforms, nothing local.
 - For a few makers, each with their own keys. No accounts or billing.
 
