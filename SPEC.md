@@ -31,27 +31,52 @@ Status: 28 November 2026. Decided in an interview, nothing built yet.
 
 Generate, play, arrange: prompt a sound, it lands as a clip or a playable instrument, with piano roll, mixer and built-in effects that the AI can change.
 
-## What follows from these choices
+## How it works
 
-- **The project is one readable file.** Every track, note and knob has a name a model can read and rewrite, and the engine only plays it. That is what lets one prompt change everything, with a single undo.
-- **Permissive rules out the usual DAW toolkits.** JUCE and Tracktion are AGPL/GPL or paid, so the engine is most likely Rust. The building blocks are not checked yet.
-- **Nada fits samples to the project itself.** None of the APIs found so far takes tempo or key as a setting, only as words in the prompt. So Nada measures tempo and key and stretches or tunes the result.
+- **The project is one readable file.** A project is a folder with one text file (TOML) and the audio it uses. Every track, clip, note, instrument, effect and knob is in that file by name, with the unit in the field name (`gain_db`, `cutoff_hz`). The engine only plays the file.
+- **A change is whole or not at all.** A person changes the file through the screen, a model by rewriting text. The whole file is checked before it reaches the engine, and every problem comes back with its exact place and what is allowed. One prompt is one step you can undo. We looked at MAGDA, where the AI writes a script of commands that can half apply, and chose the opposite.
+- **One table per device.** Each instrument and effect is one table of knobs (name, unit, range, default, what it does to the sound) and one processing function. The same table checks the file, writes the manual the assistant reads, draws the knobs on the screen and says what automation can reach.
+- **Nada fits samples to the project itself.** No API takes tempo or key as a setting for a short sample, only as words in the prompt. So Nada measures tempo and key and stretches or tunes the result.
 
-## Providers so far
+## Stack
 
-From web searches on 28 November 2026, not yet checked against the official docs.
+All permissive, checked on 28 November 2026.
 
-| Provider | Use in Nada | Status |
+| Need | Choice |
+|---|---|
+| Language | Rust |
+| Audio out and in | cpal: ALSA or PipeWire on Linux, WASAPI on Windows. No ASIO, its kit is GPL or proprietary |
+| MIDI in | midir |
+| Screen | egui with our own theme, one language and one program |
+| Resampling | rubato |
+| Stretch and tune | Signalsmith Stretch |
+| Tempo and key | stratum-dsp |
+| Assistant | Claude through the Messages API, each maker's own key |
+
+Build order: 1 project file, engine and command line. 2 cloud generation. 3 the assistant. 4 the screen, MIDI and recording.
+
+## Providers
+
+Read in the official API docs on 28 November 2026.
+
+| Provider | Use in Nada | Notes |
 |---|---|---|
-| ElevenLabs Sound Effects v3 | One-shots, textures, loops up to 30 s | Official API, has a loop setting |
-| ElevenLabs Music | Longer instrumental parts | Official API, paid plans |
-| Stability Stable Audio 2.5 | Longer clips, up to 190 s | Official API |
-| Google Lyria 3.5 and Lyria RealTime | Instrumental parts, live generation | Official, through the Gemini API |
-| Suno, Udio | None for now | No official public API |
+| Stability, Stable Audio 3 | Instrument lines, textures, transform a sound, variations | Text to audio up to 380 s, audio to audio with a strength knob, inpaint, seed. Stereo WAV. About $0.08 a generation |
+| ElevenLabs, Sound Effects v3 | One-shots, short loops, textures | 0.5 to 30 s, has a loop setting, no seed. WAV only on the higher plans, MP3 otherwise |
+| Google, Lyria RealTime | Later: live lines with tempo and key | The only one with real tempo and key settings. Experimental, streams over a websocket |
+| fal.ai | Later: one key for many models | Hosts Stable Audio, ElevenLabs and others |
+| Suno, Udio | None | No official public API |
 
-Not confirmed: whether any API can do transform, blend or voice as sketch. That decides whether those three make the first version.
+How the five ways of shaping map onto this:
+
+- **Text prompt:** Stability or ElevenLabs.
+- **Transform a sound:** Stability audio to audio.
+- **Blend two sounds:** no API does this. Nada mixes the two sounds and sends the mix through audio to audio with a prompt.
+- **Voice as sketch:** record the hum, send it through audio to audio with the instrument as prompt. Not yet tried.
+- **Variations and families:** the same prompt with other seeds, or audio to audio at low strength.
 
 ## Open
 
-- **The built-in set.** Starting proposal: four instruments (sampler, texture/granular instrument, one synth, drum rack) and eight effects (EQ, compressor, filter, saturation, delay, reverb, modulation, limiter).
+- **The built-in set.** First version: four instruments (sampler, drums, texture, synth) and eight effects (EQ, filter, compressor, saturation, delay, reverb, modulation, limiter).
 - **Vocals.** Left out of the first version.
+- **The mark.** Four directions are in `artwork/`. Number 1 is in use until one is chosen.

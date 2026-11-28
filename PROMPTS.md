@@ -69,3 +69,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 7
 
 > ok go dont forget you can use codex and codex has image generation for proprietary artwork.
+
+### 8: goal set for the session
+
+> build the first version of nada
