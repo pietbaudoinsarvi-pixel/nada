@@ -205,7 +205,19 @@ pub fn new_project(dir: &Path) -> Result<(), String> {
 }
 /// Commit the complete candidate once, preserving its exact spelling and comments.
 pub fn commit(dir: &Path, text: &str) -> Result<(), String> {
+    commit_impl(dir, None, text)
+}
+
+/// Commit only if the document still matches the caller's original text.
+pub fn commit_if_current(dir: &Path, original: &str, text: &str) -> Result<(), String> {
+    commit_impl(dir, Some(original), text)
+}
+
+fn commit_impl(dir: &Path, original: Option<&str>, text: &str) -> Result<(), String> {
     let mut h = History::open(dir, false)?;
+    if original.is_some() && h.current.as_deref() != original {
+        return Err("project.toml changed since it was read; reload and retry".into());
+    }
     validate(dir, text)?;
     h.keep_external_edit(dir)?;
     if h.current.as_deref() != Some(text) {

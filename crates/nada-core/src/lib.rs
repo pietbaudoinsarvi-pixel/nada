@@ -9,7 +9,7 @@ pub mod project;
 
 pub use audio::{Assets, Fit, Frame, Peaks, Waveform};
 pub use engine::Engine;
-pub use history::{commit, new_project, redo, undo};
+pub use history::{commit, commit_if_current, new_project, redo, undo};
 pub use project::{Project, describe};
 
 use std::path::{Path, PathBuf};
