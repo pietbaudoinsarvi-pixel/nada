@@ -19,7 +19,7 @@ Status: 28 November 2026. Decided in an interview; the first version was built t
 - Our own framework, open and permissive (MIT).
 - A native engine, on Windows and Linux at least.
 - MIDI and audio recording.
-- No plugin hosting. A small fixed set of built-in instruments and effects, hardwired, because too much choice paralyses.
+- **No plugin hosting.** A small fixed set of built-in instruments and effects, hardwired, because too much choice paralyses — including **Chimera** (NSynth Super × DDSP 4-corner harmonic/formant/noise cross-hybridizer with autonomous Lissajous orbit and inharmonic body warping) and **NeuralAmp** (native MIT `.nam` WaveNet/LSTM engine with dual-amp morphing, sag, circuit mutation, and resonant feedback).
 - Generation through API keys of cloud platforms, nothing local.
 - For a few makers, each with their own keys. No accounts or billing.
 
