@@ -109,3 +109,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 17
 
 > gebruik lekker veel sol 6.2 die is het beste vgm qua prijs kwaliteit niet teveel astra
+
+### 18
+
+> kijk inderdaad lekker af bij de beste open source daw's niet nessecarily(alleen) ai daw's maar gewoon om de basis goed te krijgen.
