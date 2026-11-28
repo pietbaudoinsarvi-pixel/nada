@@ -422,3 +422,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 84
 
 > Ik vind alleen dat de gestructureerde stukken nu niet die onderlagen hebben die wel iets unieker zijn zegmaar en organish
+
+### 85
+
+> dat was wel de bedoeling strucutur met chaos combineren nu is het net Te normaal
+> Ik wil dat je dat in de gereedschappen stopt niet dat je de nrs veranderd
