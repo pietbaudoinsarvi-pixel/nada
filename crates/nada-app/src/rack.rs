@@ -189,7 +189,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "breath",
         ]),
         "kala" => Some(&["law", "matter", "cohesion", "tension", "body", "alive"]),
-        "guitar" => Some(&["style", "pick_pos", "twang", "ring", "damping", "decay_ms"]),
+        "guitar" => Some(&["style", "voicing", "strum_ms", "grit", "twang", "ring"]),
         "bansuri" => Some(&["style", "breath", "chiff", "meend_ms", "vibrato_depth", "overblow"]),
         "kit" => Some(&["style", "punch", "tone", "snare_wire", "room", "taiko_depth"]),
         "neural_amp" => Some(&["input_db", "morph", "route", "sag", "mutate", "cabinet"]),

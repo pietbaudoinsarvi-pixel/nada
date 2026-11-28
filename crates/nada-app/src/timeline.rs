@@ -199,9 +199,16 @@ impl Studio {
                     ui.spacing_mut().item_spacing.x = 7.;
                     ui.label(strong(title(doc), 20.));
                     ui.add_space(9.);
+                    let field_label = if !doc.project.links.is_empty() {
+                        format!("Field · {}", doc.project.links.len())
+                    } else if doc.project.field_gravity > 0.0 {
+                        "Field ●".into()
+                    } else {
+                        "Field".into()
+                    };
                     for (text, view) in [
                         ("Canvas", View::Arrangement),
-                        ("Field", View::Field),
+                        (field_label.as_str(), View::Field),
                         ("Mixer", View::Mixer),
                     ] {
                         if tab(ui, text, self.view == view)
@@ -283,39 +290,67 @@ impl Studio {
                                 }
                             }
                             ui.separator();
-                            ui.label(label("ORGANIC UNDERLAYERS"));
-                            if ui
-                                .button("Organic Bed (Chimera + Moss + Resonator)")
-                                .on_hover_text(
-                                    "Living organic harmonic bed (chaos 58%) that keeps structured sections alive and unique",
-                                )
-                                .clicked()
-                            {
-                                let mut project = doc.project.clone();
-                                let name = nada_core::cadence::add_organic_underlayer(
-                                    &mut project,
-                                    nada_core::cadence::UnderlayerStyle::LivingBed,
-                                );
-                                self.select(Channel::Track(name), None);
-                                self.edit(doc, project);
-                                ui.close();
-                            }
-                            if ui
-                                .button("Ghost Kala (Organic Rhythm Bed)")
-                                .on_hover_text(
-                                    "Whisper-quiet living wood/mycelium Kala pulse underneath structured drums",
-                                )
-                                .clicked()
-                            {
-                                let mut project = doc.project.clone();
-                                let name = nada_core::cadence::add_organic_underlayer(
-                                    &mut project,
-                                    nada_core::cadence::UnderlayerStyle::GhostKala,
-                                );
-                                self.select(Channel::Track(name), None);
-                                self.edit(doc, project);
-                                ui.close();
-                            }
+                            ui.menu_button("Math Rock / Midwest Emo Rigs", |ui| {
+                                for (lbl, tip, style) in [
+                                    (
+                                        "Emo Cluster Wall (FACGCE Bite → Neural Amp)",
+                                        "Aggressive biting maj7/min2 Midwest Emo open-tuning voicings through Neural Amp + Rust",
+                                        nada_core::rigs::EmoRigStyle::MidwestEmoWall,
+                                    ),
+                                    (
+                                        "FACGCE Twinkle Chords (Maj9 → Tube Amp)",
+                                        "Sparkling open-tuning Midwest Emo maj9 voicings through boutique tube amp + Memory",
+                                        nada_core::rigs::EmoRigStyle::FacgceTwinkle,
+                                    ),
+                                    (
+                                        "Analog Overtone Wall (Sub+Saw → Neural Amp)",
+                                        "Stacked analog upper & lower harmonic maj9/m11 voicings slammed into Neural Amp + Mirror",
+                                        nada_core::rigs::EmoRigStyle::AnalogOvertoneNeural,
+                                    ),
+                                ] {
+                                    if ui.button(lbl).on_hover_text(tip).clicked() {
+                                        let mut project = doc.project.clone();
+                                        let name = nada_core::rigs::add_emo_rig(&mut project, style);
+                                        self.select(Channel::Track(name), None);
+                                        self.edit(doc, project);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            ui.menu_button("Organic Underlayers", |ui| {
+                                if ui
+                                    .button("Organic Bed (Chimera + Moss + Resonator)")
+                                    .on_hover_text(
+                                        "Living organic harmonic bed (chaos 58%) that keeps structured sections alive and unique",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let name = nada_core::cadence::add_organic_underlayer(
+                                        &mut project,
+                                        nada_core::cadence::UnderlayerStyle::LivingBed,
+                                    );
+                                    self.select(Channel::Track(name), None);
+                                    self.edit(doc, project);
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Ghost Kala (Organic Rhythm Bed)")
+                                    .on_hover_text(
+                                        "Whisper-quiet living wood/mycelium Kala pulse underneath structured drums",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let name = nada_core::cadence::add_organic_underlayer(
+                                        &mut project,
+                                        nada_core::cadence::UnderlayerStyle::GhostKala,
+                                    );
+                                    self.select(Channel::Track(name), None);
+                                    self.edit(doc, project);
+                                    ui.close();
+                                }
+                            });
                             ui.menu_button("Speech Cadence (Osho / SG / Maharishi)", |ui| {
                                 let bars = ((doc.end / bar_beats(&doc.project)).ceil() as usize)
                                     .clamp(8, 32);

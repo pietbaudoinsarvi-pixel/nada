@@ -405,7 +405,7 @@ fn load_or_reuse(
     ))
 }
 
-fn decode_wav(path: &Path, file: &str) -> Result<Vec<Frame>, String> {
+pub(crate) fn decode_wav(path: &Path, file: &str) -> Result<Vec<Frame>, String> {
     let mut reader = WavReader::open(path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
     let spec = reader.spec();
     if !(1..=2).contains(&spec.channels) || !(1_000..=768_000).contains(&spec.sample_rate) {

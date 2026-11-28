@@ -238,15 +238,18 @@ devices! {
         autonomous("switch", 0., 1., 1., "Lets Kala play by itself while the transport runs. Off, it only answers notes and stones.", switch),
     }
     Instrument guitar {
-        style("style", 0., 2., 0., "Chooses the string world: twinkly Midwest Emo clean electric, sharp Japanese shamisen, or warm indie bass.", ["midwest_emo", "shamisen", "warm_bass"]),
+        style("style", 0., 3., 0., "Chooses the string world: twinkly Midwest Emo clean electric, sharp Japanese shamisen, warm indie bass, or aggressive overdriven Midwest Emo / post-hardcore pickup bite.", ["midwest_emo", "shamisen", "warm_bass", "emo_drive"]),
         pick_pos("fraction", 0.05, 0.5, 0.22, "Moves the pluck point from bridge snap toward warm neck chime."),
-        twang("fraction", 0., 1., 0.55, "Brings out single-coil chime or shamisen sawari bite."),
+        twang("fraction", 0., 1., 0.55, "Brings out single-coil chime, emo upper-mid snarl, or shamisen sawari."),
         ring("fraction", 0., 1., 0.35, "Excites sympathetic FACGCE open-string halo resonance."),
         damping("fraction", 0., 1., 0.32, "Warms or palm-mutes the upper string harmonics."),
         body_res("fraction", 0., 1., 0.45, "Adds wooden body and pickup warmth."),
         decay_ms("ms", 150., 8000., 2400., "Sets how long each plucked string sustains.", log),
         cutoff_hz("Hz", 200., 18000., 9500., "Rolls off top-end sparkle.", log),
         stereo_width("fraction", 0., 1., 0.42, "Spreads high and low strings gently across the stereo field."),
+        voicing("voicing", 0., 5., 0., "Shapes each note into a single string or a strummed Midwest Emo open-tuning chord (FACGCE maj9, DAEAC#E add9, yearning m11, biting maj7/min2 cluster, or sub+overtone wall).", ["single", "facgce_maj9", "daeac_add9", "emo_m11", "cluster_bite", "overtone_wall"]),
+        strum_ms("ms", 0., 80., 20., "Rakes the pick across chord strings with alternating down/up strokes."),
+        grit("fraction", 0., 1., 0., "Adds warm asymmetric pre-amp crunch so maj7/add9 intervals snarl richly into neural_amp."),
     }
     Instrument bansuri {
         style("style", 0., 1., 0., "Chooses Indian bamboo bansuri warmth or darker breathy Japanese shakuhachi.", ["bansuri", "shakuhachi"]),

@@ -1138,6 +1138,9 @@ impl Studio {
             let mut speech_pauses = None;
             let mut speech_kala = None;
             let mut speech_bansuri = None;
+            let mut chop_sampler: Option<(String, f64)> = None;
+            let mut latent_morph: Option<(String, String)> = None;
+            let all_sound_names: Vec<String> = doc.project.sounds.keys().cloned().collect();
             ScrollArea::vertical()
                 .id_salt("sound_bank")
                 .max_height(list_height)
@@ -1212,22 +1215,47 @@ impl Studio {
                                     {
                                         remove = Some(name.clone());
                                     }
-                                    if ui
-                                        .small_button(small("Drone"))
-                                        .on_hover_text(
-                                            "Neural Voice-Drone: distill into Chimera + Glass Resonator + Moss underlayer",
-                                        )
-                                        .clicked()
-                                    {
-                                        neural_drone = Some(name.clone());
-                                    }
-                                    if ui
-                                        .small_button(small("Distill"))
-                                        .on_hover_text("Distill spectral DNA into a playable Chimera instrument")
-                                        .clicked()
-                                    {
-                                        chimera = Some(name.clone());
-                                    }
+                                    ui.menu_button(small("Morph ▾"), |ui| {
+                                        if ui.button("Distill → Playable Chimera").clicked() {
+                                            chimera = Some(name.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Voice → Neural Drone Underlayer").clicked() {
+                                            neural_drone = Some(name.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Chop / Slice → Neural Chord Sampler").clicked() {
+                                            chop_sampler = Some((name.clone(), seconds));
+                                            ui.close();
+                                        }
+                                        if all_sound_names.len() >= 2 {
+                                            ui.menu_button("Latent Morph with… (RAVE / STFT)", |ui| {
+                                                for other in &all_sound_names {
+                                                    if other == name {
+                                                        continue;
+                                                    }
+                                                    if ui.button(format!("{name} ⇄ {other}")).clicked() {
+                                                        latent_morph =
+                                                            Some((name.clone(), other.clone()));
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        ui.separator();
+                                        if ui.button("Speech Pauses → Tide Wave").clicked() {
+                                            speech_pauses = Some(name.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Speech Cadence → Kala Rhythm").clicked() {
+                                            speech_kala = Some(name.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Speech Melody → Bansuri").clicked() {
+                                            speech_bansuri = Some(name.clone());
+                                            ui.close();
+                                        }
+                                    });
                                     if ui
                                         .small_button(small("Paint"))
                                         .on_hover_text("Edit in Paint")
@@ -1313,6 +1341,38 @@ impl Studio {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
                         self.notice(format!("Created neural drone underlayer {track} from {name}"));
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            if let Some((name, dur)) = chop_sampler {
+                let mut project = doc.project.clone();
+                match nada_core::rigs::add_chopped_chord_sampler(&mut project, &name, dur) {
+                    Ok(track) => {
+                        self.select(Channel::Track(track.clone()), None);
+                        self.edit(doc, project);
+                        self.notice(format!("Sliced {name} into chopped Neural Chord Sampler {track}"));
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            if let Some((a, b)) = latent_morph {
+                let mut project = doc.project.clone();
+                match nada_core::neural_latent::morph_project_sounds(
+                    &doc.dir,
+                    &mut project,
+                    &a,
+                    &b,
+                    0.55,
+                    true,
+                    None,
+                ) {
+                    Ok(res) => {
+                        self.edit(doc, project);
+                        self.notice(format!(
+                            "Morphed {a} ⇄ {b} into {} via {}",
+                            res.sound_name, res.backend
+                        ));
                     }
                     Err(e) => self.error(e),
                 }

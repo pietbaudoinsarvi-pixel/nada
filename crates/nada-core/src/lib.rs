@@ -10,7 +10,9 @@ mod history;
 pub mod live;
 pub mod master;
 pub mod measure;
+pub mod neural_latent;
 pub mod project;
+pub mod rigs;
 pub mod spectral;
 
 pub use audio::{Assets, Frame, Peaks, Waveform};

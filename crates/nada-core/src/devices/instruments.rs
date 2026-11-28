@@ -1209,7 +1209,7 @@ pub fn kala_params(p: &[f64]) -> KalaParams {
     }
 }
 
-/// Map the `guitar` knob block onto the physical-modeled string engine.
+/// Map the `guitar` knob block onto the physical-modeled string & chord engine.
 pub fn guitar_params(p: &[f64]) -> GuitarParams {
     use knobs::guitar::Slot::*;
     let k = |s: knobs::guitar::Slot| p[s as usize] as f32;
@@ -1217,6 +1217,7 @@ pub fn guitar_params(p: &[f64]) -> GuitarParams {
         style: match p[style as usize] as u8 {
             1 => GuitarStyle::Shamisen,
             2 => GuitarStyle::WarmBass,
+            3 => GuitarStyle::EmoDrive,
             _ => GuitarStyle::MidwestEmo,
         },
         pick_pos: k(pick_pos),
@@ -1227,6 +1228,16 @@ pub fn guitar_params(p: &[f64]) -> GuitarParams {
         decay_ms: k(decay_ms),
         cutoff_hz: k(cutoff_hz),
         stereo_width: k(stereo_width),
+        voicing: match p[voicing as usize] as u8 {
+            1 => crate::devices::guitar::GuitarVoicing::FacgceMaj9,
+            2 => crate::devices::guitar::GuitarVoicing::DaeacAdd9,
+            3 => crate::devices::guitar::GuitarVoicing::EmoM11,
+            4 => crate::devices::guitar::GuitarVoicing::ClusterBite,
+            5 => crate::devices::guitar::GuitarVoicing::OvertoneWall,
+            _ => crate::devices::guitar::GuitarVoicing::Single,
+        },
+        strum_ms: k(strum_ms),
+        grit: k(grit),
     }
 }
 

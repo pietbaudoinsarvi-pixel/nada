@@ -192,6 +192,38 @@ impl Studio {
                         self.edit(doc, p);
                     }
 
+                    // One-click Auto-Weave for instant musical cross-warp when no links exist yet
+                    if doc.project.order.len() >= 2
+                        && doc.project.links.is_empty()
+                        && ui
+                            .button(strong("Auto-Weave", 11.5).color(FIELD_GOLD))
+                            .on_hover_text(
+                                "One-click living weave: connects tracks with STFT Sound & Cadence warp, gentle orbits and proximity gravity",
+                            )
+                            .clicked()
+                    {
+                        let mut p = doc.project.clone();
+                        let a = p.order[0].clone();
+                        let b = p.order[1].clone();
+                        p.links.push(WarpLink {
+                            from: a.clone(),
+                            to: b.clone(),
+                            sound_warp: 0.62,
+                            cadence_warp: 0.45,
+                            bidirectional: true,
+                        });
+                        p.field_gravity = 0.55;
+                        for t in p.tracks.values_mut() {
+                            t.field_orbit = 0.42;
+                        }
+                        if p.warp == 0.0 {
+                            p.warp = 0.60;
+                        }
+                        self.field.selected_link = Some(0);
+                        self.edit(doc, p);
+                        self.notice(format!("Auto-wove {a} ⇄ {b} with live STFT Sound, Cadence & Orbits"));
+                    }
+
                     // Right side: Live 12-neuron Echo-State Attractor telemetry
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ft = self.position.field;

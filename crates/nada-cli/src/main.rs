@@ -32,6 +32,8 @@ nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kal
 nada warp <dir> <0..1|off> [--bars <1..256>] [--invert <track>] [--follow <track>]
 nada link <dir> <from> <to> [--sound <0..1>] [--cadence <0..1>] [--both] [--remove]
 nada field <dir> [--gravity <0..1>] [--orbit <track|all> <0..1>]
+nada rig <dir> (<emo-wall|facgce|analog-wall> | chop <sound>)
+nada rave <dir> <sound_a> <sound_b> [--ratio <0..1>] [--evolve] [--model <model.ts>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -317,7 +319,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             return Ok(());
         }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
-        | "warp" | "link" | "field" | "undo" | "redo" | "ask" | "sound" => {}
+        | "warp" | "link" | "field" | "rig" | "rave" | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -339,6 +341,97 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "rig" {
+        let kind = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("rig requires emo-wall, facgce, analog-wall, or 'chop <sound>'")?;
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        let msg = if kind == "chop" {
+            let sound = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or("rig chop requires <sound> name from [sounds]")?;
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            let dur = session
+                .assets()
+                .waveform(&sound)
+                .map_or(2.0, |w| w.frames() as f64 / f64::from(SAMPLE_RATE));
+            let name = nada_core::rigs::add_chopped_chord_sampler(&mut project, &sound, dur)?;
+            format!("Sliced {sound:?} into chopped Neural Chord Sampler track {name:?}.")
+        } else {
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            let style = nada_core::rigs::EmoRigStyle::parse(&kind)?;
+            let name = nada_core::rigs::add_emo_rig(&mut project, style);
+            format!("Added Midwest Emo / Neural rig track {name:?}.")
+        };
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!("{msg}");
+        return Ok(());
+    }
+    if command == "rave" {
+        let sound_a = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("rave requires <sound_a> <sound_b>")?;
+        let sound_b = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("rave requires <sound_a> <sound_b>")?;
+        let mut ratio = 0.5_f64;
+        let mut evolving = false;
+        let mut model: Option<PathBuf> = None;
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or("expected a rave option")?;
+            match flag {
+                "--evolve" => evolving = true,
+                "--ratio" => {
+                    let raw = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("missing value for --ratio")?;
+                    ratio = raw
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .ok_or("--ratio requires a number in 0..1")?;
+                }
+                "--model" => {
+                    let path = args.next().ok_or("missing path for --model")?;
+                    model = Some(PathBuf::from(path));
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown rave option {flag}; use --ratio, --evolve, or --model"
+                    ));
+                }
+            }
+        }
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        let res = nada_core::neural_latent::morph_project_sounds(
+            &dir,
+            &mut project,
+            &sound_a,
+            &sound_b,
+            ratio,
+            evolving,
+            model.as_deref(),
+        )?;
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!(
+            "Created latent morph {:?} ({:.2}s, {}) -> {}",
+            res.sound_name, res.duration_s, res.backend, res.file_rel
+        );
+        return Ok(());
     }
     if command == "link" {
         let from = args
