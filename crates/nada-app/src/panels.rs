@@ -700,8 +700,7 @@ impl Studio {
                 Mode::Blend => 2,
                 _ => 1,
             };
-            for i in 0..count {
-                let source = &mut self.sound.sources[i];
+            for (i, source) in self.sound.sources.iter_mut().enumerate().take(count) {
                 let text = if source.is_empty() {
                     if mode == Mode::Variations {
                         "Source (optional)"

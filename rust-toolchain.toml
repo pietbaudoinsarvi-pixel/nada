@@ -1,0 +1,5 @@
+# One compiler for everyone and for the check on GitHub, so a lint that
+# passes here cannot fail there. Raise it on purpose, not by accident.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
