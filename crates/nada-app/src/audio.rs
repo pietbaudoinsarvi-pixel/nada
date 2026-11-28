@@ -28,6 +28,7 @@ pub enum AudioCommand {
     Midi(u8, Option<f64>),
     Audition(Option<Arc<[Frame]>>),
     Inspect,
+    InspectInput(Option<String>),
     Setup(Preferences),
     Capture(Arc<Document>, Option<String>, f64),
     FinishCapture,
@@ -48,6 +49,7 @@ pub enum Event {
     Position(Position),
     Note(String, u8, Option<f64>, f64),
     Devices(live::Devices, Vec<String>),
+    InputChannels(Option<String>, Result<u16, String>),
     Info(String),
     Error(String),
     Capturing,
@@ -223,6 +225,10 @@ impl Audio {
                     .unwrap_or_default();
                 emit(Event::Devices(live::devices()?, midi));
             }
+            AudioCommand::InspectInput(input) => {
+                let channels = Input::channel_count(input.as_deref());
+                emit(Event::InputChannels(input, channels));
+            }
             AudioCommand::Select(track) => self.selected = track,
             AudioCommand::Key(pitch, value) => self.key(false, pitch, value, emit),
             AudioCommand::Midi(pitch, value) => self.key(true, pitch, value, emit),
@@ -344,9 +350,6 @@ impl Audio {
         track: Option<String>,
         beat: f64,
     ) -> Result<(), String> {
-        if std::env::var_os("NADA_OUTPUT").is_some_and(|x| x == "null") {
-            return Err("Audio input is disabled in the null-output test session.".into());
-        }
         let interval = count_interval(&doc.project);
         let count = u32::from(self.prefs.count_in && track.is_some())
             * u32::from(doc.project.time_signature[0]);
@@ -459,7 +462,7 @@ impl Audio {
                 }
                 return Ok(());
             }
-            let input = Input::open(self.prefs.input.as_deref())?;
+            let input = Input::open(self.prefs.input.as_deref(), self.prefs.input_channels)?;
             take.capture.rate = input.sample_rate;
             take.capture.channels = input.channels;
             take.input = Some(input);

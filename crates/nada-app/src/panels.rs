@@ -4,6 +4,7 @@ use eframe::egui::{
     UiBuilder, pos2,
 };
 use nada_agent::{Provider, SoundMode, SoundRequest};
+use nada_core::live::InputChannels;
 use serde::{Deserialize, Serialize};
 use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
 
@@ -12,6 +13,7 @@ use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
 pub struct Preferences {
     pub output: Option<String>,
     pub input: Option<String>,
+    pub input_channels: Option<InputChannels>,
     pub midi: Option<String>,
     pub buffer: Option<u32>,
     pub latency_ms: f64,
@@ -25,6 +27,7 @@ impl Default for Preferences {
         Self {
             output: None,
             input: None,
+            input_channels: None,
             midi: None,
             buffer: None,
             latency_ms: 0.,
@@ -856,6 +859,7 @@ impl Studio {
     fn open_settings(&mut self, ctx: &Context) {
         self.settings = true;
         self.audio(AudioCommand::Inspect);
+        self.inspect_input();
         if self.keys.is_none() {
             let (send, recv) = mpsc::channel();
             self.keys = Some(recv);
@@ -865,6 +869,11 @@ impl Studio {
                 ctx.request_repaint();
             });
         }
+    }
+
+    fn inspect_input(&mut self) {
+        self.input_channels = None;
+        self.audio(AudioCommand::InspectInput(self.prefs.input.clone()));
     }
 
     pub fn dialogs(&mut self, ctx: &Context) {
@@ -950,7 +959,18 @@ impl Studio {
                         "System default"
                     };
                     device_select(ui, "Output", default, &mut self.prefs.output, outputs);
+                    let previous = self.prefs.input.clone();
                     device_select(ui, "Input", "System default", &mut self.prefs.input, inputs);
+                    if self.prefs.input != previous {
+                        self.prefs.input_channels = None;
+                        self.inspect_input();
+                    }
+                    record_from(
+                        ui,
+                        &mut self.prefs.input_channels,
+                        self.input_channels.as_ref(),
+                        self.prefs.input.is_none(),
+                    );
                     ComboBox::from_label("MIDI input")
                         .selected_text(self.prefs.midi.as_deref().unwrap_or("All connected ports"))
                         .width(215.)
@@ -1082,6 +1102,72 @@ fn device_select(
                 ui.selectable_value(selected, Some(d.id.clone()), &d.name);
             }
         });
+}
+
+fn record_from(
+    ui: &mut Ui,
+    selected: &mut Option<InputChannels>,
+    channels: Option<&Result<u16, String>>,
+    system_default: bool,
+) {
+    let available = channels.and_then(|result| result.as_ref().ok()).copied();
+    let text = |choice| match choice {
+        InputChannels::Mono(n) => format!("Input {n} (mono)"),
+        InputChannels::Stereo(left, right) => format!("Inputs {left} + {right} (stereo)"),
+    };
+    let active = selected.or_else(|| available.map(InputChannels::first));
+    let current = match (available, channels) {
+        (Some(n), _) => {
+            let choice = active.unwrap_or_else(|| InputChannels::first(n));
+            if choice.fits(n) {
+                text(choice)
+            } else {
+                format!("{} unavailable", text(choice))
+            }
+        }
+        (None, Some(_)) => "Input unavailable".into(),
+        (None, None) => "Checking input…".into(),
+    };
+    ui.horizontal(|ui| {
+        let response = ui
+            .add_enabled_ui(available.is_some(), |ui| {
+                ComboBox::from_label("Record from")
+                    .selected_text(current)
+                    .width(215.)
+                    .show_ui(ui, |ui| {
+                        let n = available.unwrap_or_default();
+                        let mut option = |ui: &mut Ui, choice| {
+                            if ui
+                                .selectable_label(active == Some(choice), text(choice))
+                                .clicked()
+                            {
+                                *selected = Some(choice);
+                            }
+                        };
+                        for left in 1..=n {
+                            option(ui, InputChannels::Mono(left));
+                        }
+                        if n > 1 {
+                            ui.separator();
+                        }
+                        for left in (1..n).step_by(2) {
+                            option(ui, InputChannels::Stereo(left, left + 1));
+                        }
+                    })
+                    .response
+            })
+            .inner;
+        if let Some(Err(error)) = channels {
+            response.on_disabled_hover_text(error);
+        } else if let Some(n) = available {
+            let kind = if system_default { "stream " } else { "" };
+            let suffix = if n == 1 { "" } else { "s" };
+            let label = ui.label(small(format!("{n} {kind}channel{suffix}")));
+            if system_default {
+                label.on_hover_text("System stream channels may be mixed by the sound server.");
+            }
+        }
+    });
 }
 
 fn provider_text(provider: Provider) -> &'static str {

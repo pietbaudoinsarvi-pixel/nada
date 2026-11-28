@@ -1,14 +1,80 @@
 //! A bounded input stream. Drain it on the control thread while recording.
 use crate::Frame;
 use cpal::{
-    Device, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, Sample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
+use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering::Relaxed},
 };
+
+/// One-based input numbers, in the order they should appear in the take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum InputChannels {
+    Mono(u16),
+    Stereo(u16, u16),
+}
+
+impl InputChannels {
+    pub fn first(available: u16) -> Self {
+        if available >= 2 {
+            Self::Stereo(1, 2)
+        } else {
+            Self::Mono(1)
+        }
+    }
+
+    pub fn fits(self, available: u16) -> bool {
+        let valid = |n| n > 0 && n <= available;
+        match self {
+            Self::Mono(n) => valid(n),
+            Self::Stereo(left, right) => valid(left) && valid(right) && left != right,
+        }
+    }
+}
+
+fn input_config(name: Option<&str>) -> Result<(Device, SupportedStreamConfig), String> {
+    let host = cpal::default_host();
+    let device = match name {
+        Some(name) => host
+            .input_devices()
+            .map_err(|e| e.to_string())?
+            .find(|device| device.id().is_ok_and(|id| id.to_string() == name))
+            .ok_or_else(|| format!("No input device named {name:?}"))?,
+        None => host
+            .default_input_device()
+            .ok_or("No default input device")?,
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(card) = name.and_then(|id| id.strip_prefix("alsa:plughw:")) {
+        // plughw can manufacture extra channels. Ask the underlying hardware for
+        // its width, then use plughw at that width for sample-format conversion.
+        let width = {
+            let pcm = alsa::PCM::new(&format!("hw:{card}"), alsa::Direction::Capture, true)
+                .map_err(|e| e.to_string())?;
+            alsa::pcm::HwParams::any(&pcm)
+                .and_then(|params| params.get_channels_max())
+                .map_err(|e| e.to_string())?
+        };
+        let config = device
+            .supported_input_configs()
+            .map_err(|e| e.to_string())?
+            .filter(|config| u32::from(config.channels()) == width)
+            .max_by(|a, b| a.cmp_default_heuristics(b))
+            .map(|config| {
+                config
+                    .try_with_standard_sample_rate()
+                    .unwrap_or_else(|| config.with_max_sample_rate())
+            })
+            .ok_or_else(|| format!("No input configuration with {width} channels"))?;
+        return Ok((device, config));
+    }
+    let config = device.default_input_config().map_err(|e| e.to_string())?;
+    Ok((device, config))
+}
 
 pub struct Input {
     stream: Stream,
@@ -19,71 +85,81 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn open(name: Option<&str>) -> Result<Self, String> {
-        let host = cpal::default_host();
-        let device = if let Some(name) = name {
-            host.input_devices()
-                .map_err(|e| e.to_string())?
-                .find(|device| device.id().is_ok_and(|id| id.to_string() == name))
-                .ok_or_else(|| format!("No input device named {name:?}"))?
-        } else {
-            host.default_input_device()
-                .ok_or("No default input device")?
+    pub fn channel_count(name: Option<&str>) -> Result<u16, String> {
+        input_config(name).map(|(_, config)| config.channels())
+    }
+
+    pub fn open(name: Option<&str>, choice: Option<InputChannels>) -> Result<Self, String> {
+        let (device, supported) = input_config(name)?;
+        let available = supported.channels();
+        let choice = choice.unwrap_or_else(|| InputChannels::first(available));
+        if !choice.fits(available) {
+            return Err(format!(
+                "The selected recording channels are unavailable. Choose from the {available} input channels in Studio settings."
+            ));
+        }
+        let (numbers, channels) = match choice {
+            InputChannels::Mono(n) => ([n, n], 1),
+            InputChannels::Stereo(left, right) => ([left, right], 2),
         };
-        let supported = device.default_input_config().map_err(|e| e.to_string())?;
+        let indices = numbers.map(|n| usize::from(n - 1));
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let (tx, queue) = RingBuffer::new(config.sample_rate as usize * 4);
         let failed = Arc::new(AtomicBool::new(false));
         macro_rules! build {
-            ($($typ:ident),*) => { match format {
-                $(SampleFormat::$typ => stream::<$typ>(&device, config, tx, failed.clone()),)*
+            ($($variant:ident => $sample:ty),* $(,)?) => { match format {
+                $(SampleFormat::$variant => stream::<$sample>(&device, config, indices, tx, failed.clone()),)*
                 _ => Err(format!("Unsupported input sample format {format}")),
             } }
         }
-        use cpal::{I24, U24};
-        // SampleFormat variants use leading caps, primitive sample types do not.
-        let stream = match format {
-            SampleFormat::F32 => stream::<f32>(&device, config, tx, failed.clone()),
-            SampleFormat::F64 => stream::<f64>(&device, config, tx, failed.clone()),
-            SampleFormat::I16 => stream::<i16>(&device, config, tx, failed.clone()),
-            SampleFormat::I32 => stream::<i32>(&device, config, tx, failed.clone()),
-            SampleFormat::U16 => stream::<u16>(&device, config, tx, failed.clone()),
-            SampleFormat::U32 => stream::<u32>(&device, config, tx, failed.clone()),
-            _ => build!(I24, U24),
-        }?;
+        let stream = build!(
+            F32 => f32, F64 => f64,
+            I8 => i8, I16 => i16, I24 => cpal::I24, I32 => i32, I64 => i64,
+            U8 => u8, U16 => u16, U24 => cpal::U24, U32 => u32, U64 => u64,
+        )?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
             stream,
             queue,
             failed,
             sample_rate: config.sample_rate,
-            channels: config.channels.min(2),
+            channels,
         })
     }
 
     pub fn drain(&mut self, target: &mut Vec<Frame>) -> Result<(), String> {
-        if self.failed.load(Relaxed) {
-            return Err("Audio capture stopped or samples were dropped.".into());
-        }
-        let count = self.queue.slots();
-        let chunk = self.queue.read_chunk(count).expect("available frames");
-        let (a, b) = chunk.as_slices();
-        target.extend_from_slice(a);
-        target.extend_from_slice(b);
-        chunk.commit_all();
-        Ok(())
+        drain(&mut self.queue, &self.failed, target)
     }
 
     pub fn finish(mut self, target: &mut Vec<Frame>) -> Result<(), String> {
-        self.stream.pause().map_err(|e| e.to_string())?;
-        self.drain(target)
+        // Closing the stream stops the callback even on devices that cannot pause.
+        drop(self.stream);
+        drain(&mut self.queue, &self.failed, target)
     }
+}
+
+fn drain(
+    queue: &mut Consumer<Frame>,
+    failed: &AtomicBool,
+    target: &mut Vec<Frame>,
+) -> Result<(), String> {
+    if failed.load(Relaxed) {
+        return Err("Audio capture stopped or samples were dropped.".into());
+    }
+    let count = queue.slots();
+    let chunk = queue.read_chunk(count).expect("available frames");
+    let (a, b) = chunk.as_slices();
+    target.extend_from_slice(a);
+    target.extend_from_slice(b);
+    chunk.commit_all();
+    Ok(())
 }
 
 fn stream<T: SizedSample>(
     device: &Device,
     config: StreamConfig,
+    indices: [usize; 2],
     mut queue: Producer<Frame>,
     failed: Arc<AtomicBool>,
 ) -> Result<Stream, String>
@@ -96,10 +172,8 @@ where
         .build_input_stream(
             config,
             move |samples: &[T], _| {
-                for frame in samples.chunks_exact(channels) {
-                    let left = f32::from_sample(frame[0]);
-                    let right = frame.get(1).map_or(left, |&x| f32::from_sample(x));
-                    if queue.push([left, right]).is_err() {
+                for frame in select_frames(samples, channels, indices) {
+                    if queue.push(frame).is_err() {
                         overrun.store(true, Relaxed);
                         break;
                     }
@@ -109,4 +183,33 @@ where
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+fn select_frames<T: SizedSample>(
+    samples: &[T],
+    width: usize,
+    indices: [usize; 2],
+) -> impl Iterator<Item = Frame>
+where
+    f32: cpal::FromSample<T>,
+{
+    samples
+        .chunks_exact(width)
+        .map(move |frame| indices.map(|index| f32::from_sample(frame[index])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_mono_and_ordered_stereo_from_interleaved_input() {
+        let samples = [
+            0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, -0.5, -0.6,
+        ];
+        let mono: Vec<_> = select_frames(&samples, 6, [4, 4]).collect();
+        assert_eq!(mono, [[0.5, 0.5], [-0.5, -0.5]]);
+        let stereo: Vec<_> = select_frames(&samples, 6, [5, 2]).collect();
+        assert_eq!(stereo, [[0.6, 0.3], [-0.6, 0.9]]);
+    }
 }

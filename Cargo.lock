@@ -1524,6 +1524,7 @@ dependencies = [
 name = "nada-core"
 version = "0.1.0"
 dependencies = [
+ "alsa",
  "cpal",
  "hound",
  "nada-fit",

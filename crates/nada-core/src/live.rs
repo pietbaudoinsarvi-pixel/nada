@@ -7,7 +7,7 @@ use crate::{
     engine::{Edit, EditLayout},
 };
 pub use device::{DeviceInfo, Devices, OutputStatus, devices};
-pub use input::Input;
+pub use input::{Input, InputChannels};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     ops::Range,

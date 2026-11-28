@@ -146,6 +146,7 @@ struct Studio {
     audition: Option<(String, Instant)>,
     prefs: Preferences,
     devices: Option<nada_core::live::Devices>,
+    input_channels: Option<Result<u16, String>>,
     midi_ports: Vec<String>,
     keys: Option<Receiver<[bool; 3]>>,
     key_found: Option<[bool; 3]>,
@@ -214,6 +215,7 @@ impl Studio {
             audition: None,
             prefs: Preferences::default(),
             devices: None,
+            input_channels: None,
             midi_ports: Vec::new(),
             keys: None,
             key_found: None,
@@ -344,6 +346,11 @@ impl Studio {
                 AudioEvent::Devices(devices, midi) => {
                     self.devices = Some(devices);
                     self.midi_ports = midi;
+                }
+                AudioEvent::InputChannels(device, channels) => {
+                    if self.prefs.input == device {
+                        self.input_channels = Some(channels);
+                    }
                 }
                 AudioEvent::Info(text) => self.notice(text),
                 AudioEvent::RetrySilent(text) => {
