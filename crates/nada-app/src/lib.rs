@@ -134,10 +134,12 @@ struct Studio {
     section: Option<String>,
     rename: Option<Channel>,
     piano: piano::Piano,
+    note_clipboard: Vec<Note>,
     track: Option<Channel>,
     clip: Option<usize>,
     editor: Editor,
     knob: Option<rack::KnobDrag>,
+    rack_drag: Option<rack::RackDrag>,
     automation: Option<(Channel, String)>,
     automation_drag: Option<timeline::AutomationDrag>,
     sounds_open: bool,
@@ -203,10 +205,12 @@ impl Studio {
             section: None,
             rename: None,
             piano: piano::Piano::default(),
+            note_clipboard: Vec::new(),
             track: None,
             clip: None,
             editor: Editor::Devices,
             knob: None,
+            rack_drag: None,
             automation: None,
             automation_drag: None,
             sounds_open: true,
@@ -300,6 +304,7 @@ impl Studio {
         if !self.pending {
             self.arrange_gesture = None;
             self.knob = None;
+            self.rack_drag = None;
             self.piano.cancel();
             self.automation_drag = None;
         }
@@ -540,7 +545,7 @@ impl Studio {
             if let Some(pitch) = self.piano.pressed_key() {
                 self.audio(AudioCommand::Key(pitch, None));
             }
-            self.piano = piano::Piano::default();
+            self.piano.change_clip();
         }
         self.track = Some(track);
         self.clip = clip;
@@ -824,6 +829,7 @@ impl Studio {
         self.timeline_box = None;
         self.automation_drag = None;
         self.knob = None;
+        self.rack_drag = None;
         self.piano.cancel();
         self.preview_at = None;
         self.send(Command::Restore);
@@ -1010,11 +1016,12 @@ impl eframe::App for Studio {
             self.text_owned_keys = true;
             ctx.request_repaint();
         }
+        let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)
             && let Some(doc) = self.doc.clone()
         {
             if self.piano_focus && self.editor == Editor::Notes {
-                self.piano_keys(&ctx, &doc);
+                self.piano_keys(&ctx, &doc, paste_notes);
             } else {
                 self.arrangement_keys(&ctx, &doc);
             }
