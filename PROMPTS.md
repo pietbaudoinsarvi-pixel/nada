@@ -414,3 +414,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 > oh voor nu hoeven de wavs niet
 > wel als optie in de DAW natuurlijk
 > alleen mp3
+
+### 83
+
+> bij imagine the threshold is het alleen jammer dat gedurende de echte breakdown in het begin en aan het eind als die kickdrum echt losgaat die harmonische onderlaag veel te zacht staat
