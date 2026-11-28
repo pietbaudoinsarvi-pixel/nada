@@ -204,3 +204,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 **Welke penseel- en alchemie-tools moeten erin (minimalistisch maar magisch)?**
 
 > Al die dingen En meer maak er een meesterwerk van voor het converteren van Image naar emotionele geluid over tijd waarin je kan tekenen en alles
+
+### 34
+
+> er komen rare geluiden uit mn pc kan dat kloppen
