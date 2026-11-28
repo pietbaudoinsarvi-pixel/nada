@@ -45,6 +45,38 @@ impl Grid {
         self.step()
             .map_or(beat, |step| (beat / step).round() * step)
     }
+
+    fn narrower(self) -> Self {
+        match self {
+            Self::Free => Self::Quarter,
+            Self::Quarter => Self::Eighth,
+            Self::Eighth | Self::Triplet => Self::Sixteenth,
+            Self::Sixteenth | Self::ThirtySecond => Self::ThirtySecond,
+        }
+    }
+
+    fn wider(self) -> Self {
+        match self {
+            Self::ThirtySecond => Self::Sixteenth,
+            Self::Sixteenth => Self::Eighth,
+            Self::Eighth | Self::Triplet => Self::Quarter,
+            Self::Quarter | Self::Free => Self::Free,
+        }
+    }
+
+    fn toggle_triplet(self) -> Self {
+        match self {
+            Self::Triplet => Self::Eighth,
+            _ => Self::Triplet,
+        }
+    }
+
+    fn toggle_snap(self) -> Self {
+        match self {
+            Self::Free => Self::Sixteenth,
+            _ => Self::Free,
+        }
+    }
 }
 
 pub struct Piano {
@@ -57,6 +89,8 @@ pub struct Piano {
     grid: Grid,
     drag_pitch: Option<u8>,
     paste_key_down: bool,
+    ruler_zoom: Option<f32>,
+    hand_pan: bool,
     selected: BTreeSet<usize>,
     selection_box: Option<Pos2>,
     gesture: Option<Gesture>,
@@ -74,6 +108,8 @@ impl Default for Piano {
             grid: Grid::Free,
             drag_pitch: None,
             paste_key_down: false,
+            ruler_zoom: None,
+            hand_pan: false,
             selected: BTreeSet::new(),
             selection_box: None,
             gesture: None,
@@ -134,12 +170,23 @@ impl Piano {
         self.selection_box = None;
         self.gesture = None;
         self.drag_pitch = None;
+        self.ruler_zoom = None;
+        self.hand_pan = false;
     }
     pub fn pressed_key(&self) -> Option<u8> {
         self.key
     }
     pub fn dragged_pitch(&self) -> Option<u8> {
         self.drag_pitch
+    }
+    pub(super) fn zoom_by(&mut self, factor: f32) {
+        let before = self.zoom;
+        self.zoom = (before * factor).clamp(12., 600.);
+        self.scroll_x = (self.scroll_x * self.zoom / before).max(0.);
+    }
+    pub(super) fn reset_zoom(&mut self) {
+        self.zoom = 49.;
+        self.scroll_x = 0.;
     }
 }
 #[derive(Clone, Copy)]
@@ -278,18 +325,50 @@ impl Studio {
             self.piano.initialized = true;
         }
         let length = clip.loop_beats.unwrap_or(clip.length_beats);
-        if let Some(pointer) = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p))
+        // Ableton Live hand-pan: Middle-mouse drag OR Ctrl+Alt+Left-drag on Piano Roll.
+        let hover = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p));
+        let (mid_down, ctrl_alt_primary, ptr_delta, primary_down) = ui.input(|i| {
+            (
+                i.pointer.middle_down(),
+                i.pointer.primary_down()
+                    && (i.modifiers.ctrl || i.modifiers.command)
+                    && i.modifiers.alt,
+                i.pointer.delta(),
+                i.pointer.primary_down(),
+            )
+        });
+        if (mid_down || ctrl_alt_primary) && (hover.is_some() || self.piano.hand_pan) {
+            self.piano.hand_pan = true;
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if ptr_delta != Vec2::ZERO {
+                self.piano.scroll_x -= ptr_delta.x;
+                self.piano.pitch += ptr_delta.y / self.piano.row_height;
+            }
+        } else if !mid_down && !primary_down {
+            self.piano.hand_pan = false;
+        }
+        if let Some(pointer) = hover
             && self.piano.gesture.is_none()
             && self.piano.selection_box.is_none()
         {
             let (scroll, modifiers, zoom_delta) =
                 ui.input(|i| (i.smooth_scroll_delta(), i.modifiers, i.zoom_delta()));
-            if modifiers.ctrl || modifiers.command {
-                let before = self.piano.zoom;
-                self.piano.zoom = (before * zoom_delta).clamp(12., 600.);
-                let pivot = (pointer.x - grid.left()).clamp(0., grid.width());
-                self.piano.scroll_x =
-                    (self.piano.scroll_x + pivot) * self.piano.zoom / before - pivot;
+            let zoom_gesture = (zoom_delta - 1.).abs() > 1e-4;
+            if modifiers.ctrl || modifiers.command || zoom_gesture {
+                let factor = if zoom_gesture {
+                    zoom_delta
+                } else if scroll.y != 0. {
+                    (scroll.y * 0.003).exp()
+                } else {
+                    1.
+                };
+                if (factor - 1.).abs() > 1e-4 {
+                    let before = self.piano.zoom;
+                    self.piano.zoom = (before * factor).clamp(12., 600.);
+                    let pivot = (pointer.x - grid.left()).clamp(0., grid.width());
+                    self.piano.scroll_x =
+                        (self.piano.scroll_x + pivot) * self.piano.zoom / before - pivot;
+                }
             } else if modifiers.alt {
                 let before = self.piano.row_height;
                 self.piano.row_height = (before * (scroll.y * 0.004).exp()).clamp(8., 28.);
@@ -375,7 +454,16 @@ impl Studio {
                 pos2(roll.grid.left(), area.top()),
                 pos2(roll.grid.right(), roll.grid.top()),
             );
-            let r = ui.interact(ruler, Id::unique("piano_ruler"), Sense::click_and_drag());
+            let r = ui
+                .interact(ruler, Id::unique("piano_ruler"), Sense::click_and_drag())
+                .on_hover_cursor(if self.piano.ruler_zoom.is_some() {
+                    CursorIcon::ResizeVertical
+                } else {
+                    CursorIcon::ZoomIn
+                })
+                .on_hover_text(
+                    "Click to seek · drag down/up to zoom, sideways to pan · Shift+drag to select range",
+                );
             if r.clicked()
                 && let Some(p) = r.interact_pointer_pos()
             {
@@ -384,7 +472,29 @@ impl Studio {
                 let local = self.piano.snap(roll.beat(p.x), alt).min(roll.length);
                 self.locate(clip.start_beats + local);
             }
+            if r.drag_started()
+                && let Some(start) = ui.input(|i| i.pointer.press_origin())
+                && !ui.input(|i| i.modifiers.shift)
+            {
+                self.piano.ruler_zoom =
+                    Some((start.x - roll.grid.left()).clamp(0., roll.grid.width()));
+            }
+            if r.dragged()
+                && let Some(pivot) = self.piano.ruler_zoom
+            {
+                let delta = r.drag_delta();
+                if delta.y.abs() > 0.01 {
+                    let before = self.piano.zoom;
+                    self.piano.zoom = (before * (delta.y * 0.012).exp()).clamp(12., 600.);
+                    self.piano.scroll_x =
+                        ((self.piano.scroll_x + pivot) * self.piano.zoom / before - pivot).max(0.);
+                }
+                if delta.x.abs() > 0.01 {
+                    self.piano.scroll_x = (self.piano.scroll_x - delta.x).max(0.);
+                }
+            }
             if r.drag_stopped()
+                && self.piano.ruler_zoom.take().is_none()
                 && let Some(p) = r.interact_pointer_pos()
                 && let Some(start) = ui.input(|i| i.pointer.press_origin())
             {
@@ -396,22 +506,25 @@ impl Studio {
                     .collect();
             }
         }
-        self.piano_input(ui, doc, track, &roll);
-        if let Some((_, index, _, _)) = selection {
-            self.note_input(ui, doc, (track, index), clip, notes, &roll);
-        } else {
-            let response = ui.interact(roll.grid, Id::unique("empty_piano"), Sense::click());
-            if response.double_clicked() {
-                self.new_note_clip(doc, &Channel::Track(track.into()), self.cue);
+        if !self.piano.hand_pan {
+            self.piano_input(ui, doc, track, &roll);
+            if let Some((_, index, _, _)) = selection {
+                self.note_input(ui, doc, (track, index), clip, notes, &roll);
             } else {
-                ui.painter_at(roll.grid).text(
-                    roll.grid.center(),
-                    Align2::CENTER_CENTER,
-                    "Double-click to create a note clip",
-                    FontId::proportional(13.),
-                    MUTED,
-                );
+                let response = ui.interact(roll.grid, Id::unique("empty_piano"), Sense::click());
+                if response.double_clicked() {
+                    self.new_note_clip(doc, &Channel::Track(track.into()), self.cue);
+                }
             }
+        }
+        if selection.is_none() {
+            ui.painter_at(roll.grid).text(
+                roll.grid.center(),
+                Align2::CENTER_CENTER,
+                "Double-click to create a note clip",
+                FontId::proportional(13.),
+                MUTED,
+            );
         }
         ui.allocate_rect(area, Sense::hover());
     }
@@ -1136,6 +1249,26 @@ impl Studio {
             )
         };
         let pressed = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        if pressed(Modifiers::COMMAND, Key::Num1) {
+            self.piano.grid = self.piano.grid.narrower();
+            ctx.request_repaint();
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::Num2) {
+            self.piano.grid = self.piano.grid.wider();
+            ctx.request_repaint();
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::Num3) {
+            self.piano.grid = self.piano.grid.toggle_triplet();
+            ctx.request_repaint();
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::Num4) {
+            self.piano.grid = self.piano.grid.toggle_snap();
+            ctx.request_repaint();
+            return;
+        }
         if pressed(Modifiers::COMMAND, Key::A) {
             self.piano.selected = (0..notes.len()).collect();
             ctx.request_repaint();
@@ -1153,6 +1286,40 @@ impl Studio {
             if !copied.is_empty() {
                 self.note_clipboard = copied;
             }
+            return;
+        }
+        let cut = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Cut))
+        });
+        if (cut || pressed(Modifiers::COMMAND, Key::X)) && !self.piano.selected.is_empty() {
+            let copied: Vec<_> = selected_notes(notes, &self.piano.selected)
+                .copied()
+                .collect();
+            if !copied.is_empty() {
+                self.note_clipboard = copied;
+                let draft: Vec<_> = notes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !self.piano.selected.contains(i))
+                    .map(|(_, n)| *n)
+                    .collect();
+                self.piano.selected.clear();
+                self.save_notes(doc, selection, clip, &draft);
+            }
+            return;
+        }
+        if pressed(Modifiers::COMMAND, Key::U) && !self.piano.selected.is_empty() {
+            let step = self.piano.grid.step().unwrap_or(0.25);
+            let mut draft = notes.to_vec();
+            for &i in &self.piano.selected {
+                if let Some(note) = draft.get_mut(i) {
+                    let latest = ((length - note.length_beats) / step).floor().max(0.);
+                    note.start_beats = ((note.start_beats / step).round().min(latest)) * step;
+                }
+            }
+            self.save_notes(doc, selection, clip, &draft);
             return;
         }
         if paste {
@@ -1199,6 +1366,7 @@ impl Studio {
                         key: Key::Delete
                             | Key::Backspace
                             | Key::D
+                            | Key::E
                             | Key::ArrowUp
                             | Key::ArrowDown
                             | Key::S,
@@ -1247,9 +1415,13 @@ impl Studio {
                 }
             }
         } else {
-            let step = if pressed(Modifiers::SHIFT, Key::ArrowUp) {
+            let step = if pressed(Modifiers::SHIFT, Key::ArrowUp)
+                || pressed(Modifiers::COMMAND, Key::ArrowUp)
+            {
                 12
-            } else if pressed(Modifiers::SHIFT, Key::ArrowDown) {
+            } else if pressed(Modifiers::SHIFT, Key::ArrowDown)
+                || pressed(Modifiers::COMMAND, Key::ArrowDown)
+            {
                 -12
             } else if pressed(Modifiers::NONE, Key::ArrowUp) {
                 1
@@ -1281,7 +1453,7 @@ impl Studio {
                     self.hear_note(pitch);
                 }
             }
-            if pressed(Modifiers::NONE, Key::S) {
+            if pressed(Modifiers::NONE, Key::S) || pressed(Modifiers::COMMAND, Key::E) {
                 let cue = self.cue - clip.start_beats;
                 for &i in &self.piano.selected {
                     if let Some(n) = notes.get(i)

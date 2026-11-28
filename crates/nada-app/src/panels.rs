@@ -342,7 +342,7 @@ impl Studio {
                         ("New project…", ProjectAction::New, true),
                         ("Open folder…", ProjectAction::Open, true),
                         ("Save as folder…", ProjectAction::SaveAs, self.doc.is_some()),
-                        ("Export…", ProjectAction::Export, self.doc.is_some()),
+                        ("Export…  Ctrl+Shift+R", ProjectAction::Export, self.doc.is_some()),
                     ] {
                         if ui
                             .add_enabled(enabled, egui::Button::new(name).frame(false))
@@ -457,7 +457,11 @@ impl Studio {
                     self.pulse_fields(ui, &doc);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Settings").clicked() {
+                    if ui
+                        .button("Settings")
+                        .on_hover_text("Studio settings · Ctrl+,")
+                        .clicked()
+                    {
                         self.open_settings();
                     }
                     if action(ui, "Sounds", self.sounds_open).clicked() {
@@ -483,7 +487,7 @@ impl Studio {
                     ui.add_space(if narrow { 3. } else { 6. });
                     if ui
                         .button("Redo")
-                        .on_hover_text("Redo · Ctrl+Shift+Z")
+                        .on_hover_text("Redo · Ctrl+Shift+Z or Ctrl+Y")
                         .clicked()
                     {
                         self.history(true);
@@ -1564,7 +1568,7 @@ impl Studio {
         Ok(request)
     }
 
-    fn project_dialog(&mut self, action: ProjectAction) {
+    pub(super) fn project_dialog(&mut self, action: ProjectAction) {
         if matches!(action, ProjectAction::Export) {
             if let Some(doc) = &self.doc {
                 self.export = Some(dialogs::ExportDialogState::new(&doc.dir));
@@ -1579,7 +1583,7 @@ impl Studio {
         });
     }
 
-    fn open_settings(&mut self) {
+    pub(super) fn open_settings(&mut self) {
         self.settings = true;
         self.audio(AudioCommand::Inspect);
         self.inspect_input();
@@ -1808,16 +1812,22 @@ impl Studio {
                                 ui.selectable_value(&mut self.prefs.midi, Some(port.clone()), port);
                             }
                         });
+                    let auto_buffer_label = if cfg!(target_os = "linux") {
+                        "Auto (1024 frames)"
+                    } else {
+                        "System default"
+                    };
                     ComboBox::from_label("Buffer")
                         .selected_text(
-                            self.prefs
-                                .buffer
-                                .map_or_else(|| "System default".into(), |v| format!("{v} frames")),
+                            self.prefs.buffer.map_or_else(
+                                || auto_buffer_label.into(),
+                                |v| format!("{v} frames"),
+                            ),
                         )
                         .width(215.)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.prefs.buffer, None, "System default");
-                            for size in [64, 128, 256, 512, 1024, 2048] {
+                            ui.selectable_value(&mut self.prefs.buffer, None, auto_buffer_label);
+                            for size in [64, 128, 256, 512, 1024, 2048, 4096] {
                                 ui.selectable_value(
                                     &mut self.prefs.buffer,
                                     Some(size),

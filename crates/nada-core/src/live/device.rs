@@ -167,6 +167,26 @@ impl<S> Connection<S> {
     }
 }
 
+/// Default period size on Linux when the user leaves Buffer on "Auto".
+///
+/// CPAL 0.18's ALSA `BufferSize::Default` constrains the ring to `2 * period_size`
+/// using whatever tiny period `alsa-plugins-pulse` initially advertises, which causes
+/// constant XRUN stuttering on PulseAudio + USB audio interfaces. 1024 frames (~21 ms
+/// per period) gives ample headroom while staying responsive for live playing.
+#[cfg(target_os = "linux")]
+const LINUX_AUTO_BUFFER_FRAMES: u32 = 1024;
+
+fn effective_buffer(buffer: Option<u32>) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        buffer.or(Some(LINUX_AUTO_BUFFER_FRAMES))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        buffer
+    }
+}
+
 pub(super) struct Hardware {
     name: Option<String>,
     buffer: Option<u32>,
@@ -180,13 +200,30 @@ impl Hardware {
         counters: &Arc<Counters>,
     ) -> Result<Self, String> {
         await_release(name);
-        let (output, started) = Connection::start(Output::new(player), |lease, fault| {
-            open_device(lease, fault, counters.clone(), name, buffer)
+        let chosen = effective_buffer(buffer);
+        let (mut output, started) = Connection::start(Output::new(player), |lease, fault| {
+            open_device(lease, fault, counters.clone(), name, chosen)
         });
-        started?;
+        if let Err(first_err) = started {
+            if buffer.is_none()
+                && chosen.is_some()
+                && let Ok(returned) = output.returned.pop()
+            {
+                let (fallback, retry) = Connection::start(returned, |lease, fault| {
+                    open_device(lease, fault, counters.clone(), name, None)
+                });
+                retry.map_err(|e| format!("{first_err}; default fallback: {e}"))?;
+                return Ok(Self {
+                    name: name.map(str::to_owned),
+                    buffer: None,
+                    output: fallback,
+                });
+            }
+            return Err(first_err);
+        }
         Ok(Self {
             name: name.map(str::to_owned),
-            buffer,
+            buffer: chosen,
             output,
         })
     }
@@ -443,14 +480,19 @@ fn open_device(
         })
         .max_by(|a, b| a.cmp_default_heuristics(b))
         .map(|c| c.with_sample_rate(SAMPLE_RATE));
-    let config = match native {
+    let supported = match native {
         Some(config) => config,
         None => device.default_output_config().map_err(|e| e.to_string())?,
     };
-    let format = config.sample_format();
-    let mut config: StreamConfig = config.into();
+    let format = supported.sample_format();
+    let supported_buf = *supported.buffer_size();
+    let mut config: StreamConfig = supported.into();
     if let Some(size) = buffer {
-        config.buffer_size = cpal::BufferSize::Fixed(size);
+        let clamped = match supported_buf {
+            cpal::SupportedBufferSize::Range { min, max } => size.clamp(min, max),
+            cpal::SupportedBufferSize::Unknown => size,
+        };
+        config.buffer_size = cpal::BufferSize::Fixed(clamped);
     }
     let stream = match format {
         SampleFormat::F32 => stream::<f32>(&device, config, lease, fault, counters),

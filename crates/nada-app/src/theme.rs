@@ -62,6 +62,9 @@ pub fn install(ctx: &egui::Context) {
         .families
         .insert(bold_family(), vec!["Lato Bold".into(), "Lato".into()]);
     ctx.set_fonts(fonts);
+    // Let Nada's own Ctrl+wheel / Ctrl+= / Ctrl+- / Ctrl+0 control timeline & piano roll zoom
+    // instead of egui scaling the whole window UI.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let mut style = (*ctx.global_style()).clone();
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(11.)),

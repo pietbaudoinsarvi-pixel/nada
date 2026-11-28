@@ -317,3 +317,12 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 59
 
 > Ja maak een icoontje en zet hem in mn application finder
+
+### 60
+
+> zoom should be ctrl + scrollwheel. Look into Ableton lives shortcuts they are good
+
+### 61
+
+> and the whole canvas controls should be more like ableton lives with zooming and navigating. The sound was stuttering hopelessly. Ussualy my audio interface doesnt have that problem with the system sounds so its the software
+> But it sounded great

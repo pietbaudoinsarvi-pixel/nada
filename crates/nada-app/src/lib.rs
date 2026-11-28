@@ -157,8 +157,11 @@ struct Studio {
     loop_range: Range<f64>,
     snap: bool,
     zoom: f32,
+    track_height: f32,
     timeline_scroll: Vec2,
     timeline_pivot: f32,
+    ruler_zoom: Option<f32>,
+    hand_pan: bool,
     timeline_box: Option<egui::Pos2>,
     clips_selected: BTreeSet<(String, usize)>,
     arrange_gesture: Option<timeline::Gesture>,
@@ -253,8 +256,11 @@ impl Studio {
             loop_range: 0. ..16.,
             snap: false,
             zoom: 49.,
+            track_height: 47.,
             timeline_scroll: Vec2::ZERO,
             timeline_pivot: 0.,
+            ruler_zoom: None,
+            hand_pan: false,
             timeline_box: None,
             clips_selected: BTreeSet::new(),
             arrange_gesture: None,
@@ -1269,6 +1275,8 @@ impl Studio {
 
     fn cancel_gestures(&mut self) {
         self.arrange_gesture = None;
+        self.ruler_zoom = None;
+        self.hand_pan = false;
         self.timeline_box = None;
         self.automation_drag = None;
         self.knob = None;
@@ -1291,7 +1299,7 @@ impl Studio {
 
     fn zoom_at(&mut self, multiplier: f32, pivot: f32) {
         let before = self.zoom;
-        self.zoom = (before * multiplier).clamp(12., 220.);
+        self.zoom = (before * multiplier).clamp(6., 400.);
         self.timeline_scroll.x =
             ((self.timeline_scroll.x + pivot) * self.zoom / before - pivot).max(0.);
         self.follow_suspended = true;
@@ -1307,8 +1315,16 @@ impl Studio {
 
     fn shortcuts(&mut self, ctx: &Context) {
         let enabled = self.editor_keys(ctx);
+        if enabled
+            && !self.stillness
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma))
+        {
+            self.open_settings();
+            return;
+        }
         if enabled && self.doc.is_some() && !self.stillness {
             let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            let combo = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
             if pressed(Key::Space) {
                 self.play(!self.running);
             }
@@ -1316,7 +1332,7 @@ impl Studio {
                 self.locate(0.);
                 self.timeline_scroll.x = 0.;
             }
-            if pressed(Key::G) {
+            if pressed(Key::G) || combo(Modifiers::COMMAND, Key::Num4) {
                 self.snap = !self.snap;
             }
             if pressed(Key::M) {
@@ -1325,11 +1341,41 @@ impl Studio {
                     View::Mixer => View::Arrangement,
                 };
             }
+            // Ableton Live: Shift+Tab flips between Device rack and Piano roll.
+            if combo(Modifiers::SHIFT, Key::Tab) {
+                self.editor = match self.editor {
+                    Editor::Notes => {
+                        self.piano_focus = false;
+                        Editor::Devices
+                    }
+                    _ => {
+                        self.piano_focus = true;
+                        Editor::Notes
+                    }
+                };
+            }
             if pressed(Key::L) {
                 self.looping = !self.looping;
                 self.set_loop();
             }
-            if pressed(Key::R) {
+            // Ableton Live: Ctrl+Shift+L loops the selected clip.
+            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
+                && let Some(doc) = self.doc.clone()
+                && let (Some(Channel::Track(name)), Some(index)) = (&self.track, self.clip)
+                && let Some(clip) = doc
+                    .project
+                    .tracks
+                    .get(name)
+                    .and_then(|t| t.clips.get(index))
+            {
+                let (start, len) = crate::model::clip_range(clip);
+                if len > 0. {
+                    self.loop_range = start..start + len;
+                    self.looping = true;
+                    self.set_loop();
+                }
+            }
+            if pressed(Key::R) || pressed(Key::F9) {
                 self.record(false);
             }
             if pressed(Key::Num1) {
@@ -1338,19 +1384,116 @@ impl Studio {
             if pressed(Key::Num2) {
                 self.draw_tool = true;
             }
-            let zoom = if pressed(Key::Equals) {
+            // Ableton Live: Ctrl+B toggles Draw mode (plain B plays G4 on QWERTY).
+            if combo(Modifiers::COMMAND, Key::B) {
+                self.draw_tool = !self.draw_tool;
+            }
+            // Ableton Live: Ctrl+Shift+F toggles Follow playhead.
+            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
+                self.follow = !self.follow || self.follow_suspended;
+                self.follow_suspended = false;
+            }
+            // Ableton Live: 0 mutes/deactivates the selected track or return.
+            if pressed(Key::Num0)
+                && let Some(doc) = self.doc.clone()
+                && let Some(channel) = self.track.clone()
+            {
+                let mut project = doc.project.clone();
+                let toggled = match &channel {
+                    Channel::Track(name) => project.tracks.get_mut(name).map(|t| {
+                        t.mute = !t.mute;
+                    }),
+                    Channel::Return(name) => project.returns.get_mut(name).map(|r| {
+                        r.mute = !r.mute;
+                    }),
+                    Channel::Master => None,
+                };
+                if toggled.is_some() {
+                    self.edit(&doc, project);
+                }
+            }
+            // Ableton Live track creation: Ctrl+Shift+T (Instrument), Ctrl+T (Audio),
+            // Ctrl+Alt+T (Return), plus Ctrl+Shift+K (Kala).
+            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::T)
+                && let Some(doc) = self.doc.clone()
+            {
+                let mut project = doc.project.clone();
+                let inst = crate::model::device("synth", &doc.project.sounds);
+                let name = crate::model::add_track(&mut project, "keys", Some(inst));
+                self.select(Channel::Track(name), None);
+                self.edit(&doc, project);
+            } else if combo(Modifiers::COMMAND | Modifiers::ALT, Key::T)
+                && let Some(doc) = self.doc.clone()
+            {
+                let mut project = doc.project.clone();
+                let name = crate::model::unique("return", |n| project.returns.contains_key(n));
+                project
+                    .returns
+                    .insert(name.clone(), nada_core::project::Bus::default());
+                if !project.return_order.is_empty() {
+                    project.return_order.push(name.clone());
+                }
+                self.select(Channel::Return(name), None);
+                self.edit(&doc, project);
+            } else if combo(Modifiers::COMMAND, Key::T)
+                && let Some(doc) = self.doc.clone()
+            {
+                let mut project = doc.project.clone();
+                let name = crate::model::add_track(&mut project, "audio", None);
+                self.select(Channel::Track(name), None);
+                self.edit(&doc, project);
+            } else if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::K)
+                && let Some(doc) = self.doc.clone()
+            {
+                let mut project = doc.project.clone();
+                let inst = crate::model::device("kala", &doc.project.sounds);
+                let name = crate::model::add_track(&mut project, "kala", Some(inst));
+                self.select(Channel::Track(name), None);
+                self.edit(&doc, project);
+            }
+            // Ableton Live: Ctrl+Shift+R exports audio; Ctrl+S confirms auto-save.
+            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
+                self.project_dialog(crate::panels::ProjectAction::Export);
+            } else if combo(Modifiers::COMMAND, Key::S) {
+                self.notice("Project is auto-saved");
+            }
+            // Ableton Live zoom: =/+ / Ctrl+= / Z zooms in; - / Ctrl+- / X zooms out; Ctrl+0 resets.
+            let in_piano = self.piano_focus && self.editor == Editor::Notes;
+            if combo(Modifiers::COMMAND, Key::Num0) {
+                if in_piano {
+                    self.piano.reset_zoom();
+                } else {
+                    self.zoom = 49.;
+                    self.track_height = 47.;
+                    self.timeline_scroll.x = 0.;
+                    self.follow_suspended = false;
+                }
+            }
+            let zoom = if pressed(Key::Equals)
+                || pressed(Key::Plus)
+                || pressed(Key::Z)
+                || combo(Modifiers::COMMAND, Key::Equals)
+                || combo(Modifiers::COMMAND, Key::Plus)
+            {
                 1.25
-            } else if pressed(Key::Minus) {
+            } else if pressed(Key::Minus)
+                || pressed(Key::X)
+                || combo(Modifiers::COMMAND, Key::Minus)
+            {
                 0.8
             } else {
                 1.
             };
             if zoom != 1. {
-                self.zoom_at(zoom, self.timeline_pivot);
+                if in_piano {
+                    self.piano.zoom_by(zoom);
+                } else {
+                    self.zoom_at(zoom, self.timeline_pivot);
+                }
             }
-            let redo =
-                ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
-            let undo = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+            let redo = combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || combo(Modifiers::COMMAND, Key::Y);
+            let undo = combo(Modifiers::COMMAND, Key::Z);
             if redo || undo {
                 self.cancel_gestures();
                 self.history(redo);

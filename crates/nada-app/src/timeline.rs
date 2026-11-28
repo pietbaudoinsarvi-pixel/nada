@@ -17,7 +17,6 @@ use nada_core::{
 };
 
 const HEADER: f32 = 211.;
-const ROW: f32 = 47.;
 const LANE: f32 = 60.;
 const SECTION: f32 = 27.;
 const RULER: f32 = 27.;
@@ -245,7 +244,7 @@ impl Studio {
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
                         if action(ui, "Follow", self.follow && !self.follow_suspended)
-                            .on_hover_text("Follow playback by pages")
+                            .on_hover_text("Follow playback by pages · Ctrl+Shift+F")
                             .clicked()
                         {
                             self.follow = !self.follow || self.follow_suspended;
@@ -254,11 +253,13 @@ impl Studio {
                         self.alive_pill(ui, doc);
                         ui.spacing_mut().slider_width = 86.;
                         ui.add(
-                            egui::Slider::new(zoom_slider, 12.0..=220.)
+                            egui::Slider::new(zoom_slider, 6.0..=400.)
                                 .logarithmic(true)
                                 .show_value(false),
                         )
-                        .on_hover_text("Horizontal zoom · Ctrl+wheel or = / −");
+                        .on_hover_text(
+                            "Horizontal zoom · Ctrl+wheel, drag ruler down/up, +/-, Z/X, Ctrl+0 reset",
+                        );
                         ui.label(small("Zoom"));
                     });
                 });
@@ -361,6 +362,7 @@ impl Studio {
             .chain(doc.project.ordered_returns().cloned().map(Channel::Return))
             .chain([Channel::Master])
             .collect();
+        let row_h = self.track_height;
         let mut rows = Vec::with_capacity(channels.len());
         let mut total = 0.;
         for channel in channels {
@@ -369,7 +371,7 @@ impl Studio {
                 .iter()
                 .filter(|(track, _)| track == &channel)
                 .count();
-            let height = ROW
+            let height = row_h
                 + doc
                     .clip_layer_count
                     .get(channel.name())
@@ -392,10 +394,51 @@ impl Studio {
         if zoom_slider != self.zoom {
             self.zoom_at(zoom_slider / self.zoom, self.timeline_pivot);
         }
+        // Ableton Live hand-pan: Middle-mouse drag OR Ctrl+Alt+Left-drag anywhere on the canvas.
+        let (mid_down, ctrl_alt_primary, ptr_delta, primary_down) = ui.input(|i| {
+            (
+                i.pointer.middle_down(),
+                i.pointer.primary_down()
+                    && (i.modifiers.ctrl || i.modifiers.command)
+                    && i.modifiers.alt,
+                i.pointer.delta(),
+                i.pointer.primary_down(),
+            )
+        });
+        if (mid_down || ctrl_alt_primary) && (pointer.is_some() || self.hand_pan) {
+            self.hand_pan = true;
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if ptr_delta != Vec2::ZERO {
+                self.follow_suspended = true;
+                self.timeline_scroll -= ptr_delta;
+            }
+        } else if !mid_down && !primary_down {
+            self.hand_pan = false;
+        }
         if pointer.is_some() {
-            let (scroll, modifiers) = ui.input(|i| (i.smooth_scroll_delta(), i.modifiers));
-            if modifiers.command && scroll.y != 0. {
-                self.zoom_at((scroll.y * 0.003).exp(), self.timeline_pivot);
+            let (scroll, modifiers, zoom_delta) =
+                ui.input(|i| (i.smooth_scroll_delta(), i.modifiers, i.zoom_delta()));
+            let zoom_gesture = (zoom_delta - 1.).abs() > 1e-4;
+            if modifiers.ctrl || modifiers.command || zoom_gesture {
+                let factor = if zoom_gesture {
+                    zoom_delta
+                } else if scroll.y != 0. {
+                    (scroll.y * 0.003).exp()
+                } else {
+                    1.
+                };
+                if (factor - 1.).abs() > 1e-4 {
+                    self.zoom_at(factor, self.timeline_pivot);
+                }
+            } else if modifiers.alt && scroll.y != 0. {
+                // Ableton Live: Alt+wheel zooms track height vertically.
+                let before = self.track_height;
+                self.track_height = (before * (scroll.y * 0.0035).exp()).clamp(30., 110.);
+                let py = pointer
+                    .map(|p| (p.y - body.top()).clamp(0., body.height()))
+                    .unwrap_or(0.);
+                self.timeline_scroll.y =
+                    ((self.timeline_scroll.y + py) * self.track_height / before - py).max(0.);
             } else if scroll != Vec2::ZERO {
                 self.follow_suspended = true;
                 if modifiers.shift {
@@ -478,7 +521,7 @@ impl Studio {
             {
                 continue;
             }
-            let header = Rect::from_min_max(row.min, pos2(grid.left(), row.top() + ROW));
+            let header = Rect::from_min_max(row.min, pos2(grid.left(), row.top() + row_h));
             if header.intersects(body) {
                 self.track_header(&mut body_ui, doc, channel, header);
             }
@@ -502,7 +545,11 @@ impl Studio {
                     self.piano_focus = false;
                     self.select(channel.clone(), None);
                 }
-                if resp.drag_started() && self.arrange_gesture.is_none() && !self.draw_tool {
+                if resp.drag_started()
+                    && self.arrange_gesture.is_none()
+                    && !self.draw_tool
+                    && !self.hand_pan
+                {
                     self.piano_focus = false;
                     self.timeline_box = ui.input(|i| i.pointer.press_origin());
                 }
@@ -552,7 +599,7 @@ impl Studio {
                             target
                                 .and_then(|(_, _, index)| index)
                                 .and_then(|i| rows.get(i))
-                                .map(|(_, y, _, _)| chart.row(*y, ROW))
+                                .map(|(_, y, _, _)| chart.row(*y, row_h))
                                 .unwrap_or(row)
                         } else {
                             row
@@ -562,7 +609,7 @@ impl Studio {
                         let stack = doc.clip_layers[name][index] as f32;
                         let bounds = Rect::from_min_max(
                             pos2(x1, new_row.top() + 4. + stack * 12.),
-                            pos2(x2.max(x1 + 6.), new_row.top() + ROW - 4. + stack * 12.),
+                            pos2(x2.max(x1 + 6.), new_row.top() + row_h - 4. + stack * 12.),
                         );
                         if !bounds.intersects(grid) && drag.is_none() {
                             continue;
@@ -675,7 +722,11 @@ impl Studio {
         let empty = Rect::from_min_max(pos2(grid.left(), content_end), grid.max);
         if empty.is_positive() {
             let resp = body_ui.interact(empty, Id::unique("empty_arrangement"), Sense::drag());
-            if resp.drag_started() && self.arrange_gesture.is_none() && !self.draw_tool {
+            if resp.drag_started()
+                && self.arrange_gesture.is_none()
+                && !self.draw_tool
+                && !self.hand_pan
+            {
                 self.piano_focus = false;
                 self.timeline_box = ui.input(|i| i.pointer.press_origin());
             }
@@ -770,6 +821,18 @@ impl Studio {
         if self.arrange_gesture.is_some() {
             return;
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
+            && let Some(Channel::Track(name)) = &self.track
+            && let Some(track) = doc.project.tracks.get(name)
+            && !track.clips.is_empty()
+        {
+            self.clips_selected = (0..track.clips.len())
+                .map(|index| (name.clone(), index))
+                .collect();
+            self.clip = Some(0);
+            ctx.request_repaint();
+            return;
+        }
         let operation = ctx.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::Delete)
                 || i.consume_key(Modifiers::NONE, Key::Backspace)
@@ -777,7 +840,9 @@ impl Studio {
                 Some(ClipAction::Delete)
             } else if i.consume_key(Modifiers::COMMAND, Key::D) {
                 Some(ClipAction::Duplicate)
-            } else if i.consume_key(Modifiers::NONE, Key::S) {
+            } else if i.consume_key(Modifiers::NONE, Key::S)
+                || i.consume_key(Modifiers::COMMAND, Key::E)
+            {
                 Some(ClipAction::Split)
             } else {
                 None
@@ -975,8 +1040,14 @@ impl Studio {
         p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, LINE));
         let response = ui
             .interact(rect, Id::unique("time_ruler"), Sense::click_and_drag())
-            .on_hover_cursor(CursorIcon::Crosshair)
-            .on_hover_text("Click to seek · drag a loop range");
+            .on_hover_cursor(if self.ruler_zoom.is_some() {
+                CursorIcon::ResizeVertical
+            } else {
+                CursorIcon::ZoomIn
+            })
+            .on_hover_text(
+                "Click to seek · drag down/up to zoom, sideways to pan (Ableton style) · Shift+drag for loop",
+            );
         if response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
@@ -986,22 +1057,45 @@ impl Studio {
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let beat = self.beat(chart.beat(origin.x)).max(0.);
-            let (start, end, edge) =
-                if self.looping && (origin.x - chart.x(self.loop_range.start)).abs() <= 8. {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let near_left = self.looping && (origin.x - chart.x(self.loop_range.start)).abs() <= 8.;
+            let near_right = self.looping && (origin.x - chart.x(self.loop_range.end)).abs() <= 8.;
+            if shift || near_left || near_right {
+                let beat = self.beat(chart.beat(origin.x)).max(0.);
+                let (start, end, edge) = if near_left {
                     (self.loop_range.start, self.loop_range.end, Edge::Left)
-                } else if self.looping && (origin.x - chart.x(self.loop_range.end)).abs() <= 8. {
+                } else if near_right {
                     (self.loop_range.start, self.loop_range.end, Edge::Right)
                 } else {
                     (beat, beat, Edge::Right)
                 };
-            self.arrange_gesture = Some(Gesture {
-                kind: DragKind::Loop,
-                edge,
-                origin,
-                start,
-                end,
-            });
+                self.arrange_gesture = Some(Gesture {
+                    kind: DragKind::Loop,
+                    edge,
+                    origin,
+                    start,
+                    end,
+                });
+            } else {
+                // Ableton Live magnifying-glass ruler drag: vertical = zoom around click,
+                // horizontal = pan.
+                self.ruler_zoom = Some((origin.x - grid.left()).clamp(0., grid.width()));
+            }
+        }
+        if response.dragged()
+            && let Some(pivot) = self.ruler_zoom
+        {
+            let delta = response.drag_delta();
+            if delta.y.abs() > 0.01 {
+                self.zoom_at((delta.y * 0.012).exp(), pivot);
+            }
+            if delta.x.abs() > 0.01 {
+                self.follow_suspended = true;
+                self.timeline_scroll.x = (self.timeline_scroll.x - delta.x).max(0.);
+            }
+        }
+        if response.drag_stopped() {
+            self.ruler_zoom = None;
         }
     }
 
