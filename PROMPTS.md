@@ -89,3 +89,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 12
 
 > to run that i have to copy it taking the key out of my clipboard
+
+### 13
+
+> ok
