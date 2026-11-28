@@ -253,3 +253,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 45
 
 > ok maar zit er een ritme sectie in. Want percussie is nogsteeds SUPER waardevol. Alleen moeten we een totaal nieuwe percussie uitvinden. wat is percussie maar is geen percussie zoals wij het kennen. Wat is ritme zonder ritme
+
+### 46
+
+> wat doen de indiers met traditionele indiase klassieke muziek voor dingen met ritme?
