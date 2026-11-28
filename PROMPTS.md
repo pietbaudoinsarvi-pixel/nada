@@ -387,3 +387,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 76
 
 > gebruik ook carbon 4 waar je echt wat power nodig hebt
+
+### 77
+
+> huh je hebt hydrogen ingezet waarom?
