@@ -34,7 +34,48 @@ macro_rules! record {
     }
 }
 
-pub type Automation = BTreeMap<String, Vec<[f64; 2]>>;
+/// File and editor representation of a single knob setting.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Setting {
+    Number(f64),
+    Switch(bool),
+    Choice(String),
+}
+impl Default for Setting {
+    fn default() -> Self {
+        Self::Number(0.)
+    }
+}
+impl Decode for Setting {
+    fn decode(v: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        if let Some(b) = v.as_bool() {
+            Some(Self::Switch(b))
+        } else if let Some(s) = v.as_str() {
+            Some(Self::Choice(s.to_owned()))
+        } else {
+            f64::decode(v, path, errors).map(Self::Number)
+        }
+    }
+}
+impl Setting {
+    pub fn value(&self, p: &crate::devices::Param) -> Result<f64, String> {
+        use crate::devices::Control;
+        match (self, p.control) {
+            (Self::Choice(w), Control::Choice(words)) => words
+                .iter()
+                .position(|x| x == w)
+                .map(|i| i as f64)
+                .ok_or_else(|| format!("choose one of {}", words.join(", "))),
+            (_, Control::Choice(words)) => Err(format!("choose one of {}", words.join(", "))),
+            (Self::Switch(b), Control::Switch) => Ok(f64::from(*b)),
+            (Self::Number(n), _) => Ok(*n),
+            (_, Control::Switch) => Err("expected true or false".into()),
+            _ => Err("expected a number".into()),
+        }
+    }
+}
+pub type Automation = BTreeMap<String, Vec<(f64, Setting)>>;
 
 record!(Project {
     tempo_bpm: f64 = 120.0, false;
@@ -90,65 +131,64 @@ record!(Bus {
 });
 
 record!(Device {
+    name: Option<String> = None, false;
+    sidechain: Option<String> = None, false;
     kind: String = String::new(), true;
     sound: Option<String> = None, false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pads: BTreeMap<String,Pad> = BTreeMap::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    params: BTreeMap<String,f64> = BTreeMap::new(), false;
+    params: BTreeMap<String,Setting> = BTreeMap::new(), false;
 });
 
 record!(Pad {
+    decay_ms: f64 = knob_default("pad","decay_ms"), false;
+    choke_group: u8 = knob_default("pad","choke_group") as u8, false;
     sound: String = String::new(), true;
     gain_db: f64 = knob_default("pad","gain_db"), false;
     pitch_semitones: f64 = knob_default("pad","pitch_semitones"), false;
     pan: f64 = knob_default("pad","pan"), false;
 });
 
+record!(AudioClip {
+    start_beats: f64 = 0., true;
+    length_beats: f64 = 1., true;
+    sound: String = String::new(), true;
+    offset_s: f64 = 0., false;
+    loop_on: bool = false, false;
+    gain_db: f64 = 0., false;
+    fade_in_ms: f64 = 0., false;
+    fade_out_ms: f64 = 0., false;
+    reverse: bool = false, false;
+    transpose_semitones: f64 = 0., false;
+    tempo_fit: bool = false, false;
+});
+record!(NoteClip {
+    start_beats: f64 = 0., true;
+    length_beats: f64 = 1., true;
+    notes: String = String::new(), true;
+    loop_beats: Option<f64> = None, false;
+});
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Clip {
-    Audio {
-        start_beats: f64,
-        length_beats: f64,
-        sound: String,
-    },
-    Notes {
-        start_beats: f64,
-        length_beats: f64,
-        notes: String,
-    },
+    Audio(AudioClip),
+    Notes(NoteClip),
 }
-
 impl Decode for Clip {
     fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
         let fields = Fields::new(value, path, errors)?;
-        let start_beats = fields.read("start_beats", true, errors).unwrap_or(0.);
-        let length_beats = fields.read("length_beats", true, errors).unwrap_or(0.);
-        match fields.read::<String>("kind", true, errors).as_deref() {
-            Some("audio") => {
-                fields.check_names(&["kind", "start_beats", "length_beats", "sound"], errors);
-                Some(Self::Audio {
-                    start_beats,
-                    length_beats,
-                    sound: fields.read("sound", true, errors).unwrap_or_default(),
-                })
-            }
-            Some("notes") => {
-                fields.check_names(&["kind", "start_beats", "length_beats", "notes"], errors);
-                Some(Self::Notes {
-                    start_beats,
-                    length_beats,
-                    notes: fields.read("notes", true, errors).unwrap_or_default(),
-                })
-            }
-            Some(other) => {
-                errors.push(format!(
-                    "{path}.kind: {other:?} must be \"audio\" or \"notes\""
-                ));
+        let kind = fields.read::<String>("kind", true, errors)?;
+        let mut data = value.clone();
+        data.as_table_mut()?.remove("kind");
+        match kind.as_str() {
+            "audio" => AudioClip::decode(&data, path, errors).map(Self::Audio),
+            "notes" => NoteClip::decode(&data, path, errors).map(Self::Notes),
+            _ => {
+                errors.push(format!("{path}.kind: {kind:?} must be audio or notes"));
                 None
             }
-            None => None,
         }
     }
 }
@@ -305,11 +345,7 @@ pub use validate::{Target, resolve_target};
 
 impl Default for Clip {
     fn default() -> Self {
-        Self::Audio {
-            start_beats: 0.,
-            length_beats: 1.,
-            sound: String::new(),
-        }
+        Self::Audio(AudioClip::default())
     }
 }
 

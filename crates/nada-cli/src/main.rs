@@ -16,7 +16,7 @@ nada new <dir>
 nada check <dir>
 nada describe
 nada render <dir> -o <file.wav> [--start <beat>] [--end <beat>] [--track <name>]
-nada play <dir>
+nada play <dir> [--device <name>]
 nada measure <dir>
 nada undo <dir>
 nada redo <dir>
@@ -170,6 +170,21 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if command == "render" {
         return render(&dir, RenderOptions::parse(args)?);
     }
+    if command == "play" {
+        let device = match args.next() {
+            None => None,
+            Some(flag) if flag == "--device" => Some(
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .ok_or("--device requires a device name")?,
+            ),
+            _ => return Err("play accepts --device <name>".into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return live::play(&dir, device.as_deref());
+    }
     if args.next().is_some() {
         return Err(format!("{command} takes one project directory"));
     }
@@ -185,7 +200,6 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             );
             Ok(())
         }
-        "play" => live::play(&dir),
         "measure" => measure::report(&Session::open(&dir)?),
         "undo" => nada_core::undo(&dir),
         "redo" => nada_core::redo(&dir),
@@ -227,6 +241,7 @@ start_beats = 0
 length_beats = 1
 notes = "0 G3 1 1"
 [[tracks.keys.fx]]
+name = "echo"
 kind = "delay"
 params = { time_ms = 12, mix = 0.4 }
 "#;

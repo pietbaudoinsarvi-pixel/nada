@@ -3,15 +3,16 @@ mod audio;
 pub mod devices;
 mod engine;
 mod history;
+pub mod live;
 pub mod measure;
 pub mod project;
 
-pub use audio::Assets;
+pub use audio::{Assets, Fit, Frame, Peaks, Waveform};
 pub use engine::Engine;
 pub use history::{commit, new_project, redo, undo};
 pub use project::{Project, describe};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const PROJECT_FILE: &str = "project.toml";
 
@@ -20,6 +21,7 @@ pub const PROJECT_FILE: &str = "project.toml";
 pub struct Session {
     pub project: Project,
     assets: Assets,
+    dir: PathBuf,
 }
 
 impl Session {
@@ -33,12 +35,37 @@ impl Session {
     pub fn from_text(dir: &Path, text: &str) -> Result<Self, String> {
         let (project, mut errors) = Project::inspect(text)?;
         match Assets::load(&project, dir) {
-            Ok(assets) if errors.is_empty() => Ok(Self { project, assets }),
+            Ok(assets) if errors.is_empty() => Ok(Self {
+                project,
+                assets,
+                dir: dir.to_path_buf(),
+            }),
             Ok(_) => Err(errors.join("\n")),
             Err(e) => {
                 errors.push(e);
                 Err(errors.join("\n"))
             }
+        }
+    }
+
+    /// Use the same preparation hook for editor previews, playback and export.
+    pub fn with_fitter(mut self, fit: Fit) -> Self {
+        self.assets = self.assets.with_fitter(fit);
+        self
+    }
+
+    pub fn assets(&self) -> &Assets {
+        &self.assets
+    }
+
+    /// Prepare an edit in memory. Shared audio and fitted regions survive each drag.
+    pub fn preview(&self, candidate: &Project) -> Result<Engine, String> {
+        if self.assets.matches(candidate) {
+            Engine::with_assets(candidate, &self.assets, None)
+        } else {
+            candidate.validate()?;
+            let assets = Assets::load(candidate, &self.dir)?.with_fitter(self.assets.fit);
+            Engine::with_assets(candidate, &assets, None)
         }
     }
 
@@ -50,4 +77,9 @@ impl Session {
 /// Read and validate both the document and the WAV files it references.
 pub fn load(dir: &Path) -> Result<Project, String> {
     Session::open(dir).map(|session| session.project)
+}
+
+/// Publish one completed model edit through the same revision path as text.
+pub fn commit_model(dir: &Path, project: &Project) -> Result<(), String> {
+    commit(dir, &project.to_text()?)
 }

@@ -33,19 +33,19 @@ fn synced_delay_repeats_at_the_exact_frame() {
             12000 => [0.4, -0.2],
             _ => [0.; 2],
         };
-        assert_eq!(fx.process(input, &p, 120.), expected);
+        assert_eq!(fx.process(input, &p, 120., None), expected);
     }
 }
 #[test]
 fn limiter_controls_linked_peaks_and_recovers() {
     let p = parameters("limiter", &[("ceiling_db", -6.), ("release_ms", 20.)]);
     let mut fx = Effect::new("limiter", 120.);
-    let peak = fx.process([-3., 1.5], &p, 120.);
+    let peak = fx.process([-3., 1.5], &p, 120., None);
     assert!((peak[0] as f64 + amp(-6.)).abs() < 1e-6);
     assert_eq!(peak[1], -peak[0] / 2.);
     let mut quiet = [0.; 2];
     for _ in 0..12000 {
-        quiet = fx.process([0.1; 2], &p, 120.);
+        quiet = fx.process([0.1; 2], &p, 120., None);
     }
     assert!((quiet[0] - 0.1).abs() < 1e-5);
 }
@@ -55,7 +55,7 @@ fn reverb_diffuses_to_a_decaying_stereo_tail_without_a_dominant_period() {
     let p = parameters("reverb", &[("mix", 1.), ("decay_s", 2.)]);
     let mut fx = Effect::new("reverb", 120.);
     let response = (0..96000)
-        .map(|i| fx.process(if i == 0 { [1.; 2] } else { [0.; 2] }, &p, 120.))
+        .map(|i| fx.process(if i == 0 { [1.; 2] } else { [0.; 2] }, &p, 120., None))
         .collect::<Vec<_>>();
     let energy = |window: &[[f32; 2]]| -> f64 {
         window.iter().flatten().map(|&x| f64::from(x).powi(2)).sum()
@@ -90,7 +90,11 @@ fn reverb_diffuses_to_a_decaying_stereo_tail_without_a_dominant_period() {
 
 #[test]
 fn granular_notes_are_repeatable_and_follow_key_release() {
-    let sound = vec![(0..4800).map(|i| [(i as f32 * 0.07).sin(); 2]).collect()];
+    let sound = vec![
+        (0..4800)
+            .map(|i| [(i as f32 * 0.07).sin(); 2])
+            .collect::<Vec<_>>(),
+    ];
     let p = parameters("texture", &[("attack_ms", 0.), ("release_ms", 10.)]);
     let run = || {
         let mut instrument = Instrument::new("texture", Some(0), vec![]);
@@ -108,7 +112,7 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
 #[test]
 fn drum_pad_parameters_apply_to_sounding_hits() {
     let mut pads = vec![None; 128];
-    pads[36] = Some((0, [0., 0., 0.]));
+    pads[36] = Some((0, [0.; 5]));
     let mut drum = Instrument::new("drums", None, pads);
     let sound = vec![vec![[0.25; 2]; 96]];
     let p = parameters("drums", &[]);
@@ -135,6 +139,6 @@ fn slow_tempo_delay_preserves_beat_length() {
     for frame in 0..=expected {
         let input = if frame == 0 { [1.; 2] } else { [0.; 2] };
         let echo = if frame == expected { [1.; 2] } else { [0.; 2] };
-        assert_eq!(fx.process(input, &p, tempo), echo, "frame {frame}");
+        assert_eq!(fx.process(input, &p, tempo, None), echo, "frame {frame}");
     }
 }

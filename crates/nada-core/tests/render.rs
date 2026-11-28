@@ -127,6 +127,7 @@ fn delay_echo_is_at_the_synced_beat_and_master_limiter_holds_ceiling() {
         "{AUDIO}\n{}",
         r#"
 [[tracks.one.fx]]
+name = "echo"
 kind="delay"
 [tracks.one.fx.params]
 sync=1
@@ -134,6 +135,7 @@ time_beats=0.375
 feedback=0
 mix=0.5
 [[master.fx]]
+name = "limiter"
 kind="limiter"
 [master.fx.params]
 ceiling_db=-9
@@ -214,7 +216,7 @@ gain_db=-6.020599913
 fn reverb_tail_diffuses_in_stereo_and_loses_energy_without_periodic_ringing() {
     let dir = Session::new(SAMPLE_RATE, [1.0]);
     let text = format!(
-        "{AUDIO}\n[[tracks.one.fx]]\nkind='reverb'\n[tracks.one.fx.params]\nmix=1\ndecay_s=1.5"
+        "{AUDIO}\n[[tracks.one.fx]]\nname='room'\nkind='reverb'\n[tracks.one.fx.params]\nmix=1\ndecay_s=1.5"
     );
     let frames = dir.render(&text, 96_000, None);
     let early = rms(&frames[12_000..24_000]);
@@ -314,5 +316,295 @@ fn resampling_removes_filter_latency_and_preserves_the_source_length() {
             frames[4799]
         );
         assert_eq!(peak(&frames[4800..]), 0.);
+    }
+}
+
+#[test]
+fn inserting_an_effect_keeps_automation_on_the_named_echo() {
+    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let chain = format!(
+        "{AUDIO}\n[[tracks.one.fx]]\nname='echo'\nkind='delay'\nparams={{mix=0}}\n[tracks.one.automation]\n\"fx.echo.mix\"=[[0,1]]"
+    );
+    let inserted = chain.replace(
+        "[[tracks.one.fx]]",
+        "[[tracks.one.fx]]\nname='warm'\nkind='saturation'\nparams={mix=0}\n[[tracks.one.fx]]",
+    );
+    let before = dir.render(&chain, 12001, None);
+    assert_eq!(before[0], [0.; 2]);
+    assert_eq!(before[12000], [1.; 2]);
+    assert_eq!(before, dir.render(&inserted, 12001, None));
+    assert!(Project::parse(&inserted.replace("name='warm'", "name='echo'")).is_err());
+}
+
+#[test]
+fn audio_clip_offset_loop_reverse_gain_fades_and_transpose_land_on_samples() {
+    let dir = Session::new(SAMPLE_RATE, [1., 2., 3., 4., 5., 6.]);
+    let render = |fields| {
+        dir.render(&format!("{AUDIO}{fields}"), 8, None)
+            .into_iter()
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        render("offset_s=0.00004166667\nloop_on=true"),
+        [3., 4., 5., 6., 3., 4., 5., 6.]
+    );
+    assert_eq!(
+        render("offset_s=0.00004166667\nreverse=true"),
+        [6., 5., 4., 3., 0., 0., 0., 0.]
+    );
+    assert_eq!(
+        render("transpose_semitones=12"),
+        [1., 3., 5., 0., 0., 0., 0., 0.]
+    );
+    assert_eq!(
+        render("gain_db=-6.020599913\nfade_in_ms=0.04166667\nfade_out_ms=0.04166667"),
+        [0., 0.5, 1.5, 2., 1.25, 0., 0., 0.]
+    );
+}
+
+#[test]
+fn tempo_fit_uses_source_tempo_and_shares_one_transform_across_previews() {
+    use nada_core::{Assets, Frame};
+    static FITS: AtomicUsize = AtomicUsize::new(0);
+    fn fit(input: &[Frame], ratio: f64, pitch: f64) -> Result<Vec<Frame>, String> {
+        assert_eq!(ratio, 2.);
+        assert_eq!(pitch, 7.);
+        assert_eq!(input, [[0.2; 2], [0.4; 2]]);
+        FITS.fetch_add(1, Ordering::Relaxed);
+        Ok(vec![[0.75; 2]; 4])
+    }
+    let dir = Session::new(SAMPLE_RATE, [0.1, 0.2, 0.4]);
+    assert!(Project::parse(&format!("{AUDIO}tempo_fit=true")).is_err());
+    let text = AUDIO.replace("file =", "source_tempo_bpm=240\nfile =")
+        + "tempo_fit=true\noffset_s=0.00002083333\n";
+    let actual = dir.render(&text, 5, None);
+    assert_eq!(actual, [[0.2; 2], [0.3; 2], [0.4; 2], [0.4; 2], [0.; 2]]);
+    let mut p = Project::parse(&(text + "transpose_semitones=7")).unwrap();
+    let assets = Assets::load(&p, &dir.0).unwrap().with_fitter(fit);
+    for _ in 0..3 {
+        let mut engine = Engine::with_assets(&p, &assets, None).unwrap();
+        let mut out = [[0.; 2]; 5];
+        engine.render(&mut out);
+        assert_eq!(out, [[0.75; 2], [0.75; 2], [0.75; 2], [0.75; 2], [0.; 2]]);
+        p.key.push('x');
+    }
+    assert_eq!(FITS.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn waveform_extrema_match_raw_frames_at_sample_and_overview_zoom() {
+    let samples = (0..2051)
+        .map(|n| ((17 * n % 61) as f32 - 30.) / 31.)
+        .collect::<Vec<_>>();
+    let dir = Session::new(SAMPLE_RATE, samples.clone());
+    let session = nada_core::Session::from_text(&dir.0, AUDIO).unwrap();
+    let wave = session.assets().waveform("tone").unwrap();
+    assert_eq!(wave.frames(), samples.len());
+    for start in [0, 1, 51, 64, 1024, 2048] {
+        for size in [1, 2, 63, 64, 128, 267, 9999] {
+            let range = start..(start + size).min(samples.len());
+            let (min, max) = samples[range.clone()]
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| {
+                    (a.min(v), b.max(v))
+                });
+            let peak = wave.peaks(range).unwrap();
+            assert_eq!((peak.min, peak.max), ([min; 2], [max; 2]));
+        }
+    }
+    assert!(wave.peaks(123..123).is_none());
+}
+
+#[test]
+fn model_drag_previews_leave_disk_alone_and_commit_as_one_revision() {
+    let dir = Session::new(SAMPLE_RATE, [0.8, 0.4]);
+    fs::write(dir.0.join("project.toml"), AUDIO).unwrap();
+    let session = nada_core::Session::open(&dir.0).unwrap();
+    let mut p = session.project.clone();
+    for db in [-1., -3., -6.] {
+        p.tracks.get_mut("one").unwrap().gain_db = db;
+        let mut frame = [[0.; 2]; 1];
+        session.preview(&p).unwrap().render(&mut frame);
+        assert!((frame[0][0] - 0.8 * 10f32.powf(db as f32 / 20.)).abs() < 1e-6);
+    }
+    assert!(!dir.0.join(".nada").exists());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("project.toml")).unwrap(),
+        AUDIO
+    );
+    nada_core::commit_model(&dir.0, &p).unwrap();
+    let canonical = p.to_text().unwrap();
+    assert_eq!(
+        Project::parse(&canonical).unwrap().to_text().unwrap(),
+        canonical
+    );
+    nada_core::undo(&dir.0).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.0.join("project.toml")).unwrap(),
+        AUDIO
+    );
+    assert!(nada_core::undo(&dir.0).is_err());
+}
+
+#[test]
+fn sidechain_ducks_before_the_detector_track_is_mixed_in_any_track_order() {
+    let dir = Session::new(SAMPLE_RATE, [1.; 4000]);
+    let source = AUDIO
+        .replace("order = [\"one\"]", "order=['one','kick']")
+        .replace(
+            "[[tracks.one.clips]]",
+            "[tracks.one]\ngain_db=-18\n[[tracks.one.clips]]",
+        );
+    let text = format!(
+        "{source}\n[[tracks.one.fx]]\nname='duck'\nkind='compressor'\nsidechain='kick'\nparams={{threshold_db=-18,ratio=12,attack_ms=0.1}}\n[tracks.kick]\nmute=true\n[[tracks.kick.clips]]\nkind='audio'\nsound='tone'\nstart_beats=0.05\nlength_beats=0.1"
+    );
+    let a = dir.render(&text, 4000, Some("one"));
+    assert!(a[1199][0] > 0.12 && a[1600][0] < 0.024);
+    assert_eq!(
+        a,
+        dir.render(
+            &text.replace("['one','kick']", "['kick','one']"),
+            4000,
+            None
+        )
+    );
+    assert!(
+        Project::parse(&text.replace("sidechain='kick'", "sidechain='missing'"))
+            .unwrap_err()
+            .contains("no track named")
+    );
+}
+
+#[test]
+fn note_pattern_repeats_with_rests_and_clips_the_last_gate() {
+    let dir = Session::new(SAMPLE_RATE, [1.; 4800]);
+    let text = "order=['one']\n[sounds.tone]\nfile='tone.wav'\n[tracks.one.instrument]\nkind='sampler'\nsound='tone'\nparams={attack_ms=0,release_ms=0}\n[[tracks.one.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=0.12\nloop_beats=0.05\nnotes='0 C4 0.035 1'";
+    let a = dir.render(text, 3100, None);
+    for n in [0, 1200, 2400] {
+        assert!(a[n][0] > 0.1);
+    }
+    for n in [840, 1199, 2040, 2399, 2880, 3000] {
+        assert_eq!(a[n], [0.; 2]);
+    }
+}
+
+#[test]
+fn pad_decay_and_choke_cut_the_open_hat_without_touching_other_groups() {
+    let dir = Session::new(SAMPLE_RATE, [1.; 4800]);
+    let text = "order=['kit']\n[sounds.hit]\nfile='tone.wav'\n[tracks.kit.instrument]\nkind='drums'\n[tracks.kit.instrument.pads.42]\nsound='hit'\npan=-1\nchoke_group=1\n[tracks.kit.instrument.pads.46]\nsound='hit'\npan=1\nchoke_group=1\ndecay_ms=20\n[[tracks.kit.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=1\nnotes='''0 42 0.01 1\n0.04 46 0.01 1'''";
+    let a = dir.render(text, 3000, None);
+    assert_eq!(a[959], [1., 0.]);
+    assert_eq!(a[960], [0., 1.]);
+    assert!((a[1920][1] - 0.001).abs() < 1e-6);
+    let other = text.replacen("choke_group=1", "choke_group=2", 1);
+    assert_eq!(dir.render(&other, 961, None)[960], [1., 1.]);
+}
+
+#[test]
+fn ping_pong_changes_sides_and_width_zero_sums_to_mono() {
+    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let text = format!(
+        "{AUDIO}\n[[tracks.one.fx]]\nname='echo'\nkind='delay'\nparams={{sync=false,time_ms=10,ping_pong=true,feedback=0.5,mix=1}}"
+    );
+    let a = dir.render(&text, 1600, None);
+    assert_eq!((a[480], a[960], a[1440]), ([1., 0.], [0., 0.5], [0.25, 0.]));
+    let mono = dir.render(
+        &(text + "\n[[master.fx]]\nname='image'\nkind='width'\nparams={width=0}"),
+        1600,
+        None,
+    );
+    for (x, m) in a.iter().zip(mono) {
+        assert_eq!(m, [(x[0] + x[1]) * 0.5; 2]);
+    }
+}
+
+#[test]
+fn pre_delay_moves_the_first_wet_frame_by_the_requested_time() {
+    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let start = |ms| {
+        let a=dir.render(&format!("{AUDIO}\n[[master.fx]]\nname='space'\nkind='reverb'\nparams={{mix=1,pre_delay_ms={ms}}}"),8000,None);
+        a.iter().position(|f| f[0].abs() > 1e-5).unwrap()
+    };
+    // Modulated delay lines shift by a fraction of a frame over 50 ms.
+    assert!((start(50) - start(0)).abs_diff(2400) <= 2);
+}
+
+#[test]
+fn commit_rejects_offset_past_the_sound_without_creating_a_revision() {
+    let dir = Session::new(SAMPLE_RATE, [0.5; 48]);
+    fs::write(dir.0.join("project.toml"), AUDIO).unwrap();
+    let bad = format!("{AUDIO}offset_s=0.001");
+    let errors = nada_core::commit(&dir.0, &bad).unwrap_err();
+    assert!(errors.contains("tracks.one.clips[0].offset_s"), "{errors}");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("project.toml")).unwrap(),
+        AUDIO
+    );
+}
+
+#[test]
+fn a_small_bright_room_with_a_long_decay_does_not_settle_into_a_repeating_echo() {
+    let dir = Session::new(SAMPLE_RATE, [1.]);
+    let text = format!(
+        "{AUDIO}\n[[master.fx]]\nname='small_room'\nkind='reverb'\nparams={{mix=1,size=0.15,decay_s=7,damping=0.12}}"
+    );
+    let frames = dir.render(&text, 56200, None);
+    for start in [15360, 48000] {
+        let tail = &frames[start..start + 8192];
+        let energy = tail.iter().map(|x| f64::from(x[0]).powi(2)).sum::<f64>();
+        assert!(energy > 1e-6);
+        let correlation = (24..1800)
+            .map(|lag| {
+                tail[lag..]
+                    .iter()
+                    .zip(tail)
+                    .map(|(a, b)| f64::from(a[0]) * f64::from(b[0]))
+                    .sum::<f64>()
+                    .abs()
+                    / energy
+            })
+            .fold(0., f64::max);
+        assert!(
+            correlation < 0.25,
+            "peak periodic correlation {correlation} at frame {start}"
+        );
+    }
+}
+
+#[test]
+fn choice_and_switch_lanes_step_on_the_addressed_frame() {
+    let dir = Session::new(SAMPLE_RATE, [0.7; 64]);
+    let base = format!(
+        "{AUDIO}\n[[tracks.one.fx]]\nname='color'\nkind='saturation'\nparams={{drive_db=18,mix=1,character='tape'}}"
+    );
+    let at=dir.render(&(base.clone()+"\n[tracks.one.automation]\n\"fx.color.character\"=[[0,'tube'],[0.001,'fold']]\nmute=[[0.002,true]]"),60,None);
+    let tube = dir.render(&base.replace("'tape'", "'tube'"), 60, None);
+    let fold = dir.render(&base.replace("'tape'", "'fold'"), 60, None);
+    assert_eq!(&at[..24], &tube[..24]);
+    assert_eq!(&at[24..48], &fold[24..48]);
+    assert_eq!(peak(&at[48..]), 0.);
+    let error = Project::parse(&base.replace("'tape'", "'overdrive'")).unwrap_err();
+    assert!(
+        error.contains("tracks.one.fx[0].params.character")
+            && error.contains("tape, tube, hard_clip, fold")
+    );
+}
+
+#[test]
+fn mono_below_centers_bass_and_preserves_high_stereo_detail() {
+    let text = format!(
+        "{AUDIO}\n[tracks.one]\npan=-1\n[[master.fx]]\nname='image'\nkind='width'\nparams={{mono_below_hz=400}}"
+    );
+    for (hz, want) in [(40., 0.01), (4000., 1.)] {
+        let dir = Session::new(
+            SAMPLE_RATE,
+            (0..24000).map(|i| (TAU * hz * i as f32 / SAMPLE_RATE as f32).sin()),
+        );
+        let audio = dir.render(&text, 24000, None);
+        let tail = &audio[12000..];
+        let side = tail.iter().map(|x| (x[0] - x[1]).powi(2)).sum::<f32>();
+        let mid = tail.iter().map(|x| (x[0] + x[1]).powi(2)).sum::<f32>();
+        assert!(((side / mid).sqrt() - want).abs() < 0.015);
     }
 }

@@ -1,6 +1,11 @@
 //! The transport owns mutable DSP state. All names, files, events and parameter
 //! addresses are resolved before it reaches the output callback.
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    path::Path,
+    sync::Arc,
+};
 
 use crate::audio::Frame;
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, spec};
@@ -18,7 +23,13 @@ fn params(device: &Device) -> Vec<f64> {
         .expect("validated device")
         .params
         .iter()
-        .map(|p| device.params.get(p.name).copied().unwrap_or(p.default))
+        .map(|p| {
+            device
+                .params
+                .get(p.name)
+                .map(|v| v.value(p).expect("validated knob"))
+                .unwrap_or(p.default)
+        })
         .collect()
 }
 
@@ -29,6 +40,7 @@ struct Processor<T> {
 
 struct Lane {
     target: Target,
+    base: f64,
     discrete: bool,
     points: Vec<(u64, f64)>,
     next: usize,
@@ -98,6 +110,7 @@ impl Mixer {
 struct Strip {
     instrument: Option<Processor<Instrument>>,
     effects: Vec<Processor<Effect>>,
+    detectors: Vec<Option<usize>>,
     mixer: Mixer,
     sends: Vec<Send>,
     lanes: Vec<Lane>,
@@ -106,6 +119,7 @@ struct Strip {
 struct Routing<'a> {
     sounds: &'a Mapping<usize>,
     buses: &'a Mapping<usize>,
+    project: &'a Project,
     tempo: f64,
 }
 
@@ -136,17 +150,19 @@ impl Strip {
         fx: &[Device],
         mixer: Mixer,
         sends: &Mapping<f64>,
-        automation: &Mapping<Vec<[f64; 2]>>,
+        automation: &crate::project::Automation,
         routing: &Routing,
     ) -> Result<Self, String> {
         let instrument = device.map(|d| {
             let mut pads = vec![None; 128];
             for (pitch, pad) in &d.pads {
                 let key = pitch.parse::<u8>().expect("validated MIDI pad");
-                let mut knobs = [0.; 3];
+                let mut knobs = [0.; 5];
                 knobs[PadSlot::gain_db as usize] = pad.gain_db;
                 knobs[PadSlot::pan as usize] = pad.pan;
                 knobs[PadSlot::pitch_semitones as usize] = pad.pitch_semitones;
+                knobs[PadSlot::decay_ms as usize] = pad.decay_ms;
+                knobs[PadSlot::choke_group as usize] = f64::from(pad.choke_group);
                 pads[key as usize] = Some((routing.sounds[&pad.sound], knobs));
             }
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
@@ -155,7 +171,7 @@ impl Strip {
                 values: params(d),
             }
         });
-        let effects = fx
+        let effects: Vec<_> = fx
             .iter()
             .map(|d| Processor {
                 dsp: Effect::new(&d.kind, routing.tempo),
@@ -167,10 +183,22 @@ impl Strip {
             let (target, param) = resolve_target(address, device, fx, sends)?;
             lanes.push(Lane {
                 target,
+                base: match target {
+                    Target::Mixer(i) => mixer.values[i],
+                    Target::Instrument(i) => instrument.as_ref().unwrap().values[i],
+                    Target::Effect(i, k) => effects[i].values[k],
+                    Target::Send(i) => *sends.values().nth(i).unwrap(),
+                    Target::Pad(p, i) => instrument.as_ref().unwrap().dsp.pad_value(p, i),
+                },
                 discrete: param.is_discrete(),
                 points: points
                     .iter()
-                    .map(|[beat, v]| (frame_at(*beat, routing.tempo), *v))
+                    .map(|(beat, v)| {
+                        (
+                            frame_at(*beat, routing.tempo),
+                            v.value(param).expect("validated lane"),
+                        )
+                    })
                     .collect(),
                 next: 0,
             });
@@ -185,15 +213,33 @@ impl Strip {
         Ok(Self {
             instrument,
             effects,
+            detectors: fx
+                .iter()
+                .map(|d| {
+                    d.sidechain
+                        .as_ref()
+                        .and_then(|s| routing.project.order.iter().position(|name| name == s))
+                })
+                .collect(),
             mixer,
             sends,
             lanes,
         })
     }
 
-    fn automate(&mut self, frame: u64) {
+    fn automate(&mut self, frame: u64, seek: bool) {
         for lane in &mut self.lanes {
-            let Some(value) = lane.at(frame) else {
+            if seek {
+                lane.next = lane.points.partition_point(|&(t, _)| t <= frame);
+            }
+            let value = lane.at(frame).or_else(|| {
+                seek.then(|| {
+                    lane.next
+                        .checked_sub(1)
+                        .map_or(lane.base, |i| lane.points[i].1)
+                })
+            });
+            let Some(value) = value else {
                 continue;
             };
             match lane.target {
@@ -213,9 +259,11 @@ impl Strip {
         }
     }
 
-    fn process(&mut self, mut frame: Frame, tempo: f64) -> Frame {
-        for fx in &mut self.effects {
-            frame = fx.dsp.process(frame, &fx.values, tempo);
+    fn process(&mut self, mut frame: Frame, tempo: f64, dry: &[Frame]) -> Frame {
+        for (fx, detector) in self.effects.iter_mut().zip(&self.detectors) {
+            frame = fx
+                .dsp
+                .process(frame, &fx.values, tempo, detector.map(|i| dry[i]));
         }
         if self.mixer.muted() {
             [0.; 2]
@@ -231,13 +279,20 @@ impl Strip {
 struct AudioClip {
     start: u64,
     end: u64,
-    sound: usize,
+    wave: Arc<[Frame]>,
+    offset: usize,
+    reverse: bool,
+    gain: f32,
+    fade_in: u64,
+    fade_out: u64,
 }
 struct NoteOn {
-    at: u64,
+    beat: f64,
     pitch: u8,
     velocity: f64,
-    duration: u64,
+    length: f64,
+    repeat: Option<f64>,
+    clip_end: f64,
 }
 
 struct Source {
@@ -246,7 +301,7 @@ struct Source {
     next_clip: usize,
     active: Vec<usize>,
     notes: Vec<NoteOn>,
-    next_note: usize,
+    events: BinaryHeap<Reverse<(u64, usize, u64)>>,
 }
 
 impl Source {
@@ -254,57 +309,110 @@ impl Source {
         let tempo = routing.tempo;
         let mut audio = Vec::new();
         let mut notes = Vec::new();
-        for clip in &track.clips {
+        let mut events = BinaryHeap::new();
+        for (index, clip) in track.clips.iter().enumerate() {
             match clip {
-                Clip::Audio {
-                    sound,
-                    start_beats,
-                    length_beats,
-                } => {
-                    let start = frame_at(*start_beats, tempo);
-                    let id = routing.sounds[sound];
-                    let end = frame_at(start_beats + length_beats, tempo)
-                        .min(start.saturating_add(assets.samples[id].len() as u64));
+                Clip::Audio(c) => {
+                    let start = frame_at(c.start_beats, tempo);
+                    let id = routing.sounds[&c.sound];
+                    let stretch = if c.tempo_fit {
+                        routing.project.sounds[&c.sound].source_tempo_bpm.unwrap() / tempo
+                    } else {
+                        1.
+                    };
+                    let (wave, offset) = assets
+                        .region(
+                            id,
+                            (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize,
+                            stretch,
+                            c.transpose_semitones,
+                        )
+                        .map_err(|e| format!("clips[{index}]: {e}"))?;
+                    let mut end = frame_at(c.start_beats + c.length_beats, tempo);
+                    if !c.loop_on {
+                        end = end.min(start.saturating_add((wave.len() - offset) as u64));
+                    }
                     audio.push(AudioClip {
                         start,
                         end,
-                        sound: id,
+                        wave,
+                        offset,
+                        reverse: c.reverse,
+                        gain: amplitude(c.gain_db),
+                        fade_in: (c.fade_in_ms * 48.).round() as u64,
+                        fade_out: (c.fade_out_ms * 48.).round() as u64,
                     });
                 }
-                Clip::Notes {
-                    start_beats,
-                    notes: text,
-                    ..
-                } => {
-                    for note in parse_notes(text)? {
-                        let beat = start_beats + note.start_beats;
-                        let at = frame_at(beat, tempo);
-                        let end = frame_at(beat + note.length_beats, tempo);
-                        if end > at {
-                            notes.push(NoteOn {
-                                at,
-                                pitch: note.pitch,
-                                velocity: note.velocity,
-                                duration: end - at,
-                            });
+                Clip::Notes(c) => {
+                    let clip_end = c.start_beats + c.length_beats;
+                    for n in parse_notes(&c.notes)? {
+                        let beat = c.start_beats + n.start_beats;
+                        if frame_at(beat, tempo) >= frame_at(clip_end, tempo) {
+                            continue;
                         }
+                        events.push(Reverse((frame_at(beat, tempo), notes.len(), 0)));
+                        notes.push(NoteOn {
+                            beat,
+                            pitch: n.pitch,
+                            velocity: n.velocity,
+                            length: n.length_beats,
+                            repeat: c.loop_beats,
+                            clip_end,
+                        });
                     }
                 }
             }
         }
         audio.sort_by_key(|c| c.start);
-        notes.sort_by_key(|n| n.at);
         Ok(Self {
             strip: Strip::track(track, routing)?,
             active: Vec::with_capacity(audio.len()),
             audio,
             notes,
-            next_note: 0,
+            events,
             next_clip: 0,
         })
     }
 
-    fn sample(&mut self, pos: u64, sounds: &[Vec<Frame>], roots: &[u8], tempo: f64) -> Frame {
+    fn seek(&mut self, frame: u64, tempo: f64, roots: &[u8]) {
+        self.strip.automate(frame, true);
+        self.next_clip = self.audio.partition_point(|c| c.start < frame);
+        self.active.clear();
+        self.active
+            .extend((0..self.next_clip).filter(|&i| self.audio[i].end > frame));
+        self.events.clear();
+        if let Some(inst) = &mut self.strip.instrument {
+            inst.dsp.end_sequence();
+            for (i, n) in self.notes.iter().enumerate() {
+                if frame >= frame_at(n.clip_end, tempo) {
+                    continue;
+                }
+                let beat = frame as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
+                let mut lap = n.repeat.map_or(0, |period| {
+                    ((beat - n.beat) / period).floor().max(0.) as u64
+                });
+                let time = |lap: u64| n.beat + lap as f64 * n.repeat.unwrap_or(0.);
+                let mut at = frame_at(time(lap), tempo);
+                if at < frame {
+                    let end = frame_at((time(lap) + n.length).min(n.clip_end), tempo);
+                    if frame < end {
+                        inst.dsp
+                            .note_on(n.pitch, n.velocity, end - frame, &inst.values, roots);
+                    }
+                    if n.repeat.is_none() {
+                        continue;
+                    }
+                    lap += 1;
+                    at = frame_at(time(lap), tempo);
+                }
+                if at < frame_at(n.clip_end, tempo) {
+                    self.events.push(Reverse((at, i, lap)));
+                }
+            }
+        }
+    }
+
+    fn sample(&mut self, pos: u64, sounds: &[Arc<[Frame]>], roots: &[u8], tempo: f64) -> Frame {
         let mut sum = [0.; 2];
         while self.next_clip < self.audio.len() && self.audio[self.next_clip].start == pos {
             self.active.push(self.next_clip);
@@ -315,20 +423,53 @@ impl Source {
             if pos >= clip.end {
                 return false;
             }
-            add(&mut sum, sounds[clip.sound][(pos - clip.start) as usize]);
+            let age = pos - clip.start;
+            let index = (age % (clip.wave.len() - clip.offset) as u64) as usize;
+            let index = if clip.reverse {
+                clip.wave.len() - 1 - index
+            } else {
+                clip.offset + index
+            };
+            let ramp = |n: u64, length: u64| {
+                if n >= length {
+                    1.
+                } else {
+                    n as f32 / length as f32
+                }
+            };
+            let gain =
+                clip.gain * ramp(age, clip.fade_in) * ramp(clip.end - pos - 1, clip.fade_out);
+            add(&mut sum, clip.wave[index].map(|x| x * gain));
             true
         });
         if let Some(instrument) = &mut self.strip.instrument {
-            while self.next_note < self.notes.len() && self.notes[self.next_note].at == pos {
-                let n = &self.notes[self.next_note];
-                instrument
-                    .dsp
-                    .note_on(n.pitch, n.velocity, n.duration, &instrument.values, roots);
-                self.next_note += 1;
+            while let Some(&Reverse((at, index, lap))) = self.events.peek() {
+                if at > pos {
+                    break;
+                }
+                self.events.pop();
+                let n = &self.notes[index];
+                let beat = n.beat + lap as f64 * n.repeat.unwrap_or(0.);
+                let end = frame_at((beat + n.length).min(n.clip_end), tempo);
+                if end > pos {
+                    instrument.dsp.note_on(
+                        n.pitch,
+                        n.velocity,
+                        end - pos,
+                        &instrument.values,
+                        roots,
+                    );
+                }
+                if let Some(period) = n.repeat {
+                    let next = frame_at(n.beat + (lap + 1) as f64 * period, tempo);
+                    if next < frame_at(n.clip_end, tempo) {
+                        self.events.push(Reverse((next, index, lap + 1)));
+                    }
+                }
             }
             add(&mut sum, instrument.dsp.process(&instrument.values, sounds));
         }
-        self.strip.process(sum, tempo)
+        sum
     }
 }
 
@@ -349,7 +490,11 @@ pub struct Engine {
     tempo: f64,
     position: u64,
     duration: u64,
-    stem: bool,
+    stem: Option<usize>,
+    dry: Vec<Frame>,
+    track_names: Vec<String>,
+    peaks: Vec<Frame>,
+    master_peak: Frame,
 }
 
 impl Engine {
@@ -396,6 +541,7 @@ impl Engine {
             .map(|(i, k)| (k, i))
             .collect();
         let routing = Routing {
+            project,
             sounds: &sound_ids,
             buses: &buses,
             tempo,
@@ -411,22 +557,14 @@ impl Engine {
             let t = &project.tracks[name];
             for c in &t.clips {
                 let beat = match c {
-                    Clip::Audio {
-                        start_beats,
-                        length_beats,
-                        ..
-                    }
-                    | Clip::Notes {
-                        start_beats,
-                        length_beats,
-                        ..
-                    } => start_beats + length_beats,
+                    Clip::Audio(c) => c.start_beats + c.length_beats,
+                    Clip::Notes(c) => c.start_beats + c.length_beats,
                 };
                 end = Some(end.unwrap_or(0).max(frame_at(beat, tempo)));
             }
-            if track.is_none_or(|requested| requested == name) {
-                sources.push(Source::prepare(t, &routing, assets)?);
-            }
+            sources.push(
+                Source::prepare(t, &routing, assets).map_err(|e| format!("tracks.{name}.{e}"))?,
+            );
         }
         Ok(Self {
             assets: assets.clone(),
@@ -438,10 +576,68 @@ impl Engine {
             tempo,
             position: 0,
             duration: end.map_or(0, |n| n.saturating_add(2 * u64::from(SAMPLE_RATE))),
-            stem: track.is_some(),
+            stem: track.and_then(|n| project.order.iter().position(|s| s == n)),
+            dry: vec![[0.; 2]; project.order.len()],
+            peaks: vec![[0.; 2]; project.order.len()],
+            master_peak: [0.; 2],
+            track_names: project.order.clone(),
         })
     }
 
+    pub fn tempo_bpm(&self) -> f64 {
+        self.tempo
+    }
+    pub(crate) fn playable(&self, index: usize) -> bool {
+        self.sources[index].strip.instrument.is_some()
+    }
+    pub(crate) fn note(&mut self, track: usize, pitch: u8, velocity: Option<f64>) {
+        if let Some(inst) = &mut self.sources[track].strip.instrument {
+            if let Some(v) = velocity {
+                inst.dsp
+                    .note_on(pitch, v, u64::MAX, &inst.values, &self.roots);
+            } else {
+                inst.dsp.release(pitch, &inst.values);
+            }
+        }
+    }
+    pub(crate) fn inherit_keyboard(&mut self, old: &Engine, previous_tracks: &[Option<usize>]) {
+        for (i, previous) in previous_tracks.iter().enumerate() {
+            if let Some(source) = previous.and_then(|j| old.sources[j].strip.instrument.as_ref()) {
+                for (pitch, velocity) in source.dsp.held_keys() {
+                    self.note(i, pitch, Some(velocity));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn silence_sequence(&mut self) {
+        for s in &mut self.sources {
+            if let Some(i) = &mut s.strip.instrument {
+                i.dsp.end_sequence();
+            }
+        }
+    }
+    /// Reposition clips and automation, retrigger held arrangement notes and let effect tails decay.
+    pub(crate) fn seek(&mut self, frame: u64) {
+        self.position = frame;
+        for source in &mut self.sources {
+            source.seek(frame, self.tempo, &self.roots);
+        }
+        for bus in &mut self.returns {
+            bus.automate(frame, true);
+        }
+        self.master.automate(frame, true);
+    }
+    pub fn track_names(&self) -> &[String] {
+        &self.track_names
+    }
+    pub fn meter_peaks(&self) -> (&[Frame], Frame) {
+        (&self.peaks, self.master_peak)
+    }
+    pub fn clear_peaks(&mut self) {
+        self.peaks.fill([0.; 2]);
+        self.master_peak = [0.; 2];
+    }
     pub fn position(&self) -> u64 {
         self.position
     }
@@ -455,24 +651,38 @@ impl Engine {
 
     /// Fill a stereo 48 kHz block and advance by exactly its length.
     pub fn render(&mut self, output: &mut [[f32; 2]]) {
+        self.render_transport(output, true);
+    }
+    pub(crate) fn render_transport(&mut self, output: &mut [Frame], running: bool) {
         for frame in output {
             let pos = self.position;
             for source in &mut self.sources {
-                source.strip.automate(pos);
+                source.strip.automate(pos, false);
             }
             for bus in &mut self.returns {
-                bus.automate(pos);
+                bus.automate(pos, false);
             }
-            self.master.automate(pos);
-            let track_solo = !self.stem && self.sources.iter().any(|s| s.strip.mixer.solo());
+            self.master.automate(pos, false);
+            let track_solo =
+                self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
             let return_solo = self.returns.iter().any(|b| b.mixer.solo());
             self.inputs.fill([0.; 2]);
             let mut mix = [0.; 2];
-            for source in &mut self.sources {
-                let signal = source.sample(pos, &self.assets.samples, &self.roots, self.tempo);
-                if track_solo && !source.strip.mixer.solo() {
+            for (source, dry) in self.sources.iter_mut().zip(&mut self.dry) {
+                *dry = if running {
+                    source.sample(pos, &self.assets.samples, &self.roots, self.tempo)
+                } else if let Some(inst) = &mut source.strip.instrument {
+                    inst.dsp.process(&inst.values, &self.assets.samples)
+                } else {
+                    [0.; 2]
+                };
+            }
+            for (i, source) in self.sources.iter_mut().enumerate() {
+                let signal = source.strip.process(self.dry[i], self.tempo, &self.dry);
+                if self.stem.is_some_and(|s| s != i) || track_solo && !source.strip.mixer.solo() {
                     continue;
                 }
+                accumulate_peak(&mut self.peaks[i], signal);
                 if !return_solo {
                     add(&mut mix, signal);
                 }
@@ -484,13 +694,20 @@ impl Engine {
                 }
             }
             for (bus, input) in self.returns.iter_mut().zip(&self.inputs) {
-                let signal = bus.process(*input, self.tempo);
+                let signal = bus.process(*input, self.tempo, &self.dry);
                 if !return_solo || bus.mixer.solo() {
                     add(&mut mix, signal);
                 }
             }
-            *frame = self.master.process(mix, self.tempo);
-            self.position += 1;
+            *frame = self.master.process(mix, self.tempo, &self.dry);
+            accumulate_peak(&mut self.master_peak, *frame);
+            self.position += u64::from(running);
         }
+    }
+}
+
+fn accumulate_peak(meter: &mut Frame, x: Frame) {
+    for c in 0..2 {
+        meter[c] = meter[c].max(x[c].abs());
     }
 }

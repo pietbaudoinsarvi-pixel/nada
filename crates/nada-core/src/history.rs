@@ -93,9 +93,6 @@ struct History {
 }
 impl History {
     fn open(dir: &Path, create: bool) -> Result<Self, String> {
-        if !create && !dir.join(PROJECT_FILE).is_file() {
-            return Err(format!("{}: missing project.toml", dir.display()));
-        }
         let store = dir.join(".nada");
         fs::create_dir_all(&store).map_err(|e| format!("{}: {e}", store.display()))?;
         let lock = OpenOptions::new()
@@ -108,6 +105,9 @@ impl History {
         lock.lock().map_err(|e| format!("lock project: {e}"))?;
         let project = dir.join(PROJECT_FILE);
         let current = read(&project)?;
+        if !create && current.is_none() {
+            return Err(format!("{}: missing project.toml", dir.display()));
+        }
         let pending = store.join(PENDING);
         let head = store.join(INDEX);
         if pending
@@ -206,9 +206,6 @@ pub fn new_project(dir: &Path) -> Result<(), String> {
 /// Commit the complete candidate once, preserving its exact spelling and comments.
 pub fn commit(dir: &Path, text: &str) -> Result<(), String> {
     let mut h = History::open(dir, false)?;
-    if h.current.is_none() {
-        return Err(format!("{}: missing project.toml", dir.display()));
-    }
     validate(dir, text)?;
     h.keep_external_edit(dir)?;
     if h.current.as_deref() != Some(text) {
@@ -218,9 +215,6 @@ pub fn commit(dir: &Path, text: &str) -> Result<(), String> {
 }
 fn step(dir: &Path, forward: bool) -> Result<(), String> {
     let mut h = History::open(dir, false)?;
-    if h.current.is_none() {
-        return Err(format!("{}: missing project.toml", dir.display()));
-    }
     let valid_current = h.keep_external_edit(dir)?;
     let dest = if !valid_current && !forward && !h.idx.revisions.is_empty() {
         Some(h.idx.cursor)
@@ -302,6 +296,32 @@ mod tests {
         commit(&t.0, "tempo_bpm=88").unwrap();
         assert!(redo(&t.0).is_err());
         assert_eq!(t.text(), "tempo_bpm=88");
+    }
+
+    #[test]
+    fn two_writers_publish_two_whole_revisions() {
+        let t = Temp::new();
+        new_project(&t.0).unwrap();
+        let initial = t.text();
+        let first = "tempo_bpm=81";
+        let second = "tempo_bpm=96";
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for candidate in [first, second] {
+                let gate = &gate;
+                let dir = &t.0;
+                scope.spawn(move || {
+                    gate.wait();
+                    commit(dir, candidate).unwrap();
+                });
+            }
+        });
+        let last = t.text();
+        undo(&t.0).unwrap();
+        let previous = t.text();
+        assert!((last == first && previous == second) || (last == second && previous == first));
+        undo(&t.0).unwrap();
+        assert_eq!(t.text(), initial);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{
-    RATE, amp, blend, compressor, delay, eq, filter, limiter, lowpass, modulation, reverb,
-    saturation,
+    RATE, Svf, amp, blend, compressor, delay, eq, filter, limiter, lowpass, modulation, reverb,
+    saturation, width,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -45,11 +45,12 @@ impl Ring {
 pub(crate) struct Effect(State);
 
 enum State {
-    Eq { low: Frame, broad: Frame },
-    Filter { s1: Frame, s2: Frame },
+    Eq([Svf; 6]),
+    Filter(Svf),
+    Width(Svf),
     Compressor(f64),
-    Saturation,
-    Delay([Ring; 2]),
+    Saturation(Frame),
+    Delay([Ring; 2], Frame),
     Reverb(Box<Room>),
     Modulation(Modulator),
     Limiter(f64),
@@ -58,22 +59,17 @@ impl Effect {
     /// Construct on the control thread, using a validated effect name.
     pub(crate) fn new(kind: &str, tempo: f64) -> Self {
         Self(match kind {
-            "eq" => State::Eq {
-                low: [0.; 2],
-                broad: [0.; 2],
-            },
-            "filter" => State::Filter {
-                s1: [0.; 2],
-                s2: [0.; 2],
-            },
+            "eq" => State::Eq(Default::default()),
+            "filter" => State::Filter(Default::default()),
+            "width" => State::Width(Svf::default()),
             "compressor" => State::Compressor(1.),
-            "saturation" => State::Saturation,
+            "saturation" => State::Saturation([0.; 2]),
             "delay" => {
                 use delay::Slot::*;
                 let free = delay::SPEC.params[time_ms as usize].max * 0.001;
                 let synced = delay::SPEC.params[time_beats as usize].max * 60. / tempo;
                 let capacity = (free.max(synced) * RATE).ceil() as usize + 2;
-                State::Delay(std::array::from_fn(|_| Ring::new(capacity)))
+                State::Delay(std::array::from_fn(|_| Ring::new(capacity)), [0.; 2])
             }
             "reverb" => State::Reverb(Box::new(Room::new())),
             "modulation" => State::Modulation(Modulator::new()),
@@ -82,45 +78,82 @@ impl Effect {
         })
     }
     #[inline]
-    pub(crate) fn process(&mut self, input: Frame, params: &[f64], tempo: f64) -> Frame {
+    pub(crate) fn process(
+        &mut self,
+        input: Frame,
+        params: &[f64],
+        tempo: f64,
+        detector: Option<Frame>,
+    ) -> Frame {
         match &mut self.0 {
-            State::Eq { low, broad } => equalize(input, params, low, broad),
-            State::Filter { s1, s2 } => filter_frame(input, params, s1, s2),
-            State::Compressor(gain) => compress(input, params, gain),
-            State::Saturation => saturate(input, params),
-            State::Delay(lines) => echo(input, params, tempo, lines),
+            State::Eq(stages) => equalize(input, params, stages),
+            State::Filter(f) => {
+                use filter::Slot::*;
+                f.filter(
+                    input,
+                    params[cutoff_hz as usize],
+                    params[resonance as usize],
+                    params[mode as usize] as u8,
+                )
+            }
+            State::Width(low) => stereo_width(
+                input,
+                params[width::Slot::width as usize],
+                params[width::Slot::mono_below_hz as usize],
+                low,
+            ),
+            State::Compressor(gain) => compress(input, detector.unwrap_or(input), params, gain),
+            State::Saturation(tone) => saturate(input, params, tone),
+            State::Delay(lines, memory) => echo(input, params, tempo, lines, memory),
             State::Reverb(room) => room.process(input, params),
             State::Modulation(modulator) => modulator.process(input, params),
             State::Limiter(gain) => limit(input, params, gain),
         }
     }
 }
-fn equalize(x: Frame, p: &[f64], low: &mut Frame, broad: &mut Frame) -> Frame {
-    use eq::Slot::*;
-    let gains = [low_db, mid_db, high_db].map(|slot| amp(p[slot as usize]) as f32);
-    std::array::from_fn(|c| {
-        low[c] += lowpass(240.) as f32 * (x[c] - low[c]);
-        broad[c] += lowpass(3200.) as f32 * (x[c] - broad[c]);
-        gains[0] * low[c] + gains[1] * (broad[c] - low[c]) + gains[2] * (x[c] - broad[c])
-    })
+fn stereo_width(x: Frame, width: f64, mono_below: f64, crossover: &mut Svf) -> Frame {
+    let mid = (x[0] + x[1]) * 0.5;
+    let high = if mono_below > 0. {
+        crossover.filter(x, mono_below, std::f64::consts::FRAC_1_SQRT_2, 1)
+    } else {
+        x
+    };
+    let side = (high[0] - high[1]) * 0.5 * width as f32;
+    [mid + side, mid - side]
 }
-// Topology-preserving state-variable filter. The two integrators survive cutoff changes.
-fn filter_frame(x: Frame, p: &[f64], s1: &mut Frame, s2: &mut Frame) -> Frame {
-    use filter::Slot::*;
-    let g = (PI * p[cutoff_hz as usize] / RATE).tan() as f32;
-    let k = 1. / p[resonance as usize] as f32;
-    let a = 1. / (1. + g * (g + k));
-    std::array::from_fn(|c| {
-        let band = a * (s1[c] + g * (x[c] - s2[c]));
-        let low = s2[c] + g * band;
-        s1[c] = 2. * band - s1[c];
-        s2[c] = 2. * low - s2[c];
-        match p[mode as usize] as u8 {
-            1 => x[c] - k * band - low,
-            2 => band,
-            _ => low,
+
+fn equalize(mut x: Frame, p: &[f64], stages: &mut [Svf; 6]) -> Frame {
+    use eq::Slot::*;
+    if p[low_cut_hz as usize] > 0. {
+        x = stages[0].filter(x, p[low_cut_hz as usize], 0.707, 1);
+    }
+    if p[high_cut_hz as usize] < 22000. {
+        x = stages[1].filter(x, p[high_cut_hz as usize], 0.707, 0);
+    }
+    for (index, (freq, gain, q)) in [
+        (low_shelf_hz, low_db, 0.707),
+        (high_shelf_hz, high_db, 0.707),
+        (mid_hz, mid_db, p[mid_q as usize]),
+        (bell2_hz, bell2_db, p[bell2_q as usize]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let db = p[gain as usize];
+        if db == 0. {
+            continue;
         }
-    })
+        let a = amp(db * 0.5) as f32;
+        let g = (PI * p[freq as usize] / RATE).tan() as f32;
+        let k = (1. / q) as f32;
+        let (g, k, m) = match index {
+            0 => (g / a.sqrt(), k, [1., k * (a - 1.), a * a - 1.]),
+            1 => (g * a.sqrt(), k, [a * a, k * (1. - a) * a, 1. - a * a]),
+            _ => (g, k / a, [1., k / a * (a * a - 1.), 0.]),
+        };
+        x = stages[index + 2].run(x, g, k, m);
+    }
+    x
 }
 fn time_coeff(ms: f64) -> f64 {
     (-1000. / (RATE * ms)).exp()
@@ -128,28 +161,52 @@ fn time_coeff(ms: f64) -> f64 {
 fn peak(x: Frame) -> f64 {
     x[0].abs().max(x[1].abs()) as f64
 }
-fn compress(x: Frame, p: &[f64], gain: &mut f64) -> Frame {
+fn compress(x: Frame, detector: Frame, p: &[f64], gain: &mut f64) -> Frame {
     use compressor::Slot::*;
-    let over = peak(x) / amp(p[threshold_db as usize]);
-    let target = if over > 1. {
-        over.powf(1. / p[ratio as usize] - 1.)
+    let over = 20. * peak(detector).max(1e-12).log10() - p[threshold_db as usize];
+    let knee = p[knee_db as usize];
+    let excess = if knee > 0. && over.abs() < knee / 2. {
+        (over + knee / 2.).powi(2) / (2. * knee)
     } else {
-        1.
+        over.max(0.)
     };
+    let target = amp(excess * (1. / p[ratio as usize] - 1.));
     let ms = if target < *gain {
         p[attack_ms as usize]
     } else {
         p[release_ms as usize]
     };
     *gain = target + (*gain - target) * time_coeff(ms);
-    x.map(|v| v * (*gain * amp(p[makeup_db as usize])) as f32)
+    blend(
+        x,
+        x.map(|v| v * (*gain * amp(p[makeup_db as usize])) as f32),
+        p[mix as usize],
+    )
 }
-fn saturate(x: Frame, p: &[f64]) -> Frame {
+fn saturate(x: Frame, p: &[f64], tone: &mut Frame) -> Frame {
     use saturation::Slot::*;
     let drive = amp(p[drive_db as usize]) as f32;
-    blend(x, x.map(|v| (v * drive).tanh()), p[mix as usize])
+    let wet = std::array::from_fn(|c| {
+        let v = x[c] * drive;
+        let y = match p[character as usize] as u8 {
+            1 => (v + 0.4).tanh() - 0.4f32.tanh(),
+            2 => v.clamp(-1., 1.),
+            3 => 1. - ((v + 1.).rem_euclid(4.) - 2.).abs(),
+            _ => v.tanh(),
+        };
+        tone[c] = tone_sample(y, tone[c], p[tone_hz as usize]);
+        tone[c]
+    });
+    blend(x, wet, p[mix as usize])
 }
-fn echo(x: Frame, p: &[f64], tempo: f64, lines: &mut [Ring; 2]) -> Frame {
+fn tone_sample(x: f32, previous: f32, hz: f64) -> f32 {
+    if hz >= 22000. {
+        x
+    } else {
+        previous + lowpass(hz) as f32 * (x - previous)
+    }
+}
+fn echo(x: Frame, p: &[f64], tempo: f64, lines: &mut [Ring; 2], memory: &mut Frame) -> Frame {
     use delay::Slot::*;
     let seconds = if p[sync as usize] >= 0.5 {
         60. * p[time_beats as usize] / tempo
@@ -157,11 +214,17 @@ fn echo(x: Frame, p: &[f64], tempo: f64, lines: &mut [Ring; 2]) -> Frame {
         p[time_ms as usize] * 0.001
     };
     let distance = (seconds * RATE).max(1.);
-    let wet = std::array::from_fn(|c| {
-        let y = lines[c].read(distance);
-        lines[c].push(x[c] + y * p[feedback as usize] as f32);
-        y
-    });
+    let wet = std::array::from_fn(|c| lines[c].read(distance));
+    let ping = p[ping_pong as usize] != 0.;
+    let input = if ping { [(x[0] + x[1]) * 0.5, 0.] } else { x };
+    for c in 0..2 {
+        memory[c] = tone_sample(
+            wet[if ping { 1 - c } else { c }],
+            memory[c],
+            p[feedback_cutoff_hz as usize],
+        );
+        lines[c].push(input[c] + memory[c] * p[feedback as usize] as f32);
+    }
     blend(x, wet, p[mix as usize])
 }
 fn limit(x: Frame, p: &[f64], gain: &mut f64) -> Frame {
@@ -201,7 +264,7 @@ impl Modulator {
                     let hz = 750. * 2f64.powf(2.3 * lfo * depth_value);
                     let t = (PI * hz / RATE).tan() as f32;
                     let a = (t - 1.) / (t + 1.);
-                    let mut v = x[c] + 0.2 * self.feedback[c];
+                    let mut v = x[c] + p[feedback as usize] as f32 * self.feedback[c];
                     for z in &mut self.memory[c] {
                         let y = a * v + *z;
                         *z = v - a * y;
@@ -211,13 +274,9 @@ impl Modulator {
                     v
                 }
                 m => {
-                    let (base, swing, fb) = if m == 1 {
-                        (2.5, 2.25, 0.48)
-                    } else {
-                        (17., 6., 0.05)
-                    };
+                    let (base, swing) = if m == 1 { (2.5, 2.25) } else { (17., 6.) };
                     let y = self.line[c].read(0.001 * RATE * (base + depth_value * swing * lfo));
-                    self.line[c].push(x[c] + fb * y);
+                    self.line[c].push(x[c] + p[feedback as usize] as f32 * y);
                     y
                 }
             }
@@ -232,7 +291,12 @@ impl Modulator {
 // gain accounts for its own length so the room has one decay time. Slow,
 // independent sub-sample modulation disperses persistent modal patterns.
 const PATHS: [usize; 8] = [1423, 1747, 1999, 2281, 2591, 2917, 3253, 3623];
+const SCATTER: [usize; 8] = [43, 109, 163, 211, 73, 131, 181, 241];
 struct Room {
+    scatter: [Ring; 8],
+    pre: [Ring; 2],
+    bass: Frame,
+    treble: Frame,
     lines: [Ring; 8],
     diffusers: [[Ring; 3]; 2],
     damp: [f32; 8],
@@ -244,6 +308,10 @@ struct Room {
 impl Room {
     fn new() -> Self {
         Self {
+            scatter: SCATTER.map(Ring::new),
+            pre: std::array::from_fn(|_| Ring::new(24002)),
+            bass: [0.; 2],
+            treble: [0.; 2],
             lines: PATHS.map(|n| Ring::new(n + 24)),
             diffusers: [[149, 277, 463], [173, 313, 421]].map(|side| side.map(Ring::new)),
             damp: [0.; 8],
@@ -259,12 +327,19 @@ impl Room {
         if shape != self.prev_shape {
             for (i, &length) in PATHS.iter().enumerate() {
                 self.base[i] = length as f64 * (0.42 + shape[0] * 0.58);
-                self.gains[i] = 0.001f64.powf(self.base[i] / (RATE * shape[1])) as f32;
+                self.gains[i] =
+                    0.001f64.powf((self.base[i] + SCATTER[i] as f64) / (RATE * shape[1])) as f32;
             }
             self.prev_shape = shape;
         }
         let diffused: Frame = std::array::from_fn(|c| {
-            let mut v = x[c];
+            let pre = p[pre_delay_ms as usize] * 48.;
+            let mut v = if pre >= 1. {
+                self.pre[c].read(pre)
+            } else {
+                x[c] + (self.pre[c].read(1.) - x[c]) * pre as f32
+            };
+            self.pre[c].push(x[c]);
             for line in &mut self.diffusers[c] {
                 v = line.allpass(v, 0.62);
             }
@@ -283,7 +358,10 @@ impl Room {
         ];
         for (i, t) in taps.iter_mut().enumerate() {
             self.damp[i] = *t + pole * (self.damp[i] - *t);
-            *t = self.damp[i] * self.gains[i];
+            // Diffuse each round trip as well as the input: short rooms otherwise
+            // retain audible, equally spaced correlations late in a long decay.
+            let coefficient = if i % 2 == 0 { 0.61 } else { -0.61 };
+            *t = self.scatter[i].allpass(self.damp[i], coefficient) * self.gains[i];
         }
         for stride in [1, 2, 4] {
             for chunk in taps.chunks_exact_mut(2 * stride) {
@@ -299,6 +377,18 @@ impl Room {
             let input = diffused[i % 2] * [0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5][i];
             path.push(input + t * 0.35355338);
         }
-        blend(x, wet, p[mix as usize])
+        let wet: Frame = std::array::from_fn(|c| {
+            self.bass[c] += lowpass(p[low_cut_hz as usize]) as f32 * (wet[c] - self.bass[c]);
+            let high = if p[low_cut_hz as usize] == 0. {
+                wet[c]
+            } else {
+                wet[c] - self.bass[c]
+            };
+            self.treble[c] = tone_sample(high, self.treble[c], p[high_cut_hz as usize]);
+            self.treble[c]
+        });
+        let mid = (wet[0] + wet[1]) * 0.5;
+        let side = (wet[0] - wet[1]) * 0.5 * p[width as usize] as f32;
+        blend(x, [mid + side, mid - side], p[mix as usize])
     }
 }

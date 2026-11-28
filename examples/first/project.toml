@@ -47,9 +47,10 @@ cutoff_hz = 7800
 voices = 8
 
 [[tracks.glass.fx]]
+name = "echo"
 kind = "delay"
 [tracks.glass.fx.params]
-sync = 1
+sync = true
 time_beats = 0.75
 feedback = 0.27
 mix = 0.16
@@ -58,7 +59,7 @@ mix = 0.16
 room = -12
 [tracks.glass.automation]
 "instrument.cutoff_hz" = [[0, 3800], [7, 9500], [12, 6200]]
-"fx.0.mix" = [[8, 0.16], [14, 0.29]]
+"fx.echo.mix" = [[8, 0.16], [14, 0.29]]
 "sends.room.gain_db" = [[0, -16], [15, -9]]
 
 [[tracks.glass.clips]]
@@ -105,6 +106,7 @@ pitch_semitones = 12
 pan = -0.31
 gain_db = -7
 [[tracks.pocket.fx]]
+name = "compressor"
 kind = "compressor"
 [tracks.pocket.fx.params]
 threshold_db = -12
@@ -117,6 +119,7 @@ room = -24
 kind = "notes"
 start_beats = 0
 length_beats = 16
+loop_beats = 4
 notes = """
 0    36 0.2 1
 0.5  42 0.1 0.47
@@ -126,29 +129,6 @@ notes = """
 2.75 36 0.2 0.59
 3    38 0.2 0.9
 3.5  42 0.1 0.54
-4    36 0.2 0.96
-4.5  42 0.1 0.54
-5    38 0.2 0.82
-5.5  42 0.1 0.49
-6    36 0.2 0.92
-6.5  42 0.1 0.56
-7    38 0.2 0.85
-7.75 38 0.1 0.43
-8    36 0.2 1
-8.5  42 0.1 0.52
-9    38 0.2 0.86
-9.5  42 0.1 0.48
-10   36 0.2 0.85
-10.75 36 0.2 0.61
-11   38 0.2 0.9
-11.5 42 0.1 0.54
-12   36 0.2 1
-12.5 42 0.1 0.46
-13   38 0.2 0.84
-13.5 42 0.1 0.55
-14   36 0.2 0.88
-14.5 42 0.1 0.52
-15   38 0.2 0.85
 """
 
 [tracks.bass]
@@ -156,19 +136,33 @@ gain_db = -10
 [tracks.bass.instrument]
 kind = "synth"
 [tracks.bass.instrument.params]
+wave_a = "triangle"
+wave_b = "saw"
+sub = 0.25
+filter_env_octaves = 2.4
+filter_decay_ms = 185
+sustain = 0.7
 osc_mix = 0.16
 cutoff_hz = 410
 release_ms = 65
 [[tracks.bass.fx]]
+name = "saturation"
 kind = "saturation"
 [tracks.bass.fx.params]
 drive_db = 4
 mix = 0.3
 [[tracks.bass.fx]]
+name = "eq"
 kind = "eq"
 [tracks.bass.fx.params]
 low_db = 1
 high_db = -2
+[[tracks.bass.fx]]
+name = "duck"
+kind = "compressor"
+sidechain = "pocket"
+params = { threshold_db = -14, ratio = 3, attack_ms = 3, release_ms = 110, knee_db = 4, mix = 0.7 }
+
 [[tracks.bass.clips]]
 kind = "notes"
 start_beats = 0
@@ -199,9 +193,10 @@ density_hz = 15
 grain_ms = 175
 randomness = 0.26
 [[tracks.cloud.fx]]
+name = "modulation"
 kind = "modulation"
 [tracks.cloud.fx.params]
-mode = 0
+mode = "chorus"
 depth = 0.32
 mix = 0.23
 [tracks.cloud.sends]
@@ -225,6 +220,7 @@ notes = """
 gain_db = -18
 pan = 0.38
 [[tracks.breath.fx]]
+name = "filter"
 kind = "filter"
 [tracks.breath.fx.params]
 cutoff_hz = 1500
@@ -239,6 +235,7 @@ sound = "reed"
 [returns.room]
 gain_db = -2
 [[returns.room.fx]]
+name = "reverb"
 kind = "reverb"
 [returns.room.fx.params]
 size = 0.78
@@ -249,6 +246,7 @@ mix = 1
 [master]
 gain_db = -1
 [[master.fx]]
+name = "limiter"
 kind = "limiter"
 [master.fx.params]
 ceiling_db = -1.5

@@ -1,5 +1,9 @@
 //! File I/O and sample-rate conversion belong to project preparation.
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use hound::{SampleFormat, WavReader};
 use rubato::{
@@ -10,12 +14,36 @@ use rubato::{
 
 use crate::{Project, SAMPLE_RATE};
 
-pub(crate) type Frame = [f32; 2];
+pub type Frame = [f32; 2];
+
+/// Output duration multiplier at neutral pitch. The fallback is a tape-speed change.
+pub type Fit = fn(&[Frame], f64, f64) -> Result<Vec<Frame>, String>;
+type FitKey = (usize, usize, u64, u64);
+type FitCache = Arc<Mutex<BTreeMap<FitKey, Arc<[Frame]>>>>;
+
+fn tape_fit(input: &[Frame], stretch: f64, semitones: f64) -> Result<Vec<Frame>, String> {
+    let step = 2f64.powf(semitones / 12.) / stretch;
+    let len = (input.len() as f64 / step).ceil() as usize;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|e| e.to_string())?;
+    for n in 0..len {
+        let pos = n as f64 * step;
+        let i = (pos as usize).min(input.len() - 1);
+        let j = (i + 1).min(input.len() - 1);
+        out.push(std::array::from_fn(|c| {
+            input[i][c] + (input[j][c] - input[i][c]) * pos.fract() as f32
+        }));
+    }
+    Ok(out)
+}
 
 /// Immutable stereo audio shared by transport instances for the same project.
 #[derive(Clone)]
 pub struct Assets {
-    pub(crate) samples: Arc<Vec<Vec<Frame>>>,
+    pub(crate) samples: Arc<Vec<Arc<[Frame]>>>,
+    pub(crate) fit: Fit,
+    fitted: FitCache,
+    waves: Arc<Vec<Waveform>>,
     // Bind numeric sample indices to the exact names and files used at preparation.
     files: Arc<BTreeMap<String, String>>,
 }
@@ -31,19 +59,84 @@ impl Assets {
         for (name, sound) in &project.sounds {
             match read_sound(&root, &sound.file) {
                 Ok(audio) => {
-                    samples.push(audio);
+                    samples.push(Arc::<[Frame]>::from(audio));
                     files.insert(name.clone(), sound.file.clone());
                 }
                 Err(e) => errors.push(format!("sounds.{name}.file: {e}")),
+            }
+        }
+        for (track, t) in &project.tracks {
+            for (i, clip) in t.clips.iter().enumerate() {
+                if let crate::project::Clip::Audio(c) = clip
+                    && let Some(id) = files.keys().position(|name| name == &c.sound)
+                    && (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize >= samples[id].len()
+                {
+                    errors.push(format!("tracks.{track}.clips[{i}].offset_s: start inside sound {:?} ({} frames at 48000 Hz)",c.sound,samples[id].len()));
+                }
             }
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
         Ok(Self {
+            waves: Arc::new(samples.iter().cloned().map(Waveform::new).collect()),
             samples: Arc::new(samples),
+            fit: tape_fit,
+            fitted: Default::default(),
             files: Arc::new(files),
         })
+    }
+
+    /// Install a fitter on the preparation thread. A new algorithm starts a fresh cache.
+    pub fn with_fitter(mut self, fit: Fit) -> Self {
+        self.fit = fit;
+        self.fitted = Default::default();
+        self
+    }
+    pub fn waveform(&self, name: &str) -> Option<&Waveform> {
+        self.files
+            .keys()
+            .position(|k| k == name)
+            .map(|i| &self.waves[i])
+    }
+    pub(crate) fn region(
+        &self,
+        id: usize,
+        offset: usize,
+        stretch: f64,
+        pitch: f64,
+    ) -> Result<(Arc<[Frame]>, usize), String> {
+        let raw = &self.samples[id];
+        if offset >= raw.len() {
+            return Err("offset_s must start inside the sound".into());
+        }
+        if stretch == 1. && pitch == 0. {
+            return Ok((raw.clone(), offset));
+        }
+        let key = (id, offset, stretch.to_bits(), pitch.to_bits());
+        let mut cache = self.fitted.lock().map_err(|_| "clip cache unavailable")?;
+        if let Some(wave) = cache.get(&key) {
+            return Ok((wave.clone(), 0));
+        }
+        let frames = (self.fit)(&raw[offset..], stretch, pitch)?;
+        if frames.is_empty() || frames.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("fitter returned empty or non-finite audio".into());
+        }
+        let wave: Arc<[Frame]> = frames.into();
+        // A knob drag can visit hundreds of pitches. Keep active regions, and
+        // release unused preview buffers when the warm cache reaches 64 MiB.
+        const WARM_FRAMES: usize = 64 * 1024 * 1024 / size_of::<Frame>();
+        if cache
+            .values()
+            .map(|w| w.len())
+            .sum::<usize>()
+            .saturating_add(wave.len())
+            > WARM_FRAMES
+        {
+            cache.retain(|_, w| Arc::strong_count(w) > 1);
+        }
+        cache.insert(key, wave.clone());
+        Ok((wave, 0))
     }
 
     pub(crate) fn matches(&self, project: &Project) -> bool {
@@ -164,4 +257,76 @@ fn resample(audio: &[Frame], rate: u32) -> Result<Vec<Frame>, String> {
         }));
     }
     Ok(converted)
+}
+
+/// Exact stereo extrema. Upper levels combine adjacent 64-frame blocks.
+pub struct Waveform {
+    samples: Arc<[Frame]>,
+    levels: Vec<Vec<Peaks>>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Peaks {
+    pub min: Frame,
+    pub max: Frame,
+}
+impl Peaks {
+    fn single(f: Frame) -> Self {
+        Self { min: f, max: f }
+    }
+    fn union(self, b: Self) -> Self {
+        Self {
+            min: std::array::from_fn(|i| self.min[i].min(b.min[i])),
+            max: std::array::from_fn(|i| self.max[i].max(b.max[i])),
+        }
+    }
+}
+impl Waveform {
+    fn new(samples: Arc<[Frame]>) -> Self {
+        let mut level: Vec<_> = samples
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .copied()
+                    .map(Peaks::single)
+                    .reduce(Peaks::union)
+                    .unwrap()
+            })
+            .collect();
+        let mut levels = Vec::new();
+        while !level.is_empty() {
+            let next = level
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| p[0].union(p[1]))
+                .collect();
+            levels.push(level);
+            level = next;
+        }
+        Self { samples, levels }
+    }
+    pub fn frames(&self) -> usize {
+        self.samples.len()
+    }
+    pub fn peaks(&self, range: std::ops::Range<usize>) -> Option<Peaks> {
+        let end = range.end.min(self.frames());
+        let mut i = range.start;
+        if i >= end {
+            return None;
+        }
+        let mut result = Peaks::single(self.samples[i]);
+        while i < end {
+            if i.is_multiple_of(64) && end - i >= 64 {
+                let level = ((end - i) / 64).ilog2().min((i / 64).trailing_zeros()) as usize;
+                result = result.union(self.levels[level][(i / 64) >> level]);
+                i += 64 << level;
+            } else {
+                result = result.union(Peaks::single(self.samples[i]));
+                i += 1;
+            }
+        }
+        Some(result)
+    }
 }

@@ -142,3 +142,14 @@ impl<T: Decode + Default> Decode for Vec<T> {
         )
     }
 }
+
+impl Decode for (f64, super::Setting) {
+    fn decode(v: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        let Some(pair) = v.as_array().filter(|a| a.len() == 2) else {
+            return expected(v, path, errors, "a pair [beat, value]");
+        };
+        let beat = f64::decode(&pair[0], &format!("{path}[0]"), errors);
+        let setting = super::Setting::decode(&pair[1], &format!("{path}[1]"), errors);
+        beat.zip(setting)
+    }
+}
