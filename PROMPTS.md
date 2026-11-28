@@ -147,3 +147,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 **Welke AI- en audio-providers wil je ondersteunen? (SPEC.md noemt Claude + Stability/ElevenLabs, met Lyria/fal.ai voor later)**
 
 > Volledig multi-provider: zowel meerdere LLM's voor de assistent als extra audio-gen providers (Lyria / fal.ai) nu al inbouwen
+
+### 25
+
+> nogmaals het word echt experimenteel dus denk out of the box met pitch enzo
+> dont forget to use a lot of codex and claude code
