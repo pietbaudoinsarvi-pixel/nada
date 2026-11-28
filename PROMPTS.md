@@ -391,3 +391,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 77
 
 > huh je hebt hydrogen ingezet waarom?
+
+### 78
+
+> laat het ze maar afmaken maar kijk daarna al hun werk goed na en verbeter met neon
