@@ -427,3 +427,11 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > dat was wel de bedoeling strucutur met chaos combineren nu is het net Te normaal
 > Ik wil dat je dat in de gereedschappen stopt niet dat je de nrs veranderd
+
+### 86
+
+> Ja en De structuur moet continue warpen in de chaos en omgekeerd.
+
+### 87
+
+> als optie
