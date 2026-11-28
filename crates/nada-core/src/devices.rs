@@ -1,6 +1,7 @@
 //! The public parameter registry. A row defines both its TOML name and its DSP slot.
 mod effects;
 mod instruments;
+pub mod neural_amp;
 mod sinc;
 pub(crate) use effects::Effect;
 pub(crate) use instruments::Instrument;
