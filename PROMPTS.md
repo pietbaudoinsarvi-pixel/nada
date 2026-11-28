@@ -383,3 +383,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 75
 
 > akkoord. Laat je ook inspireren door de naruto soundtrack vooral sadness and sorrow trouwens maar die hebben meer leuke etnische geluiden en combinaties en schreeuwen enzo
+
+### 76
+
+> gebruik ook carbon 4 waar je echt wat power nodig hebt
