@@ -229,3 +229,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 39
 
 > We noemen hem Nada shesha : Tagline: Sounds from another universe
+
+### 40
+
+> snap je m. Als je daarop vrij associeert en creatief bent wat zou je dan toevoegen aan de app of beter maken of weghalen juist of eleganter maken?
