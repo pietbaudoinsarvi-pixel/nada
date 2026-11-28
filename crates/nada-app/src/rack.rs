@@ -144,9 +144,155 @@ pub fn value_at(param: &Param, fraction: f64) -> f64 {
 pub fn setting(param: &Param, value: f64) -> Setting {
     match param.control {
         Control::Switch => Setting::Switch(value != 0.),
-        Control::Choice(choices) => Setting::Choice(choices[value as usize].into()),
+        Control::Choice(choices) => {
+            Setting::Choice((*choices.get(value as usize).unwrap_or(&choices[0])).into())
+        }
         _ => Setting::Number(value),
     }
+}
+
+/// The soulful primary parameters shown at rest on devices with many technical controls.
+/// Compact devices return `None` and always display all of their controls directly.
+fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
+    match device.kind.as_str() {
+        "sampler" => Some(&[
+            "cutoff_hz",
+            "attack_ms",
+            "release_ms",
+            "tune_semitones",
+            "loop_on",
+            "reverse",
+        ]),
+        "synth" => Some(&[
+            "wave_a",
+            "wave_b",
+            "osc_mix",
+            "cutoff_hz",
+            "resonance",
+            "attack_ms",
+            "release_ms",
+        ]),
+        "texture" => Some(&[
+            "position",
+            "density_hz",
+            "grain_ms",
+            "pitch_semitones",
+            "randomness",
+            "freeze",
+        ]),
+        "chimera" => Some(&[
+            "body_warp",
+            "formant_shift",
+            "orbit_depth",
+            "orbit_rate_hz",
+            "mutate",
+            "breath",
+        ]),
+        "neural_amp" => Some(&["input_db", "morph", "route", "sag", "mutate", "cabinet"]),
+        "eq" => Some(&[
+            "low_db",
+            "mid_db",
+            "bell2_db",
+            "high_db",
+            "low_cut_hz",
+            "high_cut_hz",
+        ]),
+        "compressor" => Some(&[
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms",
+            "makeup_db",
+            "mix",
+        ]),
+        "delay" => {
+            if param_value(device, "sync") != 0. {
+                Some(&[
+                    "time_beats",
+                    "feedback",
+                    "mix",
+                    "sync",
+                    "ping_pong",
+                    "freeze",
+                ])
+            } else {
+                Some(&["time_ms", "feedback", "mix", "sync", "ping_pong", "freeze"])
+            }
+        }
+        "reverb" => Some(&["size", "decay_s", "damping", "shimmer", "freeze", "mix"]),
+        _ => None,
+    }
+}
+
+fn deep_key(channel: &Channel, path: &str) -> String {
+    format!("{channel:?}:{path}")
+}
+
+fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
+    match device.kind.as_str() {
+        "drums" => (1, 488.),
+        "chimera" | "sampler" | "texture" | "eq" | "compressor" | "neural_amp" => (6, 444.),
+        "synth" => {
+            if deep {
+                (6, 444.)
+            } else {
+                (4, 296.)
+            }
+        }
+        "delay" => (3, 256.),
+        "reverb" => {
+            if deep {
+                (4, 296.)
+            } else {
+                (3, 256.)
+            }
+        }
+        "limiter" => (3, 260.),
+        kind => {
+            let count = spec(kind).map_or(0, |s| s.params.len());
+            let cols = count.clamp(3, 5);
+            (cols, (cols as f32 * 74.).max(248.))
+        }
+    }
+}
+
+/// Quiet disclosure pill with a vector chevron (Lato has no triangle glyphs).
+fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
+    let text = if open { "   Less" } else { "   Deep" };
+    let color = if open { GOLD } else { MUTED };
+    let response = ui.add(
+        egui::Button::new(strong(text, 10.5).color(color))
+            .fill(if open {
+                SAFFRON.gamma_multiply(0.18)
+            } else {
+                FIELD
+            })
+            .stroke(Stroke::new(1.0_f32, if open { SAFFRON } else { SOFT_LINE }))
+            .corner_radius(9)
+            .min_size(vec2(52., 19.)),
+    );
+    let c = pos2(response.rect.left() + 9., response.rect.center().y);
+    let tri = if open {
+        vec![c + vec2(-3., 1.8), c + vec2(3., 1.8), c + vec2(0., -2.2)]
+    } else {
+        vec![c + vec2(-3., -1.8), c + vec2(3., -1.8), c + vec2(0., 2.2)]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+    if !open && deep_automated {
+        ui.painter().circle_filled(
+            pos2(response.rect.right() - 4., response.rect.top() + 4.),
+            2.1,
+            GOLD,
+        );
+    }
+    response.on_hover_text(if open {
+        "Hide deeper technical parameters"
+    } else if deep_automated {
+        "Show deeper technical parameters (automated)"
+    } else {
+        "Show deeper technical parameters"
+    })
 }
 
 impl Studio {
@@ -208,13 +354,10 @@ impl Studio {
         instrument: Option<&Device>,
     ) {
         let kind = instrument.map_or("None", |d| d.kind.as_str());
-        let count = spec(kind).map_or(0, |s| s.params.len());
-        let columns = count.clamp(3, 8);
-        let width = if kind == "drums" {
-            488.
-        } else {
-            (columns as f32 * 74.).max(248.)
-        };
+        let key = deep_key(channel, "instrument");
+        let has_deep = instrument.is_some_and(|d| primary_params(d).is_some());
+        let deep = has_deep && self.deep_open.contains(&key);
+        let (columns, width) = instrument.map_or((3, 248.), |d| card_columns(d, deep));
         card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
@@ -288,6 +431,18 @@ impl Studio {
                                 }
                             }
                         });
+                    if let Some(d) = instrument
+                        && let Some(primary) = primary_params(d)
+                    {
+                        let deep_auto = has_deep_automation(doc, channel, "instrument", d, primary);
+                        if deep_pill(ui, deep, deep_auto).clicked() {
+                            if deep {
+                                self.deep_open.remove(&key);
+                            } else {
+                                self.deep_open.insert(key.clone());
+                            }
+                        }
+                    }
                 });
             });
             if let Some(d) = instrument {
@@ -309,6 +464,7 @@ impl Studio {
                     &shown,
                     "instrument",
                     columns,
+                    deep,
                 );
                 if d.kind == "drums" {
                     self.drum_pads(ui, doc, channel, d);
@@ -546,18 +702,17 @@ Click to audition · Drop a sound to replace"
         effect: &Device,
     ) {
         let name = effect.name.as_deref().unwrap_or(&effect.kind);
-        let count = spec(&effect.kind).map_or(0, |s| s.params.len());
-        let cols = count.clamp(3, 5);
-        let width = if effect.kind == "limiter" {
-            260.
-        } else {
-            cols as f32 * 74.
-        };
         let path = format!("fx.{name}");
+        let key = deep_key(channel, &path);
+        let primary = primary_params(effect);
+        let deep = primary.is_some() && self.deep_open.contains(&key);
+        let (cols, width) = card_columns(effect, deep);
         card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
-                ui.label(strong(pretty(name), 16.));
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.add(egui::Label::new(strong(pretty(name), 15.)).truncate())
+                    .on_hover_text(pretty(name));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .small_button("×")
@@ -571,13 +726,13 @@ Click to audition · Drop a sound to replace"
                             .retain(|key, _| !key.starts_with(&format!("{path}.")));
                         self.edit(doc, project);
                     }
-                    if action(
-                        ui,
-                        if effect.bypass { "Bypassed" } else { "On" },
-                        !effect.bypass,
-                    )
-                    .on_hover_text("Toggle effect bypass")
-                    .clicked()
+                    if action(ui, if effect.bypass { "Off" } else { "On" }, !effect.bypass)
+                        .on_hover_text(if effect.bypass {
+                            "Bypassed · click to enable"
+                        } else {
+                            "Active · click to bypass"
+                        })
+                        .clicked()
                     {
                         let mut project = doc.project.clone();
                         channel.fx_mut(&mut project)[i].bypass = !effect.bypass;
@@ -600,6 +755,16 @@ Click to audition · Drop a sound to replace"
                             let mut project = doc.project.clone();
                             channel.fx_mut(&mut project).swap(i, to);
                             self.edit(doc, project);
+                        }
+                    }
+                    if let Some(primary) = primary {
+                        let deep_auto = has_deep_automation(doc, channel, &path, effect, primary);
+                        if deep_pill(ui, deep, deep_auto).clicked() {
+                            if deep {
+                                self.deep_open.remove(&key);
+                            } else {
+                                self.deep_open.insert(key.clone());
+                            }
                         }
                     }
                 });
@@ -632,7 +797,7 @@ Click to audition · Drop a sound to replace"
                 }
                 _ => std::borrow::Cow::Borrowed(effect),
             };
-            self.knobs(ui, doc, channel, slot, &shown, &path, cols);
+            self.knobs(ui, doc, channel, slot, &shown, &path, cols, deep);
         });
     }
 
@@ -1123,12 +1288,57 @@ Inner tint · Stereo spread",
         device: &Device,
         path: &str,
         cols: usize,
+        deep: bool,
     ) {
         let Some(spec) = spec(&device.kind) else {
             return;
         };
         ui.add_space(5.);
-        for row in spec.params.chunks(cols) {
+        if let Some(primary_names) = primary_params(device) {
+            let primary: Vec<&'static Param> = primary_names
+                .iter()
+                .filter_map(|name| spec.params.iter().find(|p| p.name == *name))
+                .collect();
+            self.knob_rows(ui, doc, channel, slot, device, path, &primary, cols);
+            if deep {
+                let extra: Vec<&'static Param> = spec
+                    .params
+                    .iter()
+                    .filter(|p| !primary_names.contains(&p.name))
+                    .collect();
+                if !extra.is_empty() {
+                    ui.add_space(4.);
+                    ui.horizontal(|ui| {
+                        ui.label(label("DEEP"));
+                        let r = ui.available_rect_before_wrap();
+                        ui.painter().hline(
+                            r.x_range(),
+                            r.center().y,
+                            Stroke::new(1.0_f32, SOFT_LINE),
+                        );
+                    });
+                    self.knob_rows(ui, doc, channel, slot, device, path, &extra, cols);
+                }
+            }
+        } else {
+            let all: Vec<&'static Param> = spec.params.iter().collect();
+            self.knob_rows(ui, doc, channel, slot, device, path, &all, cols);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn knob_rows(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        slot: Slot<'_>,
+        device: &Device,
+        path: &str,
+        params: &[&'static Param],
+        cols: usize,
+    ) {
+        for row in params.chunks(cols.max(1)) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for param in row {
@@ -1223,11 +1433,10 @@ Inner tint · Stereo spread",
                 }
                 Control::Choice(choices) => {
                     ui.add_space(6.);
+                    let current = choices.get(value as usize).copied().unwrap_or(choices[0]);
                     let r = ComboBox::from_id_salt("choice")
                         .width(62.)
-                        .selected_text(
-                            egui::RichText::new(pretty(choices[value as usize])).size(10.5),
-                        )
+                        .selected_text(egui::RichText::new(pretty(current)).size(10.5))
                         .truncate()
                         .show_ui(ui, |ui| {
                             for (i, choice) in choices.iter().enumerate() {
@@ -1659,7 +1868,35 @@ fn pretty(text: &str) -> String {
     };
     first.to_ascii_uppercase().to_string() + &chars.as_str().replace('_', " ")
 }
+fn has_deep_automation(
+    doc: &Document,
+    channel: &Channel,
+    path: &str,
+    device: &Device,
+    primary: &[&str],
+) -> bool {
+    let Some(spec) = spec(&device.kind) else {
+        return false;
+    };
+    let automation = channel.automation(&doc.project);
+    spec.params.iter().any(|p| {
+        !primary.contains(&p.name)
+            && automation
+                .get(&format!("{path}.{}", p.name))
+                .is_some_and(|lane| !lane.is_empty())
+    })
+}
+
 fn param_name(p: &Param) -> String {
+    match p.name {
+        "mid_db" => return "Mid A".into(),
+        "bell2_db" => return "Mid B".into(),
+        "mid_hz" => return "Mid A Hz".into(),
+        "bell2_hz" => return "Mid B Hz".into(),
+        "mid_q" => return "Mid A Q".into(),
+        "bell2_q" => return "Mid B Q".into(),
+        _ => {}
+    }
     for suffix in [
         "_hz",
         "_db",
@@ -1734,5 +1971,57 @@ mod tests {
             d.params.insert(name.into(), Setting::Number(hz));
             assert!((EqResponse::new(&d).db(hz) + 3.01).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn primary_params_exist_without_duplicates_and_compact_devices_stay_open() {
+        for s in specs() {
+            let d = Device {
+                kind: s.name.into(),
+                ..Device::default()
+            };
+            if let Some(primary) = primary_params(&d) {
+                let mut seen = BTreeSet::new();
+                for name in primary {
+                    assert!(
+                        s.params.iter().any(|p| p.name == *name),
+                        "{} primary param `{name}` not found in spec",
+                        s.name
+                    );
+                    assert!(
+                        seen.insert(*name),
+                        "duplicate primary param `{name}` in {}",
+                        s.name
+                    );
+                }
+                assert!(
+                    primary.len() < s.params.len(),
+                    "{} has Deep disclosure with no extra params",
+                    s.name
+                );
+            } else if matches!(
+                s.name,
+                "memory"
+                    | "gravity"
+                    | "erosion"
+                    | "mirror"
+                    | "symbiosis"
+                    | "filter"
+                    | "saturation"
+                    | "modulation"
+                    | "limiter"
+                    | "width"
+            ) {
+                assert!(s.params.len() <= 6);
+            }
+        }
+        // Delay switches between time_beats and time_ms according to sync.
+        let mut delay = Device {
+            kind: "delay".into(),
+            ..Device::default()
+        };
+        assert!(primary_params(&delay).unwrap().contains(&"time_beats"));
+        delay.params.insert("sync".into(), Setting::Switch(false));
+        assert!(primary_params(&delay).unwrap().contains(&"time_ms"));
     }
 }

@@ -110,6 +110,9 @@ pub fn add_track(p: &mut Project, base: &str, instrument: Option<Device>) -> Str
 }
 
 pub fn rename_channel(p: &mut Project, channel: &Channel, name: &str) -> Option<Channel> {
+    if name.is_empty() {
+        return None;
+    }
     match channel {
         Channel::Track(old) if !p.tracks.contains_key(name) => {
             let track = p.tracks.remove(old)?;

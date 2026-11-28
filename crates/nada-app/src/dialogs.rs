@@ -592,7 +592,7 @@ pub fn draw_export_dialog(
                 }
             });
         });
-    if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if !open || (!running && ctx.input(|i| i.key_pressed(Key::Escape))) {
         result = ExportDialogAction::Cancel;
     }
     result
