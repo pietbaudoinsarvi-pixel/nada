@@ -101,3 +101,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 15
 
 > ok hij staat op mn klembord de antrhopic
+
+### 16
+
+> You should also be able to ask the ai for suggestions on song development and keychanges etc

@@ -9,6 +9,7 @@ Status: 28 November 2026. Decided in an interview, nothing built yet.
 - The music is built from those samples and MIDI, the way a person builds a track.
 - Person and AI both build, per track. Everything the AI does stays editable by hand.
 - One prompt must be able to change many settings deeply at once.
+- The assistant also advises. Ask it for ideas on song development, key changes, arrangement or sound, and it answers from what is in the piece without changing anything. Say which idea you want and it carries it out.
 
 ## How it is built
 
@@ -36,6 +37,7 @@ Generate, play, arrange: prompt a sound, it lands as a clip or a playable instru
 - **The project is one readable file.** A project is a folder with one text file (TOML) and the audio it uses. Every track, clip, note, instrument, effect and knob is in that file by name, with the unit in the field name (`gain_db`, `cutoff_hz`). The engine only plays the file.
 - **A change is whole or not at all.** A person changes the file through the screen, a model by rewriting text. The whole file is checked before it reaches the engine, and every problem comes back with its exact place and what is allowed. One prompt is one step you can undo. We looked at MAGDA, where the AI writes a script of commands that can half apply, and chose the opposite.
 - **One table per device.** Each instrument and effect is one table of knobs (name, unit, range, default, what it does to the sound) and one processing function. The same table checks the file, writes the manual the assistant reads, draws the knobs on the screen and says what automation can reach.
+- **A piece has named sections.** Intro, verse, chorus and so on are ranges on the timeline with a name and, where it differs, their own key. They give the musician and the assistant the same words for the shape of the song, and they are where a key change is written down.
 - **Nada fits samples to the project itself.** No API takes tempo or key as a setting for a short sample, only as words in the prompt. So Nada measures tempo and key and stretches or tunes the result.
 
 ## Stack
