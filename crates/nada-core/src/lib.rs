@@ -8,6 +8,7 @@ mod history;
 pub mod live;
 pub mod measure;
 pub mod project;
+pub mod spectral;
 
 pub use audio::{Assets, Frame, Peaks, Waveform};
 pub use engine::{ChannelMeter, Engine};
