@@ -408,3 +408,9 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 81
 
 > ja en de kadans van sg en die maharishi
+
+### 82
+
+> oh voor nu hoeven de wavs niet
+> wel als optie in de DAW natuurlijk
+> alleen mp3
