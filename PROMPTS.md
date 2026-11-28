@@ -444,3 +444,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 89
 
 > WE moeten trouwens aggresievere punk/midwest emo gitaarSTRUCTUREN hebben niet enkele tonen maar chord achtig ofzo of een analoog in boven en ondertonen die in een neuraldsp gestopt word of in een gesneden sampler
+
+### 90
+
+> MAar hoe heb je dat warpen zo snel gebouwt... Dat kan toch bijna niet dan heb je het denk ik niet zo extreem organisch en neural achtig en slim gedaan als ik bedoelde het warpen
+> niet simpele punk chords maar midwest emo style voicings etc
