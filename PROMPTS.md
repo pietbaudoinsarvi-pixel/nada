@@ -241,3 +241,11 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 42
 
 > ja eigenlijk moet je met die 4-6 ziel knoppen en een paar simpele dingen en prompts hele nieuwe werelden kunnen scheppen met een oneindige variatie
+
+### 43
+
+> In a way a sleeping person is really dead. And almost everyone is asleep. Only for moments for a few moments in the whole life do we bcome aware and thos moments are either in deep moments of love which are rare it happens only to a few people to very few. And when it happens everyone will feel that that man has gone mad because he becomes so different because he comes to see things in a different colour with a different music with a different light. << this illustrates what we are trying to make we do it reversed we make the different music to wake people up irrevocably! Osho further illustrates the state of being asleep as a lack of rememberance that : Tat tvam asi. I am that it is hard to remember even for a few seconds your name, like really keep it in your attention, focus. Awake people have continuous attention for the whole
+
+### 44
+
+> Ja maar wat doet mijn vorige prompt met je wat inspireerd het je om van nada shesha te maken

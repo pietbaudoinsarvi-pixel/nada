@@ -42,6 +42,8 @@ pub enum AudioCommand {
     Metronome(Option<f64>),
     /// Read gain reduction for these named effects on this channel.
     Watch(Option<Channel>, Vec<String>),
+    /// Capture the last few seconds of master output (Shesha remainder).
+    CaptureRemainder(f32),
     Shutdown,
 }
 
@@ -73,6 +75,7 @@ pub enum Event {
     CaptureProgress(String, f64, f64),
     Captured(Capture),
     CaptureEnded,
+    Remainder(Vec<Frame>),
     RetrySilent(String),
 }
 
@@ -333,6 +336,14 @@ impl Audio {
                 }
             }
             AudioCommand::FinishCapture => self.finish(emit)?,
+            AudioCommand::CaptureRemainder(seconds) => {
+                let frames = self
+                    .live
+                    .as_ref()
+                    .map(|live| live.capture_remainder(seconds))
+                    .unwrap_or_default();
+                emit(Event::Remainder(frames));
+            }
             AudioCommand::Shutdown => (),
         }
         Ok(())

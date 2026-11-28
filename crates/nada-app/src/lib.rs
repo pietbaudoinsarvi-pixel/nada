@@ -511,6 +511,31 @@ impl Studio {
                     self.capture_started = None;
                 }
                 AudioEvent::Captured(take) => self.send(Command::Record(take)),
+                AudioEvent::Remainder(frames) => {
+                    if frames.is_empty() {
+                        self.notice("Nothing audible in the last 4 seconds to capture");
+                    } else if let Some(doc) = self.doc.clone() {
+                        match dialogs::save_painted_wav_into_project(
+                            &doc.dir,
+                            &doc.project,
+                            "remainder",
+                            &frames,
+                            Some("Captured live remainder (Shesha)"),
+                        ) {
+                            Ok(saved) => {
+                                let name = saved.name.clone();
+                                let mut project = doc.project.clone();
+                                project.sounds.insert(saved.name, saved.sound);
+                                self.edit(&doc, project);
+                                self.sounds_open = true;
+                                self.notice(format!(
+                                    "Captured remainder as {name} — ready for Paint or Chimera"
+                                ));
+                            }
+                            Err(error) => self.error(error),
+                        }
+                    }
+                }
             }
         }
         self.poll_stage();

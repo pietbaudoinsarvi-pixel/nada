@@ -514,6 +514,18 @@ impl Studio {
                         self.monitoring = !self.monitoring;
                         self.audio(AudioCommand::Monitor(self.monitoring));
                     }
+                    if ui
+                        .add_enabled(
+                            self.doc.is_some(),
+                            egui::Button::new(if tight { "Rem" } else { "Remainder" }),
+                        )
+                        .on_hover_text(
+                            "Capture Remainder (Shesha) · freeze the last 4 s of sounding audio into a new sound",
+                        )
+                        .clicked()
+                    {
+                        self.audio(AudioCommand::CaptureRemainder(4.0));
+                    }
                 });
             },
         );
