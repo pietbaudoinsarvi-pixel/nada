@@ -418,3 +418,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 83
 
 > bij imagine the threshold is het alleen jammer dat gedurende de echte breakdown in het begin en aan het eind als die kickdrum echt losgaat die harmonische onderlaag veel te zacht staat
+
+### 84
+
+> Ik vind alleen dat de gestructureerde stukken nu niet die onderlagen hebben die wel iets unieker zijn zegmaar en organish
