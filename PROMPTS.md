@@ -257,3 +257,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 46
 
 > wat doen de indiers met traditionele indiase klassieke muziek voor dingen met ritme?
+
+### 47
+
+> Ok en als je dat nou combineerd met afrikaanse ritmes en met het beste van westerse muziek zonder in te leveren op onze kernconcepten? Wat gebeurt er dan
