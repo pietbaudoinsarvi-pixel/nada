@@ -212,3 +212,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 35
 
 > kan je ook nsynth/nsynth super en andere neural instruments installeren en ze dan op een creatieve extreem experimentele manier implementeren dus ze alleen als de basis gebruiken maar zorgen dat je ze kan combineren: Zorg ook dat we wat neural amp modelling hebben. IS allemaal open source t vinden
+
+### 36
+
+> of misscien eeft google ondertussen veel mooiere speeltjes
+> also invent 5 original audio effects that have never been made before be creative
