@@ -269,3 +269,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 49
 
 > akkoord bouw
+
+### 50
+
+> kijk het weer goed na met neon achteraf
