@@ -182,3 +182,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 29
 
 > ok maar ik zie je geen codex en claude code cli's inzetten die kan je gewoon aanroepen vind uit hoe en zet meer subagents tegelijk aan
+
+### 30
+
+> voor codex vooral sol6.2 gebruiken voor claude code opus 5.5 en fable 5.2
