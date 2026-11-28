@@ -273,6 +273,111 @@ impl Studio {
                                     ui.close();
                                 }
                             }
+                            ui.separator();
+                            ui.label(label("ORGANIC UNDERLAYERS"));
+                            if ui
+                                .button("Organic Bed (Chimera + Moss + Resonator)")
+                                .on_hover_text(
+                                    "Living organic harmonic bed (chaos 58%) that keeps structured sections alive and unique",
+                                )
+                                .clicked()
+                            {
+                                let mut project = doc.project.clone();
+                                let name = nada_core::cadence::add_organic_underlayer(
+                                    &mut project,
+                                    nada_core::cadence::UnderlayerStyle::LivingBed,
+                                );
+                                self.select(Channel::Track(name), None);
+                                self.edit(doc, project);
+                                ui.close();
+                            }
+                            if ui
+                                .button("Ghost Kala (Organic Rhythm Bed)")
+                                .on_hover_text(
+                                    "Whisper-quiet living wood/mycelium Kala pulse underneath structured drums",
+                                )
+                                .clicked()
+                            {
+                                let mut project = doc.project.clone();
+                                let name = nada_core::cadence::add_organic_underlayer(
+                                    &mut project,
+                                    nada_core::cadence::UnderlayerStyle::GhostKala,
+                                );
+                                self.select(Channel::Track(name), None);
+                                self.edit(doc, project);
+                                ui.close();
+                            }
+                            ui.menu_button("Speech Cadence (Osho / SG / Maharishi)", |ui| {
+                                let bars = ((doc.end / bar_beats(&doc.project)).ceil() as usize)
+                                    .clamp(8, 32);
+                                let bpb = bar_beats(&doc.project);
+                                if ui
+                                    .button("Osho Pauses → Tide Wave")
+                                    .on_hover_text(
+                                        "Map Osho's dramatic silences onto the global Order ↔ Chaos Tide wave",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let a = nada_core::cadence::from_profile(
+                                        nada_core::cadence::SpeechProfile::Osho,
+                                        bars,
+                                        bpb,
+                                    );
+                                    nada_core::cadence::apply_pauses_to_tide(&mut project, &a, true);
+                                    self.show_tide = true;
+                                    self.edit(doc, project);
+                                    self.notice("Applied Osho pauses to the Tide wave");
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Sadhguru Cadence → Organic Kala")
+                                    .on_hover_text(
+                                        "Grounded resonant baritone syllable pulse as a living Kala layer",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let a = nada_core::cadence::from_profile(
+                                        nada_core::cadence::SpeechProfile::Sadhguru,
+                                        bars,
+                                        bpb,
+                                    );
+                                    let name = nada_core::cadence::add_cadence_track(
+                                        &mut project,
+                                        &a,
+                                        nada_core::cadence::CadenceTarget::Kala,
+                                        "sadhguru",
+                                    );
+                                    self.select(Channel::Track(name), None);
+                                    self.edit(doc, project);
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Maharishi Wave → Bansuri Melody")
+                                    .on_hover_text(
+                                        "Lilting melodic speech cadence translated into legato Bansuri meend glides",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let a = nada_core::cadence::from_profile(
+                                        nada_core::cadence::SpeechProfile::Maharishi,
+                                        bars,
+                                        bpb,
+                                    );
+                                    let name = nada_core::cadence::add_cadence_track(
+                                        &mut project,
+                                        &a,
+                                        nada_core::cadence::CadenceTarget::Bansuri,
+                                        "maharishi",
+                                    );
+                                    self.select(Channel::Track(name), None);
+                                    self.edit(doc, project);
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
                             if ui.button("Return track").clicked() {
                                 let mut project = doc.project.clone();
                                 let name = unique("return", |n| project.returns.contains_key(n));

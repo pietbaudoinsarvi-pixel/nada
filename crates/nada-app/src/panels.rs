@@ -1134,6 +1134,10 @@ impl Studio {
             let mut alchemy = None;
             let mut paint = None;
             let mut chimera = None;
+            let mut neural_drone = None;
+            let mut speech_pauses = None;
+            let mut speech_kala = None;
+            let mut speech_bansuri = None;
             ScrollArea::vertical()
                 .id_salt("sound_bank")
                 .max_height(list_height)
@@ -1209,6 +1213,15 @@ impl Studio {
                                         remove = Some(name.clone());
                                     }
                                     if ui
+                                        .small_button(small("Drone"))
+                                        .on_hover_text(
+                                            "Neural Voice-Drone: distill into Chimera + Glass Resonator + Moss underlayer",
+                                        )
+                                        .clicked()
+                                    {
+                                        neural_drone = Some(name.clone());
+                                    }
+                                    if ui
                                         .small_button(small("Distill"))
                                         .on_hover_text("Distill spectral DNA into a playable Chimera instrument")
                                         .clicked()
@@ -1240,6 +1253,22 @@ impl Studio {
                             }
                             if ui.button("Morph in Chimera").clicked() {
                                 chimera = Some(name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Voice → Neural Drone Underlayer").clicked() {
+                                neural_drone = Some(name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Speech Pauses → Tide Wave").clicked() {
+                                speech_pauses = Some(name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Speech Cadence → Kala Rhythm").clicked() {
+                                speech_kala = Some(name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Speech Melody → Bansuri").clicked() {
+                                speech_bansuri = Some(name.clone());
                                 ui.close();
                             }
                             ui.separator();
@@ -1276,6 +1305,68 @@ impl Studio {
             }
             if let Some(name) = chimera {
                 self.assign_to_chimera(doc, doc.project.clone(), &name);
+            }
+            if let Some(name) = neural_drone {
+                let mut project = doc.project.clone();
+                match nada_core::cadence::add_voice_neural_drone(&mut project, &name) {
+                    Ok(track) => {
+                        self.select(Channel::Track(track.clone()), None);
+                        self.edit(doc, project);
+                        self.notice(format!("Created neural drone underlayer {track} from {name}"));
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            if let Some(name) = speech_pauses
+                && let Some(frames) = doc.assets.sound_frames(&name)
+            {
+                let analysis =
+                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let mut project = doc.project.clone();
+                nada_core::cadence::apply_pauses_to_tide(&mut project, &analysis, true);
+                self.show_tide = true;
+                self.edit(doc, project);
+                self.notice(format!(
+                    "Mapped {} speech pauses from {name} onto the Tide wave",
+                    analysis.pauses.len()
+                ));
+            }
+            if let Some(name) = speech_kala
+                && let Some(frames) = doc.assets.sound_frames(&name)
+            {
+                let analysis =
+                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let mut project = doc.project.clone();
+                let track = nada_core::cadence::add_cadence_track(
+                    &mut project,
+                    &analysis,
+                    nada_core::cadence::CadenceTarget::Kala,
+                    &name,
+                );
+                self.select(Channel::Track(track.clone()), None);
+                self.edit(doc, project);
+                self.notice(format!(
+                    "Extracted {} syllable beats from {name} into {track}",
+                    analysis.onsets.len()
+                ));
+            }
+            if let Some(name) = speech_bansuri
+                && let Some(frames) = doc.assets.sound_frames(&name)
+            {
+                let analysis =
+                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let mut project = doc.project.clone();
+                let track = nada_core::cadence::add_cadence_track(
+                    &mut project,
+                    &analysis,
+                    nada_core::cadence::CadenceTarget::Bansuri,
+                    &name,
+                );
+                self.select(Channel::Track(track.clone()), None);
+                self.edit(doc, project);
+                self.notice(format!(
+                    "Extracted speech melody from {name} into Bansuri track {track}"
+                ));
             }
             if self.sound.composer {
                 ui.add_space(8.);

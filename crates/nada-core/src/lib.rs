@@ -1,5 +1,6 @@
 //! Nada's public project, revision and playback interfaces.
 mod audio;
+pub mod cadence;
 pub mod devices;
 mod dsp;
 mod engine;

@@ -102,6 +102,11 @@ const AWAKEN_VIBES: &[&str] = &[
     "weather the edges with rust and wind",
     "open a sudden threshold of stillness",
     "weave a quiet swarm beneath the harmony",
+    "slip a living moss-and-voice underlayer beneath the structure",
+    "carve long Osho-like pauses into the tide wave",
+    "distill a voice into a neural glass-resonator drone",
+    "let a bamboo bansuri glide across the chord changes",
+    "let a ghost mycelium Kala breathe underneath the groove",
 ];
 
 /// Deterministic splitmix64 PRNG so every seed is reproducible in tests and unique in use.

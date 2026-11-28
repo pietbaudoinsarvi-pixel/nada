@@ -28,6 +28,7 @@ nada devices
 nada measure <dir>
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
+nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kala|bansuri|guitar|drone|bed|ghost-kala>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -312,8 +313,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
             return Ok(());
         }
-        "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "undo"
-        | "redo" | "ask" | "sound" => {}
+        "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
+        | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -335,6 +336,108 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "cadence" {
+        let source = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("cadence requires <sound>, osho, sadhguru, or maharishi")?;
+        let mode = match args.next() {
+            None => "pauses-to-tide".to_owned(),
+            Some(flag) if flag == "--mode" => args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or("--mode requires pauses-to-tide, kala, bansuri, guitar, drone, bed, or ghost-kala")?,
+            _ => return Err("cadence accepts <source> [--mode <mode>]".into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        let summary = match mode.as_str() {
+            "drone" => {
+                let name = nada_core::cadence::add_voice_neural_drone(&mut project, &source)?;
+                format!("Created neural voice-drone underlayer {name:?} from {source:?}.")
+            }
+            "bed" => {
+                let name = nada_core::cadence::add_organic_underlayer(
+                    &mut project,
+                    nada_core::cadence::UnderlayerStyle::LivingBed,
+                );
+                format!("Added living organic Chimera underlayer {name:?}.")
+            }
+            "ghost-kala" => {
+                let name = nada_core::cadence::add_organic_underlayer(
+                    &mut project,
+                    nada_core::cadence::UnderlayerStyle::GhostKala,
+                );
+                format!("Added ghost Kala organic rhythm underlayer {name:?}.")
+            }
+            other => {
+                let analysis = if let Some(frames) = session.assets().sound_frames(&source) {
+                    nada_core::cadence::analyse_audio(&frames, project.tempo_bpm)
+                } else {
+                    let profile = nada_core::cadence::SpeechProfile::parse(&source)?;
+                    let bpb = f64::from(project.time_signature[0]) * 4.0
+                        / f64::from(project.time_signature[1]);
+                    nada_core::cadence::from_profile(profile, 16, bpb)
+                };
+                match other {
+                    "pauses-to-tide" => {
+                        nada_core::cadence::apply_pauses_to_tide(&mut project, &analysis, true);
+                        format!(
+                            "Applied {} pauses from {source:?} onto project [[tide]].",
+                            analysis.pauses.len()
+                        )
+                    }
+                    "kala" => {
+                        let name = nada_core::cadence::add_cadence_track(
+                            &mut project,
+                            &analysis,
+                            nada_core::cadence::CadenceTarget::Kala,
+                            &source,
+                        );
+                        format!(
+                            "Extracted {} speech beats from {source:?} into Kala track {name:?}.",
+                            analysis.onsets.len()
+                        )
+                    }
+                    "bansuri" => {
+                        let name = nada_core::cadence::add_cadence_track(
+                            &mut project,
+                            &analysis,
+                            nada_core::cadence::CadenceTarget::Bansuri,
+                            &source,
+                        );
+                        format!(
+                            "Extracted speech melody from {source:?} into Bansuri track {name:?}."
+                        )
+                    }
+                    "guitar" => {
+                        let name = nada_core::cadence::add_cadence_track(
+                            &mut project,
+                            &analysis,
+                            nada_core::cadence::CadenceTarget::Guitar,
+                            &source,
+                        );
+                        format!(
+                            "Extracted speech phrasing from {source:?} into Guitar track {name:?}."
+                        )
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unknown cadence mode {other:?}; use pauses-to-tide, kala, bansuri, guitar, drone, bed, or ghost-kala"
+                        ));
+                    }
+                }
+            }
+        };
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        println!("{summary}");
+        return Ok(());
     }
     if command == "distill" {
         let sound_name = args
