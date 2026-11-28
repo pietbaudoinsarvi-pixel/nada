@@ -29,6 +29,7 @@ nada measure <dir>
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
 nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kala|bansuri|guitar|drone|bed|ghost-kala>]
+nada warp <dir> <0..1|off> [--bars <1..256>] [--invert <track>] [--follow <track>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
@@ -314,7 +315,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             return Ok(());
         }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
-        | "undo" | "redo" | "ask" | "sound" => {}
+        | "warp" | "undo" | "redo" | "ask" | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -336,6 +337,82 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         _ => {}
+    }
+    if command == "warp" {
+        let raw_amount = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("warp requires an amount in 0..1 or 'off'")?;
+        let amount = if raw_amount.eq_ignore_ascii_case("off") {
+            0.0
+        } else {
+            let v = raw_amount
+                .parse::<f64>()
+                .map_err(|_| "warp amount must be a number in 0..1 or 'off'")?;
+            if !(0.0..=1.0).contains(&v) {
+                return Err("warp amount must be in 0..1".into());
+            }
+            v
+        };
+        let mut bars: Option<f64> = None;
+        let mut invert_tracks: Vec<String> = Vec::new();
+        let mut follow_tracks: Vec<String> = Vec::new();
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or("expected a warp option")?;
+            let val = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or_else(|| format!("missing value for {flag}"))?;
+            match flag {
+                "--bars" => {
+                    let b = val
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|b| (1.0..=256.0).contains(b))
+                        .ok_or("--bars requires a number in 1..256")?;
+                    bars = Some(b);
+                }
+                "--invert" => invert_tracks.push(val),
+                "--follow" => follow_tracks.push(val),
+                _ => {
+                    return Err(format!(
+                        "unknown warp option {flag}; use --bars, --invert, or --follow"
+                    ));
+                }
+            }
+        }
+        let session = Session::open(&dir)?;
+        let mut project = session.project.clone();
+        project.warp = amount;
+        if let Some(b) = bars {
+            project.warp_bars = b;
+        }
+        for name in &invert_tracks {
+            let t = project
+                .tracks
+                .get_mut(name)
+                .ok_or_else(|| format!("no track named {name:?} in project"))?;
+            t.tide_follow = Some(-1.0);
+        }
+        for name in &follow_tracks {
+            let t = project
+                .tracks
+                .get_mut(name)
+                .ok_or_else(|| format!("no track named {name:?} in project"))?;
+            t.tide_follow = Some(1.0);
+        }
+        let text = project.to_text()?;
+        nada_core::commit(&dir, &text)?;
+        if amount == 0.0 {
+            println!("Continuous Structure ↔ Chaos warp turned off.");
+        } else {
+            println!(
+                "Set continuous Structure ↔ Chaos warp to {}% ({:.0} bars).",
+                (amount * 100.0).round() as u32,
+                project.warp_bars
+            );
+        }
+        return Ok(());
     }
     if command == "cadence" {
         let source = args

@@ -11,7 +11,7 @@ use crate::audio::Frame;
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
 use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
 use crate::project::{
-    Bus, Clip, Device, Target, TidePoint, Track, parse_tuned_notes, resolve_target, tide_value,
+    Bus, Clip, Device, Target, TidePoint, Track, parse_tuned_notes, resolve_target, tide_with_warp,
 };
 use crate::{Assets, Project, SAMPLE_RATE};
 
@@ -235,6 +235,31 @@ enum TideInstKind {
     Chimera,
     Bansuri,
     Guitar,
+    Synth,
+    Kit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TideFxWarp {
+    None,
+    ExperimentalMix(usize),
+    NeuralAmp {
+        morph: usize,
+        mutate: usize,
+        feedback: usize,
+    },
+    Reverb {
+        shimmer: usize,
+        mod_depth: usize,
+    },
+    Delay {
+        feedback: usize,
+        mix: usize,
+    },
+    Modulation {
+        depth: usize,
+        mix: usize,
+    },
 }
 
 // One signal path for tracks, returns and the master. A bus simply has no sources.
@@ -243,7 +268,7 @@ struct Strip {
     tide_inst: TideInstKind,
     effects: Vec<Processor<Effect>>,
     effect_names: Vec<String>,
-    tide_fx_mix_slot: Vec<Option<usize>>,
+    tide_fx_warp: Vec<TideFxWarp>,
     bypassed: Vec<(bool, Gate)>,
     bypass_delay: Vec<DelayLine>,
     detectors: Vec<Option<usize>>,
@@ -448,28 +473,57 @@ impl Strip {
             Some("chimera") => TideInstKind::Chimera,
             Some("bansuri") => TideInstKind::Bansuri,
             Some("guitar") => TideInstKind::Guitar,
+            Some("synth") => TideInstKind::Synth,
+            Some("kit") => TideInstKind::Kit,
             _ => TideInstKind::None,
         };
-        let tide_fx_mix_slot: Vec<Option<usize>> = effects
+        let tide_fx_warp: Vec<TideFxWarp> = effects
             .iter()
             .map(|e| {
-                if matches!(
-                    e.spec.name,
-                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis"
-                ) {
-                    e.spec.params.iter().position(|p| p.name == "mix")
-                } else {
-                    None
+                let slot = |name: &str| e.spec.params.iter().position(|p| p.name == name);
+                match e.spec.name {
+                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis" => {
+                        slot("mix").map_or(TideFxWarp::None, TideFxWarp::ExperimentalMix)
+                    }
+                    "neural_amp" => match (slot("morph"), slot("mutate"), slot("feedback")) {
+                        (Some(morph), Some(mutate), Some(feedback)) => TideFxWarp::NeuralAmp {
+                            morph,
+                            mutate,
+                            feedback,
+                        },
+                        _ => TideFxWarp::None,
+                    },
+                    "reverb" => match (slot("shimmer"), slot("mod_depth")) {
+                        (Some(shimmer), Some(mod_depth)) => {
+                            TideFxWarp::Reverb { shimmer, mod_depth }
+                        }
+                        _ => TideFxWarp::None,
+                    },
+                    "delay" => match (slot("feedback"), slot("mix")) {
+                        (Some(feedback), Some(mix)) => TideFxWarp::Delay { feedback, mix },
+                        _ => TideFxWarp::None,
+                    },
+                    "modulation" => match (slot("depth"), slot("mix")) {
+                        (Some(depth), Some(mix)) => TideFxWarp::Modulation { depth, mix },
+                        _ => TideFxWarp::None,
+                    },
+                    _ => TideFxWarp::None,
                 }
             })
             .collect();
-        let tide_active = !routing.project.tide.is_empty();
+        let tide_active = routing.project.has_tide_or_warp();
         let chaos_active = tide_active || chaos_base.is_some() || tide_follow.is_some();
         let init_global = routing.project.tide_at_beat(0.0);
         let init_follow = tide_follow.unwrap_or(if tide_active { 1.0 } else { 0.0 });
-        let init_base = chaos_base.unwrap_or(if tide_active { init_global } else { 0.5 });
+        let init_target = if init_follow < 0.0 {
+            1.0 - init_global
+        } else {
+            init_global
+        };
+        let init_weight = init_follow.abs().clamp(0.0, 1.0);
+        let init_base = chaos_base.unwrap_or(if tide_active { init_target } else { 0.5 });
         let init_chaos = if chaos_active {
-            (init_base * (1.0 - init_follow) + init_global * init_follow).clamp(0.0, 1.0)
+            (init_base * (1.0 - init_weight) + init_target * init_weight).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -478,7 +532,7 @@ impl Strip {
             tide_inst,
             effects,
             effect_names,
-            tide_fx_mix_slot,
+            tide_fx_warp,
             bypassed: fx
                 .iter()
                 .map(|device| (device.bypass, Gate(None)))
@@ -505,8 +559,14 @@ impl Strip {
             return None;
         }
         let follow = self.tide_follow.unwrap_or(if tide_active { 1.0 } else { 0.0 });
-        let base = self.chaos_base.unwrap_or(if tide_active { global_tide } else { 0.5 });
-        let target = (base * (1.0 - follow) + global_tide * follow).clamp(0.0, 1.0);
+        let wave = if follow < 0.0 {
+            1.0 - global_tide
+        } else {
+            global_tide
+        };
+        let weight = follow.abs().clamp(0.0, 1.0);
+        let base = self.chaos_base.unwrap_or(if tide_active { wave } else { 0.5 });
+        let target = (base * (1.0 - weight) + wave * weight).clamp(0.0, 1.0);
         self.chaos_ramp.set(target, !snap);
         Some(self.chaos_ramp.next())
     }
@@ -581,6 +641,7 @@ impl Strip {
             .unwrap_or(0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process(
         &mut self,
         mut frame: Frame,
@@ -588,13 +649,14 @@ impl Strip {
         dry: &[Frame],
         audible: bool,
         chaos: Option<f64>,
+        warp: f64,
     ) -> (Frame, f32) {
         let mut min_gr_db = 0.0f32;
         let mut eff_vals = [0.0f64; 32];
-        for (((((fx, mix_slot), detector), det_delay), (bypassed, gate)), dry_delay) in self
+        for (((((fx, fx_warp), detector), det_delay), (bypassed, gate)), dry_delay) in self
             .effects
             .iter_mut()
-            .zip(&self.tide_fx_mix_slot)
+            .zip(&self.tide_fx_warp)
             .zip(&self.detectors)
             .zip(&mut self.detector_pdc)
             .zip(&mut self.bypassed)
@@ -605,13 +667,53 @@ impl Strip {
             let delayed_dry = dry_delay.process(frame);
             let aligned_det = detector.map(|i| det_delay.process(dry[i]));
             // Keep the delay lines and envelopes current while bypassed.
-            let params: &[f64] = if let (Some(c), Some(slot)) = (chaos, *mix_slot) {
+            let params: &[f64] = if let Some(c) = chaos {
                 let n = fx.values.len().min(eff_vals.len());
-                eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                if slot < n {
-                    eff_vals[slot] = (eff_vals[slot] * c.powf(1.15)).clamp(0.0, 1.0);
+                let w = warp.clamp(0.0, 1.0);
+                match *fx_warp {
+                    TideFxWarp::ExperimentalMix(slot) if slot < n => {
+                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                        eff_vals[slot] = (eff_vals[slot] * c.powf(1.15)).clamp(0.0, 1.0);
+                        &eff_vals[..n]
+                    }
+                    TideFxWarp::NeuralAmp {
+                        morph,
+                        mutate,
+                        feedback,
+                    } if w > 0.0 && morph < n && mutate < n && feedback < n => {
+                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                        let lift = w * c * c;
+                        eff_vals[morph] = (eff_vals[morph] + (1.0 - eff_vals[morph]) * 0.55 * w * c).clamp(0.0, 1.0);
+                        eff_vals[mutate] = (eff_vals[mutate] + 0.32 * lift).clamp(0.0, 1.0);
+                        eff_vals[feedback] = (eff_vals[feedback] + 0.18 * lift).clamp(0.0, 0.85);
+                        &eff_vals[..n]
+                    }
+                    TideFxWarp::Reverb { shimmer, mod_depth }
+                        if w > 0.0 && shimmer < n && mod_depth < n =>
+                    {
+                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                        eff_vals[shimmer] = (eff_vals[shimmer] + 0.35 * w * c * c).clamp(0.0, 1.0);
+                        eff_vals[mod_depth] = (eff_vals[mod_depth] * (0.75 + 0.65 * w * c)).clamp(0.0, 2.0);
+                        &eff_vals[..n]
+                    }
+                    TideFxWarp::Delay { feedback, mix }
+                        if w > 0.0 && feedback < n && mix < n =>
+                    {
+                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                        eff_vals[feedback] = (eff_vals[feedback] + 0.22 * w * c).clamp(0.0, 0.90);
+                        eff_vals[mix] = (eff_vals[mix] * (0.70 + 0.65 * c)).clamp(0.0, 1.0);
+                        &eff_vals[..n]
+                    }
+                    TideFxWarp::Modulation { depth, mix }
+                        if w > 0.0 && depth < n && mix < n =>
+                    {
+                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                        eff_vals[depth] = (eff_vals[depth] + 0.35 * w * c).clamp(0.0, 1.0);
+                        eff_vals[mix] = (eff_vals[mix] * (0.45 + 0.85 * c)).clamp(0.0, 1.0);
+                        &eff_vals[..n]
+                    }
+                    _ => &fx.values,
                 }
-                &eff_vals[..n]
             } else {
                 &fx.values
             };
@@ -963,12 +1065,14 @@ impl Source {
     fn sample(
         &mut self,
         pos: u64,
+        beat: f64,
         sounds: &[Arc<[Frame]>],
         roots: &[u8],
         tempo: f64,
         running: bool,
         transport: bool,
         chaos: Option<f64>,
+        warp: f64,
     ) -> Frame {
         let clip = if running {
             self.clip_sample(pos)
@@ -977,6 +1081,7 @@ impl Source {
         };
         let mut sum = self.clip_cut.process(clip);
         let tide_inst = self.strip.tide_inst;
+        let w = warp.clamp(0.0, 1.0);
         if let Some(instrument) = &mut self.strip.instrument {
             let mut eff_vals = [0.0f64; 32];
             let params: &[f64] = if let Some(c) = chaos
@@ -996,24 +1101,53 @@ impl Source {
                         }
                     }
                     TideInstKind::Chimera => {
-                        // body_warp=4, orbit_depth=8, mutate=10
+                        // morph_x=0, morph_y=1, body_warp=4, breath=6, orbit_depth=8, mutate=10
                         if n > 10 {
+                            if w > 0.0 {
+                                let ox = (beat * 0.37).sin() * 0.28 * w * c;
+                                let oy = (beat * 0.23 + 1.1).cos() * 0.28 * w * c;
+                                eff_vals[0] = (eff_vals[0] + ox).clamp(0.0, 1.0);
+                                eff_vals[1] = (eff_vals[1] + oy).clamp(0.0, 1.0);
+                                eff_vals[6] = (eff_vals[6] + 0.25 * w * c).clamp(0.0, 1.0);
+                            }
                             eff_vals[4] *= c;
                             eff_vals[8] *= c;
                             eff_vals[10] *= c;
                         }
                     }
                     TideInstKind::Bansuri => {
-                        // breath=1, meend_ms=3
-                        if n > 3 {
+                        // breath=1, meend_ms=3, vibrato_depth=5
+                        if n > 5 {
                             eff_vals[1] = (eff_vals[1] * (0.72 + 0.38 * c)).min(1.0);
                             eff_vals[3] = (eff_vals[3] * (0.60 + 0.65 * c)).min(1500.0);
+                            if w > 0.0 {
+                                eff_vals[5] = (eff_vals[5] * (0.75 + 0.65 * w * c)).min(1.0);
+                            }
                         }
                     }
                     TideInstKind::Guitar => {
-                        // ring=3
-                        if n > 3 {
-                            eff_vals[3] = (eff_vals[3] * (0.65 + 0.45 * c)).min(1.0);
+                        // ring=3, cutoff_hz=7
+                        if n > 7 {
+                            eff_vals[3] = (eff_vals[3] * (0.65 + 0.45 * c) + 0.22 * w * c).min(1.0);
+                            if w > 0.0 {
+                                eff_vals[7] = (eff_vals[7] * (1.0 - 0.22 * w * c)).clamp(200.0, 18000.0);
+                            }
+                        }
+                    }
+                    TideInstKind::Synth => {
+                        // detune_cents=1, cutoff_hz=2, resonance=5
+                        if w > 0.0 && n > 5 {
+                            let lift = w * c * c;
+                            eff_vals[1] = (eff_vals[1] + 22.0 * lift).clamp(-100.0, 100.0);
+                            eff_vals[2] = (eff_vals[2] * (0.85 + 0.65 * w * c)).clamp(20.0, 22000.0);
+                            eff_vals[5] = (eff_vals[5] + 2.4 * lift).clamp(0.5, 12.0);
+                        }
+                    }
+                    TideInstKind::Kit => {
+                        // tone=2, room=4
+                        if w > 0.0 && n > 4 {
+                            eff_vals[2] = (eff_vals[2] - 0.18 * w * c).clamp(-1.0, 1.0);
+                            eff_vals[4] = (eff_vals[4] + 0.38 * w * c).clamp(0.0, 1.0);
                         }
                     }
                     TideInstKind::None => {}
@@ -1030,7 +1164,19 @@ impl Source {
                 let n = &self.notes[index];
                 let (_, end) = n.span(lap, tempo);
                 if end > pos {
-                    let (_, velocity, cents) = n.on(lap);
+                    let (_, velocity, mut cents) = n.on(lap);
+                    if w > 0.0
+                        && let Some(c) = chaos
+                    {
+                        // Crystal in-tune near Structure (c≈0); organic microtonal drift near Chaos (c→1).
+                        let seed_phase = ((n.seed & 0xFFFF) as f64) * 0.000_095_873_8;
+                        let drift = (beat * std::f64::consts::FRAC_PI_4 + seed_phase).sin()
+                            * 34.0
+                            * w
+                            * c
+                            * c;
+                        cents = (cents + drift as f32).clamp(-1200.0, 1200.0);
+                    }
                     instrument.dsp.note_on(
                         n.pitch,
                         cents,
@@ -1078,6 +1224,9 @@ pub struct Engine {
     total_latency: usize,
     preroll_done: bool,
     tempo: f64,
+    beats_per_bar: f64,
+    warp: f64,
+    warp_bars: f64,
     tide: Vec<TidePoint>,
     last_tide: f32,
     source_chaos: Vec<Option<f64>>,
@@ -1234,6 +1383,9 @@ impl Engine {
             total_latency,
             preroll_done: false,
             tempo,
+            beats_per_bar: project.beats_per_bar(),
+            warp: project.warp,
+            warp_bars: project.warp_bars,
             last_tide: project.tide_at_beat(0.0) as f32,
             tide: project.tide.clone(),
             source_chaos: vec![None; track_count],
@@ -1529,10 +1681,16 @@ impl Engine {
     #[inline]
     fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
         let pos = self.dsp_position;
-        let tide_active = !self.tide.is_empty();
+        let beat = pos as f64 * self.tempo / (60.0 * f64::from(SAMPLE_RATE));
+        let tide_active = !self.tide.is_empty() || self.warp > 0.0;
         let global_tide = if tide_active {
-            let beat = pos as f64 * self.tempo / (60.0 * f64::from(SAMPLE_RATE));
-            tide_value(&self.tide, beat)
+            tide_with_warp(
+                &self.tide,
+                beat,
+                self.warp,
+                self.warp_bars,
+                self.beats_per_bar,
+            )
         } else {
             0.5
         };
@@ -1562,12 +1720,14 @@ impl Engine {
         {
             *dry = source.sample(
                 pos,
+                beat,
                 &self.assets.samples,
                 &self.roots,
                 self.tempo,
                 running,
                 transport,
                 chaos,
+                self.warp,
             );
         }
         for (i, ((source, pdc), &chaos)) in self
@@ -1579,10 +1739,14 @@ impl Engine {
         {
             let audible =
                 self.stem.is_none_or(|s| s == i) && (!track_solo || source.strip.mixer.solo());
-            let (raw_sig, gr) =
-                source
-                    .strip
-                    .process(self.dry[i], self.tempo, &self.dry, audible, chaos);
+            let (raw_sig, gr) = source.strip.process(
+                self.dry[i],
+                self.tempo,
+                &self.dry,
+                audible,
+                chaos,
+                self.warp,
+            );
             let signal = pdc.process(raw_sig);
             if meter {
                 accumulate_peak(&mut self.peaks[i], signal);
@@ -1597,6 +1761,7 @@ impl Engine {
             }
         }
         let mut mix = self.direct_pdc.process(direct_mix);
+        let return_chaos = (self.warp > 0.0).then_some(global_tide);
         for (i, ((bus, input), pdc)) in self
             .returns
             .iter_mut()
@@ -1605,7 +1770,14 @@ impl Engine {
             .enumerate()
         {
             let audible = !return_solo || bus.mixer.solo();
-            let (raw_sig, gr) = bus.process(*input, self.tempo, &self.dry, audible, None);
+            let (raw_sig, gr) = bus.process(
+                *input,
+                self.tempo,
+                &self.dry,
+                audible,
+                return_chaos,
+                self.warp,
+            );
             let signal = pdc.process(raw_sig);
             if meter {
                 accumulate_peak(&mut self.return_peaks[i], signal);
@@ -1614,7 +1786,9 @@ impl Engine {
             }
             add(&mut mix, signal);
         }
-        let (out, master_gr) = self.master.process(mix, self.tempo, &self.dry, true, None);
+        let (out, master_gr) = self
+            .master
+            .process(mix, self.tempo, &self.dry, true, None, 0.0);
         if meter {
             accumulate_peak(&mut self.master_peak, out);
             accumulate_rms(&mut self.master_rms_sq, out);

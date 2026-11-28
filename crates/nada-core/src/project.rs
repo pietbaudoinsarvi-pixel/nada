@@ -38,6 +38,10 @@ fn is_zero_f64(x: &f64) -> bool {
     *x == 0.0
 }
 
+fn is_default_warp_bars(x: &f64) -> bool {
+    (*x - 16.0).abs() < 1e-9
+}
+
 /// File and editor representation of a single knob setting.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -87,6 +91,10 @@ record!(Project {
     key: String = String::new(), false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     alive: f64 = 0.0, false;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    warp: f64 = 0.0, false;
+    #[serde(default, skip_serializing_if = "is_default_warp_bars")]
+    warp_bars: f64 = 16.0, false;
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tide: Vec<TidePoint> = Vec::new(), false;
     order: Vec<String> = Vec::new(), false;
@@ -151,21 +159,73 @@ record!(Track {
 });
 
 impl Project {
-    /// Evaluate the global Order↔Chaos Tide curve at `beat` (`0.0` grounded ↔ `1.0` alien).
-    pub fn tide_at_beat(&self, beat: f64) -> f64 {
-        tide_value(&self.tide, beat)
+    /// Quarter-note beats in one bar according to `time_signature`.
+    pub fn beats_per_bar(&self) -> f64 {
+        f64::from(self.time_signature[0].max(1)) * 4.0 / f64::from(self.time_signature[1].max(1))
     }
 
-    /// Effective chaos (`0.0..=1.0`) for a track at `beat`, or `None` when Tide/Chaos is inactive.
+    /// True whenever Order ↔ Chaos modulation is active via manual `[[tide]]` or continuous `warp`.
+    pub fn has_tide_or_warp(&self) -> bool {
+        !self.tide.is_empty() || self.warp > 0.0
+    }
+
+    /// Evaluate the global Order↔Chaos Tide curve at `beat` (`0.0` grounded ↔ `1.0` alien),
+    /// combining any drawn `[[tide]]` wave with optional continuous `warp` fluctuation.
+    pub fn tide_at_beat(&self, beat: f64) -> f64 {
+        tide_with_warp(
+            &self.tide,
+            beat,
+            self.warp,
+            self.warp_bars,
+            self.beats_per_bar(),
+        )
+    }
+
+    /// Effective chaos (`0.0..=1.0`) for a track at `beat`, or `None` when Tide/Chaos/Warp is inactive.
+    /// Positive `tide_follow` moves Structure → Chaos with the wave; negative `tide_follow`
+    /// counter-warps (Chaos → Structure) so layers continuously trade places.
     pub fn track_chaos_at(&self, track: &Track, beat: f64) -> Option<f64> {
-        let active = !self.tide.is_empty();
+        let active = self.has_tide_or_warp();
         if !active && track.chaos.is_none() && track.tide_follow.is_none() {
             return None;
         }
         let global = self.tide_at_beat(beat);
         let follow = track.tide_follow.unwrap_or(if active { 1.0 } else { 0.0 });
-        let base = track.chaos.unwrap_or(if active { global } else { 0.5 });
-        Some((base * (1.0 - follow) + global * follow).clamp(0.0, 1.0))
+        let target = if follow < 0.0 { 1.0 - global } else { global };
+        let weight = follow.abs().clamp(0.0, 1.0);
+        let base = track.chaos.unwrap_or(if active { target } else { 0.5 });
+        Some((base * (1.0 - weight) + target * weight).clamp(0.0, 1.0))
+    }
+}
+
+/// Evaluate a sorted `TidePoint` curve at `beat` blended with optional continuous `warp`
+/// (`0.0` = off, `1.0` = full Structure ↔ Chaos organic breathing). Uses irrational multi-harmonic
+/// phase ratios (golden ratio & `√2 - 1`) so Structure continuously warps into Chaos and back
+/// without mechanical repetition.
+pub fn tide_with_warp(
+    points: &[TidePoint],
+    beat: f64,
+    warp: f64,
+    warp_bars: f64,
+    beats_per_bar: f64,
+) -> f64 {
+    let w = warp.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return tide_value(points, beat);
+    }
+    let cycle_beats = (warp_bars.clamp(1.0, 256.0) * beats_per_bar.max(1.0)).max(1.0);
+    let phase = std::f64::consts::TAU * beat.max(0.0) / cycle_beats;
+    // Starts grounded (-cos(0) = -1) -> swells smoothly into Chaos (+1) -> melts back into Structure.
+    let primary = -phase.cos();
+    let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
+    let golden = 0.30 * (phase * phi + 0.65).sin();
+    let drift = 0.18 * (phase * (std::f64::consts::SQRT_2 - 1.0) - 1.1).sin();
+    let wave = (0.5 + 0.5 * ((primary + golden + drift) / 1.48)).clamp(0.0, 1.0);
+    if points.is_empty() {
+        (0.5 * (1.0 - w) + wave * w).clamp(0.0, 1.0)
+    } else {
+        let base = tide_value(points, beat);
+        (base + (wave - 0.5) * w * 0.85).clamp(0.0, 1.0)
     }
 }
 
@@ -565,6 +625,55 @@ key = "F minor"
         assert_eq!(pitch("Db4"), Some(61));
         assert_eq!(pitch("C-1"), Some(0));
         assert_eq!(pitch("G9"), Some(127));
+    }
+
+    #[test]
+    fn continuous_warp_breathes_between_structure_and_chaos_and_supports_counter_warp() {
+        let mut p = Project {
+            warp: 0.9,
+            warp_bars: 8.0,
+            order: vec!["lead".into(), "bed".into()],
+            ..Project::default()
+        };
+        p.tracks.insert(
+            "lead".into(),
+            Track {
+                tide_follow: Some(1.0),
+                ..Track::default()
+            },
+        );
+        p.tracks.insert(
+            "bed".into(),
+            Track {
+                tide_follow: Some(-1.0),
+                ..Track::default()
+            },
+        );
+        let serialized = p.to_text().unwrap();
+        let parsed = Project::parse(&serialized).unwrap();
+        assert_eq!(parsed, p);
+
+        // Over 32 beats (8 bars) the continuous warp should sweep from grounded (<0.25)
+        // up into chaos (>0.75) and return back down without flatlining.
+        let mut lo = 1.0_f64;
+        let mut hi = 0.0_f64;
+        for step in 0..=64 {
+            let beat = step as f64 * 0.5;
+            let v = parsed.tide_at_beat(beat);
+            lo = lo.min(v);
+            hi = hi.max(v);
+            let lead_c = parsed.track_chaos_at(&parsed.tracks["lead"], beat).unwrap();
+            let bed_c = parsed.track_chaos_at(&parsed.tracks["bed"], beat).unwrap();
+            assert!((lead_c + bed_c - 1.0).abs() < 1e-6);
+        }
+        assert!(lo < 0.25, "expected grounded trough < 0.25, got {lo}");
+        assert!(hi > 0.75, "expected chaotic crest > 0.75, got {hi}");
+
+        // Off by default (warp = 0): tide_at_beat stays 0.5 and track_chaos_at is None.
+        let default_proj = Project::default();
+        assert!(!default_proj.has_tide_or_warp());
+        assert_eq!(default_proj.tide_at_beat(12.0), 0.5);
+        assert!(default_proj.track_chaos_at(&Track::default(), 12.0).is_none());
     }
     #[test]
     fn aggregates_types_names_knob_ranges_and_multiple_note_errors() {

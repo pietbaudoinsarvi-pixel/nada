@@ -402,6 +402,7 @@ impl Studio {
                             self.follow = !self.follow || self.follow_suspended;
                             self.follow_suspended = false;
                         }
+                        self.warp_pill(ui, doc);
                         self.tide_pill(ui, doc);
                         self.alive_pill(ui, doc);
                         ui.spacing_mut().slider_width = 86.;
@@ -420,8 +421,104 @@ impl Studio {
         );
     }
 
+    /// Optional continuous Structure ↔ Chaos warp pill (`project.warp` & `project.warp_bars`).
+    fn warp_pill(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let id = egui::Id::unique("warp_pill");
+        let held = ui.data(|d| d.get_temp::<[f64; 2]>(id));
+        let warp = held.map_or(doc.project.warp, |[_, now]| now);
+        let pct = (warp * 100.0).round() as u32;
+        let (text, color) = if pct > 0 {
+            (format!("Warp {pct}%"), TIDE_ALIEN)
+        } else {
+            ("Warp".into(), FAINT)
+        };
+        let r = ui
+            .add(
+                egui::Button::new(strong(text, 12.).color(color))
+                    .fill(if pct > 0 { RAISED } else { PANEL })
+                    .stroke(Stroke::new(1., if pct > 0 { TIDE_ALIEN } else { LINE }))
+                    .sense(Sense::click_and_drag()),
+            )
+            .on_hover_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text(
+                "Optional continuous Structure ↔ Chaos warp · click or drag sideways (0–100%) · double-click to turn off · right-click for cycle speed",
+            );
+        let with = |w: f64, bars: Option<f64>| {
+            let mut project = doc.project.clone();
+            project.warp = (w.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            if let Some(b) = bars {
+                project.warp_bars = b;
+            }
+            project
+        };
+        r.context_menu(|ui| {
+            ui.label(label("CONTINUOUS WARP CYCLE"));
+            for (title, bars) in [
+                ("Fast · 4 bars", 4.0),
+                ("Breathing · 8 bars", 8.0),
+                ("Slow · 16 bars", 16.0),
+                ("Deep Tide · 32 bars", 32.0),
+            ] {
+                let active_bars = (doc.project.warp_bars - bars).abs() < 0.1;
+                let text = if active_bars {
+                    format!("● {title}")
+                } else {
+                    title.to_owned()
+                };
+                if ui.button(text).clicked() {
+                    let w = if doc.project.warp > 0.0 {
+                        doc.project.warp
+                    } else {
+                        0.70
+                    };
+                    self.show_tide = true;
+                    self.edit(doc, with(w, Some(bars)));
+                    ui.close();
+                }
+            }
+            if doc.project.warp > 0.0 {
+                ui.separator();
+                if ui.button("Turn Warp Off (0%)").clicked() {
+                    self.edit(doc, with(0.0, None));
+                    ui.close();
+                }
+            }
+        });
+        if r.double_clicked() && doc.project.warp != 0.0 {
+            ui.data_mut(|d| d.remove::<[f64; 2]>(id));
+            self.edit(doc, with(0.0, None));
+            return;
+        }
+        if r.clicked() && doc.project.warp == 0.0 {
+            self.show_tide = true;
+            self.edit(doc, with(0.70, None));
+            return;
+        }
+        if r.dragged()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(pointer) = r.interact_pointer_pos()
+        {
+            let from = held.map_or(doc.project.warp, |[from, _]| from);
+            let now = (from + f64::from(pointer.x - origin.x) / 220.0).clamp(0.0, 1.0);
+            ui.data_mut(|d| d.insert_temp(id, [from, now]));
+            if now > 0.0 {
+                self.show_tide = true;
+            }
+            if (now * 100.0).round() as u32 != pct {
+                self.preview(doc, || with(now, None));
+            }
+        }
+        if r.drag_stopped() {
+            ui.data_mut(|d| d.remove::<[f64; 2]>(id));
+            let snapped = (warp * 100.0).round() / 100.0;
+            if (snapped - doc.project.warp).abs() > 1e-9 {
+                self.edit(doc, with(snapped, None));
+            }
+        }
+    }
+
     fn tide_pill(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        let active = !doc.project.tide.is_empty();
+        let active = doc.project.has_tide_or_warp();
         let shown = self.show_tide || active;
         let color = if active {
             TIDE_ALIEN
@@ -500,16 +597,29 @@ impl Studio {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(strong("TIDE", 11.5).color(TIDE_ALIEN));
-                    ui.label(small("Order ↔ Chaos"));
+                    if doc.project.warp > 0.0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "Warp {}% · {:.0}b",
+                                (doc.project.warp * 100.0).round() as u32,
+                                doc.project.warp_bars
+                            ))
+                            .size(10.5)
+                            .color(GOLD),
+                        );
+                    } else {
+                        ui.label(small("Order ↔ Chaos"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !doc.project.tide.is_empty()
+                        if doc.project.has_tide_or_warp()
                             && ui
                                 .small_button("×")
-                                .on_hover_text("Clear Tide wave")
+                                .on_hover_text("Clear Tide wave and turn Warp off")
                                 .clicked()
                         {
                             let mut project = doc.project.clone();
                             project.tide.clear();
+                            project.warp = 0.0;
                             self.show_tide = false;
                             self.edit(doc, project);
                         }
@@ -543,9 +653,9 @@ impl Studio {
             )
         };
 
-        // Draw luminous curve sampled across pixels.
+        // Draw luminous curve sampled across pixels (from drawn [[tide]] and/or continuous warp).
         let pts = &doc.project.tide;
-        if !pts.is_empty() {
+        if doc.project.has_tide_or_warp() {
             let steps = ((lane.width() / 4.0).ceil() as usize).clamp(16, 480);
             let mut prev: Option<(Pos2, f64)> = None;
             for s in 0..=steps {
@@ -790,7 +900,7 @@ impl Studio {
         }
         let show_sections = self.pulse || !doc.project.sections.is_empty();
         let section_h = if show_sections { SECTION } else { 0. };
-        let show_tide = self.show_tide || !doc.project.tide.is_empty();
+        let show_tide = self.show_tide || doc.project.has_tide_or_warp();
         let tide_h = if show_tide { TIDE_LANE } else { 0. };
         let w = area.width();
         let h = area.height();
@@ -1881,7 +1991,7 @@ impl Studio {
                         if let Channel::Track(name) = channel
                             && let Some(track) = doc.project.tracks.get(name)
                         {
-                            let tide_active = !doc.project.tide.is_empty();
+                            let tide_active = doc.project.has_tide_or_warp();
                             if tide_active || track.chaos.is_some() || track.tide_follow.is_some() {
                                 let eff = doc
                                     .project
@@ -1895,8 +2005,10 @@ impl Studio {
                                 } else {
                                     GOLD
                                 };
-                                let pinned = track.tide_follow == Some(0.0);
-                                let text = if pinned {
+                                let follow_val = track.tide_follow.unwrap_or(if tide_active { 1.0 } else { 0.0 });
+                                let text = if follow_val < -0.01 {
+                                    format!("⇄{pct}%")
+                                } else if follow_val.abs() <= 0.01 {
                                     format!("C{pct}·pin")
                                 } else {
                                     format!("C{pct}%")
@@ -1914,15 +2026,38 @@ impl Studio {
                                     )
                                     .on_hover_cursor(CursorIcon::ResizeHorizontal)
                                     .on_hover_text(
-                                        "Track Order ↔ Chaos level · drag sideways to set · double-click to toggle Pin vs Follow Tide",
+                                        "Track Order ↔ Chaos level · drag sideways · double-click to cycle Follow / Invert (Chaos↔Order) / Pin · right-click for mode",
                                     );
+                                cr.context_menu(|ui| {
+                                    for (lbl, follow) in [
+                                        ("Follow Tide / Warp (+100%)", 1.0),
+                                        ("Subtle Follow (+35%)", 0.35),
+                                        ("Invert / Counter-Warp (−100% · Chaos↔Order)", -1.0),
+                                        ("Subtle Counter-Warp (−50%)", -0.5),
+                                        ("Pin at current Chaos (0%)", 0.0),
+                                    ] {
+                                        if ui.button(lbl).clicked() {
+                                            let mut project = doc.project.clone();
+                                            if let Some(t) = project.tracks.get_mut(name) {
+                                                t.tide_follow = Some(follow);
+                                                if t.chaos.is_none() {
+                                                    t.chaos = Some((eff * 100.0).round() / 100.0);
+                                                }
+                                                self.edit(doc, project);
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                });
                                 if cr.double_clicked() {
                                     let mut project = doc.project.clone();
                                     if let Some(t) = project.tracks.get_mut(name) {
-                                        t.tide_follow = if t.tide_follow == Some(0.0) {
-                                            Some(1.0)
-                                        } else {
+                                        t.tide_follow = if follow_val > 0.01 {
+                                            Some(-1.0)
+                                        } else if follow_val < -0.01 {
                                             Some(0.0)
+                                        } else {
+                                            Some(1.0)
                                         };
                                         if t.chaos.is_none() {
                                             t.chaos = Some((eff * 100.0).round() / 100.0);

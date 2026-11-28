@@ -395,6 +395,12 @@ impl Project {
         if !(0.0..=1.).contains(&self.alive) {
             errors.push("alive: expected a number in 0..1".into());
         }
+        if !(0.0..=1.).contains(&self.warp) {
+            errors.push("warp: expected a number in 0..1".into());
+        }
+        if !(1.0..=256.).contains(&self.warp_bars) {
+            errors.push("warp_bars: expected a number in 1..256 bars".into());
+        }
         for (i, pt) in self.tide.iter().enumerate() {
             if !self.beat_valid(pt.beat)
                 || i > 0 && self.frame_at(pt.beat) <= self.frame_at(self.tide[i - 1].beat)
@@ -490,9 +496,9 @@ impl Project {
                 errors.push(format!("{p}.chaos: expected a number in 0..1"));
             }
             if let Some(f) = t.tide_follow
-                && !(0.0..=1.0).contains(&f)
+                && !(-1.0..=1.0).contains(&f)
             {
-                errors.push(format!("{p}.tide_follow: expected a number in 0..1"));
+                errors.push(format!("{p}.tide_follow: expected a number in -1..1"));
             }
             fixed_knobs(
                 &p,
