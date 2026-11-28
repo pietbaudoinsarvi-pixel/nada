@@ -285,3 +285,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 >   3. De AI niet als "hit-producer", maar als wekker:
 >       • In plaats van alleen "maak de drop harder", een assistent die begrijpt wat een drempelmoment is — hoe je iemand uit de slaap haalt door plotseling alle voorspelbare grondtonen weg te trekken met Mirror
 >       antimatter, door stilte te laten vallen waarin één Frost-kristal opbloeit, of door een bekend ritme via Gravity uit zijn baan te trekken.
+
+### 52
+
+> moest je deze niet ook nog
