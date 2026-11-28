@@ -18,9 +18,10 @@ use crate::{
     Project, SAMPLE_RATE,
     devices::{
         SamplerWave, Sinc,
-        chimera::TimbreDna,
+        chimera::{Archetype, DEFAULT_CORNERS, TimbreDna},
         neural_amp::{NamModel, find_rig, load_rig},
     },
+    project::Device,
 };
 
 pub type Frame = [f32; 2];
@@ -176,8 +177,27 @@ impl Assets {
         Ok(next)
     }
 
+    /// The DNA a Chimera corner names: a project sound first, else an archetype key.
+    pub fn chimera_corner(&self, project: &Project, name: &str) -> Option<Arc<TimbreDna>> {
+        match self.files.keys().position(|k| k == name) {
+            Some(id) => Some(self.dna(id, name, project.sounds.get(name)?.root_note)),
+            None => Archetype::from_key(name).map(Archetype::dna),
+        }
+    }
+
+    /// The four corners of a Chimera device, defaults filling any that are missing.
+    pub fn chimera_corners(&self, project: &Project, device: &Device) -> [Arc<TimbreDna>; 4] {
+        std::array::from_fn(|i| {
+            device
+                .corners
+                .get(i)
+                .and_then(|name| self.chimera_corner(project, name))
+                .unwrap_or_else(|| DEFAULT_CORNERS[i].dna())
+        })
+    }
+
     /// The timbre of a sound for a Chimera corner, analysed once off the audio thread.
-    pub(crate) fn dna(&self, id: usize, name: &str, root_note: Option<u8>) -> Arc<TimbreDna> {
+    fn dna(&self, id: usize, name: &str, root_note: Option<u8>) -> Arc<TimbreDna> {
         let samples = &self.samples[id];
         let mut cache = self.dnas.lock().expect("dna cache poisoned");
         if let Some((_, _, dna)) = cache
@@ -196,7 +216,7 @@ impl Assets {
 
     /// Load a NeuralAmp rig by its project name. Studio sessions fall back to the
     /// stock tube amp for a missing capture; [`Assets::rig_error`] says why.
-    pub(crate) fn rig(&self, name: &str) -> Result<Arc<NamModel>, String> {
+    pub fn rig(&self, name: &str) -> Result<Arc<NamModel>, String> {
         let mut cache = self.rigs.lock().expect("rig cache poisoned");
         if let Some(model) = cache.get(name) {
             return Ok(model.clone());

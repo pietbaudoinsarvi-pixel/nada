@@ -1,0 +1,564 @@
+//! Rack cards for Chimera, NeuralAmp and the experimental effects.
+use super::*;
+use crate::panels::SoundDrag;
+use nada_core::devices::{
+    chimera::{Archetype, ChimeraEngine, DEFAULT_CORNERS},
+    chimera_params,
+    neural_amp::{self, NeuralAmpProcessor, RigEntry},
+    neural_amp_params,
+};
+use std::borrow::Cow;
+
+const LETTERS: [&str; 4] = ["A", "B", "C", "D"];
+
+/// A preview engine for the pad and spectrum, rebuilt only when the corners change.
+type ChimeraPreview = Arc<([String; 4], ChimeraEngine)>;
+/// A prepared amp for the transfer curve, rebuilt only when the models change.
+type AmpPreview = Arc<([String; 2], NeuralAmpProcessor)>;
+
+impl Studio {
+    /// The XY morph pad, the corner pickers and the harmonic spectrum.
+    /// Returns the device as it looks during a pad or knob drag.
+    pub(super) fn chimera_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        d: &'a Device,
+    ) -> Cow<'a, Device> {
+        let mut shown = self.device_with_drag(channel, "instrument", d);
+        let corners = corner_names(d);
+        ui.add_space(4.);
+        ui.horizontal_top(|ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(170., 150.), Sense::click_and_drag());
+            let at = |pointer: Pos2| {
+                let x = ((pointer.x - rect.left()) / rect.width()).clamp(0., 1.);
+                let y = ((pointer.y - rect.top()) / rect.height()).clamp(0., 1.);
+                [x, y].map(|v| (f64::from(v) * 1000.).round() / 1000.)
+            };
+            let pointer = ui.ctx().pointer_latest_pos();
+            let place = |shown: &mut Cow<'_, Device>, pointer: Pos2| {
+                let [x, y] = at(pointer);
+                write_visual_param(shown.to_mut(), "morph_x", x);
+                write_visual_param(shown.to_mut(), "morph_y", y);
+            };
+            if let Some((_, edit)) = self.graph_drag(&response) {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                if let Some(p) = pointer {
+                    place(&mut shown, p);
+                }
+                self.graph_edit(doc, channel, Slot::Instrument, &shown, edit);
+            } else if response.clicked()
+                && let Some(p) = pointer
+            {
+                place(&mut shown, p);
+                self.graph_edit(doc, channel, Slot::Instrument, &shown, GraphEdit::Commit);
+            }
+            if let Some(sound) = response.dnd_release_payload::<SoundDrag>()
+                && let Some(p) = pointer
+            {
+                let [x, y] = at(p);
+                self.set_corner(
+                    doc,
+                    channel,
+                    usize::from(x > 0.5) + 2 * usize::from(y > 0.5),
+                    &sound.0,
+                );
+            }
+            let response = response.on_hover_text(
+                "Drag to morph between the corners · Drop a sound near a corner to put it there",
+            );
+            paint_pad(
+                ui,
+                rect,
+                &shown,
+                &corners,
+                response.hovered() || response.dragged(),
+            );
+
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
+                for (i, current) in corners.iter().enumerate() {
+                    self.corner_picker(ui, doc, channel, i, current);
+                }
+                ui.add_space(2.);
+                ui.label(small("Drop a sound on a corner"));
+            });
+        });
+        let preview = chimera_preview(ui, doc, &corners, channel);
+        let spectrum = preview
+            .1
+            // The body of a note, after its attack, where every corner still sounds.
+            .preview_spectrum_at(&chimera_params(&values(&shown)), 0.25);
+        paint_spectrum(ui, &spectrum);
+        shown
+    }
+
+    fn corner_picker(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        i: usize,
+        current: &str,
+    ) {
+        let dragging = egui::DragAndDrop::has_payload_of_type::<SoundDrag>(ui.ctx());
+        let mut chosen = None;
+        let r = ui
+            .horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(LETTERS[i])
+                        .size(11.)
+                        .color(GOLD)
+                        .strong(),
+                );
+                ComboBox::from_id_salt(("chimera_corner", channel, i))
+                    .width(118.)
+                    .truncate()
+                    .selected_text(corner_label(current))
+                    .show_ui(ui, |ui| {
+                        for a in Archetype::ALL {
+                            if ui.selectable_label(a.key() == current, a.name()).clicked() {
+                                chosen = Some(a.key().to_owned());
+                            }
+                        }
+                        if !doc.project.sounds.is_empty() {
+                            ui.separator();
+                            for name in doc.project.sounds.keys() {
+                                if ui.selectable_label(name == current, name).clicked() {
+                                    chosen = Some(name.clone());
+                                }
+                            }
+                        }
+                    })
+            })
+            .response;
+        if dragging && r.contains_pointer() {
+            ui.painter()
+                .rect_stroke(r.rect, 3., Stroke::new(1., GOLD), StrokeKind::Inside);
+        }
+        if let Some(sound) = r.dnd_release_payload::<SoundDrag>() {
+            chosen = Some(sound.0.clone());
+        }
+        if let Some(name) = chosen.filter(|name| name != current) {
+            self.set_corner(doc, channel, i, &name);
+        }
+    }
+
+    fn set_corner(&mut self, doc: &Arc<Document>, channel: &Channel, corner: usize, name: &str) {
+        let mut project = doc.project.clone();
+        let Some(d) = channel
+            .track_mut(&mut project)
+            .and_then(|t| t.instrument.as_mut())
+            .filter(|d| d.kind == "chimera")
+        else {
+            return;
+        };
+        let mut corners = corner_names(d);
+        corners[corner] = name.into();
+        // The default corners need no line in project.toml.
+        d.corners = if corners == DEFAULT_CORNERS.map(|a| a.key().to_owned()) {
+            Vec::new()
+        } else {
+            corners.to_vec()
+        };
+        self.edit(doc, project);
+    }
+
+    /// Model pickers and the live transfer curve above the knobs.
+    pub(super) fn neural_amp_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        channel: &Channel,
+        index: usize,
+        d: &'a Device,
+        path: &str,
+    ) -> Cow<'a, Device> {
+        let shown = self.device_with_drag(channel, path, d);
+        let models = amp_models(d);
+        for (field, current) in ["model_a", "model_b"].into_iter().zip(&models) {
+            let mut chosen = None;
+            ui.horizontal(|ui| {
+                ui.label(small(if field == "model_a" {
+                    "Model A"
+                } else {
+                    "Model B"
+                }));
+                ComboBox::from_id_salt((channel, index, field))
+                    .width(150.)
+                    .truncate()
+                    .selected_text(rig_label(current))
+                    .show_ui(ui, |ui| {
+                        // Scanned only while open: built-ins, then project and user captures.
+                        let rigs = neural_amp::discover_rigs(Some(&doc.dir));
+                        for (n, rig) in rigs.iter().enumerate() {
+                            if n == neural_amp::builtin_rig_keys().len() {
+                                ui.separator();
+                            }
+                            let key = rig.key();
+                            if ui.selectable_label(&key == current, rig.name()).clicked() {
+                                chosen = Some(key);
+                            }
+                        }
+                        if rigs.len() == neural_amp::builtin_rig_keys().len() {
+                            ui.separator();
+                            ui.label(small("Add .nam captures to rigs/ in the project"));
+                        }
+                    });
+                if let Some(problem) = doc.assets.rig_error(current) {
+                    ui.label(egui::RichText::new("missing").size(10.).color(CLIP))
+                        .on_hover_text(problem);
+                }
+            });
+            if let Some(key) = chosen.filter(|key| key != current) {
+                let mut project = doc.project.clone();
+                let fx = &mut channel.fx_mut(&mut project)[index];
+                let slot = if field == "model_a" {
+                    &mut fx.model_a
+                } else {
+                    &mut fx.model_b
+                };
+                *slot = (key != default_rig(field)).then_some(key);
+                self.edit(doc, project);
+            }
+        }
+        let amp = amp_preview(ui, doc, &models, channel, index);
+        let curve = amp
+            .1
+            .transfer_curve(&neural_amp_params(&values(&shown)), 97);
+        paint_transfer(ui, &curve, d.bypass);
+        shown
+    }
+}
+
+/// A small six-planet constellation that follows mass, orbit and doppler.
+pub(super) fn gravity_badge(ui: &mut Ui, d: &Device) {
+    let area = display(ui, 58.);
+    let painter = ui.painter_at(area);
+    let center = area.center();
+    let mass = param_value(d, "mass") as f32;
+    let orbit = param_value(d, "orbit") as f32;
+    let doppler = param_value(d, "doppler") as f32;
+    let damping = param_value(d, "damping") as f32;
+    painter.circle_filled(center, 4. + 7. * mass, GOLD.gamma_multiply(0.12));
+    painter.circle_filled(center, 2.5 + 3.5 * mass, GOLD);
+    for band in 0..6 {
+        let t = band as f32 / 5.;
+        // Low bands hug the sun as mass rises; the air drifts farthest out.
+        let reach = area.width() * 0.46;
+        let radius =
+            reach * (0.16 + 0.84 * t) * (1. - 0.35 * mass * (1. - t)) * (0.6 + 0.4 * orbit);
+        let angle = 0.6 + band as f32 * 2.4;
+        let squash = (area.height() * 0.42) / reach;
+        let ring: Vec<_> = (0..=48)
+            .map(|i| {
+                let a = i as f32 / 48. * std::f32::consts::TAU;
+                center + vec2(radius * a.cos(), radius * squash * a.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::dashed_line(
+            &ring,
+            Stroke::new(0.8, SOFT_LINE),
+            2.,
+            3.,
+        ));
+        let at = center + vec2(radius * angle.cos(), radius * squash * angle.sin());
+        // A doppler tail trails each planet; damping shortens it.
+        let tail = doppler * (1. - 0.7 * damping) * 0.9;
+        let trail: Vec<_> = (0..=10)
+            .map(|i| {
+                let a = angle - tail * i as f32 / 10.;
+                center + vec2(radius * a.cos(), radius * squash * a.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            trail,
+            Stroke::new(1.4, SAFFRON.gamma_multiply(0.55)),
+        ));
+        painter.circle(
+            at,
+            2.2 + 1.3 * (1. - t),
+            PANEL,
+            Stroke::new(1.2, if band < 2 { GOLD } else { BONE }),
+        );
+    }
+}
+
+/// A one-line reading of what an experimental effect does, under its title.
+pub(super) fn caption(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "memory" => "Familiar sounds fade to haze, surprises return vivid",
+        "gravity" => "Bass pulls six bands into orbit",
+        "erosion" => "Rust · Frost · Wind · Moss",
+        "mirror" => "Every onset folds into a palindrome",
+        "symbiosis" => "Lives with its sidechain partner",
+        "neural_amp" => "Two amps, morphed and bent",
+        _ => return None,
+    })
+}
+
+fn corner_names(d: &Device) -> [String; 4] {
+    std::array::from_fn(|i| {
+        d.corners
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_CORNERS[i].key().into())
+    })
+}
+
+fn corner_label(name: &str) -> String {
+    Archetype::from_key(name).map_or_else(|| name.to_owned(), |a| a.name().to_owned())
+}
+
+fn default_rig(field: &str) -> String {
+    let keys = neural_amp::builtin_rig_keys();
+    (if field == "model_b" { keys[1] } else { keys[0] }).into()
+}
+
+fn amp_models(d: &Device) -> [String; 2] {
+    [("model_a", &d.model_a), ("model_b", &d.model_b)]
+        .map(|(field, m)| m.clone().unwrap_or_else(|| default_rig(field)))
+}
+
+fn rig_label(key: &str) -> String {
+    match neural_amp::find_rig(key, None) {
+        Ok(rig @ RigEntry::BuiltIn(_)) => rig.name().into_owned(),
+        _ => key.trim_end_matches(".nam").to_owned(),
+    }
+}
+
+/// The knob block in registry order, defaults filling unset knobs.
+fn values(d: &Device) -> Vec<f64> {
+    spec(&d.kind)
+        .map(|s| s.params.iter().map(|p| param_value(d, p.name)).collect())
+        .unwrap_or_default()
+}
+
+fn chimera_preview(
+    ui: &Ui,
+    doc: &Document,
+    corners: &[String; 4],
+    channel: &Channel,
+) -> ChimeraPreview {
+    let id = Id::unique(("chimera_preview", channel));
+    if let Some(cached) = ui.data(|d| d.get_temp::<ChimeraPreview>(id))
+        && &cached.0 == corners
+    {
+        return cached;
+    }
+    let dna = std::array::from_fn(|i| {
+        doc.assets
+            .chimera_corner(&doc.project, &corners[i])
+            .unwrap_or_else(|| DEFAULT_CORNERS[i].dna())
+    });
+    let preview: ChimeraPreview = Arc::new((corners.clone(), ChimeraEngine::with_corners(dna)));
+    ui.data_mut(|d| d.insert_temp(id, preview.clone()));
+    preview
+}
+
+fn amp_preview(
+    ui: &Ui,
+    doc: &Document,
+    models: &[String; 2],
+    channel: &Channel,
+    index: usize,
+) -> AmpPreview {
+    let id = Id::unique(("amp_preview", channel, index));
+    if let Some(cached) = ui.data(|d| d.get_temp::<AmpPreview>(id))
+        && &cached.0 == models
+    {
+        return cached;
+    }
+    let load = |name: &str| {
+        doc.assets
+            .rig(name)
+            .unwrap_or_else(|_| neural_amp::builtin_model(neural_amp::BuiltInRig::BoutiqueTube))
+    };
+    let amp = NeuralAmpProcessor::new(SAMPLE_RATE as f32, load(&models[0]), Some(load(&models[1])));
+    let preview: AmpPreview = Arc::new((models.clone(), amp));
+    ui.data_mut(|d| d.insert_temp(id, preview.clone()));
+    preview
+}
+
+fn paint_pad(ui: &Ui, rect: Rect, d: &Device, corners: &[String; 4], active: bool) {
+    let painter = ui.painter_at(rect.expand(1.));
+    painter.rect(rect, 6., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
+    // A recessed inner edge.
+    painter.rect_stroke(
+        rect.shrink(2.),
+        5.,
+        Stroke::new(1., FIELD),
+        StrokeKind::Inside,
+    );
+    for t in [0.25, 0.5, 0.75] {
+        let stroke = Stroke::new(1., if t == 0.5 { SOFT_LINE } else { FIELD });
+        painter.vline(rect.left() + rect.width() * t, rect.y_range(), stroke);
+        painter.hline(rect.x_range(), rect.top() + rect.height() * t, stroke);
+    }
+    let x = param_value(d, "morph_x") as f32;
+    let y = param_value(d, "morph_y") as f32;
+    let orb = rect.min + vec2(x * rect.width(), y * rect.height());
+    painter.vline(
+        orb.x,
+        rect.shrink(3.).y_range(),
+        Stroke::new(1., GOLD.gamma_multiply(0.18)),
+    );
+    painter.hline(
+        rect.shrink(3.).x_range(),
+        orb.y,
+        Stroke::new(1., GOLD.gamma_multiply(0.18)),
+    );
+
+    let depth = param_value(d, "orbit_depth") as f32;
+    let shape = param_value(d, "orbit_shape") as u8;
+    if depth > 0. && shape != 0 {
+        let reach = vec2(rect.width(), rect.height()) * (0.5 * depth);
+        for p in orbit_path(shape) {
+            let at = orb + vec2(p[0] * reach.x, p[1] * reach.y);
+            if rect.shrink(2.).contains(at) {
+                painter.circle_filled(at, 0.9, SAFFRON.gamma_multiply(0.7));
+            }
+        }
+    }
+
+    let anchors = [
+        (rect.left_top() + vec2(7., 5.), Align2::LEFT_TOP),
+        (rect.right_top() + vec2(-7., 5.), Align2::RIGHT_TOP),
+        (rect.left_bottom() + vec2(7., -5.), Align2::LEFT_BOTTOM),
+        (rect.right_bottom() + vec2(-7., -5.), Align2::RIGHT_BOTTOM),
+    ];
+    for (i, (at, align)) in anchors.into_iter().enumerate() {
+        let near = 1. - ((x - (i % 2) as f32).abs().max((y - (i / 2) as f32).abs()));
+        let letter = painter.text(at, align, LETTERS[i], FontId::proportional(11.), GOLD);
+        let below = if i < 2 {
+            letter.bottom() + 1.
+        } else {
+            letter.top() - 1.
+        };
+        let mut name = corner_label(&corners[i]);
+        if name.chars().count() > 14 {
+            name = name.chars().take(13).collect::<String>() + "…";
+        }
+        painter.text(
+            pos2(at.x, below),
+            align,
+            name,
+            FontId::proportional(9.),
+            FAINT.lerp_to_gamma(BONE, near.clamp(0., 1.) * 0.6),
+        );
+    }
+
+    for (radius, alpha) in [(20., 0.05), (13., 0.1), (8.5, 0.2)] {
+        painter.circle_filled(orb, radius, GOLD.gamma_multiply(alpha));
+    }
+    painter.circle(
+        orb,
+        if active { 6.5 } else { 5.5 },
+        GOLD,
+        Stroke::new(1.2, BONE),
+    );
+}
+
+/// One lap of the orbit shape around the orb, in units of the reach.
+fn orbit_path(shape: u8) -> Vec<[f32; 2]> {
+    let lap = |f: &dyn Fn(f32) -> [f32; 2], points: usize, turns: f32| {
+        (0..points)
+            .map(|i| f(i as f32 / points as f32 * turns * std::f32::consts::TAU))
+            .collect()
+    };
+    match shape {
+        1 => lap(
+            &|a| [a.sin(), (1.5 * a + std::f32::consts::FRAC_PI_4).sin()],
+            110,
+            2.,
+        ),
+        2 => lap(&|a| [a.sin(), (2. * a).sin()], 70, 1.),
+        // Drift wanders; draw the soft region it roams.
+        3 => lap(
+            &|a| {
+                [
+                    0.8 * a.cos() + 0.15 * (3. * a).sin(),
+                    0.8 * a.sin() + 0.12 * (2. * a).cos(),
+                ]
+            },
+            54,
+            1.,
+        ),
+        _ => {
+            // The Lorenz butterfly the chaos orbit follows.
+            let mut p = [1.0f32, 1.0, 1.0];
+            (0..1600)
+                .filter_map(|i| {
+                    let h = 0.008;
+                    p = [
+                        p[0] + h * 10. * (p[1] - p[0]),
+                        p[1] + h * (p[0] * (28. - p[2]) - p[1]),
+                        p[2] + h * (p[0] * p[1] - 8. / 3. * p[2]),
+                    ];
+                    (i > 200 && i % 6 == 0).then(|| {
+                        [
+                            (p[0] / 20.).clamp(-1., 1.),
+                            ((p[2] - 25.) / 22.).clamp(-1., 1.),
+                        ]
+                    })
+                })
+                .collect()
+        }
+    }
+}
+
+fn paint_spectrum(ui: &mut Ui, bands: &[f32; 32]) {
+    let area = display(ui, 34.);
+    let painter = ui.painter_at(area);
+    let plot = area.shrink2(vec2(6., 4.));
+    let step = plot.width() / 32.;
+    for (i, level) in bands.iter().enumerate() {
+        // A gentle dB scale keeps quiet upper partials visible.
+        let height = ((20. * level.max(1e-4).log10() + 48.) / 48.).clamp(0., 1.) * plot.height();
+        let left = plot.left() + i as f32 * step;
+        let bar = Rect::from_min_max(
+            pos2(left + 0.8, plot.bottom() - height),
+            pos2(left + step - 0.8, plot.bottom()),
+        );
+        painter.rect_filled(
+            bar,
+            1.,
+            if i < 16 { GOLD } else { SAFFRON }.gamma_multiply(0.35 + 0.65 * level.sqrt()),
+        );
+    }
+}
+
+fn paint_transfer(ui: &mut Ui, curve: &[(f32, f32)], bypass: bool) {
+    let area = display(ui, 74.);
+    let painter = ui.painter_at(area);
+    let plot = Rect::from_center_size(
+        area.center(),
+        vec2(area.height() * 1.9, area.height() - 10.),
+    );
+    let to = |x: f32, y: f32| {
+        pos2(
+            plot.center().x + x * plot.width() * 0.5,
+            plot.center().y - y * plot.height() * 0.5,
+        )
+    };
+    painter.hline(plot.x_range(), plot.center().y, Stroke::new(1., SOFT_LINE));
+    painter.vline(plot.center().x, plot.y_range(), Stroke::new(1., SOFT_LINE));
+    painter.line_segment([to(-1., -1.), to(1., 1.)], Stroke::new(1., LINE));
+    painter.text(
+        area.left_top() + vec2(6., 4.),
+        Align2::LEFT_TOP,
+        "in → out",
+        FontId::proportional(9.),
+        FAINT,
+    );
+    let points: Vec<_> = curve
+        .iter()
+        .map(|&(x, y)| to(x, y.clamp(-1.2, 1.2)))
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new(1.8, if bypass { FAINT } else { GOLD }),
+    ));
+}

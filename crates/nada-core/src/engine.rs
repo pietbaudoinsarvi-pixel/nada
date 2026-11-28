@@ -8,7 +8,6 @@ use std::{
 };
 
 use crate::audio::Frame;
-use crate::devices::chimera::{Archetype, DEFAULT_CORNERS, TimbreDna};
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
 use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
 use crate::project::{Bus, Clip, Device, Target, Track, parse_tuned_notes, resolve_target};
@@ -245,24 +244,6 @@ pub(crate) fn default_rig(field: &str) -> &'static str {
     if field == "model_b" { keys[1] } else { keys[0] }
 }
 
-/// Resolve the four corners off the audio thread: a project sound first, else an archetype.
-fn chimera_corners(d: &Device, routing: &Routing) -> [Arc<TimbreDna>; 4] {
-    std::array::from_fn(|i| {
-        let Some(name) = d.corners.get(i) else {
-            return DEFAULT_CORNERS[i].dna();
-        };
-        match routing.sounds.get(name) {
-            Some(&id) => {
-                let root = routing.project.sounds[name].root_note;
-                routing.assets.dna(id, name, root)
-            }
-            None => {
-                Archetype::from_key(name).map_or_else(|| DEFAULT_CORNERS[i].dna(), Archetype::dna)
-            }
-        }
-    })
-}
-
 struct Routing<'a> {
     sounds: &'a Mapping<usize>,
     buses: &'a Mapping<usize>,
@@ -328,7 +309,9 @@ impl Strip {
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
             let sample = (d.kind == "sampler").then(|| routing.assets.sampler(sound.unwrap()));
             let pad_waves = pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
-            let corners = (d.kind == "chimera").then(|| chimera_corners(d, routing));
+            // Sound DNA is analysed here, off the audio thread, and cached in the assets.
+            let corners =
+                (d.kind == "chimera").then(|| routing.assets.chimera_corners(routing.project, d));
             Processor::new(
                 d,
                 Instrument::new(&d.kind, sound, pads, sample, pad_waves, corners),

@@ -1,5 +1,7 @@
 use super::*;
 use crate::model::{device, pitch_name, unique};
+
+mod cards;
 use eframe::egui::{
     Align, Align2, ComboBox, CursorIcon, FontId, Frame, Id, Layout, Pos2, Rect, Response,
     ScrollArea, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2,
@@ -294,6 +296,8 @@ impl Studio {
                 }
                 let shown = if matches!(d.kind.as_str(), "sampler" | "texture") {
                     self.sample_display(ui, doc, channel, d)
+                } else if d.kind == "chimera" {
+                    self.chimera_display(ui, doc, channel, d)
                 } else {
                     std::borrow::Cow::Borrowed(d)
                 };
@@ -600,7 +604,10 @@ Click to audition · Drop a sound to replace"
                     }
                 });
             });
-            if effect.kind == "compressor" {
+            if let Some(text) = cards::caption(&effect.kind) {
+                ui.label(small(text));
+            }
+            if matches!(effect.kind.as_str(), "compressor" | "symbiosis") {
                 self.sidechain(ui, doc, channel, i, effect.sidechain.as_deref());
             }
             let slot = Slot::Effect(i);
@@ -615,6 +622,12 @@ Click to audition · Drop a sound to replace"
                         .find(|(effect, _)| effect == name)
                         .map(|(_, db)| *db);
                     dynamics_display(ui, &shown, gr);
+                    shown
+                }
+                "neural_amp" => self.neural_amp_display(ui, doc, channel, i, effect, &path),
+                "gravity" => {
+                    let shown = self.device_with_drag(channel, &path, effect);
+                    cards::gravity_badge(ui, &shown);
                     shown
                 }
                 _ => std::borrow::Cow::Borrowed(effect),
@@ -1018,6 +1031,16 @@ Inner tint · Stereo spread",
     fn add_effect(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
         ui.menu_button("+ Effect", |ui| {
             for s in specs().iter().filter(|s| s.is_effect()) {
+                match s.name {
+                    "neural_amp" => {
+                        ui.separator();
+                    }
+                    "memory" => {
+                        ui.separator();
+                        ui.label(small("Experimental"));
+                    }
+                    _ => {}
+                }
                 if ui.button(pretty(s.name)).clicked() {
                     let mut project = doc.project.clone();
                     let effects = channel.fx_mut(&mut project);

@@ -1698,7 +1698,6 @@ impl ChimeraEngine {
     /// follows the newest held note through its attack and shows the sustained body when
     /// no key is down.
     pub fn preview_spectrum(&self, params: &ChimeraParams) -> [f32; 32] {
-        let (x, y) = self.active_xy(params);
         let seconds = self
             .voices
             .iter()
@@ -1706,6 +1705,12 @@ impl ChimeraEngine {
             .map(|voice| voice.age)
             .min()
             .map_or(DNA_SECONDS, |age| age as f32 / RATE);
+        self.preview_spectrum_at(params, seconds)
+    }
+
+    /// The harmonic profile `seconds` into a note, for a display that plays no notes.
+    pub fn preview_spectrum_at(&self, params: &ChimeraParams, seconds: f32) -> [f32; 32] {
+        let (x, y) = self.active_xy(params);
         let formant = bounded(params.formant_shift, -24.0, 24.0, 0.0);
         let amps = hybrid(
             &self.corners,
