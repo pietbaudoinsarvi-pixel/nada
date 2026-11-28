@@ -338,3 +338,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 64
 
 > nee de xrun is weer opgebouwd over tijd maar wel lager nu 1000 ongeveer stotteren is anders maar even disruptive
+
+### 65
+
+> waarom lijkt er de hele tijd dezelfde midi sequence te komen als ik op chimera druk trouwens moet er niet bij iedere grote stap ook om een prompt gevraagd worden? Of een aantal suggesties gegeven worden qua woordensoep ofzo niet te precies maar meer vibes?
