@@ -366,3 +366,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 71
 
 > zet de wavs eens op het bureeablad
+
+### 72
+
+> maak er maar mp3's van.
