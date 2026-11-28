@@ -829,6 +829,61 @@ pub fn builtin_rig_names() -> &'static [&'static str] {
     BUILTIN_NAMES
 }
 
+/// The names `project.toml` uses for the stock rigs, e.g. `boutique_tube`.
+const BUILTIN_KEYS: &[&str] = &[
+    "boutique_tube",
+    "tweed_grit",
+    "high_gain_wavenet",
+    "tape_console",
+    "sub_fuzz",
+    "broken_silicon",
+];
+
+pub fn builtin_rig_keys() -> &'static [&'static str] {
+    BUILTIN_KEYS
+}
+
+/// Find the rig a project names: a stock rig key (or display name), or a `.nam`
+/// file by file name, stem or relative path in `<project>/rigs/`, the project
+/// folder itself, or the user rig directory. Absolute paths are used as given.
+pub fn find_rig(name: &str, project_dir: Option<&Path>) -> Result<RigEntry, String> {
+    if let Some(i) = BUILTIN_KEYS
+        .iter()
+        .zip(BUILTIN_NAMES)
+        .position(|(key, display)| *key == name || display.eq_ignore_ascii_case(name))
+    {
+        return Ok(RigEntry::BuiltIn(BUILTIN_RIGS[i]));
+    }
+    let given = Path::new(name);
+    let mut places = Vec::new();
+    if given.is_absolute() {
+        places.push(given.to_path_buf());
+    } else {
+        for dir in [
+            project_dir.map(|d| d.join("rigs")),
+            project_dir.map(Path::to_path_buf),
+            rigs_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            places.push(dir.join(given));
+            places.push(dir.join(format!("{name}.nam")));
+        }
+    }
+    places
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(RigEntry::File)
+        .ok_or_else(|| {
+            format!(
+                "no rig named {name:?}; use one of {} or put a .nam file in <project>/rigs/ or {}",
+                BUILTIN_KEYS.join(", "),
+                rigs_dir().map_or("~/.config/nada/rigs".into(), |d| d.display().to_string())
+            )
+        })
+}
+
 /// A browser entry retains the source even when two rigs share a display name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RigEntry {
@@ -837,6 +892,18 @@ pub enum RigEntry {
 }
 
 impl RigEntry {
+    /// What `project.toml` stores for this rig: a stock key or the file name.
+    pub fn key(&self) -> String {
+        match self {
+            Self::BuiltIn(rig) => BUILTIN_KEYS[*rig as usize].into(),
+            Self::File(path) => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+
     pub fn name(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::BuiltIn(rig) => BUILTIN_NAMES[*rig as usize].into(),

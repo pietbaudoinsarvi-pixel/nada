@@ -1,4 +1,5 @@
-use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, pad, sampler, synth, texture};
+use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, TimbreDna};
+use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
@@ -82,7 +83,11 @@ enum Kind {
     Drums(Option<(Vec<Option<Arc<SamplerWave>>>, &'static Sinc)>),
     Texture(Vec<Cloud>, Option<(Arc<SamplerWave>, &'static Sinc)>),
     Synth,
+    /// Voices here only track gates and sequence events; the engine renders.
+    Chimera(Box<ChimeraEngine>),
 }
+/// Brings Chimera's 16 voices in line with the synth and sampler on a chord.
+const CHIMERA_TRIM: f32 = 0.65;
 pub(crate) type Pad = Option<(usize, [Ramp; 5])>;
 
 pub(crate) struct Instrument {
@@ -104,12 +109,14 @@ impl Instrument {
         pads: Vec<Pad>,
         sample: Option<(Arc<SamplerWave>, &'static Sinc)>,
         pad_waves: Option<(Vec<Option<Arc<SamplerWave>>>, &'static Sinc)>,
+        corners: Option<[Arc<TimbreDna>; 4]>,
     ) -> Self {
         let count = match kind {
             "texture" => 8,
             "synth" => 16,
             _ => 32,
         };
+        let corners = corners.filter(|_| kind == "chimera");
         let kind = match kind {
             "sampler" => {
                 let (wave, sinc) = sample.expect("prepared sampler");
@@ -118,6 +125,9 @@ impl Instrument {
             "synth" => Kind::Synth,
             "drums" => Kind::Drums(pad_waves),
             "texture" => Kind::Texture(vec![Cloud::default(); count], sample),
+            "chimera" => Kind::Chimera(Box::new(ChimeraEngine::with_corners(
+                corners.expect("prepared chimera"),
+            ))),
             _ => unreachable!("validated instrument {kind}"),
         };
         Self {
@@ -141,6 +151,9 @@ impl Instrument {
     }
     pub(crate) fn sustain(&mut self, down: bool, p: &[f64]) {
         self.sustain_down = down;
+        if let Kind::Chimera(engine) = &mut self.kind {
+            return engine.set_sustain(down);
+        }
         if !down {
             if matches!(self.kind, Kind::Drums(..))
                 || matches!(self.kind, Kind::Sampler(..))
@@ -160,6 +173,9 @@ impl Instrument {
     }
     pub(crate) fn pitch_bend(&mut self, semitones: f64) {
         self.pitch_bend.set(semitones, true);
+        if let Kind::Chimera(engine) = &mut self.kind {
+            engine.set_pitch_bend(semitones);
+        }
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn note_on(
@@ -173,6 +189,40 @@ impl Instrument {
         event: Option<(usize, u64)>,
     ) {
         if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
+            return;
+        }
+        if let Kind::Chimera(engine) = &mut self.kind {
+            // The engine lets an earlier note on the same key ring out by itself.
+            for v in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && v.pitch == pitch)
+            {
+                v.active = false;
+            }
+            let index = self
+                .voices
+                .iter()
+                .position(|v| !v.active)
+                .unwrap_or_else(|| {
+                    let (i, oldest) = self
+                        .voices
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, v)| v.age)
+                        .unwrap();
+                    engine.note_off(oldest.pitch);
+                    i
+                });
+            engine.note_on(pitch, cents, velocity as f32);
+            self.voices[index] = Voice {
+                active: true,
+                pitch,
+                velocity,
+                gate: duration,
+                event,
+                ..Default::default()
+            };
             return;
         }
         let sound = match self.kind {
@@ -279,6 +329,21 @@ impl Instrument {
     }
 
     pub(crate) fn release(&mut self, pitch: u8, p: &[f64]) {
+        if let Kind::Chimera(engine) = &mut self.kind {
+            let mut held = false;
+            for v in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.event.is_none() && v.pitch == pitch && v.active)
+            {
+                v.active = false;
+                held = true;
+            }
+            if held {
+                engine.note_off(pitch);
+            }
+            return;
+        }
         if matches!(self.kind, Kind::Drums(..))
             || matches!(self.kind, Kind::Sampler(..)) && p[sampler::Slot::one_shot as usize] != 0.
         {
@@ -297,19 +362,31 @@ impl Instrument {
         }
     }
     pub(crate) fn sounding(&self) -> bool {
-        self.voices.iter().any(|v| v.active || v.cut_left != 0)
+        match &self.kind {
+            Kind::Chimera(engine) => engine.sounding(),
+            _ => self.voices.iter().any(|v| v.active || v.cut_left != 0),
+        }
     }
 
     pub(crate) fn end_sequence(&mut self) {
         for v in self.voices.iter_mut().filter(|v| v.event.is_some()) {
-            v.cut();
+            match &mut self.kind {
+                Kind::Chimera(engine) if v.active => {
+                    v.active = false;
+                    engine.note_off(v.pitch);
+                }
+                _ => v.cut(),
+            }
         }
     }
 
     pub(crate) fn inherit(&mut self, old: &mut Self) {
         // The prepared instrument owns the new sample indices and pad targets.
-        if let (Kind::Texture(a, _), Kind::Texture(b, _)) = (&mut self.kind, &mut old.kind) {
-            std::mem::swap(a, b);
+        match (&mut self.kind, &mut old.kind) {
+            (Kind::Texture(a, _), Kind::Texture(b, _)) => std::mem::swap(a, b),
+            // Same corners: the playing engine carries on.
+            (Kind::Chimera(a), Kind::Chimera(b)) => std::mem::swap(a, b),
+            _ => {}
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
         self.serial = old.serial;
@@ -341,7 +418,13 @@ impl Instrument {
             let Some((index, new_remaining)) =
                 notes[old].and_then(|index| remaining(index, lap).map(|left| (index, left)))
             else {
-                v.cut();
+                match &mut self.kind {
+                    Kind::Chimera(engine) => {
+                        v.active = false;
+                        engine.note_off(v.pitch);
+                    }
+                    _ => v.cut(),
+                }
                 continue;
             };
             v.event = Some((index, lap));
@@ -357,6 +440,19 @@ impl Instrument {
         sounds: &[impl AsRef<[Frame]>],
         tempo: f64,
     ) -> Frame {
+        if let Kind::Chimera(engine) = &mut self.kind {
+            self.pitch_bend.next();
+            for v in self.voices.iter_mut().filter(|v| v.active) {
+                v.age += 1;
+                if v.age >= v.gate {
+                    v.active = false;
+                    engine.note_off(v.pitch);
+                }
+            }
+            return engine
+                .render_frame(&chimera_params(p))
+                .map(|x| x * CHIMERA_TRIM);
+        }
         let mut output = [0.; 2];
         let bend_semi = self.pitch_bend.next();
         let bend_ratio = if bend_semi == 0.0 {
@@ -409,6 +505,7 @@ impl Instrument {
                         bend_ratio,
                     ),
                     Kind::Synth => synth_frame(slot, p, tempo, bend_ratio),
+                    Kind::Chimera(_) => unreachable!("chimera renders above"),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {
@@ -434,6 +531,46 @@ impl Instrument {
             }
         }
         output
+    }
+}
+
+/// Map the `chimera` knob block onto the engine's controls. The rack uses the same
+/// mapping to draw the pad and spectrum.
+pub fn chimera_params(p: &[f64]) -> ChimeraParams {
+    use knobs::chimera::Slot::*;
+    let k = |s: knobs::chimera::Slot| p[s as usize] as f32;
+    ChimeraParams {
+        morph_x: k(morph_x),
+        morph_y: k(morph_y),
+        attack_graft: k(attack_graft),
+        attack_corner: match p[attack_corner as usize] as u8 {
+            0 => AttackCorner::Morph,
+            2 => AttackCorner::B,
+            3 => AttackCorner::C,
+            4 => AttackCorner::D,
+            _ => AttackCorner::A,
+        },
+        body_warp: k(body_warp),
+        formant_shift: k(formant_shift),
+        breath: k(breath),
+        orbit_rate_hz: k(orbit_rate_hz),
+        orbit_depth: k(orbit_depth),
+        orbit_shape: match p[orbit_shape as usize] as u8 {
+            0 => OrbitShape::Off,
+            2 => OrbitShape::Figure8,
+            3 => OrbitShape::Drift,
+            4 => OrbitShape::Chaos,
+            _ => OrbitShape::Lissajous,
+        },
+        mutate: k(mutate),
+        stereo_spread: k(stereo_spread),
+        attack_ms: k(attack_ms),
+        decay_ms: k(decay_ms),
+        sustain: k(sustain),
+        release_ms: k(release_ms),
+        cutoff_hz: k(cutoff_hz),
+        resonance: k(resonance),
+        glide_ms: k(glide_ms),
     }
 }
 

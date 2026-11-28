@@ -124,7 +124,44 @@ impl Archetype {
             Archetype::ElectricBow => "Electric Bow",
         }
     }
+
+    /// The name `project.toml` uses, e.g. `bowed_glass`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Archetype::BowedGlass => "bowed_glass",
+            Archetype::ThroatChoir => "throat_choir",
+            Archetype::BronzeReed => "bronze_reed",
+            Archetype::SubOrgan => "sub_organ",
+            Archetype::PluckedMembrane => "plucked_membrane",
+            Archetype::VaporBrass => "vapor_brass",
+            Archetype::IceMarimba => "ice_marimba",
+            Archetype::ElectricBow => "electric_bow",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// The shared, analysed DNA of this archetype, built once per process.
+    pub fn dna(self) -> Arc<TimbreDna> {
+        static ALL: std::sync::OnceLock<Vec<Arc<TimbreDna>>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            Self::ALL
+                .map(|a| Arc::new(TimbreDna::archetype(a)))
+                .to_vec()
+        })[self as usize]
+            .clone()
+    }
 }
+
+/// Corners A to D when a project names none.
+pub const DEFAULT_CORNERS: [Archetype; 4] = [
+    Archetype::BowedGlass,
+    Archetype::ThroatChoir,
+    Archetype::PluckedMembrane,
+    Archetype::VaporBrass,
+];
 
 /// The timbre of one sound, small and fixed in size so two of them can be interpolated.
 ///

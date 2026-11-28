@@ -309,3 +309,53 @@ params = { ceiling_db = -6, release_ms = 40 }
     callback(&mut null, &mut frames);
     live.check().unwrap();
 }
+
+fn neural_fx(edit: &str) -> Engine {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+    let text = include_str!("data/neural_fx.toml").replace("morph_x = 0.3", edit);
+    Engine::prepare(&Project::parse(&text).unwrap(), &dir, None).unwrap()
+}
+
+#[test]
+fn chimera_neural_amp_and_experimental_effects_render_without_allocating() {
+    let mut engine = neural_fx("morph_x = 0.3");
+    let mut block = [[0.; 2]; 251];
+    CALLS.set(Some(0));
+    while engine.position() < engine.duration() {
+        engine.render(&mut block);
+    }
+    assert_eq!(CALLS.replace(None), Some(0));
+}
+
+#[test]
+fn live_chimera_keys_pedal_bend_and_knob_edits_are_allocation_free() {
+    use nada_core::live::Live;
+    let (mut live, mut null) = Live::null(neural_fx("morph_x = 0.3"));
+    let mut frames = [[0.; 2]; 512];
+    live.note_on("lead", 62, 0.9).unwrap();
+    live.note_on("lead", 65, 0.8).unwrap();
+    callback(&mut null, &mut frames);
+    callback(&mut null, &mut frames);
+    assert!(level(&frames) > 0.01, "chimera answers the keyboard");
+    live.sustain("lead", true).unwrap();
+    live.note_off("lead", 62).unwrap();
+    live.pitch_bend("lead", -2.0).unwrap();
+    callback(&mut null, &mut frames);
+    // A knob edit keeps the same engine, so the held chord rings on.
+    live.swap(neural_fx("morph_x = 0.9")).unwrap();
+    callback(&mut null, &mut frames);
+    callback(&mut null, &mut frames);
+    assert!(
+        level(&frames) > 0.01,
+        "held chimera notes survive a knob edit"
+    );
+    live.play().unwrap();
+    for _ in 0..40 {
+        callback(&mut null, &mut frames);
+    }
+    live.sustain("lead", false).unwrap();
+    live.note_off("lead", 65).unwrap();
+    live.stop().unwrap();
+    callback(&mut null, &mut frames);
+    live.check().unwrap();
+}

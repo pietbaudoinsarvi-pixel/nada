@@ -6,7 +6,9 @@ mod instruments;
 pub mod neural_amp;
 mod sinc;
 pub(crate) use effects::Effect;
+pub use effects::neural_amp_params;
 pub(crate) use instruments::Instrument;
+pub use instruments::chimera_params;
 pub(crate) use mixer::Slot as MixerSlot;
 pub(crate) use pad::Slot as PadSlot;
 pub(crate) use sinc::{SamplerWave, Sinc};
@@ -68,34 +70,38 @@ impl Spec {
 }
 
 macro_rules! control {
-    () => { super::Control::Continuous };
-    (integer) => { super::Control::Stepped };
-    (switch) => { super::Control::Switch };
-    (log) => { super::Control::Continuous };
-    ([$($word:literal),+]) => { super::Control::Choice(&[$($word),+]) };
+    () => { $crate::devices::Control::Continuous };
+    (integer) => { $crate::devices::Control::Stepped };
+    (switch) => { $crate::devices::Control::Switch };
+    (log) => { $crate::devices::Control::Continuous };
+    ([$($word:literal),+]) => { $crate::devices::Control::Choice(&[$($word),+]) };
 }
 macro_rules! scale {
     (log) => {
-        super::Scale::Logarithmic
+        $crate::devices::Scale::Logarithmic
     };
     ($($rest:tt)*) => {
-        super::Scale::Linear
+        $crate::devices::Scale::Linear
     };
 }
 macro_rules! devices {
     ($( $category:ident $device:ident { $( $knob:ident ($unit:literal, $min:expr, $max:expr, $default:expr, $desc:literal $(, $style:tt)? ) ),* $(,)? } )*) => {
-        $(mod $device {
+        // Knob modules share their device's name. A DSP module of the same name
+        // (such as `chimera`) shadows the glob import; reach its knobs as `knobs::chimera`.
+        pub(crate) mod knobs { $(pub(crate) mod $device {
+            use $crate::devices::{Category, Param, Spec};
             // Field names are also the indices DSP uses to read the parameter block.
             #[allow(non_camel_case_types, dead_code)]
             pub(crate) enum Slot { $( $knob ),* }
-            pub(super) const SPEC: super::Spec = super::Spec {
-                category: super::Category::$category, name: stringify!($device), params: &[$(super::Param {
+            pub(crate) const SPEC: Spec = Spec {
+                category: Category::$category, name: stringify!($device), params: &[$(Param {
                     name: stringify!($knob), unit:$unit, min:$min, max:$max, default:$default,
                     description:$desc, control:control!($($style)?), scale:scale!($($style)?),
                 }),*],
             };
-        })*
-        static DEVICES: &[Spec] = &[$($device::SPEC),*];
+        })* }
+        use knobs::*;
+        static DEVICES: &[Spec] = &[$(knobs::$device::SPEC),*];
     }
 }
 
@@ -190,6 +196,27 @@ devices! {
         filter_mode("mode", 0., 3., 0., "Pass lows (12 or 24 dB/oct), a band or highs around the cutoff.", ["low_pass", "low_pass_24", "band_pass", "high_pass"]),
         velocity_filter("octaves", 0., 4., 0., "Darkens the filter on softer key strikes."),
     }
+    Instrument chimera {
+        morph_x("fraction", 0., 1., 0.5, "Moves the morph point from the left corners (A, C) to the right corners (B, D)."),
+        morph_y("fraction", 0., 1., 0.5, "Moves the morph point from the top corners (A, B) to the bottom corners (C, D)."),
+        attack_graft("fraction", 0., 1., 0., "Lends the attack of attack_corner to the morphed body, e.g. a pluck onset on a choir."),
+        attack_corner("corner", 0., 4., 1., "Chooses which corner lends its attack; morph keeps the hybrid's own onset.", ["morph", "a", "b", "c", "d"]),
+        body_warp("warp", -1., 1., 0., "Bends the partials off the harmonic series: negative squeezes them like a gong, positive stretches them like a bell."),
+        formant_shift("semitones", -24., 24., 0., "Moves the vowel-like spectral envelope without changing the pitch."),
+        breath("fraction", 0., 1., 0.35, "Sets the amount of filtered noise; 0.35 keeps each corner's own balance of air."),
+        orbit_rate_hz("Hz", 0., 8., 0.25, "Sets how many laps per second the morph point travels around its center.", log),
+        orbit_depth("fraction", 0., 1., 0., "Sets how far the morph point wanders; 1 reaches the whole pad. Zero holds it still."),
+        orbit_shape("shape", 0., 4., 1., "Chooses the path the morph point walks by itself.", ["off", "lissajous", "figure8", "drift", "chaos"]),
+        mutate("fraction", 0., 1., 0., "Lets every partial drift in pitch and level by itself, so no two notes are alike."),
+        stereo_spread("fraction", 0., 1., 0.55, "Leans odd and even harmonics and noise bands to opposite sides."),
+        attack_ms("ms", 0., 5000., 2., "Fades each note in from silence.", log),
+        decay_ms("ms", 0., 10000., 300., "Sets the fall from the attack peak to the held level.", log),
+        sustain("fraction", 0., 1., 1., "Sets the level while the key stays down."),
+        release_ms("ms", 0., 10000., 260., "Sets how long a released note fades.", log),
+        cutoff_hz("Hz", 80., 20000., 16000., "Darkens or brightens the whole hybrid.", log),
+        resonance("Q", 0.5, 8., 0.707, "Brings out the frequencies around the cutoff."),
+        glide_ms("ms", 0., 1000., 0., "Slides into a note from the pitch of the one before.", log),
+    }
     Effect eq {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),
         mid_db("dB", -24., 24., 0., "Boosts or cuts the first swept bell."),
@@ -263,6 +290,53 @@ devices! {
     Effect limiter {
         ceiling_db("dB", -30., 0., -1., "Caps the absolute sample peak on both channels."),
         release_ms("ms", 5., 3000., 90., "Sets how quickly gain recovers after limiting.", log),
+    }
+    Effect neural_amp {
+        input_db("dB", -24., 24., 0., "Drives the signal harder into both amp models."),
+        morph("fraction", 0., 1., 0., "Blends from model_a (0) to model_b (1) inside the neural stages."),
+        route("route", 0., 2., 0., "Runs the two amps side by side, one into the other, or ring-crossed.", ["parallel", "series", "ring_cross"]),
+        sag("fraction", 0., 1., 0.15, "Lets loud playing pull the supply down, so the amp breathes and compresses like tubes."),
+        mutate("fraction", 0., 1., 0., "Bends the circuit: shifts neural biases and sputters the gates for broken, living tones."),
+        feedback("fraction", 0., 0.92, 0., "Feeds the amp output back into its input for resonant, singing sustain."),
+        cabinet("cabinet", 0., 5., 1., "Chooses the speaker the amp plays into.", ["off", "open_1x12", "vintage_4x12", "tiny_radio", "cathedral_horn", "glass_resonator"]),
+        tone("tone", -1., 1., 0., "Tilts the voicing darker (negative) or brighter (positive)."),
+        output_db("dB", -24., 24., 0., "Sets the level after the amp and cabinet."),
+        mix("fraction", 0., 1., 1., "Blends the amp with the original."),
+    }
+    Effect memory {
+        forgetting("fraction", 0., 1., 0.55, "Turns familiar, repeated material into a soft, darkened haze."),
+        vividness("fraction", 0., 1., 0.65, "Makes surprising new sounds recur bright, wide and present."),
+        drift_cents("cents", 0., 80., 18., "Lets each recollection wander in pitch, like a fading memory."),
+        span_ms("ms", 120., 2400., 680., "Sets how far back the four recollections reach.", log),
+        mix("fraction", 0., 1., 0.5, "Blends the remembered sound with the original."),
+    }
+    Effect gravity {
+        mass("fraction", 0., 1., 0.6, "Sets how strongly loud bass pulls the six frequency bands toward the center."),
+        orbit("fraction", 0., 1., 0.45, "Sets the swing of each band around its anchor in the stereo field."),
+        doppler("fraction", 0., 1., 0.5, "Bends the pitch of moving bands as they fall in and slingshot out."),
+        damping("fraction", 0.05, 1., 0.35, "Calms the orbits; low values keep bands circling long after a hit."),
+        mix("fraction", 0., 1., 0.7, "Blends the orbiting bands with the original."),
+    }
+    Effect erosion {
+        material("material", 0., 3., 1., "Chooses how the sound weathers: rust crackles, frost glitters, wind hollows, moss softens.", ["rust", "frost", "wind", "moss"]),
+        age("fraction", 0., 1., 0.35, "Sets the weathering the sound carries even when quiet."),
+        exposure("fraction", 0., 1., 0.6, "Sets how quickly loud playing wears the sound down further."),
+        heal("fraction", 0., 1., 0.35, "Sets how quickly the sound recovers in quiet passages."),
+        mix("fraction", 0., 1., 0.55, "Blends the weathered sound with the original."),
+    }
+    Effect mirror {
+        fold_ms("ms", 60., 1600., 380., "Sets the length of each palindrome folded around an onset.", log),
+        sensitivity("fraction", 0., 1., 0.55, "Sets how readily an onset triggers a new fold."),
+        antimatter("fraction", 0., 1., 0.4, "Adds a frequency-shifted shadow of each reflection."),
+        glide("glide", -1., 1., 0., "Glides each reflection's pitch down (negative) or up (positive) and back."),
+        mix("fraction", 0., 1., 0.55, "Blends the reflections with the original."),
+    }
+    Effect symbiosis {
+        bond("bond", 0., 2., 1., "Chooses how this track lives with its sidechain partner: hunting it, resonating with it, or feeding on its onsets.", ["predator", "mutual", "parasite"]),
+        metabolism("fraction", 0.05, 1., 0.45, "Sets how fast the predator-prey populations rise and fall."),
+        appetite("fraction", 0., 1., 0.6, "Sets how strongly the partner track drives this one."),
+        resonance("fraction", 0., 1., 0.55, "Sets the ring of the formants, sympathetic strings and carrier."),
+        mix("fraction", 0., 1., 0.6, "Blends the living ecosystem with the original."),
     }
 }
 

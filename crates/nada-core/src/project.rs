@@ -147,6 +147,10 @@ record!(Device {
     bypass: bool = false, false;
     kind: String = String::new(), true;
     sound: Option<String> = None, false;
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    corners: Vec<String> = Vec::new(), false;
+    model_a: Option<String> = None, false;
+    model_b: Option<String> = None, false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pads: BTreeMap<String,Pad> = BTreeMap::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -368,6 +372,24 @@ pub fn parse_tuned_notes(text: &str) -> Result<Vec<TunedNote>, String> {
 }
 
 impl Project {
+    /// Every instrument and insert with its project path, e.g. `tracks.lead.fx[0]`.
+    pub fn devices(&self) -> impl Iterator<Item = (String, &Device)> {
+        let tracks = self.tracks.iter().flat_map(|(name, t)| {
+            let path = format!("tracks.{name}");
+            t.instrument
+                .iter()
+                .map(move |d| (format!("tracks.{name}.instrument"), d))
+                .chain(fx_paths(path, &t.fx))
+        });
+        let returns = self
+            .returns
+            .iter()
+            .flat_map(|(name, b)| fx_paths(format!("returns.{name}"), &b.fx));
+        tracks
+            .chain(returns)
+            .chain(fx_paths("master".into(), &self.master.fx))
+    }
+
     pub fn ordered_returns(&self) -> impl Iterator<Item = &String> {
         self.return_order.iter().chain(
             self.return_order
@@ -418,6 +440,12 @@ impl Project {
         self.validate()?;
         toml::to_string_pretty(self).map_err(|e| e.to_string())
     }
+}
+
+fn fx_paths(path: String, fx: &[Device]) -> impl Iterator<Item = (String, &Device)> {
+    fx.iter()
+        .enumerate()
+        .map(move |(i, d)| (format!("{path}.fx[{i}]"), d))
 }
 
 pub use validate::{Target, resolve_target};

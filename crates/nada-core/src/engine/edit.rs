@@ -67,7 +67,11 @@ impl EditLayout {
                 .iter()
                 .map(|d| {
                     old.iter().position(|p| {
-                        d.kind == p.kind && d.name == p.name && (d.kind != "delay" || delay_fits)
+                        d.kind == p.kind
+                            && d.name == p.name
+                            && (d.kind != "delay" || delay_fits)
+                            // A different amp model needs a freshly loaded engine.
+                            && (&d.model_a, &d.model_b) == (&p.model_a, &p.model_b)
                     })
                 })
                 .collect();
@@ -160,6 +164,12 @@ impl EditLayout {
     fn same_instrument(&self, next: &Device, old: &Self, before: &Device) -> bool {
         next.kind == before.kind
             && next.sound == before.sound
+            && next.corners == before.corners
+            && next
+                .corners
+                .iter()
+                .filter(|name| self.project.sounds.contains_key(*name))
+                .all(|name| old.project.sounds.contains_key(name) && self.same_sound(old, name))
             && next
                 .sound
                 .as_ref()

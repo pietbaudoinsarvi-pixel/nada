@@ -146,9 +146,9 @@ impl Project {
             }
         }
         if let Some(name) = &d.sidechain {
-            if d.kind != "compressor" {
+            if !matches!(d.kind.as_str(), "compressor" | "symbiosis") {
                 errors.push(format!(
-                    "{path}.sidechain: only a compressor accepts a detector track"
+                    "{path}.sidechain: only a compressor or symbiosis accepts a partner track"
                 ));
             }
             if !self.tracks.contains_key(name) {
@@ -175,6 +175,37 @@ impl Project {
                 names(self.sounds.keys().map(String::as_str))
             )),
             None => {}
+        }
+        if !d.corners.is_empty() {
+            if d.kind != "chimera" {
+                errors.push(format!("{path}.corners: only chimera has corners"));
+            } else if d.corners.len() != 4 {
+                errors.push(format!(
+                    "{path}.corners: list exactly four corners, A B C D, or omit the field"
+                ));
+            }
+            for (i, corner) in d.corners.iter().enumerate() {
+                if !self.sounds.contains_key(corner)
+                    && crate::devices::chimera::Archetype::from_key(corner).is_none()
+                {
+                    errors.push(format!(
+                        "{path}.corners[{i}]: {corner:?} is neither a sound nor an archetype; sounds are: {}; archetypes are: {}",
+                        names(self.sounds.keys().map(String::as_str)),
+                        names(crate::devices::chimera::Archetype::ALL.map(|a| a.key()))
+                    ));
+                }
+            }
+        }
+        for (field, model) in [("model_a", &d.model_a), ("model_b", &d.model_b)] {
+            match model {
+                Some(_) if d.kind != "neural_amp" => {
+                    errors.push(format!("{path}.{field}: only neural_amp loads amp models"))
+                }
+                Some(m) if m.trim().is_empty() => errors.push(format!(
+                    "{path}.{field}: name a rig such as boutique_tube or a .nam file, or omit the field"
+                )),
+                _ => {}
+            }
         }
         if !d.pads.is_empty() && d.kind != "drums" {
             errors.push(format!("{path}.pads: only drums have pads"))

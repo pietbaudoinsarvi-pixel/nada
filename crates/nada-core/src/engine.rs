@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::audio::Frame;
+use crate::devices::chimera::{Archetype, DEFAULT_CORNERS, TimbreDna};
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
 use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
 use crate::project::{Bus, Clip, Device, Target, Track, parse_tuned_notes, resolve_target};
@@ -238,6 +239,30 @@ struct Strip {
     direct: Gate,
 }
 
+/// The stock rigs NeuralAmp uses when `model_a` or `model_b` is omitted.
+pub(crate) fn default_rig(field: &str) -> &'static str {
+    let keys = crate::devices::neural_amp::builtin_rig_keys();
+    if field == "model_b" { keys[1] } else { keys[0] }
+}
+
+/// Resolve the four corners off the audio thread: a project sound first, else an archetype.
+fn chimera_corners(d: &Device, routing: &Routing) -> [Arc<TimbreDna>; 4] {
+    std::array::from_fn(|i| {
+        let Some(name) = d.corners.get(i) else {
+            return DEFAULT_CORNERS[i].dna();
+        };
+        match routing.sounds.get(name) {
+            Some(&id) => {
+                let root = routing.project.sounds[name].root_note;
+                routing.assets.dna(id, name, root)
+            }
+            None => {
+                Archetype::from_key(name).map_or_else(|| DEFAULT_CORNERS[i].dna(), Archetype::dna)
+            }
+        }
+    })
+}
+
 struct Routing<'a> {
     sounds: &'a Mapping<usize>,
     buses: &'a Mapping<usize>,
@@ -303,12 +328,28 @@ impl Strip {
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
             let sample = (d.kind == "sampler").then(|| routing.assets.sampler(sound.unwrap()));
             let pad_waves = pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
-            Processor::new(d, Instrument::new(&d.kind, sound, pads, sample, pad_waves))
+            let corners = (d.kind == "chimera").then(|| chimera_corners(d, routing));
+            Processor::new(
+                d,
+                Instrument::new(&d.kind, sound, pads, sample, pad_waves, corners),
+            )
         });
-        let mut effects: Vec<_> = fx
-            .iter()
-            .map(|d| Processor::new(d, Effect::new(&d.kind, routing.tempo)))
-            .collect();
+        let mut effects = Vec::with_capacity(fx.len());
+        for (i, d) in fx.iter().enumerate() {
+            let dsp = if d.kind == "neural_amp" {
+                let [a, b] = [(&d.model_a, "model_a"), (&d.model_b, "model_b")].map(|(m, f)| {
+                    let name = m.as_deref().unwrap_or(default_rig(f));
+                    routing
+                        .assets
+                        .rig_or_fallback(name)
+                        .map_err(|e| format!("fx[{i}].{f}: {e}"))
+                });
+                Effect::neural_amp(a?, b?)
+            } else {
+                Effect::new(&d.kind, routing.tempo)
+            };
+            effects.push(Processor::new(d, dsp));
+        }
         let effect_names: Vec<_> = fx
             .iter()
             .map(|d| d.name.clone().unwrap_or_else(|| d.kind.clone()))
