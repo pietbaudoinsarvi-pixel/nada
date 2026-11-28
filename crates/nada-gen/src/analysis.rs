@@ -1,5 +1,5 @@
 use crate::{Audio, SAMPLE_RATE};
-use ebur128::{EbuR128, Mode};
+use ebur128::{EbuR128, Mode as LoudnessMode};
 use rustfft::{FftPlanner, num_complex::Complex32};
 use serde::{Deserialize, Serialize};
 use std::{f32::consts::TAU, fmt, ops::Range, str::FromStr};
@@ -12,7 +12,18 @@ const PITCH_CLASSES: [&str; 12] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
     tonic: u8,
-    minor: bool,
+    mode: Mode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Major,
+    Minor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    Locrian,
 }
 
 impl Key {
@@ -22,7 +33,10 @@ impl Key {
     }
 
     pub fn is_minor(self) -> bool {
-        self.minor
+        matches!(
+            self.mode,
+            Mode::Minor | Mode::Dorian | Mode::Phrygian | Mode::Locrian
+        )
     }
 }
 
@@ -32,7 +46,15 @@ impl fmt::Display for Key {
             f,
             "{} {}",
             PITCH_CLASSES[usize::from(self.tonic)],
-            if self.minor { "minor" } else { "major" }
+            match self.mode {
+                Mode::Major => "major",
+                Mode::Minor => "minor",
+                Mode::Dorian => "Dorian",
+                Mode::Phrygian => "Phrygian",
+                Mode::Lydian => "Lydian",
+                Mode::Mixolydian => "Mixolydian",
+                Mode::Locrian => "Locrian",
+            }
         )
     }
 }
@@ -82,12 +104,17 @@ impl FromStr for Key {
             Some(b'b') => ((note + 11) % 12, &chars.as_str()[1..]),
             _ => (note, chars.as_str()),
         };
-        let minor = match mode.trim() {
-            "" | "maj" | "major" => false,
-            "m" | "min" | "minor" => true,
+        let mode = match mode.trim() {
+            "" | "maj" | "major" | "ionian" => Mode::Major,
+            "m" | "min" | "minor" | "aeolian" => Mode::Minor,
+            "dorian" => Mode::Dorian,
+            "phrygian" => Mode::Phrygian,
+            "lydian" => Mode::Lydian,
+            "mixolydian" => Mode::Mixolydian,
+            "locrian" => Mode::Locrian,
             _ => return Err(error),
         };
-        Ok(Self { tonic, minor })
+        Ok(Self { tonic, mode })
     }
 }
 
@@ -206,7 +233,7 @@ pub(crate) fn active_range(frames: &[[f32; 2]], peak: f32) -> Range<usize> {
 }
 
 fn loudness(frames: &[[f32; 2]]) -> Option<f64> {
-    let mut meter = EbuR128::new(2, SAMPLE_RATE, Mode::I).ok()?;
+    let mut meter = EbuR128::new(2, SAMPLE_RATE, LoudnessMode::I).ok()?;
     meter.add_frames_f32(frames.as_flattened()).ok()?;
     meter
         .loudness_global()
@@ -471,22 +498,36 @@ fn rank_keys(chroma: [f32; 12], hint: Option<Key>) -> Vec<KeyCandidate> {
         centered
     };
     let chroma = center(chroma);
-    let mut ranked = Vec::with_capacity(24);
-    for (minor, profile) in [(false, center(MAJOR)), (true, center(MINOR))] {
+    let candidate = |key: Key, profile: &[f32; 12]| KeyCandidate {
+        key,
+        score: profile
+            .iter()
+            .enumerate()
+            .map(|(i, weight)| weight * chroma[(i + usize::from(key.tonic)) % 12])
+            .sum(),
+    };
+    let mut ranked = Vec::with_capacity(25);
+    for (mode, profile) in [(Mode::Major, center(MAJOR)), (Mode::Minor, center(MINOR))] {
         for tonic in 0..12 {
-            let score = profile
-                .iter()
-                .enumerate()
-                .map(|(i, weight)| weight * chroma[(i + tonic) % 12])
-                .sum();
-            ranked.push(KeyCandidate {
-                key: Key {
-                    tonic: tonic as u8,
-                    minor,
-                },
-                score,
-            });
+            ranked.push(candidate(Key { tonic, mode }, &profile));
         }
+    }
+    if let Some(key) = hint.filter(|key| !matches!(key.mode, Mode::Major | Mode::Minor)) {
+        // Keep the major/minor analysis, and score the project's mode using
+        // the parallel profile with its scale degrees shifted into place.
+        let mut profile = if key.is_minor() { MINOR } else { MAJOR };
+        match key.mode {
+            Mode::Dorian => profile.swap(8, 9),
+            Mode::Phrygian => profile.swap(1, 2),
+            Mode::Lydian => profile.swap(5, 6),
+            Mode::Mixolydian => profile.swap(10, 11),
+            Mode::Locrian => {
+                profile.swap(1, 2);
+                profile.swap(6, 7);
+            }
+            Mode::Major | Mode::Minor => unreachable!("filtered to modal keys"),
+        }
+        ranked.push(candidate(key, &center(profile)));
     }
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
     if let Some(index) = ranked

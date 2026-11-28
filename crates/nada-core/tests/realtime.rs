@@ -35,7 +35,12 @@ static ALLOCATOR: Counting = Counting;
 #[test]
 fn prepared_renderer_neither_allocates_nor_frees_across_entire_arrangement() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
-    let p = Project::parse(&std::fs::read_to_string(dir.join(PROJECT_FILE)).unwrap()).unwrap();
+    let text = std::fs::read_to_string(dir.join(PROJECT_FILE)).unwrap();
+    let text = text.replace("tempo_bpm = 100", "tempo_bpm = 120").replace(
+        "sound = \"reed\"\n\n[returns.room]",
+        "sound = \"reed\"\ntempo_fit = true\ntranspose_semitones = -12\n\n[returns.room]",
+    );
+    let p = Project::parse(&text).unwrap();
     let mut engine = Engine::prepare(&p, &dir, None).unwrap();
     let mut block = [[0.; 2]; 251];
     CALLS.set(Some(0));
