@@ -105,3 +105,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 16
 
 > You should also be able to ask the ai for suggestions on song development and keychanges etc
+
+### 17
+
+> gebruik lekker veel sol 6.2 die is het beste vgm qua prijs kwaliteit niet teveel astra
