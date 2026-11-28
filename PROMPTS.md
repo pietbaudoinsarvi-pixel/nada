@@ -178,3 +178,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 **Welke persoonlijkheid en vrijheid moet de AI-assistent hebben?**
 
 > (Recommended) Creatieve regisseur met één simpele durf-stand (Subtiel / Gedurfd / Vreemd): durft onconventionele klank- en structuurkeuzes te maken, altijd veilig via live A/B-preview
+
+### 29
+
+> ok maar ik zie je geen codex en claude code cli's inzetten die kan je gewoon aanroepen vind uit hoe en zet meer subagents tegelijk aan
