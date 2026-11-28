@@ -457,3 +457,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 **Wat pakken we eerst aan?**
 
 > (Recommended) Eerst het echte Warp-systeem + extra 'Field'-interface (met zowel draden A→B als nabijheid/orbits) grondig ontwerpen en bouwen, en daarna de echte Midwest Emo voicings + gesneden sampler erin
+
+### 91
+
+> En zoals altijd elegant veel effect met weinig draaiknopjes en schuifjes en weet ik wat complex aan de achterkant. Ja ik had al uitgelegd wat ik met elegant bedoelde. Als je helemaal klaar ben doe dan een supergrote ronde om de UI nog beter te maken. Denk echt goed na voor een goede UX. Als je dat weer hebt gaan we een totaal alterntieve ui erbij bouwen die ik net heb bedacht vraag daar maar naar als je overal klaar mee bent. HEt word een ui/ux die je van begin tot eind SLIM met AI door het maken van een nummer praat en het maken van creatieve keuzes e.d, maar je echt bij het handje neemt en suggesties geeft op iedere stap
