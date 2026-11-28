@@ -160,3 +160,21 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 27
 
 > ok infereer mijn intentie verder en stel nog meer vragen
+
+### 28: interview, round five
+
+**Als we het klassieke pitch-framework loslaten, hoe moet het noten-canvas aanvoelen?**
+
+> (Recommended) Vrije Pitch-Canvas met zachte toets-gids op de achtergrond: noten en toonhoogtes vrij op gehoor verbuigen/gliden zonder grid-dwang, terwijl akkoorden/melodieën nog steeds direct werken
+
+**Hoe moet tijd en ritme werken in de studio?**
+
+> (Recommended) Twee sferen met één knop: standaard 'Vrij' (seconden, geen grid, clips/loops mogen organisch uit fase driften) en met één klik 'Puls' voor ritmisch werk met subtiele beat-lijnen — zonder 4/4- of key-clutter in de balk
+
+**Hoe moet klank-alchemie (transformeren, samensmelten, stem-schets, variaties) verweven zijn in het werken?**
+
+> (Recommended) Direct op het canvas én via de assistent: selecteer 1 clip om te transformeren, 2 clips om samen te smelten, 1 klik voor klank-familie/variaties — naast de rustige zijbalk en de prompt-balk
+
+**Welke persoonlijkheid en vrijheid moet de AI-assistent hebben?**
+
+> (Recommended) Creatieve regisseur met één simpele durf-stand (Subtiel / Gedurfd / Vreemd): durft onconventionele klank- en structuurkeuzes te maken, altijd veilig via live A/B-preview

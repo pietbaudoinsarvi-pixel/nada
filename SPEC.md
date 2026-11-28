@@ -81,10 +81,13 @@ How the five ways of shaping map onto this:
 
 ## Studio & Visuals
 
+- **Free vs Pulse (`Free` default):** one toggle switches between *Free* (time in seconds, no grid, clips and loops drift and overlap organically) and *Pulse* (subtle beat lines + BPM/Tap). No `4/4` meter or mandatory key clutter in the transport bar.
+- **Free Pitch Canvas:** notes sit in continuous pitch and time with a soft optional keyboard guide behind them — drag vertically on pitch or micro-bend/detune freely by ear (`cents` per note), while chords and melodies stay effortless.
+- **Sound Alchemy on the Canvas:** select 1 clip to transform its sound, select 2 clips to blend them, 1 click for variations/families, and 1-click Voice Sketch with live input metering — all landing in the **Sound Staging Tray** to audition before keeping.
+- **Creative Director Assistant:** one simple boldness control (**Subtle / Bold / Strange**), selection-aware, streaming its thinking, multi-provider (Anthropic, Gemini, OpenAI), and always safe through a live **Before / After A-B preview** bar.
 - **Dedicated Mixer tab** alongside Arrangement (vertical faders, pan, sends, M/S/R, peak-hold + clip-latch + RMS/LUFS meters, returns & master) plus draggable inline faders/pan in track headers.
 - **Visual Devices** in the rack: interactive EQ frequency curve, compressor gain-reduction meter + sidechain selector, sampler/texture waveform with start/end/loop handles, 4×4 clickable Drum Pad grid.
 - **Clip Inspector & Handles:** direct fade-in/out handles and inspector for clip gain, reverse, transpose, tempo-fit, and loop.
-- **Free & Experimental:** no time-signature maps or rigid meter workflows; snap/grid is optional and flexible.
 
 ## Open
 
