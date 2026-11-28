@@ -133,9 +133,20 @@ fn provider_errors_explain_rejections_without_echoing_the_body_or_key() {
     ] {
         let body = json!({"detail": {(field):code,"message":KEY}}).to_string();
         let (url, server) = serve(vec![Reply::new(status, body)]);
-        let error = elevenlabs(&url, KEY, "snare", None, false, 0.3, false, None, true, |_, _| {})
-            .err()
-            .unwrap();
+        let error = elevenlabs(
+            &url,
+            KEY,
+            "snare",
+            None,
+            false,
+            0.3,
+            false,
+            None,
+            true,
+            |_, _| {},
+        )
+        .err()
+        .unwrap();
         assert!(error.to_string().contains(&format!("HTTP {status}")));
         assert!(error.to_string().contains(reason));
         assert!(!format!("{error} {error:?}").contains(KEY));
@@ -157,9 +168,20 @@ fn provider_errors_explain_rejections_without_echoing_the_body_or_key() {
         422,
         json!({"detail": {"message": "Duration exceeds model limit"}}).to_string(),
     )]);
-    let error = elevenlabs(&url, KEY, "snare", None, false, 0.3, false, None, true, |_, _| {})
-        .err()
-        .unwrap();
+    let error = elevenlabs(
+        &url,
+        KEY,
+        "snare",
+        None,
+        false,
+        0.3,
+        false,
+        None,
+        true,
+        |_, _| {},
+    )
+    .err()
+    .unwrap();
     assert!(error.to_string().contains("Duration exceeds model limit"));
     server.join().unwrap();
 }
@@ -223,9 +245,20 @@ fn stability_rejects_invalid_ids_status_and_finish_reasons() {
 #[test]
 fn provider_redirects_stop_before_forwarding_credentials() {
     let (url, server) = serve(vec![Reply::new(307, b"").header("Location", "/somewhere")]);
-    let error = elevenlabs(&url, KEY, "snare", None, false, 0.3, false, None, true, |_, _| {})
-        .err()
-        .unwrap();
+    let error = elevenlabs(
+        &url,
+        KEY,
+        "snare",
+        None,
+        false,
+        0.3,
+        false,
+        None,
+        true,
+        |_, _| {},
+    )
+    .err()
+    .unwrap();
     assert!(error.to_string().contains("HTTP 307"));
     assert!(!format!("{error} {error:?}").contains(KEY));
     server.join().unwrap();

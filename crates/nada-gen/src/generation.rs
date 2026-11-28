@@ -373,8 +373,8 @@ pub fn generate_with_endpoints(
 
     let fast_mode = poll_interval.is_zero();
     let count_usize = usize::from(count);
-    let blend_ratio = matches!(request.shape, Shape::Blend { .. })
-        .then_some(options.blend_ratio.unwrap_or(0.5));
+    let blend_ratio =
+        matches!(request.shape, Shape::Blend { .. }).then_some(options.blend_ratio.unwrap_or(0.5));
 
     let run_take = |index: usize| -> Result<GeneratedSound> {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -502,10 +502,11 @@ pub fn generate_with_endpoints(
                 (audio, processing, None)
             }
         };
-        processing.requested_seconds = wanted_seconds.or(
-            matches!(provider, Provider::Stability | Provider::Fal | Provider::Lyria)
-                .then_some(model_seconds),
-        );
+        processing.requested_seconds = wanted_seconds.or(matches!(
+            provider,
+            Provider::Stability | Provider::Fal | Provider::Lyria
+        )
+        .then_some(model_seconds));
         emit("Analysing and fitting audio", Some(0.95));
         let mut analysis = analyse(&audio, request.hints);
         let fitted = fit_result(&audio, &analysis, request, &mut processing)?;
@@ -528,7 +529,9 @@ pub fn generate_with_endpoints(
                 source_sounds: source_sounds.clone(),
                 generated_at_utc: DateTime::<Utc>::from(SystemTime::now())
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
-                density: (provider == Provider::Lyria).then_some(options.density).flatten(),
+                density: (provider == Provider::Lyria)
+                    .then_some(options.density)
+                    .flatten(),
                 brightness: (provider == Provider::Lyria)
                     .then_some(options.brightness)
                     .flatten(),
@@ -539,8 +542,7 @@ pub fn generate_with_endpoints(
         })
     };
 
-    let mut indexed_results: Vec<(usize, Result<GeneratedSound>)> =
-        Vec::with_capacity(count_usize);
+    let mut indexed_results: Vec<(usize, Result<GeneratedSound>)> = Vec::with_capacity(count_usize);
     if count_usize == 1 {
         indexed_results.push((0, run_take(0)));
     } else {
@@ -549,13 +551,15 @@ pub fn generate_with_endpoints(
         let workers = count_usize.min(MAX_PARALLEL_VARIATIONS);
         thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= count_usize {
-                        break;
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= count_usize {
+                            break;
+                        }
+                        let outcome = run_take(index);
+                        collected.lock().unwrap().push((index, outcome));
                     }
-                    let outcome = run_take(index);
-                    collected.lock().unwrap().push((index, outcome));
                 });
             }
         });
@@ -672,10 +676,7 @@ fn fit_result(
     } else {
         0.0
     };
-    let explicit_shift = request
-        .options
-        .pitch_shift_semitones
-        .map_or(0.0, f64::from);
+    let explicit_shift = request.options.pitch_shift_semitones.map_or(0.0, f64::from);
     let total_semitones = scale_shift + explicit_shift;
     if total_semitones.abs() >= 1e-4 {
         report.pitch_shift_cents = total_semitones * 100.0;
@@ -941,9 +942,7 @@ fn select_provider(
     };
 
     if candidates.is_empty() {
-        return Err(
-            "No selected provider supports this combination of sound and options".into(),
-        );
+        return Err("No selected provider supports this combination of sound and options".into());
     }
 
     for &provider in &candidates {

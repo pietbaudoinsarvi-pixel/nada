@@ -188,12 +188,12 @@ fn lookahead_limiter_catches_intersample_peaks_smoothly_and_reports_gr() {
     }
     // Limiter must pull gain down by ~1.9 dB via 4x Catmull-Rom true-peak detection
     // even though every raw sample is exactly at the -3 dB ceiling!
-    assert!(min_gr < -1.8, "expected true-peak GR < -1.8 dB, got {min_gr}");
+    assert!(
+        min_gr < -1.8,
+        "expected true-peak GR < -1.8 dB, got {min_gr}"
+    );
     // Steady output samples must be scaled down below raw sample peak (~0.707 * 0.707 = 0.5).
-    let steady_peak = out[512..]
-        .iter()
-        .map(|f| f[0].abs())
-        .fold(0.0f32, f32::max);
+    let steady_peak = out[512..].iter().map(|f| f[0].abs()).fold(0.0f32, f32::max);
     assert!(
         f64::from(steady_peak) < ceiling * 0.85,
         "steady peak {steady_peak} should be reduced below raw sample peak for intersample control"
@@ -203,7 +203,10 @@ fn lookahead_limiter_catches_intersample_peaks_smoothly_and_reports_gr() {
 #[test]
 fn oversampled_saturation_reduces_aliasing_and_removes_tube_dc() {
     // 1. Tube DC blocker: asymmetric tube mode on a 1 kHz sine should have near-zero DC mean.
-    let p_tube = parameters("saturation", &[("drive_db", 24.), ("mix", 1.), ("character", 1.)]);
+    let p_tube = parameters(
+        "saturation",
+        &[("drive_db", 24.), ("mix", 1.), ("character", 1.)],
+    );
     let mut fx_tube = Effect::new("saturation", 120.);
     let mut sum = 0.0f64;
     let total = 24_000;
@@ -219,7 +222,10 @@ fn oversampled_saturation_reduces_aliasing_and_removes_tube_dc() {
 
     // 2. Aliasing reduction on high-drive wavefolder with a 5.5 kHz sine.
     // Non-oversampled wavefolding folds strong harmonics back into 500..4000 Hz.
-    let p_fold = parameters("saturation", &[("drive_db", 24.), ("mix", 1.), ("character", 3.)]);
+    let p_fold = parameters(
+        "saturation",
+        &[("drive_db", 24.), ("mix", 1.), ("character", 3.)],
+    );
     let mut fx_fold = Effect::new("saturation", 120.);
     let drive = amp(24.) as f32;
     let n = 8192;
@@ -335,11 +341,23 @@ fn reverb_freeze_shimmer_delay_freeze_and_modulation_experimental_modes() {
     let mut del = Effect::new("delay", 120.);
     let d_in = parameters(
         "delay",
-        &[("sync", 0.), ("time_ms", 10.), ("feedback", 0.1), ("mix", 1.), ("freeze", 0.)],
+        &[
+            ("sync", 0.),
+            ("time_ms", 10.),
+            ("feedback", 0.1),
+            ("mix", 1.),
+            ("freeze", 0.),
+        ],
     );
     let d_frz = parameters(
         "delay",
-        &[("sync", 0.), ("time_ms", 10.), ("feedback", 0.1), ("mix", 1.), ("freeze", 1.)],
+        &[
+            ("sync", 0.),
+            ("time_ms", 10.),
+            ("feedback", 0.1),
+            ("mix", 1.),
+            ("freeze", 1.),
+        ],
     );
     for n in 0..480 {
         let x = if n == 0 { [0.8, 0.8] } else { [0.; 2] };
@@ -358,7 +376,13 @@ fn reverb_freeze_shimmer_delay_freeze_and_modulation_experimental_modes() {
     let mut m_shift = Effect::new("modulation", 120.);
     let p_shift = parameters(
         "modulation",
-        &[("mode", 4.), ("shift_hz", 150.), ("depth", 1.), ("mix", 1.), ("feedback", 0.)],
+        &[
+            ("mode", 4.),
+            ("shift_hz", 150.),
+            ("depth", 1.),
+            ("mix", 1.),
+            ("feedback", 0.),
+        ],
     );
     let mut shifted = Vec::with_capacity(8192);
     for n in 0..8192 {

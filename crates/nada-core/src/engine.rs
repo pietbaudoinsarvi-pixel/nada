@@ -293,8 +293,8 @@ impl Strip {
                 let sound_id = routing.sounds[&pad.sound];
                 pads[key as usize] = Some((sound_id, knobs.map(Ramp::new)));
                 if let Some(waves) = &mut pad_waves {
-                    let pitch_auto = automation
-                        .contains_key(&format!("instrument.pads.{key}.pitch_semitones"));
+                    let pitch_auto =
+                        automation.contains_key(&format!("instrument.pads.{key}.pitch_semitones"));
                     if pad.pitch_semitones != 0.0 || pitch_auto {
                         waves[key as usize] = Some(routing.assets.sampler(sound_id).0);
                     }
@@ -302,8 +302,7 @@ impl Strip {
             }
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
             let sample = (d.kind == "sampler").then(|| routing.assets.sampler(sound.unwrap()));
-            let pad_waves =
-                pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
+            let pad_waves = pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
             Processor::new(d, Instrument::new(&d.kind, sound, pads, sample, pad_waves))
         });
         let mut effects: Vec<_> = fx
@@ -354,11 +353,7 @@ impl Strip {
                     .iter()
                     .find_map(|lane| {
                         matches!(lane.target, Target::Effect(i, k) if i == index && k == mix_slot)
-                            .then(|| {
-                                lane.points
-                                    .iter()
-                                    .fold(base_mix, |hi, &(_, x)| hi.max(x))
-                            })
+                            .then(|| lane.points.iter().fold(base_mix, |hi, &(_, x)| hi.max(x)))
                     })
                     .unwrap_or(base_mix);
                 effect.dsp.set_oversample(max_mix > 0.0);
@@ -604,7 +599,11 @@ struct NoteOn {
 impl NoteOn {
     fn key(&self) -> (u64, u8, u32, u64, u64, Option<u64>) {
         let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
-        let cbits = if self.cents == 0. { 0 } else { self.cents.to_bits() };
+        let cbits = if self.cents == 0. {
+            0
+        } else {
+            self.cents.to_bits()
+        };
         (
             bits(self.beat),
             self.pitch,
@@ -1288,8 +1287,7 @@ impl Engine {
             bus.automate(pos, false);
         }
         self.master.automate(pos, false);
-        let track_solo =
-            self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
+        let track_solo = self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
         let return_solo = self.returns.iter().any(|b| b.mixer.solo());
         self.inputs.fill([0.; 2]);
         let mut direct_mix = [0.; 2];

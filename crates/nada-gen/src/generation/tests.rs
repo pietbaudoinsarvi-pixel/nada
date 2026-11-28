@@ -67,7 +67,10 @@ fn auto_picks_capability_and_available_key() {
         select_provider(&request, eleven).unwrap().0,
         Provider::ElevenLabs
     );
-    assert_eq!(select_provider(&request, fal_only).unwrap().0, Provider::Fal);
+    assert_eq!(
+        select_provider(&request, fal_only).unwrap().0,
+        Provider::Fal
+    );
     assert_eq!(
         select_provider(&request, lyria_only).unwrap().0,
         Provider::Lyria
@@ -106,7 +109,10 @@ fn auto_picks_capability_and_available_key() {
         select_provider(&request, both).unwrap().0,
         Provider::Stability
     );
-    assert_eq!(select_provider(&request, fal_only).unwrap().0, Provider::Fal);
+    assert_eq!(
+        select_provider(&request, fal_only).unwrap().0,
+        Provider::Fal
+    );
     request.provider = Provider::ElevenLabs;
     assert!(select_provider(&request, both).is_err());
     request.provider = Provider::Lyria;
@@ -588,9 +594,9 @@ fn generate_with_endpoints_end_to_end_lyria_websocket_to_wav_and_progress() {
         // Send 0.5 s of 330 Hz stereo 16-bit PCM
         let mut pcm = Vec::with_capacity(24_000 * 4);
         for i in 0..24_000 {
-            let sample = (0.4 * (std::f32::consts::TAU * 330.0 * i as f32 / 48_000.0).sin()
-                * 32_767.0)
-                .round() as i16;
+            let sample =
+                (0.4 * (std::f32::consts::TAU * 330.0 * i as f32 / 48_000.0).sin() * 32_767.0)
+                    .round() as i16;
             pcm.extend_from_slice(&sample.to_le_bytes());
             pcm.extend_from_slice(&sample.to_le_bytes());
         }
@@ -611,10 +617,8 @@ fn generate_with_endpoints_end_to_end_lyria_websocket_to_wav_and_progress() {
     request.options.seconds = Some(0.5);
     request.options.density = Some(0.4);
     request.options.brightness = Some(0.8);
-    request.options.weighted_prompts = vec![
-        ("glass marimba".into(), 1.0),
-        ("whale brass".into(), 0.7),
-    ];
+    request.options.weighted_prompts =
+        vec![("glass marimba".into(), 1.0), ("whale brass".into(), 0.7)];
 
     let progress_events = Mutex::new(Vec::new());
     let outcome = generate_with_endpoints(

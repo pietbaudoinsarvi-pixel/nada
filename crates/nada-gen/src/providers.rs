@@ -1,5 +1,5 @@
-use crate::b64;
 use crate::Result;
+use crate::b64;
 use minreq::{Request, ResponseLazy};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -126,7 +126,12 @@ pub(crate) fn stability(
         fast_mode,
     )?;
     if response.status_code != 202 {
-        return Err(status_error(response, provider, "start the generation", key));
+        return Err(status_error(
+            response,
+            provider,
+            "start the generation",
+            key,
+        ));
     }
     let json = read_json(response);
     let id = json["id"]

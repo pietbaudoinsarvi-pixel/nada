@@ -1,8 +1,6 @@
 //! Reusable offline audio export with bit-depth dither, sample-rate conversion,
 //! peak normalization, tail detection, stem batch export, and atomic file writes.
-use crate::{
-    Frame, SAMPLE_RATE, Session, audio::resample_frames, measure::TruePeakMeter,
-};
+use crate::{Frame, SAMPLE_RATE, Session, audio::resample_frames, measure::TruePeakMeter};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::{
     fs::{self, File},
@@ -135,9 +133,7 @@ pub fn export_wav(
 ) -> Result<ExportResult, String> {
     validate_options(options)?;
     let mut engine = session.engine(options.track.as_deref())?;
-    let start_frame = options
-        .start_beats
-        .map_or(0, |b| engine.frames_at(b));
+    let start_frame = options.start_beats.map_or(0, |b| engine.frames_at(b));
     let body_end = options
         .end_beats
         .map_or_else(|| engine.arrangement_end(), |b| engine.frames_at(b));
@@ -259,7 +255,12 @@ pub fn export_wav(
     report(&mut progress, 0.92);
 
     // Write WAV atomically via temp file + sync + rename.
-    write_wav_atomic(output_path, &final_frames, options.sample_rate, options.bit_depth)?;
+    write_wav_atomic(
+        output_path,
+        &final_frames,
+        options.sample_rate,
+        options.bit_depth,
+    )?;
     report(&mut progress, 1.0);
 
     Ok(ExportResult {
@@ -333,7 +334,10 @@ fn write_wav_atomic(
     let dir = dest.parent().unwrap_or_else(|| Path::new("."));
     let tmp = loop {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!(".{file_name}.nada-{}-{seq}.tmp", std::process::id()));
+        let candidate = dir.join(format!(
+            ".{file_name}.nada-{}-{seq}.tmp",
+            std::process::id()
+        ));
         match File::create_new(&candidate) {
             Ok(file) => break (candidate, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -382,7 +386,8 @@ fn write_wav_atomic(
                         let clean = if s.is_finite() { f64::from(s) } else { 0.0 };
                         let dithered = (clean * SCALE + rng.tpdf())
                             .round()
-                            .clamp(-8_388_608.0, 8_388_607.0) as i32;
+                            .clamp(-8_388_608.0, 8_388_607.0)
+                            as i32;
                         writer
                             .write_sample(dithered)
                             .map_err(|e| format!("WAV write: {e}"))?;
@@ -396,7 +401,8 @@ fn write_wav_atomic(
                         let clean = if s.is_finite() { f64::from(s) } else { 0.0 };
                         let dithered = (clean * SCALE + rng.tpdf())
                             .round()
-                            .clamp(-32_768.0, 32_767.0) as i16;
+                            .clamp(-32_768.0, 32_767.0)
+                            as i16;
                         writer
                             .write_sample(dithered)
                             .map_err(|e| format!("WAV write: {e}"))?;
@@ -408,9 +414,7 @@ fn write_wav_atomic(
             .finalize()
             .map_err(|e| format!("WAV finalize: {e}"))?;
         let sync_file = File::open(&tmp_path).map_err(|e| format!("WAV sync open: {e}"))?;
-        sync_file
-            .sync_all()
-            .map_err(|e| format!("WAV sync: {e}"))?;
+        sync_file.sync_all().map_err(|e| format!("WAV sync: {e}"))?;
         Ok(())
     })();
 
@@ -491,13 +495,22 @@ mod tests {
             assert_eq!(spec.sample_rate, rate);
             match depth {
                 BitDepth::Int16 => {
-                    assert_eq!((spec.sample_format, spec.bits_per_sample), (SampleFormat::Int, 16));
+                    assert_eq!(
+                        (spec.sample_format, spec.bits_per_sample),
+                        (SampleFormat::Int, 16)
+                    );
                 }
                 BitDepth::Int24 => {
-                    assert_eq!((spec.sample_format, spec.bits_per_sample), (SampleFormat::Int, 24));
+                    assert_eq!(
+                        (spec.sample_format, spec.bits_per_sample),
+                        (SampleFormat::Int, 24)
+                    );
                 }
                 BitDepth::Float32 => {
-                    assert_eq!((spec.sample_format, spec.bits_per_sample), (SampleFormat::Float, 32));
+                    assert_eq!(
+                        (spec.sample_format, spec.bits_per_sample),
+                        (SampleFormat::Float, 32)
+                    );
                 }
             }
             assert_eq!(reader.duration() as u64, res.frames);

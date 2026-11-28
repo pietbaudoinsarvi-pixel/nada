@@ -12,22 +12,22 @@ The name is Sanskrit: nāda, the primordial sound.
 
 ## Status
 
-This is the first version: generate, play, arrange. It was built in one night and has been heard by nobody yet, so expect rough edges in the sound.
+Nada is built around a simple paradox: **minimalist in options, radically freer and more unique in outcome.**
 
 What works:
 
-- **The studio.** A window with a transport, an arrangement with clips and named sections, a piano roll, automation lanes, and the devices of the selected track with every knob on screen.
-- **Sounds from prompts.** Five ways to make a sound: from text, by transforming a sound, by blending two, from a hummed or beatboxed sketch, and as variations of one sound. A new sound is trimmed, analysed for tempo, key and root note, and fitted to the piece.
-- **The assistant.** Type what should change and it changes the piece, as deeply as you ask, in one step you can undo. Ask it for ideas (where the song could go, a key change) and it answers from your actual notes without changing anything.
-- **Built-in devices only.** Four instruments (sampler, drums, texture, synth) and nine effects (EQ, filter, compressor with side-chain, saturation, delay, reverb, modulation, limiter, width). No plugin hosting, by choice.
-- **Recording.** Notes from a MIDI keyboard or the computer keyboard, and audio from an input.
+- **Free & Pulse Studio.** Open in *Free* mode (pure seconds, no `4/4` or key cages, clips and loops drift and overlap organically) or switch with one click to *Pulse* (subtle beat lines, BPM, Tap, optional Snap & Metronome).
+- **Arrangement, Mixer & Free Pitch Canvas.** Dedicated **Mixer** view (`M`) with vertical faders, pan, sends, and peak-hold/RMS/clip-latch meters; inline draggable gain/pan controls; direct clip fade handles & Clip Inspector; multi-lane automation; Free Pitch Canvas with `Alt`-drag continuous pitch detune in cents (`D4+35c`), soft keyboard guide, and named drum rows.
+- **Visual Device Rack.** Four built-in instruments (sampler with live waveform trim/loop handles, 4×4 clickable drum pad grid, granular texture with grain-window overlay & freeze, expressive synth with exponential envelopes, 24 dB/oct filter, PWM & stateful LFO) and nine studio effects (interactive EQ curve, compressor with sidechain & live GR meter, 4× oversampled saturation with DC blocker, delay with freeze, 8-line FDN reverb with shimmer & freeze, modulation with Hilbert frequency shifter & ring mod, 3 ms lookahead true-peak limiter with engine PDC, phase-matched width, filter). No plugin hosting, by choice.
+- **Multi-Provider Sound Alchemy & Staging Tray.** Generate via **Stability** (Stable Audio 3), **ElevenLabs** (Sound Effects v3), **Google Lyria RealTime** (48 kHz stereo WebSocket with multi-prompt morphing, density & brightness), or **fal.ai**. Transform 1 clip or blend 2 clips directly from the canvas, hum/beatbox a Voice Sketch with live input metering, or generate parallel variations — all landing in a **Staging Tray** to audition before keeping.
+- **Creative Director Assistant with Live A/B Preview.** Choose **Anthropic (Claude)**, **Google (Gemini)**, or **OpenAI** in Settings, set boldness (**Subtle / Bold / Strange**), watch summarized thinking stream in, and toggle **Before / After** live while the piece plays before clicking **Keep** or **Discard**. Selection-aware and persistent per project (`.nada/chat.json`).
+- **Recording, Native Dialogs & Export.** Live input monitoring with stereo input meter, MIDI notes + sustain (CC64) + pitch bend, external WAV drag-and-drop, native OS file dialogs, in-app API key configuration, and 16/24-bit TPDF-dithered or 32-bit float export at 44.1/48/96 kHz with auto-tail, peak normalization, and full stem export.
 
-What has not been checked:
+What still needs real-world ears & hardware sessions:
 
-- Sound through a real sound card, MIDI hardware and audio recording. Everything was tested on a null device and by measuring rendered audio.
-- Running on Windows. It builds and passes its tests on Windows in CI, but nobody has opened the window there.
-- ElevenLabs, transforming a sound, and the assistant's error paths against the real services. Stability text to sound and the assistant are proven with real calls.
-- Frame rate on a real graphics card. With software rendering and 32 tracks it reaches about 41 frames a second at 1440x900.
+- Live listening sessions on studio monitors (DSP is proven mathematically and by rendered audio measurements, including zero-allocation realtime callback tests).
+- Real hardware recording latency, live monitoring, MIDI sustain/pitch-bend, and native dialogs across Linux and Windows.
+- Live end-to-end API calls against Google Lyria RealTime, fal.ai, Gemini, OpenAI, and ElevenLabs (all verified against local HTTP/WebSocket mock servers).
 
 ## Start
 
@@ -41,15 +41,19 @@ Choose "Open First Light" to start from the example piece.
 
 ## Keys
 
-Nada calls cloud services with your own keys. Put them in `keys.toml` in Nada's config folder (`~/.config/nada/` on Linux, `%APPDATA%\nada\` on Windows), or set them in the environment:
+Nada calls cloud services with your own keys. Paste and save them directly in **Studio Settings**, put them in `keys.toml` in Nada's config folder (`~/.config/nada/` on Linux, `%APPDATA%\nada\` on Windows), or set them in the environment:
 
 ```toml
-STABILITY_API_KEY = "..."    # instrument lines, textures, transforming a sound
-ANTHROPIC_API_KEY = "..."    # the assistant
-ELEVENLABS_API_KEY = "..."   # one-shots and short loops, optional
-```
+# Assistant (pick any)
+ANTHROPIC_API_KEY = "..."    # Claude
+GEMINI_API_KEY = "..."       # Gemini assistant + Google Lyria RealTime audio
+OPENAI_API_KEY = "..."       # OpenAI
 
-A sound from Stability costs about $0.08. A prompt to the assistant costs roughly $0.10 to $0.30.
+# Sound generation (pick any)
+STABILITY_API_KEY = "..."    # Stable Audio 3 (text, transform, blend, sketch, variations)
+ELEVENLABS_API_KEY = "..."   # Sound Effects v3 (one-shots, loops, textures)
+FAL_KEY = "..."              # fal.ai queue audio models
+```
 
 ## The piece is a text file
 

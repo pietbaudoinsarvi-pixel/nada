@@ -57,7 +57,13 @@ impl Ring {
         let i0 = if i1 + 1 == len { 0 } else { i1 + 1 };
         let i2 = if i1 == 0 { len - 1 } else { i1 - 1 };
         let i3 = if i2 == 0 { len - 1 } else { i2 - 1 };
-        catmull_rom(self.data[i0], self.data[i1], self.data[i2], self.data[i3], t)
+        catmull_rom(
+            self.data[i0],
+            self.data[i1],
+            self.data[i2],
+            self.data[i3],
+            t,
+        )
     }
     fn push(&mut self, v: f32) {
         self.data[self.head] = zap(v);
@@ -692,7 +698,11 @@ fn echo(
     } else {
         x
     };
-    let fb = if frozen { 1.0 } else { p[feedback as usize] as f32 };
+    let fb = if frozen {
+        1.0
+    } else {
+        p[feedback as usize] as f32
+    };
     let cutoff = if frozen {
         22000.0
     } else {
@@ -868,18 +878,8 @@ impl LookaheadLimiter {
 }
 
 // Hilbert 90-degree phase-differencing allpass network coefficients (Olli Niemitalo).
-const HILBERT_A: [f32; 4] = [
-    0.692_387_8,
-    0.936_065_44,
-    0.988_229_5,
-    0.998_748_84,
-];
-const HILBERT_B: [f32; 4] = [
-    0.402_192_12,
-    0.856_171_1,
-    0.972_290_93,
-    0.995_288_5,
-];
+const HILBERT_A: [f32; 4] = [0.692_387_8, 0.936_065_44, 0.988_229_5, 0.998_748_84];
+const HILBERT_B: [f32; 4] = [0.402_192_12, 0.856_171_1, 0.972_290_93, 0.995_288_5];
 
 #[derive(Default)]
 struct HilbertChannel {
@@ -971,15 +971,16 @@ impl Modulator {
                     let v = x[c] + fb * 0.7 * self.feedback[c];
                     let (i_sig, q_sig) = self.hilbert[c].process(v);
                     let angle = TAU * self.shift_phase;
-                    let shifted = (i_sig * angle.cos() as f32 + q_sig * angle.sin() as f32)
-                        .clamp(-4.0, 4.0);
+                    let shifted =
+                        (i_sig * angle.cos() as f32 + q_sig * angle.sin() as f32).clamp(-4.0, 4.0);
                     let y = v + (shifted - v) * depth_value as f32;
                     self.feedback[c] = zap(y);
                     y
                 }
                 m => {
                     let (base, swing) = if m == 1 { (2.5, 2.25) } else { (17., 6.) };
-                    let y = self.line[c].read_cubic(0.001 * RATE * (base + depth_value * swing * lfo));
+                    let y =
+                        self.line[c].read_cubic(0.001 * RATE * (base + depth_value * swing * lfo));
                     self.line[c].push(x[c] + fb * y);
                     y
                 }

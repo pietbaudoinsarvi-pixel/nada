@@ -794,7 +794,13 @@ fn lfo_sample(wave: u8, phase: f64, sh: f64) -> f64 {
             1. - 4. * (p - 0.5).abs()
         }
         2 => 2. * phase - 1.,
-        3 => if phase < 0.5 { 1. } else { -1. },
+        3 => {
+            if phase < 0.5 {
+                1.
+            } else {
+                -1.
+            }
+        }
         4 => sh,
         _ => (TAU * phase).sin(),
     }
@@ -866,8 +872,7 @@ fn synth_frame(v: &mut Voice, p: &[f64], tempo: f64, bend_ratio: f64) -> Frame {
     }
     let hz = p[cutoff_hz as usize]
         * 2f64.powf(
-            sweep * p[filter_env_octaves as usize]
-                + if target == 1 { 2. * lfo } else { 0. }
+            sweep * p[filter_env_octaves as usize] + if target == 1 { 2. * lfo } else { 0. }
                 - (1. - v.velocity) * p[velocity_filter as usize],
         );
     let env = envelope(

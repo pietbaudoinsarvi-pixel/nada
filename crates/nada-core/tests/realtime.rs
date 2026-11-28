@@ -272,7 +272,10 @@ params = { ceiling_db = -6, release_ms = 40 }
     callback(&mut null, &mut frames);
     live.note_off("lead", 69).unwrap();
     callback(&mut null, &mut frames);
-    assert!(level(&frames) > 0.05, "sustain pedal must hold released note");
+    assert!(
+        level(&frames) > 0.05,
+        "sustain pedal must hold released note"
+    );
 
     // Telemetry: peak, RMS and compressor GR dB reported lock-free.
     let m = live.take_meter(Some("lead")).unwrap();

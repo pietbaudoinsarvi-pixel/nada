@@ -423,6 +423,12 @@ length_beats = 1
         redo(&t.0).unwrap();
         assert_eq!(t.text(), missing);
         // Invalid syntax/schema is still rejected strictly.
-        assert!(commit(&t.0, &missing.replace("length_beats = 1", "length_beats = 0")).is_err());
+        assert!(
+            commit(
+                &t.0,
+                &missing.replace("length_beats = 1", "length_beats = 0")
+            )
+            .is_err()
+        );
     }
 }

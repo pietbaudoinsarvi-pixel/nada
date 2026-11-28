@@ -90,7 +90,8 @@ impl Session {
             Engine::with_assets(candidate, &self.assets, None)
         } else {
             candidate.validate()?;
-            let assets = Assets::load_media_reusing(candidate, &self.dir, false, Some(&self.assets))?;
+            let assets =
+                Assets::load_media_reusing(candidate, &self.dir, false, Some(&self.assets))?;
             Engine::with_assets(candidate, &assets, None)
         }
     }

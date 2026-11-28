@@ -140,7 +140,8 @@ pub(crate) fn lyria_realtime(
 
     let target_frames = ((request.seconds * f64::from(SAMPLE_RATE)).round() as usize).max(1);
     let mut frames: Vec<[f32; 2]> = Vec::with_capacity(target_frames);
-    let stream_timeout = Duration::from_secs((request.seconds.ceil() as u64).saturating_mul(4) + 30);
+    let stream_timeout =
+        Duration::from_secs((request.seconds.ceil() as u64).saturating_mul(4) + 30);
     let deadline = Instant::now() + stream_timeout;
 
     while frames.len() < target_frames {
@@ -309,8 +310,8 @@ impl WsClient {
         tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
 
         let mut stream = if tls {
-            let connector = TlsConnector::new()
-                .map_err(|_| "Could not initialize TLS for Lyria RealTime")?;
+            let connector =
+                TlsConnector::new().map_err(|_| "Could not initialize TLS for Lyria RealTime")?;
             let tls_stream = connector
                 .connect(&host, tcp)
                 .map_err(|_| "TLS handshake with Lyria RealTime failed")?;
@@ -429,7 +430,9 @@ impl WsClient {
                 0xA => {}
                 0x1 | 0x2 => {
                     if fragmented_opcode.is_some() {
-                        return Err("Unexpected new WebSocket data frame during fragmentation".into());
+                        return Err(
+                            "Unexpected new WebSocket data frame during fragmentation".into()
+                        );
                     }
                     if fin {
                         return Ok(Some(if opcode == 0x1 {
@@ -544,7 +547,9 @@ impl WsClient {
                 Err(err)
                     if matches!(
                         err.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
                     ) => {}
                 Err(_) => return Err("Could not read from Lyria RealTime WebSocket".into()),
             }
@@ -694,8 +699,12 @@ mod tests {
             let cfg: Value = serde_json::from_slice(&cfg_bytes).unwrap();
             assert_eq!(cfg["musicGenerationConfig"]["bpm"], 112);
             assert_eq!(cfg["musicGenerationConfig"]["scale"], "SCALE_UNSPECIFIED");
-            assert!((cfg["musicGenerationConfig"]["density"].as_f64().unwrap() - 0.35).abs() < 1e-5);
-            assert!((cfg["musicGenerationConfig"]["brightness"].as_f64().unwrap() - 0.72).abs() < 1e-5);
+            assert!(
+                (cfg["musicGenerationConfig"]["density"].as_f64().unwrap() - 0.35).abs() < 1e-5
+            );
+            assert!(
+                (cfg["musicGenerationConfig"]["brightness"].as_f64().unwrap() - 0.72).abs() < 1e-5
+            );
 
             // 4. PLAY
             let (_, play_bytes) = read_client_ws_frame(&mut stream);

@@ -726,7 +726,11 @@ length_beats = 1
 "#;
     let frames = dir.render(text, 512, None);
     // Both tracks must sum cleanly to 1.0 on exact frame 1, with zero double-impulse anywhere else!
-    assert!((frames[1][0] - 1.0).abs() < 1e-5, "frame 1 = {:?}", frames[1]);
+    assert!(
+        (frames[1][0] - 1.0).abs() < 1e-5,
+        "frame 1 = {:?}",
+        frames[1]
+    );
     assert_eq!(peak(&frames[2..]), 0.0);
 }
 

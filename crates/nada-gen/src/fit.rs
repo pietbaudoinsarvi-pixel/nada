@@ -105,8 +105,7 @@ pub fn scale_shift_semitones(analysis: &Analysis, target_scale: &str) -> f64 {
             best_shift
         };
     }
-    if let (Ok(target), Some(detected)) =
-        (target_scale.parse::<Key>(), analysis.keys.first())
+    if let (Ok(target), Some(detected)) = (target_scale.parse::<Key>(), analysis.keys.first())
         && target.is_minor() == detected.key.is_minor()
         && detected.score >= 0.6
     {
@@ -204,9 +203,18 @@ mod tests {
 
     #[test]
     fn parse_scale_supports_modes_and_returns_none_for_free() {
-        assert_eq!(parse_scale("D Dorian"), Some((2, &[0, 2, 3, 5, 7, 9, 10][..])));
-        assert_eq!(parse_scale("Bb minor"), Some((10, &[0, 2, 3, 5, 7, 8, 10][..])));
-        assert_eq!(parse_scale("F♯ Lydian"), Some((6, &[0, 2, 4, 6, 7, 9, 11][..])));
+        assert_eq!(
+            parse_scale("D Dorian"),
+            Some((2, &[0, 2, 3, 5, 7, 9, 10][..]))
+        );
+        assert_eq!(
+            parse_scale("Bb minor"),
+            Some((10, &[0, 2, 3, 5, 7, 8, 10][..]))
+        );
+        assert_eq!(
+            parse_scale("F♯ Lydian"),
+            Some((6, &[0, 2, 4, 6, 7, 9, 11][..]))
+        );
         assert_eq!(parse_scale("free"), None);
         assert_eq!(parse_scale("microtonal"), None);
         assert_eq!(parse_scale("chromatic"), None);

@@ -222,7 +222,12 @@ impl Assets {
         if let Some(wave) = cache.get(&key) {
             return Ok((wave.clone(), 0));
         }
-        let frames = nada_fit::fit(&raw[offset..offset + slice_len], SAMPLE_RATE, stretch, pitch)?;
+        let frames = nada_fit::fit(
+            &raw[offset..offset + slice_len],
+            SAMPLE_RATE,
+            stretch,
+            pitch,
+        )?;
         if frames.is_empty() || frames.iter().flatten().any(|x| !x.is_finite()) {
             return Err("fitter returned empty or non-finite audio".into());
         }
