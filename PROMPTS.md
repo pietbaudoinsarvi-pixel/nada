@@ -217,3 +217,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > of misscien eeft google ondertussen veel mooiere speeltjes
 > also invent 5 original audio effects that have never been made before be creative
+
+### 37
+
+> ja op alle effecten
