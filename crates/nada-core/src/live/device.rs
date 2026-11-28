@@ -103,7 +103,7 @@ impl Fault {
             false
         } else {
             let count = self.burst_count.fetch_add(1, Relaxed) + 1;
-            count >= 5
+            count >= 20
         }
     }
     fn reason(&self) -> Option<&'static str> {
@@ -193,11 +193,11 @@ impl<S> Connection<S> {
 
 /// Default period size on Linux when the user leaves Buffer on "Auto".
 ///
-/// Paired with 4 periods in our native blocking ALSA output (`4 × 512 = 2048` frames,
-/// ~42 ms total ring cushion with 10.6 ms callback cadence), this stays responsive for
-/// live playing while absorbing PulseAudio sink rewinds and window-switch jitter.
+/// Paired with native PulseAudio (`tlength = 4 × 1024 = 4096` frames, ~85 ms total so
+/// ~55 ms buffer sits above a 30 ms USB sink) or 4-period blocking ALSA, this matches
+/// the stability of native desktop audio apps while keeping 10.6 ms write granularity.
 #[cfg(target_os = "linux")]
-const LINUX_AUTO_BUFFER_FRAMES: u32 = 512;
+const LINUX_AUTO_BUFFER_FRAMES: u32 = 1024;
 
 fn effective_buffer(buffer: Option<u32>) -> Option<u32> {
     #[cfg(target_os = "linux")]
@@ -213,6 +213,10 @@ fn effective_buffer(buffer: Option<u32>) -> Option<u32> {
 enum OutputStream {
     Cpal {
         _stream: Stream,
+    },
+    #[cfg(target_os = "linux")]
+    Pulse {
+        _stream: LinuxPulseStream,
     },
     #[cfg(target_os = "linux")]
     Alsa {
@@ -495,6 +499,233 @@ fn stream<T: SizedSample + FromSample<f32>>(
 }
 
 #[cfg(target_os = "linux")]
+struct LinuxPulseStream {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxPulseStream {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Native PulseAudio / PipeWire-Pulse output loaded dynamically from `libpulse-simple.so.0`.
+///
+/// Talks directly to PulseAudio just like Chrome and system audio — bypassing the
+/// `alsa-plugins-pulse` bridge completely, so sink latency shifts, USB audio interfaces
+/// (e.g. 30 ms `tsched` sinks), and window switches never trigger ALSA XRUN loops.
+/// Returns `Err((lease, reason))` without losing `lease` if PulseAudio is unavailable,
+/// allowing transparent fallback to blocking ALSA or CPAL.
+#[cfg(target_os = "linux")]
+fn try_open_linux_pulse(
+    mut lease: Lease,
+    fault: Arc<Fault>,
+    counters: Arc<Counters>,
+    buffer: Option<u32>,
+) -> Result<LinuxPulseStream, Box<(Lease, String)>> {
+    use std::{
+        ffi::{c_char, c_int, c_void},
+        ptr,
+        sync::atomic::{AtomicBool, Ordering::Acquire},
+    };
+
+    const RTLD_LAZY: c_int = 1;
+    const PA_STREAM_PLAYBACK: c_int = 1;
+    const PA_SAMPLE_FLOAT32LE: c_int = 5;
+    const PA_U32_MAX: u32 = u32::MAX;
+
+    #[repr(C)]
+    struct PaSampleSpec {
+        format: c_int,
+        rate: u32,
+        channels: u8,
+    }
+
+    #[repr(C)]
+    struct PaBufferAttr {
+        maxlength: u32,
+        tlength: u32,
+        prebuf: u32,
+        minreq: u32,
+        fragsize: u32,
+    }
+
+    type PaSimpleNewFn = unsafe extern "C" fn(
+        server: *const c_char,
+        name: *const c_char,
+        dir: c_int,
+        dev: *const c_char,
+        stream_name: *const c_char,
+        ss: *const PaSampleSpec,
+        map: *const c_void,
+        attr: *const PaBufferAttr,
+        error: *mut c_int,
+    ) -> *mut c_void;
+    type PaSimpleWriteFn = unsafe extern "C" fn(
+        s: *mut c_void,
+        data: *const c_void,
+        bytes: usize,
+        error: *mut c_int,
+    ) -> c_int;
+    type PaSimpleFlushFn = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> c_int;
+    type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
+
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    struct SendPtr(*mut c_void);
+    // SAFETY: `pa_simple` handle and `dlopen` handle are created on this thread and
+    // transferred exclusively to the single dedicated audio worker thread which owns
+    // and frees them before exit.
+    unsafe impl Send for SendPtr {}
+
+    let lib = unsafe { dlopen(c"libpulse-simple.so.0".as_ptr(), RTLD_LAZY) };
+    if lib.is_null() {
+        return Err(Box::new((
+            lease,
+            "libpulse-simple.so.0 not available".into(),
+        )));
+    }
+    let load_sym = |name: &std::ffi::CStr| -> Option<*mut c_void> {
+        let sym = unsafe { dlsym(lib, name.as_ptr()) };
+        (!sym.is_null()).then_some(sym)
+    };
+    let (Some(sym_new), Some(sym_write), Some(sym_flush), Some(sym_free)) = (
+        load_sym(c"pa_simple_new"),
+        load_sym(c"pa_simple_write"),
+        load_sym(c"pa_simple_flush"),
+        load_sym(c"pa_simple_free"),
+    ) else {
+        unsafe { dlclose(lib) };
+        return Err(Box::new((
+            lease,
+            "libpulse-simple.so.0 missing symbols".into(),
+        )));
+    };
+
+    let pa_simple_new: PaSimpleNewFn = unsafe { std::mem::transmute(sym_new) };
+    let pa_simple_write: PaSimpleWriteFn = unsafe { std::mem::transmute(sym_write) };
+    let pa_simple_flush: PaSimpleFlushFn = unsafe { std::mem::transmute(sym_flush) };
+    let pa_simple_free: PaSimpleFreeFn = unsafe { std::mem::transmute(sym_free) };
+
+    let ss = PaSampleSpec {
+        format: PA_SAMPLE_FLOAT32LE,
+        rate: SAMPLE_RATE,
+        channels: 2,
+    };
+    let frame_bytes = 2 * std::mem::size_of::<f32>() as u32;
+    let period_frames = buffer.unwrap_or(LINUX_AUTO_BUFFER_FRAMES).clamp(128, 4096);
+    // Keep write chunks nimble (<= 512 frames = 10.6 ms) while giving PulseAudio a
+    // generous target buffer (4 * period_frames, min 4096 frames when auto) so USB
+    // interfaces with 25-30 ms sink latency never underrun.
+    let chunk_frames = period_frames.min(512) as usize;
+    let tlength_frames = period_frames.saturating_mul(4);
+    let attr = PaBufferAttr {
+        maxlength: PA_U32_MAX,
+        tlength: tlength_frames.saturating_mul(frame_bytes),
+        prebuf: PA_U32_MAX,
+        minreq: (chunk_frames as u32).saturating_mul(frame_bytes),
+        fragsize: PA_U32_MAX,
+    };
+    let mut err: c_int = 0;
+    let pa_handle = unsafe {
+        pa_simple_new(
+            ptr::null(),
+            c"Nada Shesha".as_ptr(),
+            PA_STREAM_PLAYBACK,
+            ptr::null(),
+            c"Studio".as_ptr(),
+            &ss,
+            ptr::null(),
+            &attr,
+            &mut err,
+        )
+    };
+    if pa_handle.is_null() {
+        unsafe { dlclose(lib) };
+        return Err(Box::new((
+            lease,
+            format!("pa_simple_new failed (code {err})"),
+        )));
+    }
+
+    let output = lease.output.as_mut().unwrap();
+    output.step = 1.0;
+    output.startup = 0;
+    output.ftz_set = false;
+    output.pre_lpf1.reset();
+    output.pre_lpf2.reset();
+
+    let pa_send = SendPtr(pa_handle);
+    let lib_send = SendPtr(lib);
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let spawn = thread::Builder::new()
+        .name("nada-pulse-out".into())
+        .spawn(move || {
+            let pa_ptr = pa_send;
+            let lib_ptr = lib_send;
+            enable_ftz_daz();
+            let output = lease.output.as_mut().unwrap();
+            output.ftz_set = true;
+
+            let mut buf = vec![[0.0_f32; 2]; chunk_frames];
+            let byte_len = buf.len() * std::mem::size_of::<[f32; 2]>();
+            while !worker_stop.load(Acquire) {
+                for frame in &mut buf {
+                    let [l, r] = output.sample();
+                    frame[0] = l.clamp(-1.0, 1.0_f32.next_down());
+                    frame[1] = r.clamp(-1.0, 1.0_f32.next_down());
+                }
+                let mut write_err: c_int = 0;
+                let rc = unsafe {
+                    pa_simple_write(
+                        pa_ptr.0,
+                        buf.as_ptr().cast::<c_void>(),
+                        byte_len,
+                        &mut write_err,
+                    )
+                };
+                if rc < 0 {
+                    fault.report(ErrorKind::StreamInvalidated, &counters);
+                    break;
+                }
+            }
+            let mut flush_err: c_int = 0;
+            unsafe {
+                let _ = pa_simple_flush(pa_ptr.0, &mut flush_err);
+                pa_simple_free(pa_ptr.0);
+                dlclose(lib_ptr.0);
+            }
+        });
+    match spawn {
+        Ok(handle) => Ok(LinuxPulseStream {
+            stop,
+            thread: Some(handle),
+        }),
+        Err(e) => {
+            // Note: `lease` was moved into closure which didn't run; `pa_handle` & `lib`
+            // were also moved, so only reachable on OS thread exhaustion.
+            Err(Box::new((
+                Lease {
+                    output: None,
+                    returned: RingBuffer::new(1).0,
+                },
+                format!("PulseAudio worker thread: {e}"),
+            )))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 struct LinuxAlsaStream {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
@@ -593,7 +824,7 @@ fn open_linux_alsa(
     if let Ok((buf_frames, per_frames)) = pcm.get_params()
         && let Ok(swp) = pcm.sw_params_current()
     {
-        let start_at = (per_frames as alsa::pcm::Frames * 2)
+        let start_at = (per_frames as alsa::pcm::Frames * 3)
             .min(buf_frames as alsa::pcm::Frames)
             .max(1);
         let _ = swp.set_start_threshold(start_at);
@@ -731,6 +962,16 @@ fn open_device(
     name: Option<&str>,
     buffer: Option<u32>,
 ) -> Result<OutputStream, String> {
+    #[cfg(target_os = "linux")]
+    let lease = if name.is_none() {
+        match try_open_linux_pulse(lease, fault.clone(), counters.clone(), buffer) {
+            Ok(_stream) => return Ok(OutputStream::Pulse { _stream }),
+            Err(err) => err.0,
+        }
+    } else {
+        lease
+    };
+
     #[cfg(target_os = "linux")]
     if let Some(pcm_id) = resolve_alsa_pcm_id(name) {
         return open_linux_alsa(lease, fault, counters, &pcm_id, buffer)

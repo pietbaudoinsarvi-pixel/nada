@@ -1825,7 +1825,7 @@ impl Studio {
                             }
                         });
                     let auto_buffer_label = if cfg!(target_os = "linux") {
-                        "Auto (4 × 512 frames)"
+                        "Auto (PulseAudio / 1024)"
                     } else {
                         "System default"
                     };

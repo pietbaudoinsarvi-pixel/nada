@@ -334,3 +334,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 63
 
 > nee hij stottert weer het is telkens als ik er even ben geweest en dan terug kom nadat ik een ander venster heb geopend er staat een hoge xrun waarde weet niet of dat ermee te maken heeft
+
+### 64
+
+> nee de xrun is weer opgebouwd over tijd maar wel lager nu 1000 ongeveer stotteren is anders maar even disruptive
