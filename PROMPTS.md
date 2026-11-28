@@ -440,3 +440,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > kunnen we ook instrumenten en sporen in elkaars sound en kadans laten warpen hebben we een totaal nieuw soort interface nodig anders dan een traditionele tijdlijn met sporen?
 > als extra ik wil ook de traditionele tijdlijn zien
+
+### 89
+
+> WE moeten trouwens aggresievere punk/midwest emo gitaarSTRUCTUREN hebben niet enkele tonen maar chord achtig ofzo of een analoog in boven en ondertonen die in een neuraldsp gestopt word of in een gesneden sampler
