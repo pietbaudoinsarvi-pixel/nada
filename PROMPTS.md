@@ -395,3 +395,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 78
 
 > laat het ze maar afmaken maar kijk daarna al hun werk goed na en verbeter met neon
+
+### 79
+
+> Wat nou als we stemsamples nemen van gurus zoals sadhguru mahrishi mahesh en osho waar echte opnames van zijn en die neural dspen in dronende geluiden?? is dat niet vet
