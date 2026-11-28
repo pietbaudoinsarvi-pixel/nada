@@ -359,3 +359,48 @@ fn live_chimera_keys_pedal_bend_and_knob_edits_are_allocation_free() {
     callback(&mut null, &mut frames);
     live.check().unwrap();
 }
+
+#[test]
+fn remainder_tape_writes_are_allocation_free_and_capture_exact_tail() {
+    use nada_core::live::{Live, REMAINDER_CAPACITY};
+    let (mut live, mut null) = Live::null(neural_fx("morph_x = 0.3"));
+    let mut frames = [[0.; 2]; 1024];
+
+    // Render >4 seconds through the real-time callback (forcing ring wrap-around)
+    // while asserting ZERO heap allocations or deallocations on every callback.
+    live.loop_range(Some(0..96_000)).unwrap();
+    live.play().unwrap();
+    let total_blocks = REMAINDER_CAPACITY / frames.len() + 24;
+    let mut recent = Vec::new();
+    for b in 0..total_blocks {
+        if b == total_blocks - 16 {
+            live.stop().unwrap();
+        }
+        callback(&mut null, &mut frames);
+        if b + 64 >= total_blocks {
+            recent.extend_from_slice(&frames);
+        }
+    }
+
+    // Off the audio thread, snapshot the last 1 second of master output + dissolving tails.
+    let captured = live.capture_remainder(1.0);
+    assert!(
+        !captured.is_empty() && captured.len() <= 48_000,
+        "captured {} frames",
+        captured.len()
+    );
+    assert_eq!(captured[0], [0.0, 0.0]);
+    assert_eq!(*captured.last().unwrap(), [0.0, 0.0]);
+    assert!(captured.iter().flatten().all(|x| x.is_finite()));
+
+    // Verify interior samples match the exact chronological master output.
+    let tail_start = recent.len() - captured.len();
+    for offset in (1000..captured.len().saturating_sub(1000)).step_by(257) {
+        assert_eq!(
+            captured[offset],
+            recent[tail_start + offset],
+            "chronological mismatch at frame {offset}"
+        );
+    }
+    live.check().unwrap();
+}

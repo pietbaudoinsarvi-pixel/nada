@@ -13,7 +13,10 @@ use std::{
     ops::Range,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{
+            AtomicBool, AtomicU32, AtomicU64,
+            Ordering::{Acquire, Relaxed, Release},
+        },
     },
     thread,
     time::{Duration, Instant},
@@ -24,6 +27,102 @@ const COMMANDS: usize = 256;
 const MONITOR_CAPACITY: usize = 8192;
 const MONITOR_MAX_LAG: usize = 2048;
 const MAX_FRAME: u64 = (1 << 53) - 1;
+/// Duration of the lock-free master remainder ring buffer in seconds (*Shesha*).
+pub const REMAINDER_SECONDS: usize = 4;
+/// Fixed capacity of the master remainder ring buffer in stereo 48 kHz frames.
+pub const REMAINDER_CAPACITY: usize = REMAINDER_SECONDS * SAMPLE_RATE as usize;
+const REMAINDER_FADE_FRAMES: usize = (SAMPLE_RATE as usize * 15) / 1000;
+const REMAINDER_SILENCE: f32 = 1e-5;
+
+/// Pre-allocated, wait-free stereo master tail ring buffer (*Shesha*).
+///
+/// The audio callback writes every master output frame using atomic stores with
+/// zero heap allocation and zero mutexes. The control thread can snapshot the
+/// most recent tail at any moment via [`Live::capture_remainder`].
+struct RemainderTape {
+    samples: Box<[[AtomicU32; 2]]>,
+    written: AtomicU64,
+}
+
+impl RemainderTape {
+    fn new() -> Self {
+        let samples = (0..REMAINDER_CAPACITY)
+            .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            samples,
+            written: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn push(&self, frame: Frame) {
+        let seq = self.written.load(Relaxed);
+        let slot = (seq as usize) % REMAINDER_CAPACITY;
+        self.samples[slot][0].store(frame[0].to_bits(), Relaxed);
+        self.samples[slot][1].store(frame[1].to_bits(), Relaxed);
+        self.written.store(seq + 1, Release);
+    }
+
+    fn capture(&self, max_seconds: f32) -> Vec<Frame> {
+        if !max_seconds.is_finite() || max_seconds <= 0.0 {
+            return Vec::new();
+        }
+        let secs = max_seconds.clamp(0.0, REMAINDER_SECONDS as f32);
+        let wanted = ((secs * SAMPLE_RATE as f32).round() as usize).min(REMAINDER_CAPACITY);
+        if wanted == 0 {
+            return Vec::new();
+        }
+        let end = self.written.load(Acquire);
+        let available = end.min(REMAINDER_CAPACITY as u64) as usize;
+        let count = wanted.min(available);
+        if count == 0 {
+            return Vec::new();
+        }
+        let start = end - count as u64;
+        let mut frames = Vec::with_capacity(count);
+        for seq in start..end {
+            let slot = (seq as usize) % REMAINDER_CAPACITY;
+            let l = f32::from_bits(self.samples[slot][0].load(Relaxed));
+            let r = f32::from_bits(self.samples[slot][1].load(Relaxed));
+            frames.push([
+                if l.is_finite() { l } else { 0.0 },
+                if r.is_finite() { r } else { 0.0 },
+            ]);
+        }
+        // If the live callback lapped the oldest slots while copying, drop the torn prefix.
+        let after = self.written.load(Acquire);
+        let span = after.saturating_sub(start);
+        if span > REMAINDER_CAPACITY as u64 {
+            let lapped = (span - REMAINDER_CAPACITY as u64) as usize;
+            frames.drain(..lapped.min(frames.len()));
+        }
+
+        let peak = frames.iter().flatten().fold(0.0f32, |m, &x| m.max(x.abs()));
+        if peak < REMAINDER_SILENCE {
+            return Vec::new();
+        }
+        if let Some(first) = frames
+            .iter()
+            .position(|f| f[0].abs().max(f[1].abs()) >= REMAINDER_SILENCE)
+            && first > 0
+        {
+            frames.drain(..first);
+        }
+        let len = frames.len();
+        let fade_len = REMAINDER_FADE_FRAMES.min(len / 2);
+        for i in 0..fade_len {
+            let gain = fade(i as f64, fade_len as f64);
+            frames[i][0] *= gain;
+            frames[i][1] *= gain;
+            let tail = len - 1 - i;
+            frames[tail][0] *= gain;
+            frames[tail][1] *= gain;
+        }
+        frames
+    }
+}
 
 #[derive(Default)]
 struct AtomicChannelMeter {
@@ -131,6 +230,7 @@ struct Player {
     monitor_rx: Option<Consumer<Frame>>,
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
+    remainder: Arc<RemainderTape>,
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
@@ -270,7 +370,9 @@ impl Player {
                     master[c] = master[c].max(mixed[c].abs());
                     master_rms_sq[c] += f64::from(mixed[c]) * f64::from(mixed[c]);
                 }
-                *frame = safety(mixed);
+                let out = safety(mixed);
+                *frame = out;
+                self.remainder.push(out);
             }
             self.current.publish(master, master_rms_sq, block.len());
             if self.running
@@ -333,6 +435,7 @@ pub struct Live {
     fx_gr_map: Vec<(FxOwner, String)>,
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
+    remainder: Arc<RemainderTape>,
     counters: Arc<device::Counters>,
     quit: Arc<AtomicBool>,
     hardware: Option<device::Hardware>,
@@ -356,6 +459,7 @@ impl Live {
         let (mon_tx, retired_monitors) = RingBuffer::new(COMMANDS);
         let monitor_enabled = Arc::new(AtomicBool::new(false));
         let monitor_gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let remainder = Arc::new(RemainderTape::new());
         let live = Self {
             commands,
             retired,
@@ -370,6 +474,7 @@ impl Live {
             fx_gr_map,
             monitor_enabled: monitor_enabled.clone(),
             monitor_gain: monitor_gain.clone(),
+            remainder: remainder.clone(),
             counters: Default::default(),
             quit: Default::default(),
             hardware: None,
@@ -387,6 +492,7 @@ impl Live {
             monitor_rx: None,
             monitor_enabled,
             monitor_gain,
+            remainder,
             position,
             running: false,
             range: None,
@@ -662,6 +768,15 @@ impl Live {
         let gr_pos = f32::from_bits(self.fx_gr[slot].swap(0, Relaxed));
         Some(if gr_pos > 0.0 { -gr_pos } else { 0.0 })
     }
+
+    /// Capture the most recent `min(max_seconds, 4.0)` seconds of stereo master output
+    /// from the lock-free remainder ring buffer (*Shesha*) in chronological order.
+    ///
+    /// Leading silence (`< 1e-5`) is trimmed and gentle 15 ms edge fades are applied.
+    /// Returns an empty `Vec` if the captured span contains only silence (peak `< 1e-5`).
+    pub fn capture_remainder(&self, max_seconds: f32) -> Vec<Frame> {
+        self.remainder.capture(max_seconds)
+    }
 }
 impl Drop for Live {
     fn drop(&mut self) {
@@ -669,5 +784,110 @@ impl Drop for Live {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Project;
+    use std::path::Path;
+
+    #[test]
+    fn remainder_tape_captures_chronological_tail_trims_silence_and_fades_edges() {
+        let tape = RemainderTape::new();
+        assert!(tape.capture(4.0).is_empty());
+        assert!(tape.capture(0.0).is_empty());
+        assert!(tape.capture(-1.0).is_empty());
+        assert!(tape.capture(f32::NAN).is_empty());
+
+        // Silence below threshold (< 1e-5) yields empty Vec.
+        for _ in 0..4000 {
+            tape.push([1e-6, -2e-6]);
+        }
+        assert!(tape.capture(4.0).is_empty());
+
+        // Write >4 seconds of deterministic ramp so the ring buffer wraps around.
+        let total = REMAINDER_CAPACITY + 12_345;
+        for i in 0..total {
+            // Leave 500 frames of leading silence right at the start of the final 2-second window.
+            let win_start = total - 2 * SAMPLE_RATE as usize;
+            let val = if i < win_start + 500 {
+                0.0
+            } else {
+                0.2 + 0.5 * ((i - win_start) as f32 / (2 * SAMPLE_RATE as usize) as f32)
+            };
+            tape.push([val, -0.5 * val]);
+        }
+
+        // Capture last 2 seconds: 500 leading silent frames should be trimmed.
+        let captured = tape.capture(2.0);
+        assert_eq!(captured.len(), 2 * SAMPLE_RATE as usize - 500);
+        // Edge fades start and end cleanly at 0.0.
+        assert_eq!(captured[0], [0.0, 0.0]);
+        assert_eq!(*captured.last().unwrap(), [0.0, 0.0]);
+        // Interior samples (past 15 ms fade) match exact chronological order.
+        for &offset in &[1000usize, 24_000, 72_000, captured.len() - 1000] {
+            let expected = 0.2 + 0.5 * ((offset + 500) as f32 / (2 * SAMPLE_RATE as usize) as f32);
+            assert!(
+                (captured[offset][0] - expected).abs() < 1e-6,
+                "at {offset}: got {}, expected {expected}",
+                captured[offset][0]
+            );
+            assert!(
+                (captured[offset][1] + 0.5 * expected).abs() < 1e-6,
+                "at {offset} R: got {}, expected {}",
+                captured[offset][1],
+                -0.5 * expected
+            );
+        }
+        // Requesting more than 4 seconds clamps cleanly to REMAINDER_CAPACITY.
+        let full = tape.capture(10.0);
+        assert!(full.len() <= REMAINDER_CAPACITY);
+        assert!(!full.is_empty());
+    }
+
+    #[test]
+    fn live_capture_remainder_records_master_audio_and_survives_swap() {
+        let toml = "tempo_bpm=120\norder=['k']\n[tracks.k.instrument]\nkind='synth'\nparams={wave_a='sine',osc_mix=0,attack_ms=0,release_ms=200}\n";
+        let engine =
+            || Engine::prepare(&Project::parse(toml).unwrap(), Path::new("."), None).unwrap();
+        let (mut live, mut null) = Live::null(engine());
+        let mut block = [[0.0f32; 2]; 512];
+        // Initially silent.
+        null.render(&mut block);
+        assert!(live.capture_remainder(4.0).is_empty());
+
+        // Play a note, swap project, release note, and capture the dissolving tail.
+        live.note_on("k", 69, 0.8).unwrap();
+        let mut expected = Vec::new();
+        for _ in 0..20 {
+            null.render(&mut block);
+            expected.extend_from_slice(&block);
+        }
+        live.swap(engine()).unwrap();
+        live.note_off("k", 69).unwrap();
+        for _ in 0..20 {
+            null.render(&mut block);
+            expected.extend_from_slice(&block);
+        }
+
+        let captured = live.capture_remainder(4.0);
+        assert!(
+            captured.len() > 15_000,
+            "captured {} frames",
+            captured.len()
+        );
+        assert_eq!(captured[0], [0.0, 0.0]);
+        assert_eq!(*captured.last().unwrap(), [0.0, 0.0]);
+        // Interior matches the rendered master buffer chronologically.
+        let trim = expected.len() - captured.len();
+        let mid = captured.len() / 2;
+        assert!(
+            (captured[mid][0] - expected[trim + mid][0]).abs() < 1e-6,
+            "captured {} vs expected {}",
+            captured[mid][0],
+            expected[trim + mid][0]
+        );
     }
 }

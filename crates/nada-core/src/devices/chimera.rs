@@ -1427,8 +1427,8 @@ impl NoiseBank {
                 let through =
                     self.a[band] * (first[band] + self.g[band] * (source[side] - second[band]));
                 let low = second[band] + self.g[band] * through;
-                first[band] = 2.0 * through - first[band];
-                second[band] = 2.0 * low - second[band];
+                first[band] = crate::dsp::zap(2.0 * through - first[band]);
+                second[band] = crate::dsp::zap(2.0 * low - second[band]);
                 passed[band] = through * self.gain[band] * self.side[side][band];
             }
             sum[side] = passed.iter().sum();
@@ -1505,8 +1505,8 @@ pub struct ChimeraEngine {
     pedal: bool,
     last_note: Option<f64>,
     tick: u32,
-    /// Smoothed x, y, body warp, formant shift, breath and cutoff.
-    smooth: Option<[f32; 6]>,
+    /// Smoothed x, y, body warp, formant shift, breath, cutoff and resonance.
+    smooth: Option<[f32; 7]>,
     ratio: [f32; HARMONICS],
     ratio_of: [f32; 2],
     cutoff: f64,
@@ -1746,15 +1746,16 @@ impl ChimeraEngine {
             bounded(params.formant_shift, -24.0, 24.0, 0.0),
             clean(params.breath),
             bounded(params.cutoff_hz, 80.0, 20_000.0, 16_000.0),
+            bounded(params.resonance, 0.5, 8.0, FRAC_1_SQRT_2),
         ];
         let mut smooth = self.smooth.unwrap_or(goals);
         for (now, goal) in smooth.iter_mut().zip(goals) {
             *now += (goal - *now) * SMOOTH;
         }
         self.smooth = Some(smooth);
-        let [x, y, warp, formant, breath, cutoff] = smooth;
+        let [x, y, warp, formant, breath, cutoff, resonance] = smooth;
         self.cutoff = f64::from(cutoff);
-        self.q = f64::from(bounded(params.resonance, 0.5, 8.0, FRAC_1_SQRT_2));
+        self.q = f64::from(resonance);
 
         let weights = corner_weights(x, y);
         let attack_weights = match params.attack_corner {
@@ -2643,5 +2644,47 @@ mod tests {
         let bent = mono(&render(&mut engine, &params, SECOND));
         let (hz, _) = partial(&spectrum(&bent), 246.94, 12.0);
         assert!((hz - 246.94).abs() < 0.3, "two semitones up is {hz} Hz");
+    }
+
+    #[test]
+    fn short_silent_audio_and_resonance_jumps_stay_clean() {
+        // Very short and silent audio inputs must analyze cleanly with finite DNA.
+        for len in [0usize, 1, 2, 16, 128, 511] {
+            let frames: Vec<Frame> = (0..len)
+                .map(|i| {
+                    let s = 0.5 * (TAU * 330.0 * i as f32 / RATE).sin();
+                    [s, -s]
+                })
+                .collect();
+            let dna = TimbreDna::from_audio("short", &frames, None);
+            assert!(
+                dna.harmonic_env
+                    .iter()
+                    .flatten()
+                    .chain(dna.noise_env.iter().flatten())
+                    .chain(&dna.attack_burst)
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            );
+            assert!((5.0..=180.0).contains(&dna.attack_decay_ms));
+        }
+
+        // Jumping resonance abruptly from 0.7 to 8.0 on a held note must stay smooth.
+        let mut engine = engine_of([Archetype::BronzeReed; 4]);
+        let mut params = ChimeraParams {
+            cutoff_hz: 1200.0,
+            resonance: 0.707,
+            ..ChimeraParams::default()
+        };
+        engine.note_on(A3, 0.0, 0.8);
+        let settled = render(&mut engine, &params, SECOND / 4);
+        let calm = largest_step(&settled[SECOND / 8..]);
+        params.resonance = 8.0;
+        let jumped = render(&mut engine, &params, SECOND / 8);
+        assert!(all_finite(&jumped));
+        assert!(
+            largest_step(&jumped[..512]) < calm * 3.0 + 0.05,
+            "resonance jump spiked: {} vs calm {calm}",
+            largest_step(&jumped[..512])
+        );
     }
 }

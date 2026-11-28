@@ -1,5 +1,10 @@
-use super::{AudioClip, NoteOn, Source, Strip, frame_at};
-use crate::{Assets, Engine, Project, devices::Effect, dsp::TRANSITION, project::Device};
+use super::{AudioClip, NoteOn, Source, Strip, default_rig, frame_at};
+use crate::{
+    Assets, Engine, Project,
+    devices::{Effect, chimera::DEFAULT_CORNERS},
+    dsp::TRANSITION,
+    project::Device,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -12,6 +17,9 @@ pub(crate) struct EditLayout {
     project: Project,
     assets: Assets,
     sources: Vec<Timeline>,
+    track_fx_latencies: Vec<Vec<usize>>,
+    return_fx_latencies: Vec<Vec<usize>>,
+    master_fx_latencies: Vec<usize>,
     stem: Option<usize>,
     return_names: Vec<String>,
 }
@@ -34,7 +42,26 @@ struct StripEdit {
     instrument: bool,
     fx: Vec<Option<usize>>,
     routing_changed: bool,
+    latency_changed: bool,
     sends: Vec<Option<usize>>,
+}
+
+fn strip_fx_latencies(strip: &Strip) -> Vec<usize> {
+    strip
+        .effects
+        .iter()
+        .map(|fx| fx.dsp.latency_frames())
+        .collect()
+}
+
+fn effective_corners(device: &Device) -> [&str; 4] {
+    std::array::from_fn(|i| {
+        device
+            .corners
+            .get(i)
+            .map(String::as_str)
+            .unwrap_or_else(|| DEFAULT_CORNERS[i].key())
+    })
 }
 
 impl EditLayout {
@@ -42,6 +69,8 @@ impl EditLayout {
         project: &Project,
         assets: &Assets,
         sources: &[Source],
+        returns: &[Strip],
+        master: &Strip,
         stem: Option<usize>,
     ) -> Self {
         Self {
@@ -51,6 +80,12 @@ impl EditLayout {
                 .iter()
                 .map(|s| (s.audio.clone(), s.notes.clone()))
                 .collect(),
+            track_fx_latencies: sources
+                .iter()
+                .map(|s| strip_fx_latencies(&s.strip))
+                .collect(),
+            return_fx_latencies: returns.iter().map(strip_fx_latencies).collect(),
+            master_fx_latencies: strip_fx_latencies(master),
             stem,
             return_names: project.ordered_returns().cloned().collect(),
         }
@@ -62,25 +97,44 @@ impl EditLayout {
         let same_tempo = next.tempo_bpm == before.tempo_bpm;
         let delay_fits =
             Effect::delay_capacity(before.tempo_bpm) >= Effect::delay_capacity(next.tempo_bpm);
-        let strip = |next: &[Device], old: &[Device]| {
+        let strip = |next: &[Device], old: &[Device], next_lat: &[usize], old_lat: &[usize]| {
+            let mut used = vec![false; old.len()];
             let fx: Vec<_> = next
                 .iter()
                 .map(|d| {
-                    old.iter().position(|p| {
-                        d.kind == p.kind
+                    let matched = old.iter().enumerate().position(|(idx, p)| {
+                        !used[idx]
+                            && d.kind == p.kind
                             && d.name == p.name
                             && (d.kind != "delay" || delay_fits)
                             // A different amp model needs a freshly loaded engine.
-                            && (&d.model_a, &d.model_b) == (&p.model_a, &p.model_b)
-                    })
+                            && (d.kind != "neural_amp"
+                                || (
+                                    d.model_a.as_deref().unwrap_or(default_rig("model_a")),
+                                    d.model_b.as_deref().unwrap_or(default_rig("model_b")),
+                                ) == (
+                                    p.model_a.as_deref().unwrap_or(default_rig("model_a")),
+                                    p.model_b.as_deref().unwrap_or(default_rig("model_b")),
+                                ))
+                    });
+                    if let Some(idx) = matched {
+                        used[idx] = true;
+                    }
+                    matched
                 })
                 .collect();
+            let latency_changed = next_lat.iter().sum::<usize>() != old_lat.iter().sum::<usize>()
+                || next_lat
+                    .iter()
+                    .zip(&fx)
+                    .any(|(&lat, from)| from.is_some_and(|i| lat != old_lat[i]));
             StripEdit {
                 instrument: false,
                 routing_changed: next
                     .iter()
                     .zip(&fx)
                     .any(|(d, from)| from.is_some_and(|i| d.sidechain != old[i].sidechain)),
+                latency_changed,
                 fx,
                 sends: Vec::new(),
             }
@@ -100,7 +154,12 @@ impl EditLayout {
                 };
                 let n = &next.tracks[name];
                 let p = &before.tracks[name];
-                let mut strip = strip(&n.fx, &p.fx);
+                let mut strip = strip(
+                    &n.fx,
+                    &p.fx,
+                    &self.track_fx_latencies[i],
+                    &old.track_fx_latencies[from],
+                );
                 strip.instrument = match (&n.instrument, &p.instrument) {
                     (Some(n), Some(p)) => self.same_instrument(n, old, p),
                     _ => false,
@@ -139,19 +198,30 @@ impl EditLayout {
         let returns = self
             .return_names
             .iter()
-            .map(|name| {
+            .enumerate()
+            .map(|(i, name)| {
                 let Some(from) = old.return_names.iter().position(|other| other == name) else {
                     discontinuity = true;
                     return None;
                 };
                 let n = &next.returns[name].fx;
                 let p = &before.returns[name].fx;
-                let edit = strip(n, p);
+                let edit = strip(
+                    n,
+                    p,
+                    &self.return_fx_latencies[i],
+                    &old.return_fx_latencies[from],
+                );
                 discontinuity |= edit.topology_changed(p.len());
                 Some((from, edit))
             })
             .collect();
-        let master = strip(&next.master.fx, &before.master.fx);
+        let master = strip(
+            &next.master.fx,
+            &before.master.fx,
+            &self.master_fx_latencies,
+            &old.master_fx_latencies,
+        );
         discontinuity |= master.topology_changed(before.master.fx.len());
         Edit {
             tracks,
@@ -162,14 +232,19 @@ impl EditLayout {
     }
 
     fn same_instrument(&self, next: &Device, old: &Self, before: &Device) -> bool {
+        let same_corners = if next.kind == "chimera" {
+            let next_corners = effective_corners(next);
+            next_corners == effective_corners(before)
+                && next_corners
+                    .into_iter()
+                    .filter(|name| self.project.sounds.contains_key(*name))
+                    .all(|name| old.project.sounds.contains_key(name) && self.same_sound(old, name))
+        } else {
+            next.corners == before.corners
+        };
         next.kind == before.kind
             && next.sound == before.sound
-            && next.corners == before.corners
-            && next
-                .corners
-                .iter()
-                .filter(|name| self.project.sounds.contains_key(*name))
-                .all(|name| old.project.sounds.contains_key(name) && self.same_sound(old, name))
+            && same_corners
             && next
                 .sound
                 .as_ref()
@@ -199,6 +274,7 @@ impl EditLayout {
 impl StripEdit {
     fn topology_changed(&self, old_len: usize) -> bool {
         self.routing_changed
+            || self.latency_changed
             || self.fx.len() != old_len
             || self.fx.iter().enumerate().any(|(i, old)| *old != Some(i))
     }
@@ -217,6 +293,14 @@ impl StripEdit {
             {
                 next.effects[index].inherit(&mut old.effects[*i]);
                 std::mem::swap(&mut next.bypassed[index].1, &mut old.bypassed[*i].1);
+                if next.bypass_delay[index].len() == old.bypass_delay[*i].len() {
+                    std::mem::swap(&mut next.bypass_delay[index], &mut old.bypass_delay[*i]);
+                }
+                if !self.routing_changed
+                    && next.detector_pdc[index].len() == old.detector_pdc[*i].len()
+                {
+                    std::mem::swap(&mut next.detector_pdc[index], &mut old.detector_pdc[*i]);
+                }
             }
         }
         for (next, previous) in next.sends.iter_mut().zip(&self.sends) {
@@ -233,11 +317,17 @@ impl Engine {
         self.position = position;
         self.dsp_position = position;
         self.preroll_done = true;
-        for (next, change) in self.sources.iter_mut().zip(&edit.tracks) {
+        for (track_idx, (next, change)) in self.sources.iter_mut().zip(&edit.tracks).enumerate() {
             next.strip.automate(position, true);
             if let Some(change) = change {
                 let before = &mut old.sources[change.from];
                 change.strip.apply(&mut next.strip, &mut before.strip);
+                if self.track_pdc[track_idx].len() == old.track_pdc[change.from].len() {
+                    std::mem::swap(
+                        &mut self.track_pdc[track_idx],
+                        &mut old.track_pdc[change.from],
+                    );
+                }
                 std::mem::swap(&mut next.clip_cut, &mut before.clip_cut);
                 if change.same_audio {
                     next.next_clip = before.next_clip;
@@ -287,10 +377,16 @@ impl Engine {
                 next.position_notes(position, self.tempo, &self.roots, running);
             }
         }
-        for (bus, change) in self.returns.iter_mut().zip(&edit.returns) {
+        if self.direct_pdc.len() == old.direct_pdc.len() {
+            std::mem::swap(&mut self.direct_pdc, &mut old.direct_pdc);
+        }
+        for (ret_idx, (bus, change)) in self.returns.iter_mut().zip(&edit.returns).enumerate() {
             bus.automate(position, true);
             if let Some((i, change)) = change {
                 change.apply(bus, &mut old.returns[*i]);
+                if self.return_pdc[ret_idx].len() == old.return_pdc[*i].len() {
+                    std::mem::swap(&mut self.return_pdc[ret_idx], &mut old.return_pdc[*i]);
+                }
             }
         }
         self.master.automate(position, true);

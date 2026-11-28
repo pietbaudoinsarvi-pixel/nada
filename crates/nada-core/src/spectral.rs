@@ -928,7 +928,7 @@ fn display_color(cell: SpectralCell, palette: SpectralPalette) -> [u8; 3] {
         [0xd7, 0x7c, 0x79],
         [0xf7, 0xe6, 0xac],
     ];
-    let level = cell.energy.sqrt();
+    let level = bounded(cell.energy, 0.0, 1.0, 0.0).sqrt();
     let ramp: &[[u8; 3]] = match palette {
         SpectralPalette::MoltenGold => &GOLD,
         SpectralPalette::Aurora => &AURORA,
@@ -938,7 +938,7 @@ fn display_color(cell: SpectralCell, palette: SpectralPalette) -> [u8; 3] {
             });
         }
     };
-    let index = level * (ramp.len() - 1) as f32;
+    let index = (level * (ramp.len() - 1) as f32).clamp(0.0, (ramp.len() - 1) as f32);
     let stereo_tint = [8.0, 0.0, -10.0];
     std::array::from_fn(|i| {
         let shade = mix(
@@ -1062,7 +1062,13 @@ impl SpectralCanvas {
         let scale = self
             .original
             .as_ref()
-            .map_or(FFT_SIZE as f32 / 4.0, |original| original.scale.max(1.0));
+            .map_or(FFT_SIZE as f32 / 4.0, |original| {
+                if original.scale <= SILENCE {
+                    FFT_SIZE as f32 / 4.0
+                } else {
+                    original.scale.max(1.0)
+                }
+            });
         let mut bins = [StereoBin::default(); BINS];
         for col in 0..self.cols() {
             let mut cells = self.added_column(col);
@@ -2002,5 +2008,82 @@ mod tests {
         assert!(canvas.cell(0, 153).unwrap().energy > 0.5);
         assert_eq!(row_to_hz(0.0, BANDS, 36.0, 16_000.0), 16_000.0);
         assert_eq!(row_to_hz(255.0, BANDS, 36.0, 16_000.0), 36.0);
+    }
+
+    #[test]
+    fn short_audio_silent_edits_single_pixel_and_extreme_voicing_stay_clean() {
+        // 1. Very short audio (< 1 FFT frame of 2048): 0, 1, 2, 10, 500, 2047 frames.
+        for len in [0usize, 1, 2, 10, 500, 2047] {
+            let input = tone(440.0, len);
+            let mut canvas = SpectralCanvas::from_audio(&input);
+            let out = canvas.synthesize(&SynthSettings::default());
+            assert_eq!(out.len(), len);
+            assert!(out.iter().flatten().all(|s| s.is_finite()));
+            canvas.apply_stroke((0.5, 0.5), (0.5, 0.5), &BrushParams::default());
+            let edited = canvas.synthesize(&SynthSettings {
+                mode: EmotionalMode::Organic,
+                fgla_iters: 4,
+                ..SynthSettings::default()
+            });
+            assert_eq!(edited.len(), len);
+            assert!(edited.iter().flatten().all(|s| s.is_finite()));
+        }
+
+        // 2. Silent input stays silent unedited, and yields audible signal when painted lightly.
+        let mut silent = SpectralCanvas::from_audio(&[[0.0; 2]; 24_000]);
+        assert!(
+            silent
+                .synthesize(&SynthSettings::default())
+                .iter()
+                .all(|f| *f == [0.0; 2])
+        );
+        silent.apply_stroke(
+            (0.2, 0.5),
+            (0.8, 0.5),
+            &BrushParams {
+                strength: 0.05,
+                ..BrushParams::default()
+            },
+        );
+        let painted = silent.synthesize(&SynthSettings::default());
+        assert!(
+            peak(&painted) > 0.5,
+            "light stroke on silent imported audio should normalize cleanly"
+        );
+
+        // 3. Opaque colored 1x1 image synthesizes cleanly.
+        let one_px = SpectralCanvas::from_rgba_image(
+            1,
+            1,
+            &[255, 160, 40, 255],
+            1.0,
+            &ImageImportOptions::default(),
+        );
+        let px_audio = one_px.synthesize(&SynthSettings::default());
+        assert!(px_audio.iter().flatten().all(|s| s.is_finite()));
+        assert!(peak(&px_audio) > 0.5);
+
+        // 4. Extreme warmth, shimmer and stereo_width values stay finite and bounded.
+        for (warmth, shimmer, stereo_width) in [
+            (-100.0, -100.0, -5.0),
+            (0.0, 0.0, 0.0),
+            (1.0, 1.0, 1.5),
+            (100.0, 100.0, 100.0),
+            (f32::NAN, f32::INFINITY, f32::NEG_INFINITY),
+        ] {
+            let out = one_px.synthesize(&SynthSettings {
+                mode: EmotionalMode::Lush,
+                warmth,
+                shimmer,
+                stereo_width,
+                fgla_iters: 4,
+            });
+            assert!(
+                out.iter()
+                    .flatten()
+                    .all(|s| s.is_finite() && s.abs() <= 1.0),
+                "non-finite or clipped for ({warmth}, {shimmer}, {stereo_width})"
+            );
+        }
     }
 }

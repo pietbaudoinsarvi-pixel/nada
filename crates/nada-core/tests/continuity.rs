@@ -364,3 +364,106 @@ fn fractional_audio_repetitions_stay_on_the_absolute_beat_grid() {
         assert!(wave[boundary + 32][0] > 0.15, "lap {lap}");
     }
 }
+
+#[test]
+fn knob_edit_preserves_parallel_pdc_delay_lines_without_clicking() {
+    let fixture = Fixture::new("pdc-edit", (0..24_000).map(|i| 0.45 * sine(220., i)));
+    let base = "order=['limited','parallel']
+[sounds.tone]
+file='tone.wav'
+[tracks.limited]
+gain_db=-6
+[[tracks.limited.fx]]
+name='lim'
+kind='limiter'
+params={ceiling_db=-3,release_ms=50}
+[[tracks.limited.clips]]
+kind='audio'
+sound='tone'
+start_beats=0
+length_beats=0.5
+[tracks.parallel]
+gain_db=-6
+[[tracks.parallel.clips]]
+kind='audio'
+sound='tone'
+start_beats=0
+length_beats=0.5
+";
+    let edited = base.replace("release_ms=50", "release_ms=80");
+    let (mut live, mut null) = Live::null(fixture.engine(base));
+    let (mut reference, mut ref_null) = Live::null(fixture.engine(base));
+    live.play().unwrap();
+    reference.play().unwrap();
+
+    let mut actual = vec![[0.; 2]; 6000];
+    let mut expected = vec![[0.; 2]; 6000];
+    let at = 3000;
+    null.render(&mut actual[..at]);
+    live.swap(fixture.engine(&edited)).unwrap();
+    null.render(&mut actual[at..]);
+    ref_null.render(&mut expected);
+
+    let natural = jump(&expected, at);
+    let step = jump(&actual, at);
+    assert!(
+        step <= natural + 0.008,
+        "PDC delay line clicked on knob edit: step={step:.6}, natural={natural:.6}"
+    );
+    // Parallel track must NOT drop out for 144 frames after swap!
+    let dropout_energy: f64 = actual[at..at + 144]
+        .iter()
+        .map(|f| f64::from(f[0]).powi(2))
+        .sum();
+    let ref_energy: f64 = expected[at..at + 144]
+        .iter()
+        .map(|f| f64::from(f[0]).powi(2))
+        .sum();
+    assert!(
+        (dropout_energy / ref_energy - 1.0).abs() < 0.05,
+        "PDC dropout after swap: actual={dropout_energy}, ref={ref_energy}"
+    );
+}
+
+#[test]
+fn knob_and_reorder_edits_preserve_live_state_of_chimera_neural_amp_and_experimental_fx() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+    let base = include_str!("data/neural_fx.toml");
+    // 1. Turning knobs across chimera, neural_amp, memory, erosion, gravity, mirror, symbiosis
+    //    must preserve live DSP tails & held notes cleanly without clicking or dropping out.
+    let knob_edit = base
+        .replace("morph_x = 0.3", "morph_x = 0.65")
+        .replace("sag = 0.3", "sag = 0.55")
+        .replace("span_ms = 400", "span_ms = 520")
+        .replace("age = 0.3", "age = 0.5")
+        .replace("glide = -0.4", "glide = 0.3")
+        .replace("appetite = 0.8", "appetite = 0.9");
+    assert_ne!(knob_edit, base);
+    let prepare = |text: &str| Engine::prepare(&Project::parse(text).unwrap(), &dir, None).unwrap();
+    let (mut live, mut null) = Live::null(prepare(base));
+    live.play().unwrap();
+    let mut out = vec![[0.; 2]; 24_000];
+    null.render(&mut out[..10_000]);
+    live.swap(prepare(&knob_edit)).unwrap();
+    null.render(&mut out[10_000..16_000]);
+
+    // 2. Reordering effects on keys (gravity <-> mirror) preserves all live DSP states
+    //    and stays finite and continuous.
+    let reordered = knob_edit.replace(
+        "[[tracks.keys.fx]]\nname = \"orbit\"\nkind = \"gravity\"\n\n[[tracks.keys.fx]]\nname = \"fold\"\nkind = \"mirror\"\nparams = { glide = 0.3 }",
+        "[[tracks.keys.fx]]\nname = \"fold\"\nkind = \"mirror\"\nparams = { glide = 0.3 }\n\n[[tracks.keys.fx]]\nname = \"orbit\"\nkind = \"gravity\"",
+    );
+    assert_ne!(reordered, knob_edit);
+    live.swap(prepare(&reordered)).unwrap();
+    null.render(&mut out[16_000..]);
+
+    assert!(out.iter().flatten().all(|x| x.is_finite()));
+    let after_knob = energy(&out[10_000..16_000], 0);
+    let after_reorder = energy(&out[16_000..], 0);
+    assert!(after_knob > 1.0, "knob edit silenced audio: {after_knob}");
+    assert!(
+        after_reorder > 1.0,
+        "reorder silenced audio: {after_reorder}"
+    );
+    live.check().unwrap();
+}
