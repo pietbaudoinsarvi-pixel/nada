@@ -40,14 +40,22 @@ fn synced_delay_repeats_at_the_exact_frame() {
 fn limiter_controls_linked_peaks_and_recovers() {
     let p = parameters("limiter", &[("ceiling_db", -6.), ("release_ms", 20.)]);
     let mut fx = Effect::new("limiter", 120.);
-    let peak = fx.process([-3., 1.5], &p, 120., None);
-    assert!((peak[0] as f64 + amp(-6.)).abs() < 1e-6);
-    assert_eq!(peak[1], -peak[0] / 2.);
+    let lat = fx.latency_frames();
+    assert_eq!(lat, 144);
+    let _ = fx.process([-3., 1.5], &p, 120., None);
+    let mut peak = [0.; 2];
+    for _ in 0..lat {
+        peak = fx.process([0.; 2], &p, 120., None);
+    }
+    assert!((peak[0] as f64 + amp(-6.)).abs() < 1e-6, "got {peak:?}");
+    assert!((peak[1] + peak[0] / 2.).abs() < 1e-6);
+    assert!(fx.gain_reduction_db().unwrap() < -9.0);
     let mut quiet = [0.; 2];
     for _ in 0..12000 {
         quiet = fx.process([0.1; 2], &p, 120., None);
     }
     assert!((quiet[0] - 0.1).abs() < 1e-5);
+    assert!(fx.gain_reduction_db().unwrap().abs() < 1e-3);
 }
 
 #[test]
@@ -97,10 +105,10 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
     ];
     let p = parameters("texture", &[("attack_ms", 0.), ("release_ms", 10.)]);
     let run = || {
-        let mut instrument = Instrument::new("texture", Some(0), vec![], None);
-        instrument.note_on(62, 0.8, 12000, &p, &[60], Some((0, 0)));
+        let mut instrument = Instrument::new("texture", Some(0), vec![], None, None);
+        instrument.note_on(62, 0.0, 0.8, 12000, &p, &[60], Some((0, 0)));
         (0..14000)
-            .map(|_| instrument.process(&p, &sound))
+            .map(|_| instrument.process(&p, &sound, 120.))
             .collect::<Vec<_>>()
     };
     let frames = run();
@@ -113,14 +121,17 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
 fn drum_pad_parameters_apply_to_sounding_hits() {
     let mut pads = vec![None; 128];
     pads[36] = Some((0, [crate::dsp::Ramp::new(0.); 5]));
-    let mut drum = Instrument::new("drums", None, pads, None);
+    let mut drum = Instrument::new("drums", None, pads, None, None);
     let sound = vec![vec![[0.25; 2]; 960]];
     let p = parameters("drums", &[]);
-    drum.note_on(36, 1., 1, &p, &[60], Some((0, 0)));
+    drum.note_on(36, 0.0, 1., 1, &p, &[60], Some((0, 0)));
     for _ in 0..64 {
-        drum.process(&p, &sound);
+        drum.process(&p, &sound, 120.);
     }
-    assert_eq!(drum.process(&p, &sound), [0.25; 2]);
+    let center = drum.process(&p, &sound, 120.);
+    let expected_center = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+    assert!((center[0] - expected_center).abs() < 1e-6);
+    assert!((center[1] - expected_center).abs() < 1e-6);
     drum.set_pad(36, pad::Slot::pan as usize, -1., crate::dsp::Update::Ramp);
     drum.set_pad(
         36,
@@ -128,17 +139,18 @@ fn drum_pad_parameters_apply_to_sounding_hits() {
         12.,
         crate::dsp::Update::Ramp,
     );
-    let first = drum.process(&p, &sound);
-    assert_eq!(first[0], 0.25);
-    assert!(first[1] > 0.24 && first[1] < first[0]);
+    let first = drum.process(&p, &sound, 120.);
+    assert!(first[0] > expected_center && first[1] < expected_center);
     for _ in 0..240 {
-        drum.process(&p, &sound);
+        drum.process(&p, &sound, 120.);
     }
-    assert_eq!(drum.process(&p, &sound), [0.25, 0.]);
+    let hard_left = drum.process(&p, &sound, 120.);
+    assert!((hard_left[0] - 0.25).abs() < 1e-6);
+    assert!(hard_left[1].abs() < 1e-6);
     for _ in 0..960 {
-        drum.process(&p, &sound);
+        drum.process(&p, &sound, 120.);
     }
-    assert_eq!(drum.process(&p, &sound), [0.; 2]);
+    assert_eq!(drum.process(&p, &sound, 120.), [0.; 2]);
 }
 
 #[test]
@@ -155,4 +167,329 @@ fn slow_tempo_delay_preserves_beat_length() {
         let echo = if frame == expected { [1.; 2] } else { [0.; 2] };
         assert_eq!(fx.process(input, &p, tempo, None), echo, "frame {frame}");
     }
+}
+
+#[test]
+fn lookahead_limiter_catches_intersample_peaks_smoothly_and_reports_gr() {
+    let p = parameters("limiter", &[("ceiling_db", -3.), ("release_ms", 40.)]);
+    let mut fx = Effect::new("limiter", 120.);
+    let ceiling = amp(-3.);
+    // 12 kHz sine sampled at ±45°: sample values are ±0.7071 (= ceiling),
+    // but true intersample peak is 1.0 (+3 dB above ceiling!).
+    let mut out = Vec::with_capacity(2048);
+    let mut min_gr = 0.0f32;
+    for n in 0..2048 {
+        let s = (std::f64::consts::TAU * 12_000. * n as f64 / RATE + std::f64::consts::FRAC_PI_4)
+            .sin() as f32;
+        out.push(fx.process([s, s], &p, 120., None));
+        if let Some(gr) = fx.gain_reduction_db() {
+            min_gr = min_gr.min(gr);
+        }
+    }
+    // Limiter must pull gain down by ~1.9 dB via 4x Catmull-Rom true-peak detection
+    // even though every raw sample is exactly at the -3 dB ceiling!
+    assert!(min_gr < -1.8, "expected true-peak GR < -1.8 dB, got {min_gr}");
+    // Steady output samples must be scaled down below raw sample peak (~0.707 * 0.707 = 0.5).
+    let steady_peak = out[512..]
+        .iter()
+        .map(|f| f[0].abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        f64::from(steady_peak) < ceiling * 0.85,
+        "steady peak {steady_peak} should be reduced below raw sample peak for intersample control"
+    );
+}
+
+#[test]
+fn oversampled_saturation_reduces_aliasing_and_removes_tube_dc() {
+    // 1. Tube DC blocker: asymmetric tube mode on a 1 kHz sine should have near-zero DC mean.
+    let p_tube = parameters("saturation", &[("drive_db", 24.), ("mix", 1.), ("character", 1.)]);
+    let mut fx_tube = Effect::new("saturation", 120.);
+    let mut sum = 0.0f64;
+    let total = 24_000;
+    for n in 0..total {
+        let s = 0.6 * (std::f64::consts::TAU * 1000. * n as f64 / RATE).sin() as f32;
+        let y = fx_tube.process([s, s], &p_tube, 120., None);
+        if n >= 12_000 {
+            sum += f64::from(y[0]);
+        }
+    }
+    let dc_mean = (sum / 12_000.0).abs();
+    assert!(dc_mean < 0.01, "tube DC offset too high: {dc_mean}");
+
+    // 2. Aliasing reduction on high-drive wavefolder with a 5.5 kHz sine.
+    // Non-oversampled wavefolding folds strong harmonics back into 500..4000 Hz.
+    let p_fold = parameters("saturation", &[("drive_db", 24.), ("mix", 1.), ("character", 3.)]);
+    let mut fx_fold = Effect::new("saturation", 120.);
+    let drive = amp(24.) as f32;
+    let n = 8192;
+    let mut os_out = Vec::with_capacity(n);
+    let mut raw_out = Vec::with_capacity(n);
+    for i in 0..n {
+        let s = 0.5 * (std::f64::consts::TAU * 5500. * i as f64 / RATE).sin() as f32;
+        os_out.push(fx_fold.process([s, s], &p_fold, 120., None)[0] as f64);
+        let v = s * drive;
+        raw_out.push((1. - ((v + 1.).rem_euclid(4.) - 2.).abs()) as f64);
+    }
+    let bin = |sig: &[f64], hz: f64| {
+        let (mut re, mut im) = (0., 0.);
+        for (i, &x) in sig.iter().enumerate() {
+            let (s, c) = (std::f64::consts::TAU * hz * i as f64 / RATE).sin_cos();
+            re += c * x;
+            im += s * x;
+        }
+        2. * re.hypot(im) / sig.len() as f64
+    };
+    // 5500 Hz * 9 = 49500 Hz aliases to 1500 Hz at 48 kHz; * 7 = 38500 -> 9500 Hz.
+    let alias_raw = bin(&raw_out[1024..], 1500.).max(bin(&raw_out[1024..], 9500.));
+    let alias_os = bin(&os_out[1024..], 1500.).max(bin(&os_out[1024..], 9500.));
+    assert!(
+        alias_os < alias_raw * 0.25,
+        "expected >=12 dB aliasing reduction: raw={alias_raw:.5}, os={alias_os:.5}"
+    );
+}
+
+#[test]
+fn width_mono_below_is_phase_coherent_through_crossover() {
+    // At crossover frequency (400 Hz) with width = 1.0, mid and side must be in exact phase
+    // (0° phase difference, cosine similarity > 0.999) rather than 90° out of phase!
+    let p = parameters("width", &[("width", 1.), ("mono_below_hz", 400.)]);
+    let mut fx = Effect::new("width", 120.);
+    let mut dot = 0.0f64;
+    let mut mid_e = 0.0f64;
+    let mut side_e = 0.0f64;
+    for n in 0..8000 {
+        let s = (std::f64::consts::TAU * 400. * n as f64 / RATE).sin() as f32;
+        // Hard-left input: mid_in = 0.5*s, side_in = 0.5*s (perfectly correlated).
+        let y = fx.process([s, 0.0], &p, 120., None);
+        if n >= 2000 {
+            let m = f64::from(y[0] + y[1]) * 0.5;
+            let sd = f64::from(y[0] - y[1]) * 0.5;
+            dot += m * sd;
+            mid_e += m * m;
+            side_e += sd * sd;
+        }
+    }
+    let corr = dot / (mid_e * side_e).sqrt();
+    assert!(
+        corr > 0.999,
+        "expected phase-coherent mid/side correlation > 0.999 at crossover, got {corr}"
+    );
+}
+
+#[test]
+fn compressor_sc_hp_prevents_sub_bass_pumping_and_reports_gr() {
+    let p = parameters(
+        "compressor",
+        &[
+            ("threshold_db", -24.),
+            ("ratio", 10.),
+            ("attack_ms", 2.),
+            ("release_ms", 50.),
+            ("sc_hp_hz", 150.),
+        ],
+    );
+    let mut fx_sub = Effect::new("compressor", 120.);
+    let mut fx_mid = Effect::new("compressor", 120.);
+    for n in 0..4800 {
+        let sub = 0.35 * (std::f64::consts::TAU * 35. * n as f64 / RATE).sin() as f32;
+        let mid = 0.35 * (std::f64::consts::TAU * 500. * n as f64 / RATE).sin() as f32;
+        fx_sub.process([sub, sub], &p, 120., None);
+        fx_mid.process([mid, mid], &p, 120., None);
+    }
+    let gr_sub = fx_sub.gain_reduction_db().unwrap();
+    let gr_mid = fx_mid.gain_reduction_db().unwrap();
+    assert!(
+        gr_mid < -6.0 && gr_sub > gr_mid + 6.0,
+        "expected sc_hp_hz to stop sub-bass pumping: gr_sub={gr_sub}, gr_mid={gr_mid}"
+    );
+}
+
+#[test]
+fn reverb_freeze_shimmer_delay_freeze_and_modulation_experimental_modes() {
+    // 1. Reverb freeze sustains tail energy indefinitely.
+    let mut rev = Effect::new("reverb", 120.);
+    let p_open = parameters("reverb", &[("mix", 1.), ("decay_s", 0.5), ("freeze", 0.)]);
+    let p_frozen = parameters("reverb", &[("mix", 1.), ("decay_s", 0.5), ("freeze", 1.)]);
+    for n in 0..4000 {
+        let x = if n < 200 { [0.5, 0.5] } else { [0.; 2] };
+        rev.process(x, &p_open, 120., None);
+    }
+    let mut e_early = 0.0f64;
+    let mut e_late = 0.0f64;
+    for n in 0..48_000 {
+        let y = rev.process([0.; 2], &p_frozen, 120., None);
+        let sq = f64::from(y[0]).powi(2) + f64::from(y[1]).powi(2);
+        if (2000..6000).contains(&n) {
+            e_early += sq;
+        } else if (44_000..48_000).contains(&n) {
+            e_late += sq;
+        }
+    }
+    assert!(
+        e_early > 0.01 && e_late > e_early * 0.5,
+        "frozen reverb decayed: early={e_early}, late={e_late}"
+    );
+
+    // 2. Delay freeze loops indefinitely without decaying.
+    let mut del = Effect::new("delay", 120.);
+    let d_in = parameters(
+        "delay",
+        &[("sync", 0.), ("time_ms", 10.), ("feedback", 0.1), ("mix", 1.), ("freeze", 0.)],
+    );
+    let d_frz = parameters(
+        "delay",
+        &[("sync", 0.), ("time_ms", 10.), ("feedback", 0.1), ("mix", 1.), ("freeze", 1.)],
+    );
+    for n in 0..480 {
+        let x = if n == 0 { [0.8, 0.8] } else { [0.; 2] };
+        del.process(x, &d_in, 120., None);
+    }
+    let mut peak_late = 0.0f32;
+    for n in 0..4800 {
+        let y = del.process([0.; 2], &d_frz, 120., None);
+        if n >= 4320 {
+            peak_late = peak_late.max(y[0].abs());
+        }
+    }
+    assert!(peak_late > 0.7, "frozen delay lost energy: {peak_late}");
+
+    // 3. Modulation freq_shift shifts 400 Hz up by +150 Hz to 550 Hz (single sideband!).
+    let mut m_shift = Effect::new("modulation", 120.);
+    let p_shift = parameters(
+        "modulation",
+        &[("mode", 4.), ("shift_hz", 150.), ("depth", 1.), ("mix", 1.), ("feedback", 0.)],
+    );
+    let mut shifted = Vec::with_capacity(8192);
+    for n in 0..8192 {
+        let s = (std::f64::consts::TAU * 400. * n as f64 / RATE).sin() as f32;
+        shifted.push(m_shift.process([s, s], &p_shift, 120., None)[0] as f64);
+    }
+    let bin = |sig: &[f64], hz: f64| {
+        let (mut re, mut im) = (0., 0.);
+        for (i, &x) in sig.iter().enumerate() {
+            let (s, c) = (std::f64::consts::TAU * hz * i as f64 / RATE).sin_cos();
+            re += c * x;
+            im += s * x;
+        }
+        2. * re.hypot(im) / sig.len() as f64
+    };
+    let upper = bin(&shifted[2048..], 550.);
+    let lower = bin(&shifted[2048..], 250.);
+    assert!(
+        upper > 0.7 && lower < 0.08,
+        "freq_shift should isolate upper sideband 550 Hz: upper={upper:.3}, lower={lower:.3}"
+    );
+}
+
+#[test]
+fn synth_lfo_rate_automation_has_no_phase_jump_and_unison_scales_sqrt() {
+    // 1. Automating lfo_rate_hz smoothly must not cause a step/click in the output!
+    let mut p = parameters(
+        "synth",
+        &[
+            ("wave_a", 3.),
+            ("osc_mix", 0.),
+            ("cutoff_hz", 20000.),
+            ("attack_ms", 0.),
+            ("lfo_target", 2.), // tremolo
+            ("lfo_depth", 1.),
+            ("lfo_rate_hz", 2.),
+        ],
+    );
+    let rate_slot = spec("synth")
+        .unwrap()
+        .params
+        .iter()
+        .position(|k| k.name == "lfo_rate_hz")
+        .unwrap();
+    let mut inst = Instrument::new("synth", None, vec![], None, None);
+    inst.note_on(69, 0.0, 1.0, 48_000, &p, &[], Some((0, 0)));
+    let mut prev = 0.0f32;
+    let mut max_jump = 0.0f32;
+    for n in 0..8000 {
+        // Sweep LFO rate rapidly from 2 Hz to 20 Hz.
+        p[rate_slot] = 2.0 + 18.0 * (n as f64 / 8000.0);
+        let y = inst.process(&p, &[] as &[Vec<[f32; 2]>], 120.)[0];
+        if n > 200 {
+            max_jump = max_jump.max((y - prev).abs());
+        }
+        prev = y;
+    }
+    // At 440 Hz sine (max slope ~0.022 per sample), no phase discontinuity should exceed ~0.04.
+    assert!(
+        max_jump < 0.05,
+        "LFO rate automation jumped phase: max_jump={max_jump}"
+    );
+
+    // 2. Unison loudness scaling: 4 unison voices normalized by 1/sqrt(4) stays louder than 1/4.
+    let run_unison = |voices: f64| {
+        let pu = parameters(
+            "synth",
+            &[
+                ("wave_a", 0.),
+                ("osc_mix", 0.),
+                ("cutoff_hz", 12000.),
+                ("attack_ms", 0.),
+                ("unison", voices),
+                ("spread_cents", 20.),
+            ],
+        );
+        let mut s = Instrument::new("synth", None, vec![], None, None);
+        s.note_on(60, 0.0, 1.0, 24_000, &pu, &[], Some((0, 0)));
+        let mut sq = 0.0f64;
+        for n in 0..16_000 {
+            let y = s.process(&pu, &[] as &[Vec<[f32; 2]>], 120.);
+            if n >= 4000 {
+                sq += f64::from(y[0]).powi(2) + f64::from(y[1]).powi(2);
+            }
+        }
+        (sq / 12_000.0).sqrt()
+    };
+    let rms1 = run_unison(1.0);
+    let rms4 = run_unison(4.0);
+    assert!(
+        rms4 > rms1 * 0.75,
+        "unison=4 should preserve RMS via 1/sqrt(N): rms1={rms1:.4}, rms4={rms4:.4}"
+    );
+}
+
+#[test]
+fn texture_non_looping_grains_do_not_click_at_sample_boundary() {
+    // A ramp from -0.8 to +0.8 has a massive 1.6 jump between end and start!
+    // Old rem_euclid wrapping clicked mid-grain; bouncing/clamping must keep slope smooth.
+    let sound = vec![
+        (0..2000)
+            .map(|i| {
+                let v = -0.8 + 1.6 * (i as f32 / 1999.0);
+                [v, v]
+            })
+            .collect::<Vec<_>>(),
+    ];
+    let p = parameters(
+        "texture",
+        &[
+            ("position", 0.95),
+            ("grain_ms", 120.),
+            ("density_hz", 25.),
+            ("pitch_semitones", 12.),
+            ("attack_ms", 0.),
+            ("randomness", 0.2),
+        ],
+    );
+    let mut inst = Instrument::new("texture", Some(0), vec![], None, None);
+    inst.note_on(60, 0.0, 1.0, 24_000, &p, &[60], Some((0, 0)));
+    let mut prev = 0.0f32;
+    let mut max_step = 0.0f32;
+    for n in 0..12_000 {
+        let y = inst.process(&p, &sound, 120.)[0];
+        if n > 0 {
+            max_step = max_step.max((y - prev).abs());
+        }
+        prev = y;
+    }
+    assert!(
+        max_step < 0.05,
+        "non-looping grain clicked at boundary: max_step={max_step}"
+    );
 }

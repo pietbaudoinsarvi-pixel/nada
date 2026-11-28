@@ -1,12 +1,13 @@
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 type Frame = [f32; 2];
 
 #[derive(Clone, Default)]
 struct Voice {
     active: bool,
+    sustained: bool,
     age: u64,
     gate: u64,
     velocity: f64,
@@ -16,6 +17,8 @@ struct Voice {
     cursor: f64,
     phases: [[f64; 2]; 8],
     sub_phase: f64,
+    lfo_phase: f64,
+    lfo_sh: f64,
     rng: u32,
     initial_ratio: f64,
     event: Option<(usize, u64)>,
@@ -26,16 +29,19 @@ struct Voice {
     last_level: f64,
     release_level: f64,
     filter: Svf,
+    filter2: Svf,
 }
 impl Voice {
     fn cut(&mut self) {
         if self.active {
             self.active = false;
+            self.sustained = false;
             self.cut = self.last;
             self.cut_left = TRANSITION;
         }
     }
 }
+
 #[derive(Clone, Copy, Default)]
 struct Grain {
     phase: f64,
@@ -50,6 +56,7 @@ struct Cloud {
     grains: [Grain; 24],
     timer: f64,
     rng: u32,
+    frozen_pos: Option<f64>,
 }
 impl Default for Cloud {
     fn default() -> Self {
@@ -57,6 +64,7 @@ impl Default for Cloud {
             grains: [Grain::default(); 24],
             timer: 0.,
             rng: 1,
+            frozen_pos: None,
         }
     }
 }
@@ -68,10 +76,11 @@ impl Cloud {
         2. * (self.rng as f64 / u32::MAX as f64) - 1.
     }
 }
+
 enum Kind {
     Sampler(Arc<SamplerWave>, &'static Sinc),
-    Drums,
-    Texture(Vec<Cloud>),
+    Drums(Option<(Vec<Option<Arc<SamplerWave>>>, &'static Sinc)>),
+    Texture(Vec<Cloud>, Option<(Arc<SamplerWave>, &'static Sinc)>),
     Synth,
 }
 pub(crate) type Pad = Option<(usize, [Ramp; 5])>;
@@ -83,7 +92,10 @@ pub(crate) struct Instrument {
     voices: Vec<Voice>,
     serial: u32,
     previous_ratio: Option<f64>,
+    sustain_down: bool,
+    pitch_bend: Ramp,
 }
+
 impl Instrument {
     /// Allocate voices and grain slots on the control thread.
     pub(crate) fn new(
@@ -91,6 +103,7 @@ impl Instrument {
         sound: Option<usize>,
         pads: Vec<Pad>,
         sample: Option<(Arc<SamplerWave>, &'static Sinc)>,
+        pad_waves: Option<(Vec<Option<Arc<SamplerWave>>>, &'static Sinc)>,
     ) -> Self {
         let count = match kind {
             "texture" => 8,
@@ -103,8 +116,8 @@ impl Instrument {
                 Kind::Sampler(wave, sinc)
             }
             "synth" => Kind::Synth,
-            "drums" => Kind::Drums,
-            "texture" => Kind::Texture(vec![Cloud::default(); count]),
+            "drums" => Kind::Drums(pad_waves),
+            "texture" => Kind::Texture(vec![Cloud::default(); count], sample),
             _ => unreachable!("validated instrument {kind}"),
         };
         Self {
@@ -114,6 +127,8 @@ impl Instrument {
             voices: vec![Voice::default(); count],
             serial: 0,
             previous_ratio: None,
+            sustain_down: false,
+            pitch_bend: Ramp::new(0.0),
         }
     }
     pub(crate) fn pad_value(&self, pitch: u8, index: usize) -> f64 {
@@ -124,9 +139,33 @@ impl Instrument {
             how.apply(&mut p[index], value);
         }
     }
+    pub(crate) fn sustain(&mut self, down: bool, p: &[f64]) {
+        self.sustain_down = down;
+        if !down {
+            if matches!(self.kind, Kind::Drums(..))
+                || matches!(self.kind, Kind::Sampler(..))
+                    && p[sampler::Slot::one_shot as usize] != 0.
+            {
+                return;
+            }
+            for v in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.event.is_none() && v.active && v.sustained)
+            {
+                v.sustained = false;
+                v.gate = v.gate.min(v.age);
+            }
+        }
+    }
+    pub(crate) fn pitch_bend(&mut self, semitones: f64) {
+        self.pitch_bend.set(semitones, true);
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn note_on(
         &mut self,
         pitch: u8,
+        cents: f32,
         velocity: f64,
         duration: u64,
         p: &[f64],
@@ -137,7 +176,7 @@ impl Instrument {
             return;
         }
         let sound = match self.kind {
-            Kind::Drums => self
+            Kind::Drums(..) => self
                 .pads
                 .get(pitch as usize)
                 .and_then(|slot| slot.map(|(sound, _)| sound)),
@@ -151,7 +190,7 @@ impl Instrument {
             Kind::Sampler(..) => p[sampler::Slot::voices as usize] as usize,
             _ => self.voices.len(),
         };
-        if matches!(self.kind, Kind::Drums) {
+        if matches!(self.kind, Kind::Drums(..)) {
             let group =
                 self.pads[pitch as usize].unwrap().1[pad::Slot::choke_group as usize].target();
             if group != 0. {
@@ -175,14 +214,32 @@ impl Instrument {
                 .0
         });
         let root = sound.and_then(|s| roots.get(s)).copied().unwrap_or(60);
-        let ratio = 2f64.powf((pitch as f64 - f64::from(root)) / 12.);
+        let ratio = 2f64.powf((pitch as f64 - f64::from(root) + f64::from(cents) * 0.01) / 12.);
         self.serial = self.serial.wrapping_add(0x9e3779b9);
+        let mut phase_rng = self.serial.max(1);
+        let mut next_unit = || {
+            phase_rng ^= phase_rng << 13;
+            phase_rng ^= phase_rng >> 17;
+            phase_rng ^= phase_rng << 5;
+            phase_rng as f64 / u32::MAX as f64
+        };
+        // Keep voice 0 phase-aligned at 0.0 for crisp single-voice phase coherence;
+        // deterministically scatter unison layers 1..8 via self.serial to avoid attack spikes.
+        let phases = std::array::from_fn(|i| {
+            if i == 0 {
+                [0.0, 0.0]
+            } else {
+                [next_unit(), next_unit()]
+            }
+        });
+        let lfo_sh = 2.0 * next_unit() - 1.0;
         self.voices[index].cut();
         let Voice { cut, cut_left, .. } = self.voices[index];
         self.voices[index] = Voice {
             cut,
             cut_left,
             active: true,
+            sustained: false,
             pitch,
             velocity,
             ratio,
@@ -196,14 +253,13 @@ impl Instrument {
             initial_ratio: self.previous_ratio.unwrap_or(ratio),
             event,
             rng: self.serial.max(1),
-            phases: std::array::from_fn(|i| {
-                [(i as f64 * 0.371).fract(), (i as f64 * 0.627).fract()]
-            }),
+            phases,
+            lfo_sh,
             sound: sound.unwrap_or(0),
             ..Default::default()
         };
         self.previous_ratio = Some(ratio);
-        if let Kind::Texture(clouds) = &mut self.kind {
+        if let Kind::Texture(clouds, _) = &mut self.kind {
             clouds[index] = Cloud {
                 rng: self.serial.max(1),
                 ..Default::default()
@@ -214,13 +270,16 @@ impl Instrument {
         self.voices
             .iter()
             .filter(|v| {
-                v.event.is_none() && v.active && v.age < v.gate && !matches!(self.kind, Kind::Drums)
+                v.event.is_none()
+                    && v.active
+                    && v.age < v.gate
+                    && !matches!(self.kind, Kind::Drums(..))
             })
             .map(|v| (v.pitch, v.velocity))
     }
 
     pub(crate) fn release(&mut self, pitch: u8, p: &[f64]) {
-        if matches!(self.kind, Kind::Drums)
+        if matches!(self.kind, Kind::Drums(..))
             || matches!(self.kind, Kind::Sampler(..)) && p[sampler::Slot::one_shot as usize] != 0.
         {
             return;
@@ -230,7 +289,11 @@ impl Instrument {
             .iter_mut()
             .filter(|v| v.event.is_none() && v.pitch == pitch && v.active)
         {
-            v.gate = v.gate.min(v.age);
+            if self.sustain_down {
+                v.sustained = true;
+            } else {
+                v.gate = v.gate.min(v.age);
+            }
         }
     }
     pub(crate) fn sounding(&self) -> bool {
@@ -245,12 +308,14 @@ impl Instrument {
 
     pub(crate) fn inherit(&mut self, old: &mut Self) {
         // The prepared instrument owns the new sample indices and pad targets.
-        if let (Kind::Texture(a), Kind::Texture(b)) = (&mut self.kind, &mut old.kind) {
+        if let (Kind::Texture(a, _), Kind::Texture(b, _)) = (&mut self.kind, &mut old.kind) {
             std::mem::swap(a, b);
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
         self.serial = old.serial;
         self.previous_ratio = old.previous_ratio;
+        self.sustain_down = old.sustain_down;
+        self.pitch_bend = old.pitch_bend;
         for (next, before) in self.pads.iter_mut().zip(&old.pads) {
             if let (Some((_, next)), Some((_, before))) = (next, before) {
                 for (next, before) in next.iter_mut().zip(before) {
@@ -286,8 +351,19 @@ impl Instrument {
         }
     }
 
-    pub(crate) fn process(&mut self, p: &[f64], sounds: &[impl AsRef<[Frame]>]) -> Frame {
+    pub(crate) fn process(
+        &mut self,
+        p: &[f64],
+        sounds: &[impl AsRef<[Frame]>],
+        tempo: f64,
+    ) -> Frame {
         let mut output = [0.; 2];
+        let bend_semi = self.pitch_bend.next();
+        let bend_ratio = if bend_semi == 0.0 {
+            1.0
+        } else {
+            2f64.powf(bend_semi / 12.0)
+        };
         // Use a single pad control value per frame, even for overlapping hits.
         let mut ticked = 0u128;
         for (i, slot) in self.voices.iter_mut().enumerate() {
@@ -302,10 +378,15 @@ impl Instrument {
             let mut frame = [0.; 2];
             if slot.active {
                 let signal = match &mut self.kind {
-                    Kind::Sampler(wave, sinc) => {
-                        sampler_frame(slot, p, sounds[slot.sound].as_ref().len(), wave, sinc)
-                    }
-                    Kind::Drums => {
+                    Kind::Sampler(wave, sinc) => sampler_frame(
+                        slot,
+                        p,
+                        sounds[slot.sound].as_ref().len(),
+                        wave,
+                        sinc,
+                        bend_ratio,
+                    ),
+                    Kind::Drums(waves) => {
                         let pad = &mut self.pads[slot.pitch as usize].as_mut().unwrap().1;
                         let bit = 1u128 << slot.pitch;
                         let knobs = if ticked & bit == 0 {
@@ -314,12 +395,20 @@ impl Instrument {
                         } else {
                             pad.each_ref().map(Ramp::value)
                         };
-                        drum_frame(slot, p, sounds[slot.sound].as_ref(), knobs)
+                        let wave = waves.as_ref().and_then(|(w, sinc)| {
+                            w[slot.pitch as usize].as_deref().map(|w| (w, *sinc))
+                        });
+                        drum_frame(slot, p, sounds[slot.sound].as_ref(), knobs, wave)
                     }
-                    Kind::Texture(clouds) => {
-                        texture_frame(slot, p, sounds[slot.sound].as_ref(), &mut clouds[i])
-                    }
-                    Kind::Synth => synth_frame(slot, p),
+                    Kind::Texture(clouds, wave) => texture_frame(
+                        slot,
+                        p,
+                        sounds[slot.sound].as_ref(),
+                        &mut clouds[i],
+                        wave.as_ref().map(|(w, s)| (w.as_ref(), *s)),
+                        bend_ratio,
+                    ),
+                    Kind::Synth => synth_frame(slot, p, tempo, bend_ratio),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {
@@ -348,15 +437,39 @@ impl Instrument {
     }
 }
 
+/// Concave attack curve mapping 0..1 -> 0..1 with exact endpoints.
+#[inline]
+fn curve_attack(t: f64) -> f64 {
+    const K: f64 = 1.0;
+    let denom = 1.0 - (-K).exp();
+    (1.0 - (-K * t).exp()) / denom
+}
+
+/// Exponential decay curve mapping 0..1 -> 1..0 with exact endpoints.
+#[inline]
+fn curve_decay(t: f64) -> f64 {
+    const K: f64 = 2.5;
+    let end = (-K).exp();
+    ((-K * t).exp() - end) / (1.0 - end)
+}
+
+/// Exponential release curve mapping 0..1 -> 1..0 with exact endpoints.
+#[inline]
+fn curve_release(t: f64) -> f64 {
+    const K: f64 = 1.2;
+    let end = (-K).exp();
+    ((-K * t).exp() - end) / (1.0 - end)
+}
+
 fn envelope(v: &mut Voice, attack_ms: f64, decay_ms: f64, sustain: f64, release_ms: f64) -> f32 {
     let age = v.age as f64;
     let level = if v.age < v.gate {
         let attack = attack_ms * (RATE / 1000.);
         let decay = decay_ms * (RATE / 1000.);
         if age < attack {
-            age / attack
+            curve_attack(age / attack)
         } else if age < attack + decay {
-            sustain + (1. - sustain) * (1. - (age - attack) / decay)
+            sustain + (1. - sustain) * curve_decay((age - attack) / decay)
         } else {
             sustain
         }
@@ -368,25 +481,47 @@ fn envelope(v: &mut Voice, attack_ms: f64, decay_ms: f64, sustain: f64, release_
         let length = (release_ms * (RATE / 1000.)).max(EDGE as f64);
         if elapsed >= length {
             v.active = false;
+            v.last_level = 0.;
             return 0.;
         }
-        v.release_level * (1. - elapsed / length)
+        v.release_level * curve_release(elapsed / length)
     };
     v.last_level = level;
     level as f32
 }
 
-fn interp(sound: &[Frame], position: f64, next: usize) -> Frame {
-    let i = position as usize;
-    let fraction = (position - i as f64) as f32;
-    std::array::from_fn(|c| sound[i][c] + (sound[next][c] - sound[i][c]) * fraction)
+#[inline]
+fn interp_cubic(sound: &[Frame], position: f64) -> Frame {
+    let len = sound.len();
+    if len == 1 {
+        return sound[0];
+    }
+    let last = len - 1;
+    let i1 = (position.floor() as isize).clamp(0, last as isize) as usize;
+    let t = (position - i1 as f64).clamp(0.0, 1.0) as f32;
+    let i0 = i1.saturating_sub(1);
+    let i2 = (i1 + 1).min(last);
+    let i3 = (i1 + 2).min(last);
+    std::array::from_fn(|c| {
+        let y0 = sound[i0][c];
+        let y1 = sound[i1][c];
+        let y2 = sound[i2][c];
+        let y3 = sound[i3][c];
+        let c0 = y1;
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        ((c3 * t + c2) * t + c1) * t + c0
+    })
 }
+
 fn sampler_frame(
     v: &mut Voice,
     p: &[f64],
     length: usize,
     wave: &SamplerWave,
     sinc: &Sinc,
+    bend_ratio: f64,
 ) -> Frame {
     use sampler::Slot::*;
     let n = length as f64;
@@ -413,10 +548,13 @@ fn sampler_frame(
         return [0.; 2];
     }
     let speed = gliding(v, p[glide_ms as usize])
+        * bend_ratio
         * 2f64.powf((p[tune_semitones as usize] + 0.01 * p[fine_cents as usize]) / 12.);
-    let seam = (EDGE as f64 * speed).min(span * 0.25);
+    let xfade_frames = p[loop_xfade_ms as usize] * (RATE / 1000.) * speed;
+    // Clamp total crossfade length to half the loop span (seam is half-width on each side).
+    let seam = (xfade_frames * 0.5).min(span * 0.25);
     let mut x = wave.read(sinc, v.cursor, speed);
-    if looping {
+    if looping && seam > 0. {
         let to_end = loop_b - v.cursor;
         let from_start = v.cursor - loop_a;
         if to_end < seam && to_end >= 0. && (!backwards || v.wrapped) {
@@ -460,6 +598,7 @@ fn sampler_frame(
         .filter(x, hz, p[resonance as usize], p[filter_mode as usize] as u8)
         .map(|y| y * env * edge_gain)
 }
+
 fn gliding(v: &Voice, ms: f64) -> f64 {
     if ms == 0. {
         return v.ratio;
@@ -467,34 +606,58 @@ fn gliding(v: &Voice, ms: f64) -> f64 {
     let t = (v.age as f64 / (ms * 48.)).min(1.);
     v.initial_ratio * (v.ratio / v.initial_ratio).powf(t)
 }
+
 fn contour(age: u64, attack: f64, decay: f64, sustain: f64) -> f64 {
     let ms = age as f64 / 48.;
     if ms < attack {
-        ms / attack
+        curve_attack(ms / attack)
     } else if ms < attack + decay {
-        1. + (sustain - 1.) * (ms - attack) / decay
+        sustain + (1. - sustain) * curve_decay((ms - attack) / decay)
     } else {
         sustain
     }
 }
+
 fn balance(x: Frame, pan: f64) -> Frame {
     [
         x[0] * (1. - pan.max(0.) as f32),
         x[1] * (1. + pan.min(0.) as f32),
     ]
 }
-fn drum_frame(v: &mut Voice, p: &[f64], sample: &[Frame], pad: [f64; 5]) -> Frame {
+
+/// Constant-power (-3 dB center) stereo pan law for drum pads.
+fn constant_power_pan(x: Frame, pan: f64) -> Frame {
+    if pan <= -1.0 {
+        return [x[0], 0.0];
+    }
+    if pan >= 1.0 {
+        return [0.0, x[1]];
+    }
+    let angle = (pan + 1.0) * FRAC_PI_4;
+    [x[0] * angle.cos() as f32, x[1] * angle.sin() as f32]
+}
+
+fn drum_frame(
+    v: &mut Voice,
+    p: &[f64],
+    sample: &[Frame],
+    pad: [f64; 5],
+    wave: Option<(&SamplerWave, &Sinc)>,
+) -> Frame {
     use pad::Slot::*;
     if v.cursor >= sample.len() as f64 {
         v.active = false;
         return [0.; 2];
     }
-    let x = interp(
-        sample,
-        v.cursor,
-        (v.cursor as usize + 1).min(sample.len() - 1),
-    );
     let speed = 2f64.powf(pad[pitch_semitones as usize] / 12.);
+    let x = if speed == 1.0 && v.cursor.fract() == 0.0 {
+        sample[v.cursor as usize]
+    } else {
+        match wave {
+            Some((w, sinc)) => w.read(sinc, v.cursor, speed),
+            None => interp_cubic(sample, v.cursor),
+        }
+    };
     let edge = fade((sample.len() as f64 - v.cursor) / speed, EDGE as f64);
     v.cursor += speed;
     let gain = amp(p[drums::Slot::gain_db as usize] + pad[gain_db as usize]) as f32;
@@ -504,9 +667,17 @@ fn drum_frame(v: &mut Voice, p: &[f64], sample: &[Frame], pad: [f64; 5]) -> Fram
     } else {
         1.
     };
-    balance(x.map(|s| s * gain * envelope * edge), pad[pan as usize])
+    constant_power_pan(x.map(|s| s * gain * envelope * edge), pad[pan as usize])
 }
-fn texture_frame(v: &mut Voice, p: &[f64], sample: &[Frame], cloud: &mut Cloud) -> Frame {
+
+fn texture_frame(
+    v: &mut Voice,
+    p: &[f64],
+    sample: &[Frame],
+    cloud: &mut Cloud,
+    wave: Option<(&SamplerWave, &Sinc)>,
+    bend_ratio: f64,
+) -> Frame {
     use texture::Slot::*;
     if sample.is_empty() {
         v.active = false;
@@ -515,41 +686,78 @@ fn texture_frame(v: &mut Voice, p: &[f64], sample: &[Frame], cloud: &mut Cloud) 
     let env = envelope(v, p[attack_ms as usize], 0., 1., p[release_ms as usize]);
     let duration = p[grain_ms as usize] * (RATE / 1000.);
     let density = p[density_hz as usize];
+    let rate = v.ratio * bend_ratio * 2f64.powf(p[pitch_semitones as usize] / 12.);
+    let max_pos = (sample.len() - 1) as f64;
+    let frozen = p[freeze as usize] >= 0.5;
+    let live_center = (p[position as usize]
+        + (TAU * 0.11 * v.age as f64 / RATE).sin() * 0.5 * p[drift as usize])
+        .clamp(0., 1.);
+    let center = if frozen {
+        *cloud.frozen_pos.get_or_insert(live_center)
+    } else {
+        cloud.frozen_pos = None;
+        live_center
+    };
+
     if cloud.timer <= 0. {
         let offset = 0.5 * cloud.noise() * p[randomness as usize];
         let pan = cloud.noise() * p[spread as usize];
-        let drift_value = (TAU * 0.11 * v.age as f64 / RATE).sin() * 0.5 * p[drift as usize];
         let scatter = 2f64.powf(cloud.noise() * p[scatter_semitones as usize] / 12.);
         let backwards = (cloud.noise() + 1.) * 0.5 < p[reverse_probability as usize];
+        let speed = if backwards { -scatter } else { scatter };
+        let travel = (duration * (rate * speed).abs()).min(max_pos);
+        let raw_cursor = (center + offset).clamp(0., 1.) * max_pos;
+        // Keep grain inside [0, max_pos] without jumping across non-looping boundaries.
+        let cursor = if max_pos <= 0.0 {
+            0.0
+        } else if speed >= 0.0 {
+            raw_cursor.min((max_pos - travel).max(0.0))
+        } else {
+            raw_cursor.max(travel.min(max_pos))
+        };
         if let Some(g) = cloud.grains.iter_mut().find(|g| !g.active) {
             *g = Grain {
                 active: true,
                 phase: 0.,
                 phase_step: 1. / duration,
-                cursor: ((p[position as usize] + offset + drift_value).clamp(0., 1.))
-                    * (sample.len() - 1) as f64,
+                cursor,
                 balance: pan as f32,
-                speed: if backwards { -scatter } else { scatter },
+                speed,
             };
         }
         cloud.timer += RATE / density;
     }
     cloud.timer -= 1.;
-    let rate = v.ratio * 2f64.powf(p[pitch_semitones as usize] / 12.);
     let mut x = [0.; 2];
     for g in cloud.grains.iter_mut().filter(|g| g.active) {
         let window = (0.5 - 0.5 * (TAU * g.phase).cos()) as f32;
-        let next = (g.cursor as usize + 1) % sample.len();
-        let y = balance(interp(sample, g.cursor, next), g.balance as f64);
+        let step = rate * g.speed;
+        let sample_val = match wave {
+            Some((w, sinc)) if step.abs() > 1.0 => w.read(sinc, g.cursor, step.abs()),
+            _ => interp_cubic(sample, g.cursor),
+        };
+        let y = balance(sample_val, g.balance as f64);
         for c in 0..2 {
             x[c] += y[c] * window;
         }
-        g.cursor = (g.cursor + rate * g.speed).rem_euclid(sample.len() as f64);
+        if max_pos > 0.0 {
+            let next_pos = g.cursor + step;
+            if next_pos < 0.0 {
+                g.cursor = (-next_pos).min(max_pos);
+                g.speed = -g.speed;
+            } else if next_pos > max_pos {
+                g.cursor = (2.0 * max_pos - next_pos).max(0.0);
+                g.speed = -g.speed;
+            } else {
+                g.cursor = next_pos;
+            }
+        }
         g.phase += g.phase_step;
         g.active = g.phase < 1.;
     }
     let overlap = (duration * density / (2. * RATE)).max(1.) as f32;
-    x.map(|s| s * env / overlap)
+    let norm = overlap.sqrt();
+    x.map(|s| s * env / norm)
 }
 
 // Polynomial band-limited steps suppress aliases at oscillator discontinuities.
@@ -564,27 +772,61 @@ fn blep(phase: f64, step: f64) -> f64 {
         0.
     }
 }
-fn oscillator(wave: u8, phase: f64, step: f64) -> f64 {
+
+fn oscillator(wave: u8, phase: f64, step: f64, pw: f64) -> f64 {
     match wave {
         1 => {
-            (if phase < 0.5 { 1. } else { -1. }) + blep(phase, step)
-                - blep((phase + 0.5).fract(), step)
+            let dc = 2. * pw - 1.;
+            (if phase < pw { 1. } else { -1. }) - dc + blep(phase, step)
+                - blep((phase + 1. - pw).fract(), step)
         }
         2 => 1. - 4. * (phase - 0.5).abs(),
         3 => (TAU * phase).sin(),
         _ => 2. * phase - 1. - blep(phase, step),
     }
 }
-fn synth_frame(v: &mut Voice, p: &[f64]) -> Frame {
+
+fn lfo_sample(wave: u8, phase: f64, sh: f64) -> f64 {
+    match wave {
+        1 => {
+            // Triangle in -1..1 starting at 0
+            let p = (phase + 0.25).fract();
+            1. - 4. * (p - 0.5).abs()
+        }
+        2 => 2. * phase - 1.,
+        3 => if phase < 0.5 { 1. } else { -1. },
+        4 => sh,
+        _ => (TAU * phase).sin(),
+    }
+}
+
+fn synth_frame(v: &mut Voice, p: &[f64], tempo: f64, bend_ratio: f64) -> Frame {
     use synth::Slot::*;
-    let lfo = (TAU * v.age as f64 / RATE * p[lfo_rate_hz as usize]).sin() * p[lfo_depth as usize];
+    // Advance stateful LFO phase accumulator so rate automation never jumps phase.
+    let lfo_hz = if p[lfo_sync as usize] >= 0.5 {
+        tempo / (60.0 * p[lfo_beats as usize])
+    } else {
+        p[lfo_rate_hz as usize]
+    };
+    let lfo = lfo_sample(p[lfo_wave as usize] as u8, v.lfo_phase, v.lfo_sh) * p[lfo_depth as usize];
+    v.lfo_phase += lfo_hz / RATE;
+    if v.lfo_phase >= 1.0 {
+        v.lfo_phase = v.lfo_phase.fract();
+        v.rng ^= v.rng << 13;
+        v.rng ^= v.rng >> 17;
+        v.rng ^= v.rng << 5;
+        v.lfo_sh = 2. * (v.rng as f64 / u32::MAX as f64) - 1.;
+    }
+
     let target = p[lfo_target as usize] as u8;
-    let mut base = 261.6255653 * gliding(v, p[glide_ms as usize]) / RATE;
+    let mut base = 261.6255653 * gliding(v, p[glide_ms as usize]) * bend_ratio / RATE;
     if target == 0 {
         base *= 2f64.powf(lfo / 12.);
     }
     let detune = 2f64.powf(p[detune_cents as usize] / 1200.);
     let count = p[unison as usize] as usize;
+    let pw = p[pulse_width as usize];
+    let norm = (count as f64).sqrt();
     let mut raw = [0.; 2];
     for (i, phases) in v.phases[..count].iter_mut().enumerate() {
         let pan = if count == 1 {
@@ -594,11 +836,11 @@ fn synth_frame(v: &mut Voice, p: &[f64]) -> Frame {
         };
         let step = (base * 2f64.powf(pan * p[spread_cents as usize] / 1200.)).min(0.49);
         let step_b = (step * detune).min(0.49);
-        let a = oscillator(p[wave_a as usize] as u8, phases[0], step);
-        let b = oscillator(p[wave_b as usize] as u8, phases[1], step_b);
+        let a = oscillator(p[wave_a as usize] as u8, phases[0], step, pw);
+        let b = oscillator(p[wave_b as usize] as u8, phases[1], step_b, pw);
         phases[0] = (phases[0] + step).fract();
         phases[1] = (phases[1] + step_b).fract();
-        let y = (a + (b - a) * p[osc_mix as usize]) / count as f64;
+        let y = (a + (b - a) * p[osc_mix as usize]) / norm;
         raw[0] += y * (1. - pan * 0.55);
         raw[1] += y * (1. + pan * 0.55);
     }
@@ -617,14 +859,17 @@ fn synth_frame(v: &mut Voice, p: &[f64]) -> Frame {
     if v.age >= v.gate {
         let release = p[filter_release_ms as usize] * 48.;
         sweep *= if release > 0. {
-            (1. - (v.age - v.gate) as f64 / release).max(0.)
+            curve_release(((v.age - v.gate) as f64 / release).min(1.0))
         } else {
             0.
         };
     }
     let hz = p[cutoff_hz as usize]
-        * 2f64
-            .powf(sweep * p[filter_env_octaves as usize] + if target == 1 { 2. * lfo } else { 0. });
+        * 2f64.powf(
+            sweep * p[filter_env_octaves as usize]
+                + if target == 1 { 2. * lfo } else { 0. }
+                - (1. - v.velocity) * p[velocity_filter as usize],
+        );
     let env = envelope(
         v,
         p[attack_ms as usize],
@@ -637,12 +882,26 @@ fn synth_frame(v: &mut Voice, p: &[f64]) -> Frame {
     } else {
         1.
     };
-    v.filter
-        .filter(
-            raw.map(|y| (y + extra) as f32),
-            hz,
-            p[resonance as usize],
-            0,
-        )
-        .map(|y| y * env * 0.38 * tremolo as f32)
+    let sig = raw.map(|y| (y + extra) as f32);
+    let q = p[resonance as usize];
+    let filtered = match p[filter_mode as usize] as u8 {
+        1 => {
+            // 24 dB/oct cascaded 4-pole low-pass.
+            let stage1 = v.filter.filter(sig, hz, q.sqrt().max(0.707), 0);
+            v.filter2.filter(stage1, hz, q, 0)
+        }
+        2 => {
+            v.filter2.reset();
+            v.filter.filter(sig, hz, q, 2)
+        }
+        3 => {
+            v.filter2.reset();
+            v.filter.filter(sig, hz, q, 1)
+        }
+        _ => {
+            v.filter2.reset();
+            v.filter.filter(sig, hz, q, 0)
+        }
+    };
+    filtered.map(|y| y * env * 0.38 * tremolo as f32)
 }

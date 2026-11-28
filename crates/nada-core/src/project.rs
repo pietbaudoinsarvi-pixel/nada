@@ -213,6 +213,16 @@ pub struct Note {
     pub velocity: f64,
 }
 
+/// A note event including continuous per-note microtonal detune in cents (`-1200..=1200`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TunedNote {
+    pub start_beats: f64,
+    pub pitch: u8,
+    pub cents: f32,
+    pub length_beats: f64,
+    pub velocity: f64,
+}
+
 /// MIDI 60 = C4; a single sharp or flat may follow a letter.
 pub fn pitch(text: &str) -> Option<u8> {
     if let Ok(n) = text.parse::<u8>() {
@@ -239,11 +249,28 @@ pub fn pitch(text: &str) -> Option<u8> {
     (0..128).contains(&midi).then_some(midi as u8)
 }
 
+/// Parse a pitch token with an optional inline continuous cent offset, e.g.
+/// `D4+35c`, `A4-50c`, `60+18.5c`, or plain `C4` / `60`. Cents must be in `-1200..=1200`.
+pub fn parse_pitch_cents(text: &str) -> Option<(u8, f32)> {
+    if let Some(body) = text.strip_suffix('c') {
+        let sign_pos = body.rfind(['+', '-'])?;
+        let base = &body[..sign_pos];
+        let offset = &body[sign_pos..];
+        let p = pitch(base)?;
+        let cents: f32 = offset.parse().ok()?;
+        if !cents.is_finite() || !(-1200.0..=1200.0).contains(&cents) {
+            return None;
+        }
+        return Some((p, cents));
+    }
+    pitch(text).map(|p| (p, 0.0))
+}
+
 fn read_notes(
     text: &str,
     path: &str,
     errors: &mut Vec<String>,
-    mut visit: impl FnMut(usize, Note, &mut Vec<String>),
+    mut visit: impl FnMut(usize, TunedNote, &mut Vec<String>),
 ) {
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -257,7 +284,7 @@ fn read_notes(
         }
         let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
         let start = number(parts[0]).filter(|v| *v >= 0.);
-        let key = pitch(parts[1]);
+        let key = parse_pitch_cents(parts[1]);
         let length = number(parts[2]).filter(|v| *v > 0.);
         let velocity = number(parts[3]).filter(|v| (0.0..=1.0).contains(v));
         for (invalid, name, allowed, token) in [
@@ -270,7 +297,7 @@ fn read_notes(
             (
                 key.is_none(),
                 "pitch",
-                "a note name (C4 = 60) or MIDI 0..127",
+                "a note name (C4 = 60) or MIDI 0..127 with optional +/-Nc cents (-1200..1200)",
                 parts[1],
             ),
             (
@@ -292,14 +319,15 @@ fn read_notes(
                 ));
             }
         }
-        if let (Some(start_beats), Some(pitch), Some(length_beats), Some(velocity)) =
+        if let (Some(start_beats), Some((pitch, cents)), Some(length_beats), Some(velocity)) =
             (start, key, length, velocity)
         {
             visit(
                 line_nr,
-                Note {
+                TunedNote {
                     start_beats,
                     pitch,
+                    cents,
                     length_beats,
                     velocity,
                 },
@@ -310,6 +338,25 @@ fn read_notes(
 }
 
 pub fn parse_notes(text: &str) -> Result<Vec<Note>, String> {
+    let mut notes = Vec::new();
+    let mut errors = Vec::new();
+    read_notes(text, "notes", &mut errors, |_, n, _| {
+        notes.push(Note {
+            start_beats: n.start_beats,
+            pitch: n.pitch,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
+    });
+    if errors.is_empty() {
+        Ok(notes)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Parse a notes block preserving optional per-note microtonal cent offsets.
+pub fn parse_tuned_notes(text: &str) -> Result<Vec<TunedNote>, String> {
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     read_notes(text, "notes", &mut errors, |_, n, _| notes.push(n));

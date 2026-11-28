@@ -191,7 +191,9 @@ impl History {
     }
 }
 fn validate(dir: &Path, text: &str) -> Result<(), String> {
-    Session::from_text(dir, text).map(drop)
+    // Keep syntax, schema and valid-WAV offset checks strict while tolerating missing/unavailable
+    // media so users can still fix, delete or undo broken clips without getting locked out.
+    Session::for_studio(dir, text).map(drop)
 }
 
 pub fn new_project(dir: &Path) -> Result<(), String> {
@@ -396,5 +398,31 @@ mod tests {
         assert_eq!(t.text(), initial);
         redo(&t.0).unwrap();
         assert_eq!(t.text(), external);
+    }
+
+    #[test]
+    fn commit_undo_redo_tolerate_missing_wavs_while_rejecting_invalid_schema() {
+        let t = Temp::new();
+        new_project(&t.0).unwrap();
+        let initial = t.text();
+        let missing = r#"
+order = ["one"]
+[sounds.gone]
+file = "sounds/missing.wav"
+[[tracks.one.clips]]
+kind = "audio"
+sound = "gone"
+start_beats = 0
+length_beats = 1
+"#;
+        // Missing WAV is tolerated so users can edit/fix/delete broken clips.
+        commit(&t.0, missing).unwrap();
+        assert_eq!(t.text(), missing);
+        undo(&t.0).unwrap();
+        assert_eq!(t.text(), initial);
+        redo(&t.0).unwrap();
+        assert_eq!(t.text(), missing);
+        // Invalid syntax/schema is still rejected strictly.
+        assert!(commit(&t.0, &missing.replace("length_beats = 1", "length_beats = 0")).is_err());
     }
 }

@@ -1,9 +1,108 @@
 //! Offline mix and stem analysis for assistants and the command line.
 use crate::{Engine, SAMPLE_RATE};
 use std::f64::consts::{PI, SQRT_2};
+use std::sync::OnceLock;
 
 const RATE: f64 = SAMPLE_RATE as f64;
 const HOP: usize = SAMPLE_RATE as usize / 10;
+
+/// 4x polyphase windowed-sinc FIR for ITU-R BS.1770-4 true-peak measurement.
+const TP_TAPS: usize = 12;
+type TpKernel = [[f64; TP_TAPS]; 4];
+
+fn tp_kernel() -> &'static TpKernel {
+    static KERNEL: OnceLock<TpKernel> = OnceLock::new();
+    KERNEL.get_or_init(|| {
+        let mut table = [[0.0f64; TP_TAPS]; 4];
+        for (phase, row) in table.iter_mut().enumerate() {
+            let frac = phase as f64 / 4.0;
+            let mut sum = 0.0;
+            for (i, slot) in row.iter_mut().enumerate() {
+                let x = i as f64 - (TP_TAPS / 2 - 1) as f64 - frac;
+                let sinc = if x.abs() < 1e-12 {
+                    1.0
+                } else {
+                    (PI * x).sin() / (PI * x)
+                };
+                let w = 0.42
+                    + 0.5 * (2.0 * PI * x / TP_TAPS as f64).cos()
+                    + 0.08 * (4.0 * PI * x / TP_TAPS as f64).cos();
+                *slot = sinc * w;
+                sum += *slot;
+            }
+            for slot in row.iter_mut() {
+                *slot /= sum;
+            }
+        }
+        table
+    })
+}
+
+/// 4x oversampled stereo true-peak detector.
+const TP_BUF: usize = 16; // power of two >= TP_TAPS for branchless mask indexing
+
+pub(crate) struct TruePeakMeter {
+    kernel: &'static TpKernel,
+    hist: [[f64; TP_BUF]; 2],
+    pos: usize,
+    peak: f64,
+}
+
+impl TruePeakMeter {
+    pub(crate) fn new() -> Self {
+        Self {
+            kernel: tp_kernel(),
+            hist: [[0.0; TP_BUF]; 2],
+            pos: 0,
+            peak: 0.0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn add_frame(&mut self, frame: [f64; 2]) {
+        const MASK: usize = TP_BUF - 1;
+        let write = self.pos;
+        self.pos = (write + 1) & MASK;
+        let oldest = (self.pos + TP_BUF - TP_TAPS) & MASK;
+        for (c, &x) in frame.iter().enumerate() {
+            let ax = x.abs();
+            if ax > self.peak {
+                self.peak = ax;
+            }
+            let h = &mut self.hist[c];
+            h[write] = x;
+            // Center samples around the fractional interval; if local energy is well below
+            // current peak, the 4x windowed sinc cannot possibly exceed self.peak.
+            let c0 = h[(oldest + 4) & MASK].abs();
+            let c1 = h[(oldest + 5) & MASK].abs();
+            let c2 = h[(oldest + 6) & MASK].abs();
+            let c3 = h[(oldest + 7) & MASK].abs();
+            if c0.max(c1).max(c2).max(c3) <= self.peak * 0.45 {
+                continue;
+            }
+            // Phase 0 equals the integer sample already checked above; evaluate phases 1, 2, 3.
+            for row in &self.kernel[1..] {
+                let mut acc = 0.0;
+                let mut idx = oldest;
+                for &w in row {
+                    acc += h[idx] * w;
+                    idx = (idx + 1) & MASK;
+                }
+                let a = acc.abs();
+                if a > self.peak {
+                    self.peak = a;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> f64 {
+        for _ in 0..(TP_TAPS / 2) {
+            self.add_frame([0.0, 0.0]);
+        }
+        self.peak
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Biquad {
@@ -70,6 +169,8 @@ impl Channel {
 struct Meter {
     channels: [Channel; 2],
     peak: f64,
+    true_peak: TruePeakMeter,
+    energy_sq: f64,
     mid: f64,
     side: f64,
     bands: [f64; 4],
@@ -84,6 +185,8 @@ impl Meter {
         Self {
             channels: [Channel::new(), Channel::new()],
             peak: 0.0,
+            true_peak: TruePeakMeter::new(),
+            energy_sq: 0.0,
             mid: 0.0,
             side: 0.0,
             bands: [0.0; 4],
@@ -98,6 +201,8 @@ impl Meter {
         for frame in frames {
             let [l, r] = frame.map(f64::from);
             self.peak = self.peak.max(l.abs()).max(r.abs());
+            self.true_peak.add_frame([l, r]);
+            self.energy_sq += 0.5 * (l * l + r * r);
             self.mid += (l + r).powi(2);
             self.side += (l - r).powi(2);
             for (ch, x) in self.channels.iter_mut().zip([l, r]) {
@@ -138,6 +243,14 @@ impl Meter {
             100.0 * self.side / (self.mid + self.side)
         }
     }
+
+    fn rms(&self) -> f64 {
+        if self.frames == 0 {
+            0.0
+        } else {
+            (self.energy_sq / self.frames as f64).sqrt()
+        }
+    }
 }
 
 /// Measurements for stereo output at 48 kHz. Silence has minus-infinity decibel
@@ -145,6 +258,10 @@ impl Meter {
 #[derive(Clone, Copy, Debug)]
 pub struct Measurements {
     pub peak_dbfs: f64,
+    /// 4x oversampled true-peak level in dBTP.
+    pub true_peak_db: f64,
+    /// Peak-to-RMS crest factor in dB (`peak_dbfs - rms_dbfs`).
+    pub crest_db: f64,
     /// BS.1770 gated integrated loudness.
     pub loudness_lufs: f64,
     /// Side power as a percentage of total mid and side power.
@@ -176,8 +293,17 @@ impl Measurements {
                 meter.add(&buffer[..count]);
             }
         }
+        let tp = meter.true_peak.finish();
+        let rms = meter.rms();
+        let crest_db = if rms > 0.0 && meter.peak > 0.0 {
+            20.0 * (meter.peak / rms).log10()
+        } else {
+            f64::NEG_INFINITY
+        };
         Self {
             peak_dbfs: 20.0 * meter.peak.log10(),
+            true_peak_db: 20.0 * tp.log10(),
+            crest_db,
             loudness_lufs: meter.loudness(),
             width_percent: meter.width(),
             band_power_dbfs: meter
@@ -201,11 +327,31 @@ mod tests {
         assert!((meter.loudness() + 20.0).abs() < 0.1);
         assert_eq!(meter.width(), 0.0);
         assert!(meter.bands[2] > 0.85 * meter.bands.iter().sum::<f64>());
+        let crest = 20.0 * (meter.peak / meter.rms()).log10();
+        assert!((crest - 3.0103).abs() < 0.05, "sine crest {crest}");
+        let tp = meter.true_peak.finish();
+        assert!((20.0 * tp.log10() - (-20.0)).abs() < 0.05);
         let mono = meter.loudness();
         meter.add(&[[0.0; 2]; 48000]);
         assert!(
             (mono - meter.loudness()).abs() < 1.2,
             "absolute gate excludes silence"
+        );
+    }
+
+    #[test]
+    fn true_peak_detects_intersample_overshoot() {
+        // 12 kHz sine sampled at ±45 degrees: sample peak is 0.7071 (-3.01 dBFS),
+        // true analog peak is 1.0 (0.0 dBTP).
+        let mut tp = TruePeakMeter::new();
+        for n in 0..256 {
+            let s = (2.0 * PI * 12_000.0 * n as f64 / RATE + PI / 4.0).sin();
+            tp.add_frame([s, s]);
+        }
+        let detected = tp.finish();
+        assert!(
+            (detected - 1.0).abs() < 0.02,
+            "expected ~1.0 true peak, got {detected}"
         );
     }
 

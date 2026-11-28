@@ -1,6 +1,7 @@
 use super::{BLOCK, Player};
 use crate::{
     Frame, SAMPLE_RATE,
+    devices::Svf,
     dsp::{TRANSITION, fade},
 };
 use cpal::{
@@ -9,6 +10,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
+    f64::consts::FRAC_1_SQRT_2,
     sync::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
@@ -16,6 +18,23 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Enable hardware Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) on x86_64 audio threads
+/// so subnormal floating-point values never trigger CPU spikes in real-time callbacks.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn enable_ftz_daz() {
+    // SAFETY: Setting FTZ (bit 15) and DAZ (bit 6) in MXCSR on x86_64 affects only
+    // subnormal handling on the current thread and has no memory-safety implications.
+    unsafe {
+        let mut mxcsr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
+        mxcsr |= (1 << 15) | (1 << 6);
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(super) fn enable_ftz_daz() {}
 
 /// Counts reported by the audio backend and successful stream rebuilds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -269,17 +288,31 @@ fn await_release(name: Option<&str>) {
     }
 }
 
-// Prefer a native 48 kHz device stream. Some shared-mode devices expose only their
-// system mix rate. Interpolate that last hop without changing the engine transport.
+#[inline]
+fn catmull_rom_frame(y0: Frame, y1: Frame, y2: Frame, y3: Frame, t: f32) -> Frame {
+    std::array::from_fn(|c| {
+        let c0 = y1[c];
+        let c1 = 0.5 * (y2[c] - y0[c]);
+        let c2 = y0[c] - 2.5 * y1[c] + 2.0 * y2[c] - 0.5 * y3[c];
+        let c3 = 0.5 * (y3[c] - y0[c]) + 1.5 * (y1[c] - y2[c]);
+        ((c3 * t + c2) * t + c1) * t + c0
+    })
+}
+
+// Prefer a native 48 kHz device stream. When a shared-mode device exposes only another
+// mix rate (e.g. 44.1 kHz or 96 kHz), use zero-alloc Cubic Hermite interpolation plus
+// a Butterworth pre-LPF on downsampling so the master mix stays clean and alias-free.
 struct Output {
     player: Player,
     cache: [[f32; 2]; BLOCK],
     cursor: usize,
-    a: [f32; 2],
-    b: [f32; 2],
+    hist: [Frame; 4],
+    pre_lpf1: Svf,
+    pre_lpf2: Svf,
     phase: f64,
     step: f64,
     startup: u64,
+    ftz_set: bool,
 }
 
 impl Output {
@@ -288,11 +321,13 @@ impl Output {
             player,
             cache: [[0.; 2]; BLOCK],
             cursor: BLOCK,
-            a: [0.; 2],
-            b: [0.; 2],
+            hist: [[0.; 2]; 4],
+            pre_lpf1: Svf::default(),
+            pre_lpf2: Svf::default(),
             phase: 2.,
             step: 1.,
             startup: 0,
+            ftz_set: false,
         }
     }
 
@@ -301,19 +336,41 @@ impl Output {
             self.player.render(&mut self.cache);
             self.cursor = 0;
         }
-        let result = self.cache[self.cursor];
+        let mut result = self.cache[self.cursor];
         self.cursor += 1;
+        // When downsampling (e.g. 48 kHz -> 44.1 kHz), band-limit below output Nyquist
+        // with a 4th-order Butterworth pre-LPF before cubic Hermite resampling.
+        if self.step > 1.0001 {
+            let out_rate = SAMPLE_RATE as f64 / self.step;
+            let cutoff = (out_rate * 0.44).clamp(1000.0, 21500.0);
+            result = self.pre_lpf1.filter(result, cutoff, FRAC_1_SQRT_2, 0);
+            result = self.pre_lpf2.filter(result, cutoff, FRAC_1_SQRT_2, 0);
+        }
         result
     }
 
     fn sample(&mut self) -> Frame {
-        while self.phase >= 1.0 {
-            self.a = self.b;
-            self.b = self.frame();
-            self.phase -= 1.0;
-        }
-        let sample = crate::dsp::mix(self.a, self.b, self.phase as f32);
-        self.phase += self.step;
+        let sample = if (self.step - 1.0).abs() < 1e-9 {
+            // Native 48 kHz fast path: direct bit-accurate output with zero resampling coloration.
+            self.frame()
+        } else {
+            while self.phase >= 1.0 {
+                self.hist[0] = self.hist[1];
+                self.hist[1] = self.hist[2];
+                self.hist[2] = self.hist[3];
+                self.hist[3] = self.frame();
+                self.phase -= 1.0;
+            }
+            let out = catmull_rom_frame(
+                self.hist[0],
+                self.hist[1],
+                self.hist[2],
+                self.hist[3],
+                self.phase as f32,
+            );
+            self.phase += self.step;
+            out
+        };
         let gain = fade(self.startup as f64, TRANSITION as f64);
         self.startup = (self.startup + 1).min(TRANSITION);
         sample.map(|x| x * gain)
@@ -331,11 +388,18 @@ fn stream<T: SizedSample + FromSample<f32>>(
     let output = lease.output.as_mut().unwrap();
     output.step = SAMPLE_RATE as f64 / config.sample_rate as f64;
     output.startup = 0;
+    output.ftz_set = false;
+    output.pre_lpf1.reset();
+    output.pre_lpf2.reset();
     device
         .build_output_stream(
             config,
             move |samples: &mut [T], _| {
                 let output = lease.output.as_mut().unwrap();
+                if !output.ftz_set {
+                    enable_ftz_daz();
+                    output.ftz_set = true;
+                }
                 for frame in samples.chunks_exact_mut(channels) {
                     let [l, r] = output.sample();
                     if channels == 1 {

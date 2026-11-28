@@ -137,6 +137,7 @@ devices! {
         velocity_filter("octaves", 0., 8., 0., "Darkens the filter on softer key strikes."),
         reverse("switch", 0., 1., 0., "Plays the selected sample region backwards.", switch),
         one_shot("switch", 0., 1., 0., "Plays through key release to the end of the sample.", switch),
+        loop_xfade_ms("ms", 0., 250., 15., "Crossfade length at loop boundaries.", log),
     }
     Instrument drums {
         gain_db("dB", -96., 24., 0., "Raises or lowers the whole kit; hits play through to their end."),
@@ -146,13 +147,14 @@ devices! {
         grain_ms("ms", 8., 400., 120., "Sets the length of each soft-edged grain.", log),
         density_hz("Hz", 1., 50., 18., "Sets how many new grains start each second.", log),
         spread("fraction", 0., 1., 0.3, "Widens grain placement across the stereo field."),
-        pitch_semitones("semitones", -36., 36., 0., "Shifts the pitch of all grains."),
+        pitch_semitones("semitones", -48., 48., 0., "Shifts the pitch of all grains."),
         randomness("fraction", 0., 1., 0.18, "Scatters grains around the chosen sample position."),
         attack_ms("ms", 0., 5000., 80., "Sets how slowly the cloud swells in.", log),
         release_ms("ms", 0., 10000., 500., "Sets how long the cloud fades after key release.", log),
         drift("fraction", 0., 1., 0., "Moves the grain center slowly across the sample."),
         scatter_semitones("semitones", 0., 24., 0., "Varies the pitch of each new grain."),
         reverse_probability("fraction", 0., 1., 0., "Sets the chance that a grain runs backwards."),
+        freeze("switch", 0., 1., 0., "Freezes the grain playhead position for infinite evolving clouds.", switch),
     }
     Instrument synth {
         osc_mix("fraction", 0., 1., 0.35, "Blends the first oscillator into the second."),
@@ -178,6 +180,12 @@ devices! {
         lfo_target("target", 0., 2., 0., "Chooses what the repeating sweep moves.", ["pitch", "filter", "level"]),
         unison("voices", 1., 8., 1., "Layers slightly different oscillators on each key.", integer),
         spread_cents("cents", 0., 100., 12., "Detunes the unison layers from each other."),
+        lfo_wave("wave", 0., 4., 0., "Chooses the repeating sweep shape.", ["sine", "triangle", "saw", "square", "random"]),
+        lfo_sync("switch", 0., 1., 0., "Locks the repeating sweep speed to project tempo.", switch),
+        lfo_beats("beats", 0.0625, 16., 1., "Sets sweep cycle length in quarter-note beats when synced.", log),
+        pulse_width("fraction", 0.05, 0.95, 0.5, "Sets duty cycle of pulse oscillators."),
+        filter_mode("mode", 0., 3., 0., "Pass lows (12 or 24 dB/oct), a band or highs around the cutoff.", ["low_pass", "low_pass_24", "band_pass", "high_pass"]),
+        velocity_filter("octaves", 0., 4., 0., "Darkens the filter on softer key strikes."),
     }
     Effect eq {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),
@@ -206,6 +214,7 @@ devices! {
         makeup_db("dB", -12., 24., 0., "Changes the level after compression."),
         knee_db("dB", 0., 24., 0., "Softens the transition into gain reduction."),
         mix("fraction", 0., 1., 1., "Blends the compressed signal with the original."),
+        sc_hp_hz("Hz", 0., 400., 80., "Sidechain high-pass to stop sub-bass pumping.", log),
     }
     Effect saturation {
         drive_db("dB", 0., 36., 6., "Pushes the signal harder into distortion."),
@@ -221,6 +230,7 @@ devices! {
         mix("fraction", 0., 1., 0.25, "Blends the echoes with the original."),
         ping_pong("switch", 0., 1., 0., "Sends successive repeats to alternating sides.", switch),
         feedback_cutoff_hz("Hz", 20., 22000., 22000., "Darkens each repeat. Maximum leaves it clear.", log),
+        freeze("switch", 0., 1., 0., "Holds the delay buffer in an infinite loop.", switch),
     }
     Effect reverb {
         size("fraction", 0., 1., 0.65, "Changes the room dimensions and spacing of reflections."),
@@ -231,13 +241,17 @@ devices! {
         low_cut_hz("Hz", 0., 5000., 0., "Removes bass from the tail. Zero leaves it full.", log),
         high_cut_hz("Hz", 100., 22000., 22000., "Softens the top of the tail. Maximum leaves it open.", log),
         width("ratio", 0., 2., 1., "Narrows or widens the room around its center."),
+        mod_depth("depth", 0., 2., 1., "Modulation depth; 0 for static dry rooms."),
+        freeze("switch", 0., 1., 0., "Freezes the reverb tail into an infinite ambient drone.", switch),
+        shimmer("fraction", 0., 1., 0., "Blends an octave-up pitch-shifted layer into the feedback tail."),
     }
     Effect modulation {
-        mode("mode", 0., 2., 0., "Choose a moving double, comb sweep or phase sweep.", ["chorus", "flanger", "phaser"]),
-        rate_hz("Hz", 0.02, 8., 0.4, "Sets how quickly the sound sweeps.", log),
-        depth("fraction", 0., 1., 0.55, "Widens the pitch movement or filter sweep."),
+        mode("mode", 0., 4., 0., "Choose a moving double, comb sweep, phase sweep, ring mod or frequency shift.", ["chorus", "flanger", "phaser", "ring_mod", "freq_shift"]),
+        rate_hz("Hz", 0.02, 2000., 0.4, "Sets how quickly the sound sweeps or carrier rate for ring_mod.", log),
+        depth("fraction", 0., 1., 0.55, "Widens the pitch movement, filter sweep or modulation depth."),
         mix("fraction", 0., 1., 0.45, "Blends the moving sound with the original."),
         feedback("fraction", -0.95, 0.95, 0.2, "Feeds the moving signal back for a deeper sweep."),
+        shift_hz("Hz", -500., 500., 0., "Linear frequency shift in Hz for freq_shift mode."),
     }
     Effect width {
         width("ratio", 0., 2., 1., "Sets stereo spread. Zero centers the entire signal."),
@@ -271,12 +285,38 @@ fn blend(dry: [f32; 2], wet: [f32; 2], mix: f64) -> [f32; 2] {
 mod tests;
 
 /// Topology-preserving state-variable filter. Integrators stay continuous under automation.
-#[derive(Clone, Copy, Default)]
-struct Svf {
+#[derive(Clone, Copy)]
+pub(crate) struct Svf {
     first: [f32; 2],
     second: [f32; 2],
+    last_hz: f64,
+    last_g: f32,
+}
+impl Default for Svf {
+    fn default() -> Self {
+        Self {
+            first: [0.; 2],
+            second: [0.; 2],
+            last_hz: -1.,
+            last_g: 0.,
+        }
+    }
 }
 impl Svf {
+    pub(crate) fn reset(&mut self) {
+        self.first = [0.; 2];
+        self.second = [0.; 2];
+    }
+    #[inline]
+    fn tan_g(&mut self, hz: f64) -> f32 {
+        let clamped = hz.clamp(0., 22000.);
+        if clamped != self.last_hz {
+            self.last_hz = clamped;
+            self.last_g = (std::f64::consts::PI * clamped / RATE).tan() as f32;
+        }
+        self.last_g
+    }
+    #[inline]
     fn run(&mut self, x: [f32; 2], g: f32, k: f32, m: [f32; 3]) -> [f32; 2] {
         let a = 1. / (1. + g * (g + k));
         std::array::from_fn(|c| {
@@ -287,8 +327,9 @@ impl Svf {
             x[c] * m[0] + band * m[1] + low * m[2]
         })
     }
-    fn filter(&mut self, x: [f32; 2], hz: f64, q: f64, mode: u8) -> [f32; 2] {
-        let g = (std::f64::consts::PI * hz.clamp(0., 22000.) / RATE).tan() as f32;
+    #[inline]
+    pub(crate) fn filter(&mut self, x: [f32; 2], hz: f64, q: f64, mode: u8) -> [f32; 2] {
+        let g = self.tan_g(hz);
         let k = (1. / q) as f32;
         let m = match mode {
             1 => [1., -k, -1.],
@@ -296,5 +337,11 @@ impl Svf {
             _ => [0., 0., 1.],
         };
         self.run(x, g, k, m)
+    }
+    #[inline]
+    pub(crate) fn allpass(&mut self, x: [f32; 2], hz: f64, q: f64) -> [f32; 2] {
+        let g = self.tan_g(hz);
+        let k = (1. / q) as f32;
+        self.run(x, g, k, [1., -2. * k, 0.])
     }
 }

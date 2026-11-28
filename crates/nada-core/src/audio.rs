@@ -1,8 +1,10 @@
 //! File I/O and sample-rate conversion belong to project preparation.
 use std::{
     collections::BTreeMap,
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use hound::{SampleFormat, WavReader};
@@ -19,26 +21,41 @@ use crate::{
 
 pub type Frame = [f32; 2];
 
-type FitKey = (usize, usize, u64, u64);
+/// Cache key: `(sound_id, offset, slice_len, stretch_bits, pitch_bits)`.
+type FitKey = (usize, usize, usize, u64, u64);
 type FitCache = Arc<Mutex<BTreeMap<FitKey, Arc<[Frame]>>>>;
-
 type SamplerCache = Arc<Mutex<BTreeMap<usize, Arc<SamplerWave>>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FileStamp {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone)]
+struct DecodedEntry {
+    stamp: FileStamp,
+    samples: Arc<[Frame]>,
+    waveform: Arc<Waveform>,
+}
 
 /// Immutable stereo audio shared by transport instances for the same project.
 #[derive(Clone)]
 pub struct Assets {
     pub(crate) samples: Arc<Vec<Arc<[Frame]>>>,
     fitted: FitCache,
-    waves: Arc<Vec<Waveform>>,
+    waves: Arc<Vec<Arc<Waveform>>>,
     samplers: SamplerCache,
     // Bind numeric sample indices to the exact names and files used at preparation.
     files: Arc<BTreeMap<String, String>>,
     unavailable: Arc<BTreeMap<String, String>>,
+    decoded: Arc<BTreeMap<PathBuf, DecodedEntry>>,
 }
 
 impl Assets {
     pub fn load(project: &Project, dir: &Path) -> Result<Self, String> {
-        Self::load_media(project, dir, false)
+        Self::load_media_reusing(project, dir, false, None)
     }
 
     pub(crate) fn load_media(
@@ -46,21 +63,50 @@ impl Assets {
         dir: &Path,
         show_unavailable: bool,
     ) -> Result<Self, String> {
+        Self::load_media_reusing(project, dir, show_unavailable, None)
+    }
+
+    /// Load media for `project`, reusing already-decoded WAVs from `previous` whenever
+    /// their canonical path, modification time, and byte length match.
+    pub(crate) fn load_media_reusing(
+        project: &Project,
+        dir: &Path,
+        show_unavailable: bool,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
         let root = dir
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut samples = Vec::new();
+        let mut waves = Vec::new();
         let mut files = BTreeMap::new();
         let mut unavailable = BTreeMap::new();
+        let mut decoded = BTreeMap::new();
         let mut errors = Vec::new();
-        for (name, sound) in &project.sounds {
-            match read_sound(&root, &sound.file) {
-                Ok(audio) => {
-                    samples.push(Arc::<[Frame]>::from(audio));
+        let mut reused_samplers: BTreeMap<usize, Arc<SamplerWave>> = BTreeMap::new();
+
+        for (new_idx, (name, sound)) in project.sounds.iter().enumerate() {
+            match load_or_reuse(&root, &sound.file, previous) {
+                Ok((entry, was_reused)) => {
+                    if was_reused
+                        && let Some(prev) = previous
+                        && let Some(old_idx) = prev.files.keys().position(|k| k == name)
+                        && prev.files.get(name) == Some(&sound.file)
+                        && Arc::ptr_eq(&prev.samples[old_idx], &entry.samples)
+                        && let Ok(guard) = prev.samplers.lock()
+                        && let Some(sw) = guard.get(&old_idx)
+                    {
+                        reused_samplers.insert(new_idx, sw.clone());
+                    }
+                    samples.push(entry.samples.clone());
+                    waves.push(entry.waveform.clone());
+                    decoded.insert(entry.stamp.path.clone(), entry);
                     files.insert(name.clone(), sound.file.clone());
                 }
                 Err(e) if show_unavailable => {
-                    samples.push(Arc::from([[0.; 2]]));
+                    let silent: Arc<[Frame]> = Arc::from([[0.; 2]]);
+                    waves.push(Arc::new(Waveform::new(silent.clone())));
+                    samples.push(silent);
                     files.insert(name.clone(), sound.file.clone());
                     unavailable.insert(name.clone(), format!("{}: {e}", sound.file));
                 }
@@ -74,21 +120,30 @@ impl Assets {
                     && let Some(id) = files.keys().position(|name| name == &c.sound)
                     && (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize >= samples[id].len()
                 {
-                    errors.push(format!("tracks.{track}.clips[{i}].offset_s: start inside sound {:?} ({} frames at 48000 Hz)",c.sound,samples[id].len()));
+                    errors.push(format!(
+                        "tracks.{track}.clips[{i}].offset_s: start inside sound {:?} ({} frames at 48000 Hz)",
+                        c.sound,
+                        samples[id].len()
+                    ));
                 }
             }
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
-        Ok(Self {
-            waves: Arc::new(samples.iter().cloned().map(Waveform::new).collect()),
+        let mut next = Self {
+            waves: Arc::new(waves),
             samples: Arc::new(samples),
             fitted: Default::default(),
-            samplers: Default::default(),
+            samplers: Arc::new(Mutex::new(reused_samplers)),
             files: Arc::new(files),
             unavailable: Arc::new(unavailable),
-        })
+            decoded: Arc::new(decoded),
+        };
+        if let Some(prev) = previous {
+            next.reuse_fits(prev);
+        }
+        Ok(next)
     }
 
     pub(crate) fn sampler(&self, id: usize) -> (Arc<SamplerWave>, &'static Sinc) {
@@ -100,7 +155,14 @@ impl Assets {
     }
 
     pub(crate) fn reuse_fits(&mut self, previous: &Self) {
-        if self.files == previous.files && self.samples == previous.samples {
+        if self.files == previous.files
+            && self.samples.len() == previous.samples.len()
+            && self
+                .samples
+                .iter()
+                .zip(previous.samples.iter())
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        {
             self.fitted = previous.fitted.clone();
         }
     }
@@ -116,16 +178,31 @@ impl Assets {
         self.files
             .keys()
             .position(|k| k == name)
-            .map(|i| &self.waves[i])
+            .map(|i| self.waves[i].as_ref())
     }
     /// Share the decoded 48 kHz sound for independent audition.
     pub fn sound_frames(&self, name: &str) -> Option<Arc<[Frame]>> {
         self.waveform(name).map(|wave| wave.samples.clone())
     }
+
+    #[cfg(test)]
     pub(crate) fn region(
         &self,
         id: usize,
         offset: usize,
+        stretch: f64,
+        pitch: f64,
+    ) -> Result<(Arc<[Frame]>, usize), String> {
+        self.region_window(id, offset, None, stretch, pitch)
+    }
+
+    /// Prepare a time-stretched / pitch-shifted audio slice. When `max_source_frames` is
+    /// smaller than the remaining source audio, only the needed window is passed to `nada_fit::fit`.
+    pub(crate) fn region_window(
+        &self,
+        id: usize,
+        offset: usize,
+        max_source_frames: Option<usize>,
         stretch: f64,
         pitch: f64,
     ) -> Result<(Arc<[Frame]>, usize), String> {
@@ -136,12 +213,16 @@ impl Assets {
         if stretch == 1. && pitch == 0. {
             return Ok((raw.clone(), offset));
         }
-        let key = (id, offset, stretch.to_bits(), pitch.to_bits());
+        let remaining = raw.len() - offset;
+        let slice_len = max_source_frames
+            .map_or(remaining, |limit| limit.min(remaining))
+            .max(1);
+        let key = (id, offset, slice_len, stretch.to_bits(), pitch.to_bits());
         let mut cache = self.fitted.lock().map_err(|_| "clip cache unavailable")?;
         if let Some(wave) = cache.get(&key) {
             return Ok((wave.clone(), 0));
         }
-        let frames = nada_fit::fit(&raw[offset..], SAMPLE_RATE, stretch, pitch)?;
+        let frames = nada_fit::fit(&raw[offset..offset + slice_len], SAMPLE_RATE, stretch, pitch)?;
         if frames.is_empty() || frames.iter().flatten().any(|x| !x.is_finite()) {
             return Err("fitter returned empty or non-finite audio".into());
         }
@@ -171,7 +252,7 @@ impl Assets {
     }
 }
 
-fn read_sound(root: &Path, file: &str) -> Result<Vec<Frame>, String> {
+fn resolve_sound_path(root: &Path, file: &str) -> Result<(PathBuf, FileStamp), String> {
     let path = Path::new(file);
     if path.is_absolute()
         || path.components().any(|c| {
@@ -193,7 +274,42 @@ fn read_sound(root: &Path, file: &str) -> Result<Vec<Frame>, String> {
     if !path.is_file() {
         return Err(format!("{file:?}: expected a regular WAV file"));
     }
-    let mut reader = WavReader::open(&path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
+    let meta = fs::metadata(&path).map_err(|e| format!("{file:?}: {e}"))?;
+    let stamp = FileStamp {
+        path: path.clone(),
+        mtime: meta.modified().ok(),
+        len: meta.len(),
+    };
+    Ok((path, stamp))
+}
+
+fn load_or_reuse(
+    root: &Path,
+    file: &str,
+    previous: Option<&Assets>,
+) -> Result<(DecodedEntry, bool), String> {
+    let (path, stamp) = resolve_sound_path(root, file)?;
+    if let Some(prev) = previous
+        && let Some(cached) = prev.decoded.get(&path)
+        && cached.stamp == stamp
+    {
+        return Ok((cached.clone(), true));
+    }
+    let audio = decode_wav(&path, file)?;
+    let samples: Arc<[Frame]> = Arc::from(audio);
+    let waveform = Arc::new(Waveform::new(samples.clone()));
+    Ok((
+        DecodedEntry {
+            stamp,
+            samples,
+            waveform,
+        },
+        false,
+    ))
+}
+
+fn decode_wav(path: &Path, file: &str) -> Result<Vec<Frame>, String> {
+    let mut reader = WavReader::open(path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
     let spec = reader.spec();
     if !(1..=2).contains(&spec.channels) || spec.sample_rate == 0 {
         return Err(format!(
@@ -218,7 +334,7 @@ fn read_sound(root: &Path, file: &str) -> Result<Vec<Frame>, String> {
     if spec.sample_rate == SAMPLE_RATE {
         Ok(audio)
     } else {
-        resample(&audio, spec.sample_rate)
+        resample_frames(&audio, spec.sample_rate, SAMPLE_RATE)
     }
 }
 
@@ -245,11 +361,17 @@ fn frames(
     Ok(audio)
 }
 
-fn resample(audio: &[Frame], rate: u32) -> Result<Vec<Frame>, String> {
-    let ratio = f64::from(SAMPLE_RATE) / f64::from(rate);
+/// High-quality band-limited sinc resampling between arbitrary sample rates using Rubato.
+pub(crate) fn resample_frames(
+    audio: &[Frame],
+    from_rate: u32,
+    to_rate: u32,
+) -> Result<Vec<Frame>, String> {
+    if audio.is_empty() || from_rate == to_rate {
+        return Ok(audio.to_vec());
+    }
+    let ratio = f64::from(to_rate) / f64::from(from_rate);
     let length = (audio.len() as f64 * ratio).round().max(1.) as usize;
-    // A file has a known time origin. Read each output frame directly at its
-    // source position with Rubato's band-limited, ratio-aware sinc interpolator.
     let sinc = make_interpolator::<f32>(128, ratio, None, 128, WindowFunction::BlackmanHarris2);
     let pad = sinc.nbr_points();
     let phases = sinc.nbr_sincs() as f64;
@@ -264,8 +386,6 @@ fn resample(audio: &[Frame], rate: u32) -> Result<Vec<Frame>, String> {
     converted
         .try_reserve_exact(length)
         .map_err(|e| e.to_string())?;
-    // Rubato addresses the left edge of its FIR window. Translate the
-    // desired sample center to that origin, including the subphase offset.
     let origin = (pad - sinc.nbr_points() / 2) as f64 + 1.0 - 1.0 / phases;
     for n in 0..length {
         let t = origin + n as f64 / ratio;
@@ -388,6 +508,11 @@ mod tests {
         let edited = session
             .refresh(&text.replace("gain_db = -18", "gain_db = -21"))
             .unwrap();
+        // Refresh also reuses decoded sample buffers without re-reading unchanged WAVs.
+        assert!(Arc::ptr_eq(
+            &session.assets().samples[reed],
+            &edited.assets().samples[reed]
+        ));
         edited.engine(None).unwrap();
         assert!(Arc::ptr_eq(&first, &region(&edited)));
     }

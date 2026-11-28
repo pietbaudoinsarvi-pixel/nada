@@ -10,7 +10,7 @@ use std::{
 use crate::audio::Frame;
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
 use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
-use crate::project::{Bus, Clip, Device, Target, Track, parse_notes, resolve_target};
+use crate::project::{Bus, Clip, Device, Target, Track, parse_tuned_notes, resolve_target};
 use crate::{Assets, Project, SAMPLE_RATE};
 
 mod edit;
@@ -18,8 +18,50 @@ pub(crate) use edit::{Edit, EditLayout};
 
 type Mapping<T> = BTreeMap<String, T>;
 
+/// Per-channel stereo peak, RMS and instantaneous dynamics gain reduction (`<= 0.0` dB).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChannelMeter {
+    pub peak: Frame,
+    pub rms: Frame,
+    pub gr_db: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FxOwner {
+    Track(usize),
+    Return(usize),
+    Master,
+}
+
 fn frame_at(beat: f64, tempo: f64) -> u64 {
     (beat * (60.0 * f64::from(SAMPLE_RATE) / tempo)).round() as u64
+}
+
+/// Pre-allocated integer-frame delay line for zero-alloc Plugin Delay Compensation (PDC).
+struct DelayLine {
+    buf: Vec<Frame>,
+    head: usize,
+}
+impl DelayLine {
+    fn new(frames: usize) -> Self {
+        Self {
+            buf: vec![[0.; 2]; frames],
+            head: 0,
+        }
+    }
+    #[inline]
+    fn process(&mut self, input: Frame) -> Frame {
+        if self.buf.is_empty() {
+            return input;
+        }
+        let out = self.buf[self.head];
+        self.buf[self.head] = input;
+        self.head += 1;
+        if self.head == self.buf.len() {
+            self.head = 0;
+        }
+        out
+    }
 }
 
 struct Processor<T> {
@@ -27,7 +69,7 @@ struct Processor<T> {
     spec: &'static Spec,
     values: Vec<f64>,
     ramps: Vec<Ramp>,
-    moving: u32,
+    moving: u64,
 }
 
 impl<T> Processor<T> {
@@ -56,17 +98,17 @@ impl<T> Processor<T> {
         if matches!(how, Update::Snap) || self.spec.params[i].is_discrete() {
             self.ramps[i].set(value, false);
             self.values[i] = value;
-            self.moving &= !(1 << i);
+            self.moving &= !(1u64 << i);
         } else {
             how.apply(&mut self.ramps[i], value);
-            self.moving |= 1 << i;
+            self.moving |= 1u64 << i;
         }
     }
     fn tick(&mut self) {
         let mut pending = self.moving;
         while pending != 0 {
             let i = pending.trailing_zeros() as usize;
-            let bit = 1 << i;
+            let bit = 1u64 << i;
             pending ^= bit;
             self.values[i] = self.ramps[i].next();
             if self.ramps[i].settled() {
@@ -83,7 +125,7 @@ impl<T> Processor<T> {
             if !p.is_discrete() {
                 self.ramps[i].inherit(previous.ramps[i]);
                 self.values[i] = previous.values[i];
-                self.moving |= 1 << i;
+                self.moving |= 1u64 << i;
             }
         }
     }
@@ -183,8 +225,12 @@ impl Mixer {
 struct Strip {
     instrument: Option<Processor<Instrument>>,
     effects: Vec<Processor<Effect>>,
+    effect_names: Vec<String>,
     bypassed: Vec<(bool, Gate)>,
+    bypass_delay: Vec<DelayLine>,
     detectors: Vec<Option<usize>>,
+    detector_pdc: Vec<DelayLine>,
+    latency: usize,
     mixer: Mixer,
     sends: Vec<Send>,
     lanes: Vec<Lane>,
@@ -201,7 +247,7 @@ struct Routing<'a> {
 }
 
 impl Strip {
-    fn bus(bus: &Bus, routing: &Routing) -> Result<Self, String> {
+    fn bus(bus: &Bus, routing: &Routing, base_latency: usize) -> Result<Self, String> {
         Self::new(
             None,
             &bus.fx,
@@ -209,6 +255,7 @@ impl Strip {
             &Mapping::new(),
             &bus.automation,
             routing,
+            base_latency,
         )
     }
     fn track(track: &Track, routing: &Routing) -> Result<Self, String> {
@@ -219,6 +266,7 @@ impl Strip {
             &track.sends,
             &track.automation,
             routing,
+            0,
         )
     }
 
@@ -229,9 +277,11 @@ impl Strip {
         sends: &Mapping<f64>,
         automation: &crate::project::Automation,
         routing: &Routing,
+        base_latency: usize,
     ) -> Result<Self, String> {
         let instrument = device.map(|d| {
             let mut pads = vec![None; 128];
+            let mut pad_waves = (d.kind == "drums").then(|| vec![None; 128]);
             for (pitch, pad) in &d.pads {
                 let key = pitch.parse::<u8>().expect("validated MIDI pad");
                 let mut knobs = [0.; 5];
@@ -240,15 +290,29 @@ impl Strip {
                 knobs[PadSlot::pitch_semitones as usize] = pad.pitch_semitones;
                 knobs[PadSlot::decay_ms as usize] = pad.decay_ms;
                 knobs[PadSlot::choke_group as usize] = f64::from(pad.choke_group);
-                pads[key as usize] = Some((routing.sounds[&pad.sound], knobs.map(Ramp::new)));
+                let sound_id = routing.sounds[&pad.sound];
+                pads[key as usize] = Some((sound_id, knobs.map(Ramp::new)));
+                if let Some(waves) = &mut pad_waves {
+                    let pitch_auto = automation
+                        .contains_key(&format!("instrument.pads.{key}.pitch_semitones"));
+                    if pad.pitch_semitones != 0.0 || pitch_auto {
+                        waves[key as usize] = Some(routing.assets.sampler(sound_id).0);
+                    }
+                }
             }
             let sound = d.sound.as_ref().map(|s| routing.sounds[s]);
             let sample = (d.kind == "sampler").then(|| routing.assets.sampler(sound.unwrap()));
-            Processor::new(d, Instrument::new(&d.kind, sound, pads, sample))
+            let pad_waves =
+                pad_waves.map(|waves| (waves, crate::devices::Sinc::prepared()));
+            Processor::new(d, Instrument::new(&d.kind, sound, pads, sample, pad_waves))
         });
-        let effects: Vec<_> = fx
+        let mut effects: Vec<_> = fx
             .iter()
             .map(|d| Processor::new(d, Effect::new(&d.kind, routing.tempo)))
+            .collect();
+        let effect_names: Vec<_> = fx
+            .iter()
+            .map(|d| d.name.clone().unwrap_or_else(|| d.kind.clone()))
             .collect();
         let mut lanes = Vec::new();
         for (address, points) in automation {
@@ -275,6 +339,55 @@ impl Strip {
                 next: 0,
             });
         }
+
+        // Disable oversampling latency on static mix=0 saturation so zero-mix inserts remain zero-latency.
+        for (index, (dev, effect)) in fx.iter().zip(&mut effects).enumerate() {
+            if dev.kind == "saturation" {
+                let mix_slot = effect
+                    .spec
+                    .params
+                    .iter()
+                    .position(|p| p.name == "mix")
+                    .expect("saturation mix slot");
+                let base_mix = effect.ramps[mix_slot].target();
+                let max_mix = lanes
+                    .iter()
+                    .find_map(|lane| {
+                        matches!(lane.target, Target::Effect(i, k) if i == index && k == mix_slot)
+                            .then(|| {
+                                lane.points
+                                    .iter()
+                                    .fold(base_mix, |hi, &(_, x)| hi.max(x))
+                            })
+                    })
+                    .unwrap_or(base_mix);
+                effect.dsp.set_oversample(max_mix > 0.0);
+            }
+        }
+
+        let detectors: Vec<_> = fx
+            .iter()
+            .map(|d| {
+                d.sidechain
+                    .as_ref()
+                    .and_then(|s| routing.project.order.iter().position(|name| name == s))
+            })
+            .collect();
+        let mut bypass_delay = Vec::with_capacity(effects.len());
+        let mut detector_pdc = Vec::with_capacity(effects.len());
+        let mut acc_latency = 0usize;
+        for (effect, detector) in effects.iter().zip(&detectors) {
+            let det_delay = if detector.is_some() {
+                base_latency + acc_latency
+            } else {
+                0
+            };
+            detector_pdc.push(DelayLine::new(det_delay));
+            let lat = effect.dsp.latency_frames();
+            bypass_delay.push(DelayLine::new(lat));
+            acc_latency += lat;
+        }
+
         let sends = sends
             .iter()
             .map(|(name, db)| Send {
@@ -285,18 +398,15 @@ impl Strip {
         Ok(Self {
             instrument,
             effects,
+            effect_names,
             bypassed: fx
                 .iter()
                 .map(|device| (device.bypass, Gate(None)))
                 .collect(),
-            detectors: fx
-                .iter()
-                .map(|d| {
-                    d.sidechain
-                        .as_ref()
-                        .and_then(|s| routing.project.order.iter().position(|name| name == s))
-                })
-                .collect(),
+            bypass_delay,
+            detectors,
+            detector_pdc,
+            latency: acc_latency,
             mixer,
             sends,
             lanes,
@@ -375,27 +485,43 @@ impl Strip {
             .unwrap_or(0)
     }
 
-    fn process(&mut self, mut frame: Frame, tempo: f64, dry: &[Frame], audible: bool) -> Frame {
-        for ((fx, detector), (bypassed, gate)) in self
+    fn process(
+        &mut self,
+        mut frame: Frame,
+        tempo: f64,
+        dry: &[Frame],
+        audible: bool,
+    ) -> (Frame, f32) {
+        let mut min_gr_db = 0.0f32;
+        for ((((fx, detector), det_delay), (bypassed, gate)), dry_delay) in self
             .effects
             .iter_mut()
             .zip(&self.detectors)
+            .zip(&mut self.detector_pdc)
             .zip(&mut self.bypassed)
+            .zip(&mut self.bypass_delay)
         {
             fx.tick();
             let wet = gate.next(!*bypassed);
+            let delayed_dry = dry_delay.process(frame);
+            let aligned_det = detector.map(|i| det_delay.process(dry[i]));
             // Keep the delay lines and envelopes current while bypassed.
-            let processed = fx
-                .dsp
-                .process(frame, &fx.values, tempo, detector.map(|i| dry[i]));
+            let processed = fx.dsp.process(frame, &fx.values, tempo, aligned_det);
+            if wet > 0.0
+                && let Some(gr) = fx.dsp.gain_reduction_db()
+            {
+                min_gr_db = min_gr_db.min(gr);
+            }
             if wet == 1. {
                 frame = processed;
             } else if wet != 0. {
-                frame = crate::dsp::mix(frame, processed, wet);
+                frame = crate::dsp::mix(delayed_dry, processed, wet);
+            } else {
+                frame = delayed_dry;
             }
         }
         self.initialized = true;
-        self.mixer.process(frame, audible)
+        (self.mixer.process(frame, audible), min_gr_db)
     }
 }
 
@@ -468,6 +594,7 @@ impl AudioClip {
 struct NoteOn {
     beat: f64,
     pitch: u8,
+    cents: f32,
     velocity: f64,
     length: f64,
     repeat: Option<f64>,
@@ -475,11 +602,13 @@ struct NoteOn {
 }
 
 impl NoteOn {
-    fn key(&self) -> (u64, u8, u64, u64, Option<u64>) {
+    fn key(&self) -> (u64, u8, u32, u64, u64, Option<u64>) {
         let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
+        let cbits = if self.cents == 0. { 0 } else { self.cents.to_bits() };
         (
             bits(self.beat),
             self.pitch,
+            cbits,
             bits(self.velocity),
             bits(self.length),
             self.repeat.map(bits),
@@ -517,10 +646,25 @@ impl Source {
                         1.
                     };
                     let source_offset = (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize;
+                    let raw_end = frame_at(c.start_beats + c.length_beats, tempo);
+                    // For non-looping, forward clips, slice only the needed source window
+                    // (plus safety margin) so long WAV files aren't stretched in full.
+                    let max_source_frames = if !c.loop_on && !c.reverse {
+                        let out_frames = raw_end.saturating_sub(start) as f64;
+                        Some((out_frames / stretch).ceil() as usize + 2048)
+                    } else {
+                        None
+                    };
                     let (wave, offset) = assets
-                        .region(id, source_offset, stretch, c.transpose_semitones)
+                        .region_window(
+                            id,
+                            source_offset,
+                            max_source_frames,
+                            stretch,
+                            c.transpose_semitones,
+                        )
                         .map_err(|e| format!("clips[{index}]: {e}"))?;
-                    let mut end = frame_at(c.start_beats + c.length_beats, tempo);
+                    let mut end = raw_end;
                     if !c.loop_on {
                         end = end.min(start.saturating_add((wave.len() - offset) as u64));
                     }
@@ -553,7 +697,7 @@ impl Source {
                 }
                 Clip::Notes(c) => {
                     let clip_end = c.start_beats + c.length_beats;
-                    for n in parse_notes(&c.notes)? {
+                    for n in parse_tuned_notes(&c.notes)? {
                         let beat = c.start_beats + n.start_beats;
                         if frame_at(beat, tempo) >= frame_at(clip_end, tempo) {
                             continue;
@@ -562,6 +706,7 @@ impl Source {
                         notes.push(NoteOn {
                             beat,
                             pitch: n.pitch,
+                            cents: n.cents,
                             velocity: n.velocity,
                             length: n.length_beats,
                             repeat: c.loop_beats,
@@ -611,6 +756,7 @@ impl Source {
                     if running && frame < end {
                         inst.dsp.note_on(
                             n.pitch,
+                            n.cents,
                             n.velocity,
                             end - frame,
                             &inst.values,
@@ -674,6 +820,7 @@ impl Source {
                 if end > pos {
                     instrument.dsp.note_on(
                         n.pitch,
+                        n.cents,
                         n.velocity,
                         end - pos,
                         &instrument.values,
@@ -688,7 +835,10 @@ impl Source {
                     }
                 }
             }
-            add(&mut sum, instrument.dsp.process(&instrument.values, sounds));
+            add(
+                &mut sum,
+                instrument.dsp.process(&instrument.values, sounds, tempo),
+            );
         }
         sum
     }
@@ -708,16 +858,31 @@ pub struct Engine {
     returns: Vec<Strip>,
     inputs: Vec<Frame>,
     master: Strip,
+    track_pdc: Vec<DelayLine>,
+    return_pdc: Vec<DelayLine>,
+    direct_pdc: DelayLine,
+    total_latency: usize,
+    preroll_done: bool,
     tempo: f64,
     position: u64,
+    dsp_position: u64,
     duration: u64,
     stem: Option<usize>,
     dry: Vec<Frame>,
     track_names: Vec<String>,
     peaks: Vec<Frame>,
+    rms_sq: Vec<[f64; 2]>,
+    gr_db: Vec<f32>,
     return_names: Vec<String>,
     return_peaks: Vec<Frame>,
+    return_rms_sq: Vec<[f64; 2]>,
+    return_gr_db: Vec<f32>,
     master_peak: Frame,
+    master_rms_sq: [f64; 2],
+    master_gr_db: f32,
+    rms_frames: u64,
+    fx_gr_slots: Vec<(FxOwner, String, usize)>,
+    fx_gr_values: Vec<f32>,
     layout: Arc<EditLayout>,
     arrangement_end: u64,
 }
@@ -771,10 +936,7 @@ impl Engine {
             buses: &buses,
             tempo,
         };
-        let returns = project
-            .ordered_returns()
-            .map(|name| Strip::bus(&project.returns[name], &routing))
-            .collect::<Result<Vec<_>, _>>()?;
+
         let mut sources = Vec::new();
         let mut end: Option<u64> = None;
         for name in &project.order {
@@ -790,28 +952,95 @@ impl Engine {
                 Source::prepare(t, &routing, assets).map_err(|e| format!("tracks.{name}.{e}"))?,
             );
         }
+
+        // Compute parallel branch PDC across tracks, returns and master.
+        let max_track_lat = sources.iter().map(|s| s.strip.latency).max().unwrap_or(0);
+        let track_pdc: Vec<_> = sources
+            .iter()
+            .map(|s| DelayLine::new(max_track_lat - s.strip.latency))
+            .collect();
+
+        let returns = project
+            .ordered_returns()
+            .map(|name| Strip::bus(&project.returns[name], &routing, max_track_lat))
+            .collect::<Result<Vec<_>, _>>()?;
+        let max_ret_lat = returns.iter().map(|r| r.latency).max().unwrap_or(0);
+        let return_pdc: Vec<_> = returns
+            .iter()
+            .map(|r| DelayLine::new(max_ret_lat - r.latency))
+            .collect();
+        let direct_pdc = DelayLine::new(max_ret_lat);
+
+        let master = Strip::bus(&project.master, &routing, max_track_lat + max_ret_lat)?;
+        let total_latency = max_track_lat + max_ret_lat + master.latency;
+
+        // Enumerate all dynamics FX slots (compressor / limiter) for lock-free GR telemetry.
+        let mut fx_gr_slots = Vec::new();
+        for (ti, s) in sources.iter().enumerate() {
+            for (ei, fx) in s.strip.effects.iter().enumerate() {
+                if fx.dsp.gain_reduction_db().is_some() {
+                    fx_gr_slots.push((FxOwner::Track(ti), s.strip.effect_names[ei].clone(), ei));
+                }
+            }
+        }
+        for (ri, r) in returns.iter().enumerate() {
+            for (ei, fx) in r.effects.iter().enumerate() {
+                if fx.dsp.gain_reduction_db().is_some() {
+                    fx_gr_slots.push((FxOwner::Return(ri), r.effect_names[ei].clone(), ei));
+                }
+            }
+        }
+        for (ei, fx) in master.effects.iter().enumerate() {
+            if fx.dsp.gain_reduction_db().is_some() {
+                fx_gr_slots.push((FxOwner::Master, master.effect_names[ei].clone(), ei));
+            }
+        }
+        let fx_gr_values = vec![0.0f32; fx_gr_slots.len()];
+
         let stem = track.and_then(|n| project.order.iter().position(|s| s == n));
         let layout = Arc::new(EditLayout::new(project, assets, &sources, stem));
+        let track_count = project.order.len();
+        let return_count = project.returns.len();
         Ok(Self {
             assets: assets.clone(),
             roots,
             sources,
             inputs: vec![[0.; 2]; returns.len()],
             returns,
-            master: Strip::bus(&project.master, &routing)?,
+            master,
+            track_pdc,
+            return_pdc,
+            direct_pdc,
+            total_latency,
+            preroll_done: false,
             tempo,
             position: 0,
+            dsp_position: 0,
             duration: end.map_or(0, |n| n.saturating_add(2 * u64::from(SAMPLE_RATE))),
             stem,
             layout,
             arrangement_end: end.unwrap_or(0),
-            dry: vec![[0.; 2]; project.order.len()],
-            peaks: vec![[0.; 2]; project.order.len()],
+            dry: vec![[0.; 2]; track_count],
+            peaks: vec![[0.; 2]; track_count],
+            rms_sq: vec![[0.; 2]; track_count],
+            gr_db: vec![0.; track_count],
             return_names: project.ordered_returns().cloned().collect(),
-            return_peaks: vec![[0.; 2]; project.returns.len()],
+            return_peaks: vec![[0.; 2]; return_count],
+            return_rms_sq: vec![[0.; 2]; return_count],
+            return_gr_db: vec![0.; return_count],
             master_peak: [0.; 2],
+            master_rms_sq: [0.; 2],
+            master_gr_db: 0.,
+            rms_frames: 0,
+            fx_gr_slots,
+            fx_gr_values,
             track_names: project.order.clone(),
         })
+    }
+
+    /// Total master output latency in 48 kHz frames due to lookahead/oversampling FX.
+    pub fn latency_frames(&self) -> usize {
+        self.total_latency
     }
 
     pub fn tempo_bpm(&self) -> f64 {
@@ -824,10 +1053,20 @@ impl Engine {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
             if let Some(v) = velocity {
                 inst.dsp
-                    .note_on(pitch, v, u64::MAX, &inst.values, &self.roots, None);
+                    .note_on(pitch, 0.0, v, u64::MAX, &inst.values, &self.roots, None);
             } else {
                 inst.dsp.release(pitch, &inst.values);
             }
+        }
+    }
+    pub(crate) fn sustain(&mut self, track: usize, down: bool) {
+        if let Some(inst) = &mut self.sources[track].strip.instrument {
+            inst.dsp.sustain(down, &inst.values);
+        }
+    }
+    pub(crate) fn pitch_bend(&mut self, track: usize, semitones: f64) {
+        if let Some(inst) = &mut self.sources[track].strip.instrument {
+            inst.dsp.pitch_bend(semitones);
         }
     }
     pub(crate) fn layout(&self) -> Arc<EditLayout> {
@@ -845,6 +1084,7 @@ impl Engine {
     /// Reposition clips and automation, retrigger held arrangement notes and let effect tails decay.
     pub(crate) fn seek(&mut self, frame: u64, running: bool, fade_frames: u64) {
         self.position = frame;
+        self.dsp_position = frame;
         for source in &mut self.sources {
             source.strip.automate(frame, true);
             source.position_audio(frame);
@@ -871,10 +1111,94 @@ impl Engine {
     pub(crate) fn return_meters(&self) -> (&[String], &[Frame]) {
         (&self.return_names, &self.return_peaks)
     }
+    pub(crate) fn meter_rms_frames(&self) -> u64 {
+        self.rms_frames
+    }
+    pub(crate) fn track_rms_sq(&self) -> &[[f64; 2]] {
+        &self.rms_sq
+    }
+    pub(crate) fn return_rms_sq(&self) -> &[[f64; 2]] {
+        &self.return_rms_sq
+    }
+    pub(crate) fn strip_gr_db(&self) -> (&[f32], &[f32], f32) {
+        (&self.gr_db, &self.return_gr_db, self.master_gr_db)
+    }
+    pub(crate) fn fx_gr_descriptors(&self) -> &[(FxOwner, String, usize)] {
+        &self.fx_gr_slots
+    }
+    pub(crate) fn fx_gr_values(&self) -> &[f32] {
+        &self.fx_gr_values
+    }
+
+    /// Instantaneous peak, RMS and dynamics gain reduction dB (`<= 0.0`) for a track or master (`None`).
+    pub fn channel_meter(&self, track: Option<&str>) -> Option<ChannelMeter> {
+        let n = self.rms_frames.max(1) as f64;
+        match track {
+            None => Some(ChannelMeter {
+                peak: self.master_peak,
+                rms: std::array::from_fn(|c| (self.master_rms_sq[c] / n).sqrt() as f32),
+                gr_db: self.master_gr_db,
+            }),
+            Some(name) => {
+                let i = self.track_names.iter().position(|s| s == name)?;
+                Some(ChannelMeter {
+                    peak: self.peaks[i],
+                    rms: std::array::from_fn(|c| (self.rms_sq[i][c] / n).sqrt() as f32),
+                    gr_db: self.gr_db[i],
+                })
+            }
+        }
+    }
+
+    /// Instantaneous peak, RMS and dynamics gain reduction dB (`<= 0.0`) for a return bus.
+    pub fn return_channel_meter(&self, name: &str) -> Option<ChannelMeter> {
+        let i = self.return_names.iter().position(|s| s == name)?;
+        let n = self.rms_frames.max(1) as f64;
+        Some(ChannelMeter {
+            peak: self.return_peaks[i],
+            rms: std::array::from_fn(|c| (self.return_rms_sq[i][c] / n).sqrt() as f32),
+            gr_db: self.return_gr_db[i],
+        })
+    }
+
+    /// Peak gain reduction in dB (`<= 0.0`) since the last `clear_peaks` for a named dynamics effect
+    /// on a track (`Some(track)`) or master (`None`).
+    pub fn effect_gr_db(&self, track: Option<&str>, effect_name: &str) -> Option<f32> {
+        let owner = match track {
+            None => FxOwner::Master,
+            Some(name) => FxOwner::Track(self.track_names.iter().position(|s| s == name)?),
+        };
+        let slot = self
+            .fx_gr_slots
+            .iter()
+            .position(|(o, n, _)| *o == owner && n == effect_name)?;
+        Some(self.fx_gr_values[slot])
+    }
+
+    /// Peak gain reduction in dB (`<= 0.0`) since the last `clear_peaks` for a named dynamics effect
+    /// on a return bus.
+    pub fn return_effect_gr_db(&self, return_name: &str, effect_name: &str) -> Option<f32> {
+        let idx = self.return_names.iter().position(|s| s == return_name)?;
+        let owner = FxOwner::Return(idx);
+        let slot = self
+            .fx_gr_slots
+            .iter()
+            .position(|(o, n, _)| *o == owner && n == effect_name)?;
+        Some(self.fx_gr_values[slot])
+    }
+
     pub fn clear_peaks(&mut self) {
         self.peaks.fill([0.; 2]);
+        self.rms_sq.fill([0.; 2]);
+        self.gr_db.fill(0.);
         self.return_peaks.fill([0.; 2]);
+        self.return_rms_sq.fill([0.; 2]);
+        self.return_gr_db.fill(0.);
         self.master_peak = [0.; 2];
+        self.master_rms_sq = [0.; 2];
+        self.master_gr_db = 0.;
+        self.rms_frames = 0;
+        self.fx_gr_values.fill(0.);
     }
     pub fn position(&self) -> u64 {
         self.position
@@ -928,59 +1252,120 @@ impl Engine {
     }
 
     /// Fill a stereo 48 kHz block and advance by exactly its length.
+    /// Offline rendering automatically trims initial master PDC latency preroll frames
+    /// so frame 0 of the output stays sample-aligned to beat 0.
     pub fn render(&mut self, output: &mut [[f32; 2]]) {
-        self.render_transport(output, true);
-    }
-    pub(crate) fn render_transport(&mut self, output: &mut [Frame], running: bool) {
+        if !self.preroll_done && self.total_latency > 0 {
+            for _ in 0..self.total_latency {
+                self.step_frame(true, false);
+            }
+            self.preroll_done = true;
+        }
         for frame in output {
-            let pos = self.position;
-            for source in &mut self.sources {
-                source.strip.automate(pos, false);
-                if let Some(inst) = &mut source.strip.instrument {
-                    inst.tick();
-                }
-            }
-            for bus in &mut self.returns {
-                bus.automate(pos, false);
-            }
-            self.master.automate(pos, false);
-            let track_solo =
-                self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
-            let return_solo = self.returns.iter().any(|b| b.mixer.solo());
-            self.inputs.fill([0.; 2]);
-            let mut mix = [0.; 2];
-            for (source, dry) in self.sources.iter_mut().zip(&mut self.dry) {
-                *dry = source.sample(pos, &self.assets.samples, &self.roots, self.tempo, running);
-            }
-            for (i, source) in self.sources.iter_mut().enumerate() {
-                let audible =
-                    self.stem.is_none_or(|s| s == i) && (!track_solo || source.strip.mixer.solo());
-                let signal = source
-                    .strip
-                    .process(self.dry[i], self.tempo, &self.dry, audible);
-                accumulate_peak(&mut self.peaks[i], signal);
-                let direct = source.strip.direct.next(!return_solo);
-                add(&mut mix, signal.map(|x| x * direct));
-                for send in &mut source.strip.sends {
-                    let gain = send.gain.next() as f32;
-                    add(&mut self.inputs[send.bus], signal.map(|x| x * gain));
-                }
-            }
-            for (i, (bus, input)) in self.returns.iter_mut().zip(&self.inputs).enumerate() {
-                let audible = !return_solo || bus.mixer.solo();
-                let signal = bus.process(*input, self.tempo, &self.dry, audible);
-                accumulate_peak(&mut self.return_peaks[i], signal);
-                add(&mut mix, signal);
-            }
-            *frame = self.master.process(mix, self.tempo, &self.dry, true);
-            accumulate_peak(&mut self.master_peak, *frame);
+            *frame = self.step_frame(true, true);
+            self.position += 1;
+        }
+    }
+
+    pub(crate) fn render_transport(&mut self, output: &mut [Frame], running: bool) {
+        self.preroll_done = true;
+        for frame in output {
+            *frame = self.step_frame(running, true);
             self.position += u64::from(running);
         }
     }
+
+    #[inline]
+    fn step_frame(&mut self, running: bool, meter: bool) -> Frame {
+        let pos = self.dsp_position;
+        for source in &mut self.sources {
+            source.strip.automate(pos, false);
+            if let Some(inst) = &mut source.strip.instrument {
+                inst.tick();
+            }
+        }
+        for bus in &mut self.returns {
+            bus.automate(pos, false);
+        }
+        self.master.automate(pos, false);
+        let track_solo =
+            self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
+        let return_solo = self.returns.iter().any(|b| b.mixer.solo());
+        self.inputs.fill([0.; 2]);
+        let mut direct_mix = [0.; 2];
+        for (source, dry) in self.sources.iter_mut().zip(&mut self.dry) {
+            *dry = source.sample(pos, &self.assets.samples, &self.roots, self.tempo, running);
+        }
+        for (i, (source, pdc)) in self.sources.iter_mut().zip(&mut self.track_pdc).enumerate() {
+            let audible =
+                self.stem.is_none_or(|s| s == i) && (!track_solo || source.strip.mixer.solo());
+            let (raw_sig, gr) = source
+                .strip
+                .process(self.dry[i], self.tempo, &self.dry, audible);
+            let signal = pdc.process(raw_sig);
+            if meter {
+                accumulate_peak(&mut self.peaks[i], signal);
+                accumulate_rms(&mut self.rms_sq[i], signal);
+                self.gr_db[i] = self.gr_db[i].min(gr);
+            }
+            let direct = source.strip.direct.next(!return_solo);
+            add(&mut direct_mix, signal.map(|x| x * direct));
+            for send in &mut source.strip.sends {
+                let gain = send.gain.next() as f32;
+                add(&mut self.inputs[send.bus], signal.map(|x| x * gain));
+            }
+        }
+        let mut mix = self.direct_pdc.process(direct_mix);
+        for (i, ((bus, input), pdc)) in self
+            .returns
+            .iter_mut()
+            .zip(&self.inputs)
+            .zip(&mut self.return_pdc)
+            .enumerate()
+        {
+            let audible = !return_solo || bus.mixer.solo();
+            let (raw_sig, gr) = bus.process(*input, self.tempo, &self.dry, audible);
+            let signal = pdc.process(raw_sig);
+            if meter {
+                accumulate_peak(&mut self.return_peaks[i], signal);
+                accumulate_rms(&mut self.return_rms_sq[i], signal);
+                self.return_gr_db[i] = self.return_gr_db[i].min(gr);
+            }
+            add(&mut mix, signal);
+        }
+        let (out, master_gr) = self.master.process(mix, self.tempo, &self.dry, true);
+        if meter {
+            accumulate_peak(&mut self.master_peak, out);
+            accumulate_rms(&mut self.master_rms_sq, out);
+            self.master_gr_db = self.master_gr_db.min(master_gr);
+            self.rms_frames += 1;
+            for (slot_idx, (owner, _, fx_idx)) in self.fx_gr_slots.iter().enumerate() {
+                let strip = match *owner {
+                    FxOwner::Track(ti) => &self.sources[ti].strip,
+                    FxOwner::Return(ri) => &self.returns[ri],
+                    FxOwner::Master => &self.master,
+                };
+                if !strip.bypassed[*fx_idx].0
+                    && let Some(gr) = strip.effects[*fx_idx].dsp.gain_reduction_db()
+                {
+                    self.fx_gr_values[slot_idx] = self.fx_gr_values[slot_idx].min(gr);
+                }
+            }
+        }
+        self.dsp_position += u64::from(running);
+        out
+    }
 }
 
+#[inline]
 fn accumulate_peak(meter: &mut Frame, x: Frame) {
     for c in 0..2 {
         meter[c] = meter[c].max(x[c].abs());
     }
+}
+
+#[inline]
+fn accumulate_rms(meter: &mut [f64; 2], x: Frame) {
+    meter[0] += f64::from(x[0]) * f64::from(x[0]);
+    meter[1] += f64::from(x[1]) * f64::from(x[1]);
 }
