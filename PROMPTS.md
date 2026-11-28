@@ -190,3 +190,17 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 31
 
 > https://www.youtube.com/watch?v=08mmKNLQVHU&t=1047s
+
+### 32
+
+> we gaan zijn painting with sound idea GOED uitwerken ipv zo skeer
+
+### 33: interview, round six
+
+**Waar moet de Spectral Paint Canvas leven in Nada?**
+
+> (Recommended) Volledige 'Paint'-tab naast Devices / Piano roll / Conversation + openen vanaf elke clip of sound (én 'New blank canvas' om puur uit stilte te schilderen)
+
+**Welke penseel- en alchemie-tools moeten erin (minimalistisch maar magisch)?**
+
+> Al die dingen En meer maak er een meesterwerk van voor het converteren van Image naar emotionele geluid over tijd waarin je kan tekenen en alles

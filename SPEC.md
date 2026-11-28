@@ -88,6 +88,7 @@ How the five ways of shaping map onto this:
 - **Dedicated Mixer tab** alongside Arrangement (vertical faders, pan, sends, M/S/R, peak-hold + clip-latch + RMS/LUFS meters, returns & master) plus draggable inline faders/pan in track headers.
 - **Visual Devices** in the rack: interactive EQ frequency curve, compressor gain-reduction meter + sidechain selector, sampler/texture waveform with start/end/loop handles, 4×4 clickable Drum Pad grid.
 - **Clip Inspector & Handles:** direct fade-in/out handles and inspector for clip gain, reverse, transpose, tempo-fit, and loop.
+- **Spectral Paint & Image-to-Sound Canvas (`Paint` tab):** paint, carve, smear, harmonic-bloom, and pitch-warp directly inside a logarithmic spectrogram (or drop any image to translate luminance, hue, warmth, and saturation into lush, wide-stereo emotional sound over time via phase-preserving iSTFT, coherent sinusoidal synthesis, and Fast Griffin-Lim), audition live with a sweeping playhead, commit to the project, or feed straight into AI Transform ("Re-imagine with AI").
 
 ## Open
 
