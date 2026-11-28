@@ -208,3 +208,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 34
 
 > er komen rare geluiden uit mn pc kan dat kloppen
+
+### 35
+
+> kan je ook nsynth/nsynth super en andere neural instruments installeren en ze dan op een creatieve extreem experimentele manier implementeren dus ze alleen als de basis gebruiken maar zorgen dat je ze kan combineren: Zorg ook dat we wat neural amp modelling hebben. IS allemaal open source t vinden
