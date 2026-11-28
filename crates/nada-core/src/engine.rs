@@ -13,6 +13,7 @@ use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
 use crate::project::{Bus, Clip, Device, Target, Track, parse_tuned_notes, resolve_target};
 use crate::{Assets, Project, SAMPLE_RATE};
 
+mod alive;
 mod edit;
 pub(crate) use edit::{Edit, EditLayout};
 
@@ -558,6 +559,9 @@ struct AudioClip {
     gain: f32,
     fade_in: f64,
     fade_out: f64,
+    /// Living-loop depth and seed; repeats after the first sway in pan and gain.
+    alive: f32,
+    seed: u64,
 }
 impl PartialEq for AudioClip {
     fn eq(&self, old: &Self) -> bool {
@@ -569,6 +573,8 @@ impl PartialEq for AudioClip {
             && self.gain == old.gain
             && self.fade_in == old.fade_in
             && self.fade_out == old.fade_out
+            && self.alive == old.alive
+            && self.seed == old.seed
             && (Arc::ptr_eq(&self.wave, &old.wave) || self.wave == old.wave)
     }
 }
@@ -578,9 +584,10 @@ impl AudioClip {
         let len = (self.wave.len() - self.offset) as u64;
         let mut start = self.start;
         let mut end = self.end.min(start + len);
+        let mut lap = 0;
         if let Some((origin, period)) = self.repeat {
             let boundary = |lap: u64| (origin + lap as f64 * period).round() as u64;
-            let mut lap = ((pos as f64 - origin) / period).floor().max(0.) as u64;
+            lap = ((pos as f64 - origin) / period).floor().max(0.) as u64;
             if boundary(lap + 1) <= pos {
                 lap += 1;
             }
@@ -609,7 +616,15 @@ impl AudioClip {
         let gain = self.gain
             * edge(age, self.fade_in, start == self.start)
             * edge(end - pos - 1, self.fade_out, end == self.end);
-        self.wave[index].map(|x| x * gain)
+        let [l, r] = self.wave[index].map(|x| x * gain);
+        if self.alive == 0. || lap == 0 {
+            return [l, r];
+        }
+        // Lap edges fade to silence, so the sway changes where nothing is heard.
+        let [g, p, _] = alive::breath(self.seed, lap).map(|x| x as f32 * self.alive);
+        let gain = amplitude(f64::from(1.2 * g)) as f32;
+        let pan = 0.12 * p;
+        [l * gain * (1. - pan).min(1.), r * gain * (1. + pan).min(1.)]
     }
 }
 
@@ -622,9 +637,33 @@ struct NoteOn {
     length: f64,
     repeat: Option<f64>,
     clip_end: f64,
+    /// Living-loop depth and seed; repeats after the first breathe.
+    alive: f64,
+    seed: u64,
 }
 
 impl NoteOn {
+    /// Frame shift, velocity and cents of this note on repeat `lap`.
+    fn on(&self, lap: u64) -> (i64, f64, f32) {
+        if self.alive == 0. || lap == 0 {
+            return (0, self.velocity, self.cents);
+        }
+        let [t, v, c] = alive::breath(self.seed, lap).map(|x| x * self.alive);
+        (
+            (t * 0.010 * f64::from(SAMPLE_RATE)).round() as i64,
+            (self.velocity * (1. + 0.09 * v)).clamp(0.05, 1.),
+            self.cents + (7. * c) as f32,
+        )
+    }
+    /// Start and gate end frames of repeat `lap`, breath included.
+    fn span(&self, lap: u64, tempo: f64) -> (u64, u64) {
+        let start = self.beat + lap as f64 * self.repeat.unwrap_or(0.);
+        let shift = self.on(lap).0;
+        (
+            frame_at(start, tempo).saturating_add_signed(shift),
+            frame_at((start + self.length).min(self.clip_end), tempo).saturating_add_signed(shift),
+        )
+    }
     fn key(&self) -> (u64, u8, u32, u64, u64, Option<u64>) {
         let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
         let cbits = if self.cents == 0. {
@@ -654,7 +693,13 @@ struct Source {
 }
 
 impl Source {
-    fn prepare(track: &Track, routing: &Routing, assets: &Assets) -> Result<Self, String> {
+    fn prepare(
+        name: &str,
+        track: &Track,
+        routing: &Routing,
+        assets: &Assets,
+    ) -> Result<Self, String> {
+        let alive = routing.project.alive;
         let tempo = routing.tempo;
         let mut audio = Vec::new();
         let mut notes = Vec::new();
@@ -720,11 +765,13 @@ impl Source {
                         fade_out: (c.fade_out_ms * 48.)
                             .round()
                             .max(f64::from(c.fade_out_ms > 0.)),
+                        alive: alive as f32,
+                        seed: alive::seed(name, index, 0),
                     });
                 }
                 Clip::Notes(c) => {
                     let clip_end = c.start_beats + c.length_beats;
-                    for n in parse_tuned_notes(&c.notes)? {
+                    for (note, n) in parse_tuned_notes(&c.notes)?.into_iter().enumerate() {
                         let beat = c.start_beats + n.start_beats;
                         if frame_at(beat, tempo) >= frame_at(clip_end, tempo) {
                             continue;
@@ -738,6 +785,8 @@ impl Source {
                             length: n.length_beats,
                             repeat: c.loop_beats,
                             clip_end,
+                            alive,
+                            seed: alive::seed(name, index, note),
                         });
                     }
                 }
@@ -777,14 +826,14 @@ impl Source {
                 if lap > 0 && frame_at(time(lap - 1), tempo) >= frame {
                     lap -= 1;
                 }
-                let mut at = frame_at(time(lap), tempo);
+                let (mut at, end) = n.span(lap, tempo);
                 if at < frame {
-                    let end = frame_at((time(lap) + n.length).min(n.clip_end), tempo);
                     if running && frame < end {
+                        let (_, velocity, cents) = n.on(lap);
                         inst.dsp.note_on(
                             n.pitch,
-                            n.cents,
-                            n.velocity,
+                            cents,
+                            velocity,
                             end - frame,
                             &inst.values,
                             roots,
@@ -795,9 +844,9 @@ impl Source {
                         continue;
                     }
                     lap += 1;
-                    at = frame_at(time(lap), tempo);
+                    at = n.span(lap, tempo).0;
                 }
-                if at < frame_at(n.clip_end, tempo) {
+                if frame_at(time(lap), tempo) < frame_at(n.clip_end, tempo) {
                     self.events.push(Reverse((at, i, lap)));
                 }
             }
@@ -828,6 +877,7 @@ impl Source {
         roots: &[u8],
         tempo: f64,
         running: bool,
+        transport: bool,
     ) -> Frame {
         let clip = if running {
             self.clip_sample(pos)
@@ -842,13 +892,13 @@ impl Source {
                 }
                 self.events.pop();
                 let n = &self.notes[index];
-                let beat = n.beat + lap as f64 * n.repeat.unwrap_or(0.);
-                let end = frame_at((beat + n.length).min(n.clip_end), tempo);
+                let (_, end) = n.span(lap, tempo);
                 if end > pos {
+                    let (_, velocity, cents) = n.on(lap);
                     instrument.dsp.note_on(
                         n.pitch,
-                        n.cents,
-                        n.velocity,
+                        cents,
+                        velocity,
                         end - pos,
                         &instrument.values,
                         roots,
@@ -858,13 +908,16 @@ impl Source {
                 if let Some(period) = n.repeat {
                     let next = frame_at(n.beat + (lap + 1) as f64 * period, tempo);
                     if next < frame_at(n.clip_end, tempo) {
-                        self.events.push(Reverse((next, index, lap + 1)));
+                        let at = n.span(lap + 1, tempo).0;
+                        self.events.push(Reverse((at, index, lap + 1)));
                     }
                 }
             }
             add(
                 &mut sum,
-                instrument.dsp.process(&instrument.values, sounds, tempo),
+                instrument
+                    .dsp
+                    .process(&instrument.values, sounds, tempo, transport),
             );
         }
         sum
@@ -976,7 +1029,8 @@ impl Engine {
                 end = Some(end.unwrap_or(0).max(frame_at(beat, tempo)));
             }
             sources.push(
-                Source::prepare(t, &routing, assets).map_err(|e| format!("tracks.{name}.{e}"))?,
+                Source::prepare(name, t, &routing, assets)
+                    .map_err(|e| format!("tracks.{name}.{e}"))?,
             );
         }
 
@@ -1087,6 +1141,21 @@ impl Engine {
                 inst.dsp.release(pitch, &inst.values);
             }
         }
+    }
+    pub(crate) fn drop_stone(&mut self, track: usize, x: f32, y: f32, velocity: f32) {
+        if let Some(inst) = &mut self.sources[track].strip.instrument {
+            inst.dsp.drop_stone(x, y, velocity);
+        }
+    }
+    /// The live pool of a Kala track, copied without touching the heap.
+    pub fn kala_snapshot(&self, track: usize) -> Option<crate::devices::kala::KalaSnapshot> {
+        self.sources
+            .get(track)?
+            .strip
+            .instrument
+            .as_ref()?
+            .dsp
+            .kala_snapshot()
     }
     pub(crate) fn sustain(&mut self, track: usize, down: bool) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
@@ -1286,12 +1355,15 @@ impl Engine {
     pub fn render(&mut self, output: &mut [[f32; 2]]) {
         if !self.preroll_done && self.total_latency > 0 {
             for _ in 0..self.total_latency {
-                self.step_frame(true, false);
+                let transport = self.dsp_position < self.arrangement_end;
+                self.step_frame(true, false, transport);
             }
             self.preroll_done = true;
         }
         for frame in output {
-            *frame = self.step_frame(true, true);
+            // Autonomous instruments rest once the arrangement ends, so tails decay.
+            let transport = self.dsp_position < self.arrangement_end;
+            *frame = self.step_frame(true, true, transport);
             self.position += 1;
         }
     }
@@ -1299,13 +1371,13 @@ impl Engine {
     pub(crate) fn render_transport(&mut self, output: &mut [Frame], running: bool) {
         self.preroll_done = true;
         for frame in output {
-            *frame = self.step_frame(running, true);
+            *frame = self.step_frame(running, true, running);
             self.position += u64::from(running);
         }
     }
 
     #[inline]
-    fn step_frame(&mut self, running: bool, meter: bool) -> Frame {
+    fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
         let pos = self.dsp_position;
         for source in &mut self.sources {
             source.strip.automate(pos, false);
@@ -1322,7 +1394,14 @@ impl Engine {
         self.inputs.fill([0.; 2]);
         let mut direct_mix = [0.; 2];
         for (source, dry) in self.sources.iter_mut().zip(&mut self.dry) {
-            *dry = source.sample(pos, &self.assets.samples, &self.roots, self.tempo, running);
+            *dry = source.sample(
+                pos,
+                &self.assets.samples,
+                &self.roots,
+                self.tempo,
+                running,
+                transport,
+            );
         }
         for (i, (source, pdc)) in self.sources.iter_mut().zip(&mut self.track_pdc).enumerate() {
             let audible =

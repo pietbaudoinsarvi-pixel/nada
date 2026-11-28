@@ -1,4 +1,4 @@
-use super::{AudioClip, NoteOn, Source, Strip, default_rig, frame_at};
+use super::{AudioClip, NoteOn, Source, Strip, default_rig};
 use crate::{
     Assets, Engine, Project,
     devices::{Effect, chimera::DEFAULT_CORNERS},
@@ -341,12 +341,8 @@ impl Engine {
                         next.strip.instrument.as_mut().unwrap().dsp.map_sequence(
                             notes,
                             |index, lap| {
-                                let note = &next.notes[index];
-                                let start = note.beat + lap as f64 * note.repeat.unwrap_or(0.);
-                                let end =
-                                    frame_at((start + note.length).min(note.clip_end), self.tempo);
-                                (frame_at(start, self.tempo) <= position)
-                                    .then_some(end.saturating_sub(position))
+                                let (start, end) = next.notes[index].span(lap, self.tempo);
+                                (start <= position).then_some(end.saturating_sub(position))
                             },
                         );
                         next.position_notes(position, self.tempo, &self.roots, running);

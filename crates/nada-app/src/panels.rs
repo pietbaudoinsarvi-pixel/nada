@@ -475,7 +475,7 @@ impl Studio {
                         vec2(meter_width + 2., 32.),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.label(label("MASTER"));
+                            ui.add(egui::Label::new(label("MASTER")).extend());
                             ui.add_space(4.);
                             meter(ui, self.position.master, vec2(meter_width, 11.));
                         },

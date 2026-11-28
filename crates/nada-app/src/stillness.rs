@@ -47,6 +47,8 @@ pub enum StillnessAction {
     PreviewChimeraXy(f32, f32),
     /// The hand let go here: one undo step.
     CommitChimeraXy(f32, f32),
+    /// A stone falls into the Kala pool at x, y with this velocity.
+    DropStone(f32, f32, f32),
 }
 
 /// What the stillness is told about the studio each frame.
@@ -60,6 +62,14 @@ pub struct StillnessScene<'a> {
     pub status: &'a str,
     /// The selected track's Chimera, when it has one.
     pub chimera: Option<ChimeraPad>,
+    /// The selected track's Kala pool, when it has one.
+    pub kala: Option<KalaPool>,
+}
+
+pub struct KalaPool {
+    pub snapshot: nada_core::devices::kala::KalaSnapshot,
+    /// The law index: 0 cycle, 4 mycelium draw their own threads.
+    pub law: u8,
 }
 
 pub struct ChimeraPad {
@@ -82,6 +92,8 @@ pub struct StillnessState {
     toast: f32,
     at: [f32; 2],
     hold: f32,
+    /// Where the last stone fell, so a dragging hand leaves a trail of them.
+    stone: [f32; 2],
 }
 
 impl Default for StillnessState {
@@ -97,6 +109,7 @@ impl Default for StillnessState {
             toast: 0.,
             at: [0.5; 2],
             hold: 0.,
+            stone: [0.5; 2],
         }
     }
 }
@@ -209,13 +222,20 @@ pub fn draw_stillness(
     let hand = ui.interact(
         rect.with_max_y(rect.bottom() - BAR),
         ui.scope_id().with("stillness"),
-        Sense::DRAG,
+        Sense::DRAG | Sense::CLICK,
     );
+    let area = Rect::from_center_size(
+        rect.center(),
+        Vec2::splat(rect.width().min(rect.height()) * 0.62),
+    );
+    if let Some(pool) = &scene.kala {
+        // Anywhere the hand falls, a stone falls in the pool beneath it.
+        if let Some((xy, velocity)) = crate::pool::stone(&hand, area, &mut state.stone) {
+            actions.push(DropStone(xy[0], xy[1], velocity));
+        }
+        crate::pool::paint(&painter, area, &pool.snapshot, pool.law, 0.85);
+    }
     if let Some(pad) = &scene.chimera {
-        let area = Rect::from_center_size(
-            rect.center(),
-            Vec2::splat(rect.width().min(rect.height()) * 0.62),
-        );
         if hand.dragged()
             && let Some(pointer) = hand.interact_pointer_pos()
         {
@@ -490,17 +510,30 @@ impl Studio {
             }
             self.enter_stillness();
         }
-        let (track, chimera) = match &self.track {
+        let (track, device) = match &self.track {
             Some(Channel::Track(name)) => doc
                 .project
                 .tracks
                 .get(name)
                 .and_then(|track| track.instrument.as_ref())
-                .filter(|device| device.kind == "chimera")
-                .map(|device| (name.clone(), chimera_pad(device))),
+                .map(|device| (name.clone(), device)),
             _ => None,
         }
         .unzip();
+        let chimera = device
+            .filter(|device| device.kind == "chimera")
+            .map(chimera_pad);
+        let kala = device
+            .filter(|device| device.kind == "kala")
+            .map(|device| KalaPool {
+                snapshot: self
+                    .position
+                    .kala
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_else(crate::pool::resting),
+                law: knob(device, "law") as u8,
+            });
         let title = crate::title(&doc);
         let scene = StillnessScene {
             title: &title,
@@ -510,6 +543,7 @@ impl Studio {
             rms: self.position.rms.first().copied().unwrap_or_default(),
             status: &self.status,
             chimera,
+            kala,
         };
         let actions = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(OBSIDIAN))
@@ -533,6 +567,9 @@ impl Studio {
                 (StillnessAction::CommitChimeraXy(x, y), Some(track)) => {
                     self.edit(&doc, morphed(&doc.project, track, [x, y]));
                 }
+                (StillnessAction::DropStone(x, y, velocity), Some(track)) => {
+                    self.audio(AudioCommand::DropStone(track.clone(), x, y, velocity));
+                }
                 _ => {}
             }
         }
@@ -543,8 +580,9 @@ impl Studio {
     }
 }
 
-fn morph_value(device: &Device, key: &str) -> f64 {
-    nada_core::devices::spec("chimera")
+/// A knob of `device`, its default when unset.
+fn knob(device: &Device, key: &str) -> f64 {
+    nada_core::devices::spec(&device.kind)
         .and_then(|spec| spec.params.iter().find(|p| p.name == key))
         .map_or(0.5, |param| {
             device
@@ -564,7 +602,7 @@ fn chimera_pad(device: &Device) -> ChimeraPad {
             }
             None => DEFAULT_CORNERS[i].name().into(),
         }),
-        xy: ["morph_x", "morph_y"].map(|key| morph_value(device, key) as f32),
+        xy: ["morph_x", "morph_y"].map(|key| knob(device, key) as f32),
     }
 }
 
@@ -578,7 +616,7 @@ fn morphed(project: &Project, track: &str, xy: [f32; 2]) -> Project {
     {
         for (key, value) in ["morph_x", "morph_y"].into_iter().zip(xy) {
             let value = (f64::from(value) * 1000.).round() / 1000.;
-            if value != morph_value(device, key) {
+            if value != knob(device, key) {
                 device.params.insert(key.into(), Setting::Number(value));
             }
         }
@@ -603,6 +641,7 @@ mod tests {
                 corners: ["Bowed Glass", "Throat Choir", "rain", "Vapor Brass"].map(String::from),
                 xy: [0.5, 0.5],
             }),
+            kala: None,
         }
     }
 
@@ -747,6 +786,46 @@ mod tests {
             }
         }
         assert_eq!(found, Some(Exit));
+    }
+
+    #[test]
+    fn a_click_anywhere_drops_a_stone_into_the_kala_pool() {
+        let pool = || StillnessScene {
+            kala: Some(KalaPool {
+                snapshot: crate::pool::resting(),
+                law: 4,
+            }),
+            ..scene(0.2, false)
+        };
+        let tap = |at: Pos2| {
+            frames(
+                &mut StillnessState::default(),
+                &pool(),
+                vec![
+                    vec![Event::PointerMoved(at)],
+                    vec![button(at, true)],
+                    vec![button(at, false)],
+                    vec![],
+                ],
+            )
+            .0
+        };
+        use StillnessAction::*;
+        assert_eq!(tap(pos2(600., 400.)), [DropStone(0.5, 0.5, 0.9)]);
+        // Outside the pool the stone lands on its nearest edge.
+        assert_eq!(tap(pos2(20., 20.)), [DropStone(0., 0., 0.9)]);
+        // Without a Kala a click asks for nothing.
+        let at = pos2(600., 400.);
+        let (none, _) = frames(
+            &mut StillnessState::default(),
+            &scene(0.2, false),
+            vec![
+                vec![Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+            ],
+        );
+        assert!(none.is_empty());
     }
 
     #[test]

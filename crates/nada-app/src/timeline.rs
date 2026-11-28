@@ -211,19 +211,17 @@ impl Studio {
                                     "Instrument track",
                                     Some(device("synth", &doc.project.sounds)),
                                 ),
+                                ("Kala track", Some(device("kala", &doc.project.sounds))),
                                 ("Audio track", None),
                             ] {
                                 if ui.button(label).clicked() {
                                     let mut project = doc.project.clone();
-                                    let name = add_track(
-                                        &mut project,
-                                        if instrument.is_some() {
-                                            "keys"
-                                        } else {
-                                            "audio"
-                                        },
-                                        instrument,
-                                    );
+                                    let base = match &instrument {
+                                        Some(d) if d.kind == "kala" => "kala",
+                                        Some(_) => "keys",
+                                        None => "audio",
+                                    };
+                                    let name = add_track(&mut project, base, instrument);
                                     self.select(Channel::Track(name), None);
                                     self.edit(doc, project);
                                     ui.close();
@@ -253,6 +251,7 @@ impl Studio {
                             self.follow = !self.follow || self.follow_suspended;
                             self.follow_suspended = false;
                         }
+                        self.alive_pill(ui, doc);
                         ui.spacing_mut().slider_width = 86.;
                         ui.add(
                             egui::Slider::new(zoom_slider, 12.0..=220.)
@@ -265,6 +264,53 @@ impl Studio {
                 });
             },
         );
+    }
+
+    /// One quiet pill for `project.alive`: drag sideways and every loop repeat after
+    /// the first breathes a little differently. Previews while held, one undo step.
+    fn alive_pill(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let id = egui::Id::unique("alive_pill");
+        // Where the drag began and where it is now. Measured from the press, so a
+        // second layout pass in the same frame cannot count the motion twice.
+        let held = ui.data(|d| d.get_temp::<[f64; 2]>(id));
+        let alive = held.map_or(doc.project.alive, |[_, now]| now);
+        let percent = (alive * 100.).round();
+        let (text, color) = if percent > 0. {
+            (format!("Alive {percent}%"), GOLD)
+        } else {
+            ("Alive".into(), FAINT)
+        };
+        let r = ui
+            .add(
+                egui::Button::new(strong(text, 12.).color(color))
+                    .fill(RAISED)
+                    .stroke(Stroke::new(1., LINE))
+                    .sense(Sense::drag()),
+            )
+            .on_hover_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text(
+                "Living loops · drag sideways so every repeat breathes a little differently",
+            );
+        let with = |alive: f64| {
+            let mut project = doc.project.clone();
+            project.alive = (alive * 100.).round() / 100.;
+            project
+        };
+        if r.dragged()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(pointer) = r.interact_pointer_pos()
+        {
+            let from = held.map_or(doc.project.alive, |[from, _]| from);
+            let now = (from + f64::from(pointer.x - origin.x) / 240.).clamp(0., 1.);
+            ui.data_mut(|d| d.insert_temp(id, [from, now]));
+            self.preview(doc, || with(now));
+        }
+        if r.drag_stopped() {
+            ui.data_mut(|d| d.remove::<[f64; 2]>(id));
+            if percent / 100. != doc.project.alive {
+                self.edit(doc, with(alive));
+            }
+        }
     }
 
     pub fn arrangement(&mut self, ui: &mut Ui, doc: &Arc<Document>) {

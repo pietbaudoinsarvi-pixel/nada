@@ -100,7 +100,7 @@ impl KalaParams {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct KalaRipple {
     pub x: f32,
     pub y: f32,
@@ -109,7 +109,7 @@ pub struct KalaRipple {
     pub pitch_norm: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct KalaSnapshot {
     pub nodes: [[f32; 2]; NODES],
     pub node_glow: [f32; NODES],

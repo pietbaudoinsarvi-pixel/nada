@@ -188,6 +188,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "mutate",
             "breath",
         ]),
+        "kala" => Some(&["law", "matter", "cohesion", "tension", "body", "alive"]),
         "neural_amp" => Some(&["input_db", "morph", "route", "sag", "mutate", "cabinet"]),
         "eq" => Some(&[
             "low_db",
@@ -231,7 +232,9 @@ fn deep_key(channel: &Channel, path: &str) -> String {
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
-        "chimera" | "sampler" | "texture" | "eq" | "compressor" | "neural_amp" => (6, 444.),
+        "chimera" | "kala" | "sampler" | "texture" | "eq" | "compressor" | "neural_amp" => {
+            (6, 444.)
+        }
         "synth" => {
             if deep {
                 (6, 444.)
@@ -453,6 +456,8 @@ impl Studio {
                     self.sample_display(ui, doc, channel, d)
                 } else if d.kind == "chimera" {
                     self.chimera_display(ui, doc, channel, d)
+                } else if d.kind == "kala" {
+                    self.kala_display(ui, channel, d)
                 } else {
                     std::borrow::Cow::Borrowed(d)
                 };

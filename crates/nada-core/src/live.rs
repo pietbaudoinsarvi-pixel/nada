@@ -3,6 +3,7 @@ mod device;
 mod input;
 use crate::{
     Engine, Frame, SAMPLE_RATE,
+    devices::kala::KalaSnapshot,
     dsp::{Declick, EDGE, TRANSITION, fade},
     engine::{ChannelMeter, Edit, EditLayout, FxOwner},
 };
@@ -16,6 +17,7 @@ use std::{
         atomic::{
             AtomicBool, AtomicU32, AtomicU64,
             Ordering::{Acquire, Relaxed, Release},
+            fence,
         },
     },
     thread,
@@ -124,6 +126,80 @@ impl RemainderTape {
     }
 }
 
+/// A Kala snapshot packed as floats behind a sequence lock. The audio thread
+/// writes the watched track once per block; readers retry a torn copy next frame.
+struct KalaSlot {
+    seq: AtomicU64,
+    /// Track index plus one being watched; zero watches nothing.
+    watch: AtomicU32,
+    /// Track index plus one of the stored snapshot.
+    track: AtomicU32,
+    floats: [AtomicU32; KALA_FLOATS],
+}
+const KALA_FLOATS: usize = 12 + 6 + 8 * 5 + 3;
+
+impl KalaSlot {
+    fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            watch: AtomicU32::new(0),
+            track: AtomicU32::new(0),
+            floats: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+    fn write(&self, track: u32, s: &KalaSnapshot) {
+        let seq = self.seq.load(Relaxed);
+        self.seq.store(seq + 1, Relaxed);
+        fence(Release);
+        self.track.store(track, Relaxed);
+        let ripples = s
+            .ripples
+            .iter()
+            .flat_map(|r| [r.x, r.y, r.age, r.strength, r.pitch_norm]);
+        let values = s
+            .nodes
+            .iter()
+            .flatten()
+            .chain(&s.node_glow)
+            .copied()
+            .chain(ripples)
+            .chain([s.time_dilation, s.sam_flash, s.cycle_phase]);
+        for (cell, x) in self.floats.iter().zip(values) {
+            cell.store(x.to_bits(), Relaxed);
+        }
+        self.seq.store(seq + 2, Release);
+    }
+    fn read(&self, track: u32) -> Option<KalaSnapshot> {
+        let before = self.seq.load(Acquire);
+        if before % 2 == 1 || before == 0 || self.track.load(Relaxed) != track {
+            return None;
+        }
+        let f: [f32; KALA_FLOATS] =
+            std::array::from_fn(|i| f32::from_bits(self.floats[i].load(Relaxed)));
+        fence(Acquire);
+        if self.seq.load(Relaxed) != before {
+            return None;
+        }
+        let mut s = KalaSnapshot::default();
+        for (i, node) in s.nodes.iter_mut().enumerate() {
+            *node = [f[2 * i], f[2 * i + 1]];
+        }
+        s.node_glow.copy_from_slice(&f[12..18]);
+        for (i, ripple) in s.ripples.iter_mut().enumerate() {
+            let r = &f[18 + 5 * i..23 + 5 * i];
+            *ripple = crate::devices::kala::KalaRipple {
+                x: r[0],
+                y: r[1],
+                age: r[2],
+                strength: r[3],
+                pitch_norm: r[4],
+            };
+        }
+        [s.time_dilation, s.sam_flash, s.cycle_phase] = [f[58], f[59], f[60]];
+        Some(s)
+    }
+}
+
 #[derive(Default)]
 struct AtomicChannelMeter {
     peak: [AtomicU32; 2],
@@ -211,8 +287,20 @@ enum Command {
     Seek(u64),
     Loop(Option<Range<u64>>),
     Note(usize, u8, Option<f64>),
-    Sustain { track: usize, down: bool },
-    PitchBend { track: usize, semitones: f64 },
+    Sustain {
+        track: usize,
+        down: bool,
+    },
+    PitchBend {
+        track: usize,
+        semitones: f64,
+    },
+    Stone {
+        track: usize,
+        x: f32,
+        y: f32,
+        velocity: f32,
+    },
     Swap(Box<Deck>),
     Audition(Option<Arc<[Frame]>>),
     Monitor(Option<Consumer<Frame>>),
@@ -231,6 +319,7 @@ struct Player {
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
     remainder: Arc<RemainderTape>,
+    kala: Arc<KalaSlot>,
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
@@ -271,6 +360,12 @@ impl Player {
                 Command::PitchBend { track, semitones } => {
                     self.current.engine.pitch_bend(track, semitones)
                 }
+                Command::Stone {
+                    track,
+                    x,
+                    y,
+                    velocity,
+                } => self.current.engine.drop_stone(track, x, y, velocity),
                 Command::Audition(sound) => {
                     if let Some((previous, _)) = self.audition.take() {
                         self.retired_sounds.push(previous).expect("free sound slot");
@@ -375,6 +470,13 @@ impl Player {
                 self.remainder.push(out);
             }
             self.current.publish(master, master_rms_sq, block.len());
+            let watch = self.kala.watch.load(Relaxed);
+            if let Some(snapshot) = watch
+                .checked_sub(1)
+                .and_then(|i| self.current.engine.kala_snapshot(i as usize))
+            {
+                self.kala.write(watch, &snapshot);
+            }
             if self.running
                 && let Some(range) = &self.range
                 && self.current.engine.position() == range.end
@@ -436,6 +538,7 @@ pub struct Live {
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
     remainder: Arc<RemainderTape>,
+    kala: Arc<KalaSlot>,
     counters: Arc<device::Counters>,
     quit: Arc<AtomicBool>,
     hardware: Option<device::Hardware>,
@@ -460,6 +563,7 @@ impl Live {
         let monitor_enabled = Arc::new(AtomicBool::new(false));
         let monitor_gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let remainder = Arc::new(RemainderTape::new());
+        let kala = Arc::new(KalaSlot::new());
         let live = Self {
             commands,
             retired,
@@ -475,6 +579,7 @@ impl Live {
             monitor_enabled: monitor_enabled.clone(),
             monitor_gain: monitor_gain.clone(),
             remainder: remainder.clone(),
+            kala: kala.clone(),
             counters: Default::default(),
             quit: Default::default(),
             hardware: None,
@@ -493,6 +598,7 @@ impl Live {
             monitor_enabled,
             monitor_gain,
             remainder,
+            kala,
             position,
             running: false,
             range: None,
@@ -699,6 +805,27 @@ impl Live {
             track: i,
             semitones,
         })
+    }
+    /// Drop a stone into a Kala track's pool. `x` runs left to right and `y` top
+    /// to bottom in the pool, both `0..=1`; other instruments ignore it.
+    pub fn drop_stone(&mut self, track: &str, x: f32, y: f32, velocity: f32) -> Result<(), String> {
+        let i = self.playable_track(track)?;
+        if ![x, y, velocity].iter().all(|v| (0.0..=1.).contains(v)) {
+            return Err("a stone needs x, y and velocity in 0..1".into());
+        }
+        self.send(Command::Stone {
+            track: i,
+            x,
+            y,
+            velocity,
+        })
+    }
+    /// The latest pool of a Kala track. Asking watches the track, so the first
+    /// call after switching tracks returns None until the next audio block.
+    pub fn take_kala_snapshot(&self, track: &str) -> Option<KalaSnapshot> {
+        let i = self.tracks.iter().position(|(s, _)| s == track)? as u32 + 1;
+        self.kala.watch.store(i, Relaxed);
+        self.kala.read(i)
     }
     /// Stereo peaks since the previous reading. None reads the master.
     pub fn take_peak(&self, track: Option<&str>) -> Option<Frame> {

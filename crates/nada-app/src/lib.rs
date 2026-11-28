@@ -7,6 +7,7 @@ mod model;
 mod paint;
 mod panels;
 mod piano;
+mod pool;
 mod project_io;
 mod rack;
 mod stillness;

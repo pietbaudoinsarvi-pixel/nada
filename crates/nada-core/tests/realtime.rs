@@ -404,3 +404,58 @@ fn remainder_tape_writes_are_allocation_free_and_capture_exact_tail() {
     }
     live.check().unwrap();
 }
+
+fn kala(law: &str, alive: f64) -> Engine {
+    let text = format!(
+        "tempo_bpm=120\nalive={alive}\norder=['pool']\n[tracks.pool.instrument]\nkind='kala'\nparams={{law='{law}',matter='bronze',speed_hz=6,density=1}}\n[[tracks.pool.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nloop_beats=1\nnotes=\"0 C3 0.25 0.8\\n0.5 G3 0.25 0.6\""
+    );
+    Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
+}
+
+#[test]
+fn kala_renders_offline_and_live_with_stones_snapshots_and_edits_allocation_free() {
+    use nada_core::live::Live;
+    for law in ["cycle", "weave", "drop", "swarm", "mycelium"] {
+        let mut engine = kala(law, 0.7);
+        let mut block = [[0.; 2]; 251];
+        CALLS.set(Some(0));
+        while engine.position() < engine.duration() {
+            engine.render(&mut block);
+        }
+        assert_eq!(CALLS.replace(None), Some(0), "{law} offline");
+    }
+    let (mut live, mut null) = Live::null(kala("cycle", 0.7));
+    let mut frames = [[0.; 2]; 512];
+    live.drop_stone("pool", 0.3, 0.8, 1.0).unwrap();
+    live.note_on("pool", 60, 0.9).unwrap();
+    assert!(
+        live.take_kala_snapshot("pool").is_none(),
+        "nothing watched yet"
+    );
+    callback(&mut null, &mut frames);
+    assert!(level(&frames) > 0.01, "a stone and a key both sound");
+    let snapshot = live.take_kala_snapshot("pool").expect("watched pool");
+    assert!(
+        snapshot.ripples.iter().any(|r| r.age < 1.0),
+        "the stone ripples"
+    );
+    live.play().unwrap();
+    live.pitch_bend("pool", 1.0).unwrap();
+    for _ in 0..40 {
+        callback(&mut null, &mut frames);
+    }
+    live.swap(kala("weave", 0.4)).unwrap();
+    live.note_off("pool", 60).unwrap();
+    for _ in 0..20 {
+        callback(&mut null, &mut frames);
+        live.drop_stone("pool", 0.6, 0.2, 0.7).unwrap();
+    }
+    assert!(
+        level(&frames) > 0.001,
+        "the pool plays on after a knob edit"
+    );
+    live.stop().unwrap();
+    callback(&mut null, &mut frames);
+    assert!(live.drop_stone("pool", 1.5, 0.2, 0.7).is_err());
+    live.check().unwrap();
+}
