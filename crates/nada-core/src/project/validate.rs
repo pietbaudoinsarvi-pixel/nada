@@ -392,6 +392,9 @@ impl Project {
         if !(1.0..=999.).contains(&self.tempo_bpm) {
             errors.push("tempo_bpm: expected a number in 1..999 BPM".into());
         }
+        if !(0.0..=1.).contains(&self.alive) {
+            errors.push("alive: expected a number in 0..1".into());
+        }
         if self.time_signature[0] == 0 {
             errors.push("time_signature[0]: expected a numerator in 1..255".into());
         }

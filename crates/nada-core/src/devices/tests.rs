@@ -108,7 +108,7 @@ fn granular_notes_are_repeatable_and_follow_key_release() {
         let mut instrument = Instrument::new("texture", Some(0), vec![], None, None, None);
         instrument.note_on(62, 0.0, 0.8, 12000, &p, &[60], Some((0, 0)));
         (0..14000)
-            .map(|_| instrument.process(&p, &sound, 120.))
+            .map(|_| instrument.process(&p, &sound, 120., true))
             .collect::<Vec<_>>()
     };
     let frames = run();
@@ -126,9 +126,9 @@ fn drum_pad_parameters_apply_to_sounding_hits() {
     let p = parameters("drums", &[]);
     drum.note_on(36, 0.0, 1., 1, &p, &[60], Some((0, 0)));
     for _ in 0..64 {
-        drum.process(&p, &sound, 120.);
+        drum.process(&p, &sound, 120., true);
     }
-    let center = drum.process(&p, &sound, 120.);
+    let center = drum.process(&p, &sound, 120., true);
     let expected_center = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
     assert!((center[0] - expected_center).abs() < 1e-6);
     assert!((center[1] - expected_center).abs() < 1e-6);
@@ -139,18 +139,18 @@ fn drum_pad_parameters_apply_to_sounding_hits() {
         12.,
         crate::dsp::Update::Ramp,
     );
-    let first = drum.process(&p, &sound, 120.);
+    let first = drum.process(&p, &sound, 120., true);
     assert!(first[0] > expected_center && first[1] < expected_center);
     for _ in 0..240 {
-        drum.process(&p, &sound, 120.);
+        drum.process(&p, &sound, 120., true);
     }
-    let hard_left = drum.process(&p, &sound, 120.);
+    let hard_left = drum.process(&p, &sound, 120., true);
     assert!((hard_left[0] - 0.25).abs() < 1e-6);
     assert!(hard_left[1].abs() < 1e-6);
     for _ in 0..960 {
-        drum.process(&p, &sound, 120.);
+        drum.process(&p, &sound, 120., true);
     }
-    assert_eq!(drum.process(&p, &sound, 120.), [0.; 2]);
+    assert_eq!(drum.process(&p, &sound, 120., true), [0.; 2]);
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn synth_lfo_rate_automation_has_no_phase_jump_and_unison_scales_sqrt() {
     for n in 0..8000 {
         // Sweep LFO rate rapidly from 2 Hz to 20 Hz.
         p[rate_slot] = 2.0 + 18.0 * (n as f64 / 8000.0);
-        let y = inst.process(&p, &[] as &[Vec<[f32; 2]>], 120.)[0];
+        let y = inst.process(&p, &[] as &[Vec<[f32; 2]>], 120., true)[0];
         if n > 200 {
             max_jump = max_jump.max((y - prev).abs());
         }
@@ -463,7 +463,7 @@ fn synth_lfo_rate_automation_has_no_phase_jump_and_unison_scales_sqrt() {
         s.note_on(60, 0.0, 1.0, 24_000, &pu, &[], Some((0, 0)));
         let mut sq = 0.0f64;
         for n in 0..16_000 {
-            let y = s.process(&pu, &[] as &[Vec<[f32; 2]>], 120.);
+            let y = s.process(&pu, &[] as &[Vec<[f32; 2]>], 120., true);
             if n >= 4000 {
                 sq += f64::from(y[0]).powi(2) + f64::from(y[1]).powi(2);
             }
@@ -506,7 +506,7 @@ fn texture_non_looping_grains_do_not_click_at_sample_boundary() {
     let mut prev = 0.0f32;
     let mut max_step = 0.0f32;
     for n in 0..12_000 {
-        let y = inst.process(&p, &sound, 120.)[0];
+        let y = inst.process(&p, &sound, 120., true)[0];
         if n > 0 {
             max_step = max_step.max((y - prev).abs());
         }

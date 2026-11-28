@@ -34,6 +34,10 @@ macro_rules! record {
     }
 }
 
+fn is_zero_f64(x: &f64) -> bool {
+    *x == 0.0
+}
+
 /// File and editor representation of a single knob setting.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -81,6 +85,8 @@ record!(Project {
     tempo_bpm: f64 = 120.0, false;
     time_signature: [u8;2] = [4,4], false;
     key: String = String::new(), false;
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    alive: f64 = 0.0, false;
     order: Vec<String> = Vec::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<String, Section> = BTreeMap::new(), false;

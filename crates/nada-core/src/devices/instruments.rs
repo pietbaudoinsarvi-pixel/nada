@@ -1,4 +1,5 @@
 use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, TimbreDna};
+use super::kala::{KalaEngine, KalaLaw, KalaMatter, KalaParams, KalaSnapshot};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
 use std::f64::consts::{FRAC_PI_4, TAU};
@@ -85,6 +86,38 @@ enum Kind {
     Synth,
     /// Voices here only track gates and sequence events; the engine renders.
     Chimera(Box<ChimeraEngine>),
+    /// Like Chimera, but voices also follow the sustain pedal through their gates.
+    Kala(Box<KalaEngine>),
+}
+impl Kind {
+    /// The engine that renders its own voices, when this instrument has one.
+    fn engine(&mut self) -> Option<&mut dyn Engine> {
+        match self {
+            Kind::Chimera(e) => Some(e.as_mut()),
+            Kind::Kala(e) => Some(e.as_mut()),
+            _ => None,
+        }
+    }
+}
+trait Engine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32);
+    fn note_off(&mut self, pitch: u8);
+}
+impl Engine for ChimeraEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        ChimeraEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        ChimeraEngine::note_off(self, pitch);
+    }
+}
+impl Engine for KalaEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        KalaEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        KalaEngine::note_off(self, pitch);
+    }
 }
 /// Brings Chimera's 16 voices in line with the synth and sampler on a chord.
 const CHIMERA_TRIM: f32 = 0.65;
@@ -128,6 +161,7 @@ impl Instrument {
             "chimera" => Kind::Chimera(Box::new(ChimeraEngine::with_corners(
                 corners.expect("prepared chimera"),
             ))),
+            "kala" => Kind::Kala(Box::default()),
             _ => unreachable!("validated instrument {kind}"),
         };
         Self {
@@ -173,8 +207,22 @@ impl Instrument {
     }
     pub(crate) fn pitch_bend(&mut self, semitones: f64) {
         self.pitch_bend.set(semitones, true);
-        if let Kind::Chimera(engine) = &mut self.kind {
-            engine.set_pitch_bend(semitones);
+        match &mut self.kind {
+            Kind::Chimera(engine) => engine.set_pitch_bend(semitones),
+            Kind::Kala(engine) => engine.set_pitch_bend(semitones),
+            _ => {}
+        }
+    }
+    /// Strike the Kala pool, if this is a Kala.
+    pub(crate) fn drop_stone(&mut self, x: f32, y: f32, velocity: f32) {
+        if let Kind::Kala(engine) = &mut self.kind {
+            engine.drop_stone(x, y, velocity);
+        }
+    }
+    pub(crate) fn kala_snapshot(&self) -> Option<KalaSnapshot> {
+        match &self.kind {
+            Kind::Kala(engine) => Some(engine.snapshot()),
+            _ => None,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -191,7 +239,7 @@ impl Instrument {
         if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
             return;
         }
-        if let Kind::Chimera(engine) = &mut self.kind {
+        if let Some(engine) = self.kind.engine() {
             // The engine lets an earlier note on the same key ring out by itself.
             for v in self
                 .voices
@@ -364,14 +412,15 @@ impl Instrument {
     pub(crate) fn sounding(&self) -> bool {
         match &self.kind {
             Kind::Chimera(engine) => engine.sounding(),
+            Kind::Kala(engine) => engine.sounding(),
             _ => self.voices.iter().any(|v| v.active || v.cut_left != 0),
         }
     }
 
     pub(crate) fn end_sequence(&mut self) {
         for v in self.voices.iter_mut().filter(|v| v.event.is_some()) {
-            match &mut self.kind {
-                Kind::Chimera(engine) if v.active => {
+            match self.kind.engine() {
+                Some(engine) if v.active => {
                     v.active = false;
                     engine.note_off(v.pitch);
                 }
@@ -386,6 +435,7 @@ impl Instrument {
             (Kind::Texture(a, _), Kind::Texture(b, _)) => std::mem::swap(a, b),
             // Same corners: the playing engine carries on.
             (Kind::Chimera(a), Kind::Chimera(b)) => std::mem::swap(a, b),
+            (Kind::Kala(a), Kind::Kala(b)) => std::mem::swap(a, b),
             _ => {}
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
@@ -418,12 +468,12 @@ impl Instrument {
             let Some((index, new_remaining)) =
                 notes[old].and_then(|index| remaining(index, lap).map(|left| (index, left)))
             else {
-                match &mut self.kind {
-                    Kind::Chimera(engine) => {
+                match self.kind.engine() {
+                    Some(engine) => {
                         v.active = false;
                         engine.note_off(v.pitch);
                     }
-                    _ => v.cut(),
+                    None => v.cut(),
                 }
                 continue;
             };
@@ -439,8 +489,9 @@ impl Instrument {
         p: &[f64],
         sounds: &[impl AsRef<[Frame]>],
         tempo: f64,
+        transport: bool,
     ) -> Frame {
-        if let Kind::Chimera(engine) = &mut self.kind {
+        if let Some(engine) = self.kind.engine() {
             self.pitch_bend.next();
             for v in self.voices.iter_mut().filter(|v| v.active) {
                 v.age += 1;
@@ -449,9 +500,13 @@ impl Instrument {
                     engine.note_off(v.pitch);
                 }
             }
-            return engine
-                .render_frame(&chimera_params(p))
-                .map(|x| x * CHIMERA_TRIM);
+            return match &mut self.kind {
+                Kind::Kala(engine) => engine.render_frame(&kala_params(p), transport),
+                Kind::Chimera(engine) => engine
+                    .render_frame(&chimera_params(p))
+                    .map(|x| x * CHIMERA_TRIM),
+                _ => unreachable!("only engines render here"),
+            };
         }
         let mut output = [0.; 2];
         let bend_semi = self.pitch_bend.next();
@@ -505,7 +560,7 @@ impl Instrument {
                         bend_ratio,
                     ),
                     Kind::Synth => synth_frame(slot, p, tempo, bend_ratio),
-                    Kind::Chimera(_) => unreachable!("chimera renders above"),
+                    Kind::Chimera(_) | Kind::Kala(_) => unreachable!("engines render above"),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {
@@ -1046,4 +1101,38 @@ fn synth_frame(v: &mut Voice, p: &[f64], tempo: f64, bend_ratio: f64) -> Frame {
         }
     };
     filtered.map(|y| y * env * 0.38 * tremolo as f32)
+}
+
+/// Map the `kala` knob block onto the engine's controls.
+pub fn kala_params(p: &[f64]) -> KalaParams {
+    use knobs::kala::Slot::*;
+    let k = |s: knobs::kala::Slot| p[s as usize] as f32;
+    KalaParams {
+        law: match p[law as usize] as u8 {
+            1 => KalaLaw::Weave,
+            2 => KalaLaw::Drop,
+            3 => KalaLaw::Swarm,
+            4 => KalaLaw::Mycelium,
+            _ => KalaLaw::Cycle,
+        },
+        matter: match p[matter as usize] as u8 {
+            1 => KalaMatter::Wood,
+            2 => KalaMatter::Bronze,
+            3 => KalaMatter::Obsidian,
+            4 => KalaMatter::Water,
+            5 => KalaMatter::Ice,
+            _ => KalaMatter::Skin,
+        },
+        cohesion: k(cohesion),
+        tension: k(tension),
+        body: k(body),
+        alive: k(alive),
+        speed_hz: k(speed_hz),
+        density: k(density),
+        sub_weight: k(sub_weight),
+        pocket_sway: k(pocket_sway),
+        pitch_hz: k(pitch_hz),
+        decay_ms: k(decay_ms),
+        autonomous: p[autonomous as usize] != 0.,
+    }
 }

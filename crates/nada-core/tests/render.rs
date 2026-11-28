@@ -517,6 +517,58 @@ fn sidechain_ducks_before_the_detector_track_is_mixed_in_any_track_order() {
 }
 
 #[test]
+fn alive_breathes_each_loop_repeat_after_the_first_and_zero_repeats_exactly() {
+    let dir = Session::new(SAMPLE_RATE, [0.5; 12000]);
+    let render = |alive: f64, stem| {
+        let text = format!(
+            "tempo_bpm=120\nalive={alive}\norder=['keys','loop']\n[sounds.tone]\nfile='tone.wav'\n[tracks.keys.instrument]\nkind='sampler'\nsound='tone'\nparams={{attack_ms=0,release_ms=0}}\n[[tracks.keys.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=6\nloop_beats=1\nnotes='0.25 C4 0.25 0.8'\n[[tracks.loop.clips]]\nkind='audio'\nsound='tone'\nstart_beats=0\nlength_beats=3\nloop_on=true"
+        );
+        dir.render(&text, 6 * 24000, Some(stem))
+    };
+    // One note per 24000-frame repeat: where it starts and how loud it plays.
+    let notes = |frames: &[[f32; 2]]| {
+        frames
+            .chunks(24000)
+            .map(|rep| {
+                let onset = rep.iter().position(|f| f[0].abs() > 1e-4).unwrap();
+                (onset, peak(rep))
+            })
+            .collect::<Vec<_>>()
+    };
+    let still = notes(&render(0.0, "keys"));
+    assert!(still.windows(2).all(|w| w[0] == w[1]), "{still:?}");
+    let alive = notes(&render(0.7, "keys"));
+    assert_eq!(alive[0], still[0], "the first pass stays exact");
+    for (rep, &(onset, level)) in alive.iter().enumerate().skip(1) {
+        let shift = onset.abs_diff(still[0].0);
+        assert!(shift <= 336, "repeat {rep} moved {shift} frames");
+        assert!(
+            (level / still[0].1 - 1.).abs() <= 0.064,
+            "repeat {rep} level {level}"
+        );
+    }
+    let moved = alive[1..].iter().filter(|&&n| n != still[0]).count();
+    assert!(moved >= 4, "only {moved} of 5 repeats breathe: {alive:?}");
+
+    // Each 12000-frame audio repeat after the first sways in pan and gain.
+    let sway = |frames: &[[f32; 2]]| {
+        frames[..6 * 12000]
+            .chunks(12000)
+            .map(|lap| lap[6000])
+            .collect::<Vec<_>>()
+    };
+    let still = sway(&render(0.0, "loop"));
+    assert!(still.iter().all(|&f| f == still[0]));
+    let alive = sway(&render(0.7, "loop"));
+    assert_eq!(alive[0], still[0]);
+    for f in &alive[1..] {
+        assert_ne!(*f, still[0]);
+        assert!(f[0] != f[1], "pan sways");
+        assert!(f.iter().all(|x| (0.35..0.6).contains(x)), "{f:?}");
+    }
+}
+
+#[test]
 fn note_pattern_repeats_with_rests_and_clips_the_last_gate() {
     let dir = Session::new(SAMPLE_RATE, [1.; 4800]);
     let text = "order=['one']\n[sounds.tone]\nfile='tone.wav'\n[tracks.one.instrument]\nkind='sampler'\nsound='tone'\nparams={attack_ms=0,release_ms=0}\n[[tracks.one.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=0.12\nloop_beats=0.05\nnotes='0 C4 0.035 1'";

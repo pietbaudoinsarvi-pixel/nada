@@ -9,7 +9,7 @@ mod sinc;
 pub(crate) use effects::Effect;
 pub use effects::neural_amp_params;
 pub(crate) use instruments::Instrument;
-pub use instruments::chimera_params;
+pub use instruments::{chimera_params, kala_params};
 pub(crate) use mixer::Slot as MixerSlot;
 pub(crate) use pad::Slot as PadSlot;
 pub(crate) use sinc::{SamplerWave, Sinc};
@@ -217,6 +217,21 @@ devices! {
         cutoff_hz("Hz", 80., 20000., 16000., "Darkens or brightens the whole hybrid.", log),
         resonance("Q", 0.5, 8., 0.707, "Brings out the frequencies around the cutoff."),
         glide_ms("ms", 0., 1000., 0., "Slides into a note from the pitch of the one before.", log),
+    }
+    Instrument kala {
+        law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
+        matter("matter", 0., 5., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a falling pitch, ice glitters bright and brittle.", ["skin", "wood", "bronze", "obsidian", "water", "ice"]),
+        cohesion("fraction", 0., 1., 0.6, "Pulls the six swarm nodes toward one shared pulse; low values let each drift in its own time."),
+        tension("fraction", 0., 1., 0.45, "Raises the stakes: more tihai cadences in cycle, denser cross-ratios in weave, stiffer bounces in drop, livelier signals in mycelium."),
+        body("fraction", 0., 1., 0.55, "Sets the size of the struck body: larger rings longer, darker and with a heavier sub."),
+        alive("fraction", 0., 1., 0.65, "Lets every strike differ in place, timing and tone so no two hits match; above half it also morphs the matter."),
+        speed_hz("Hz", 0.25, 16., 2., "Sets the base pulse of the autonomous rhythm in strikes per second.", log),
+        density("fraction", 0., 1., 0.55, "Sets how many possible strikes and seeds sound; zero leaves only played notes and stones."),
+        sub_weight("fraction", 0., 1., 0.45, "Adds a sine an octave below each strike so the low nodes land in the chest."),
+        pocket_sway("fraction", 0., 1., 0.35, "Lets strikes lean ahead of or behind the grid; alive sets how far it wanders."),
+        pitch_hz("Hz", 40., 880., 110., "Tunes the root of the six nodes; each node sits on a fixed ratio above or below it.", log),
+        decay_ms("ms", 30., 3000., 420., "Sets how long each strike rings.", log),
+        autonomous("switch", 0., 1., 1., "Lets Kala play by itself while the transport runs. Off, it only answers notes and stones.", switch),
     }
     Effect eq {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),
