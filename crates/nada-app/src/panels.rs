@@ -121,6 +121,8 @@ pub struct SoundForm {
     fit_key: bool,
     loop_audio: bool,
     pub error: Option<String>,
+    /// What the prompt box suggests when it is empty, if not the usual.
+    pub hint: Option<String>,
 }
 impl Default for SoundForm {
     fn default() -> Self {
@@ -143,6 +145,7 @@ impl Default for SoundForm {
             fit_key: false,
             loop_audio: false,
             error: None,
+            hint: None,
         }
     }
 }
@@ -674,6 +677,7 @@ impl Studio {
                     ("Devices", Editor::Devices),
                     ("Piano roll", Editor::Notes),
                     ("Conversation", Editor::Conversation),
+                    ("Paint", Editor::Paint),
                 ] {
                     if tab(ui, text, self.editor == editor).clicked() {
                         if self.editor == Editor::Notes
@@ -700,6 +704,7 @@ impl Studio {
                             ui.spinner();
                             ui.label(small("Working"));
                         }
+                    } else if self.editor == Editor::Paint {
                     } else if let Some(track) = &self.track {
                         ui.label(label(track.name().to_uppercase()));
                     }
@@ -713,6 +718,7 @@ impl Studio {
             Editor::Devices => self.devices_panel(ui, doc),
             Editor::Notes => self.piano_panel(ui, doc),
             Editor::Conversation => self.conversation_panel(ui),
+            Editor::Paint => self.paint_panel(ui, doc),
         }
     }
 
@@ -873,6 +879,7 @@ impl Studio {
             let used = used_sounds(&doc.project);
             let mut remove = None;
             let mut alchemy = None;
+            let mut paint = None;
             ScrollArea::vertical()
                 .id_salt("sound_bank")
                 .max_height(list_height)
@@ -938,17 +945,23 @@ impl Studio {
                                 if let Some(hint) = missing.or(sound.prompt.as_deref()) {
                                     drag.response.on_hover_text(hint);
                                 }
-                                if !used.contains(name.as_str()) {
-                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                        if ui
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    if !used.contains(name.as_str())
+                                        && ui
                                             .small_button("×")
                                             .on_hover_text("Remove this unused sound")
                                             .clicked()
-                                        {
-                                            remove = Some(name.clone());
-                                        }
-                                    });
-                                }
+                                    {
+                                        remove = Some(name.clone());
+                                    }
+                                    if ui
+                                        .small_button(small("Paint"))
+                                        .on_hover_text("Edit in Paint")
+                                        .clicked()
+                                    {
+                                        paint = Some(name.clone());
+                                    }
+                                });
                             });
                             if let Some(prompt) = &sound.prompt {
                                 ui.add_space(4.);
@@ -968,6 +981,10 @@ impl Studio {
                                 alchemy = Some((Mode::Variations, name.clone()));
                                 ui.close();
                             }
+                            if ui.button("Edit in Paint").clicked() {
+                                paint = Some(name.clone());
+                                ui.close();
+                            }
                         });
                         ui.add_space(5.);
                     }
@@ -980,6 +997,9 @@ impl Studio {
             }
             if let Some((mode, name)) = alchemy {
                 self.alchemy(mode, [name, String::new()]);
+            }
+            if let Some(name) = paint {
+                self.paint_sound(doc, &name);
             }
             if self.sound.composer {
                 ui.add_space(8.);
@@ -1110,6 +1130,7 @@ impl Studio {
         self.sound.composer = true;
         self.sound.focus_prompt = true;
         self.sound.error = None;
+        self.sound.hint = None;
         self.sounds_open = true;
     }
 
@@ -1143,7 +1164,12 @@ impl Studio {
                     .id(Id::unique("sound_prompt"))
                     .desired_width(width)
                     .desired_rows(2)
-                    .hint_text("A soft mallet on a ceramic bowl…"),
+                    .hint_text(
+                        self.sound
+                            .hint
+                            .as_deref()
+                            .unwrap_or("A soft mallet on a ceramic bowl…"),
+                    ),
             );
             if std::mem::take(&mut self.sound.focus_prompt) {
                 prompt.request_focus();

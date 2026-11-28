@@ -4,6 +4,7 @@ mod cloud;
 pub mod dialogs;
 pub mod mixer;
 mod model;
+mod paint;
 mod panels;
 mod piano;
 mod project_io;
@@ -75,6 +76,7 @@ enum Editor {
     Devices,
     Notes,
     Conversation,
+    Paint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,6 +159,7 @@ struct Studio {
     section: Option<String>,
     rename: Option<Channel>,
     piano: piano::Piano,
+    paint: paint::Paint,
     note_clipboard: Vec<Note>,
     track: Option<Channel>,
     clip: Option<usize>,
@@ -249,6 +252,7 @@ impl Studio {
             section: None,
             rename: None,
             piano: piano::Piano::default(),
+            paint: paint::Paint::default(),
             note_clipboard: Vec::new(),
             track: None,
             clip: None,
@@ -1276,6 +1280,7 @@ impl Drop for Studio {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.paint_tick(&ctx);
         self.poll();
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
@@ -1312,13 +1317,19 @@ impl eframe::App for Studio {
             let h = (ui.available_height() * 0.43)
                 .clamp(192., 390.)
                 .min(max_editor);
-            Panel::bottom("editor")
+            // Paint can take most of the window; it keeps its own panel size for that.
+            let tall = self.editor == Editor::Paint && self.paint.expanded;
+            let editor = Panel::bottom(if tall { "editor-tall" } else { "editor" })
                 .resizable(true)
-                .default_size(h)
                 .min_size(192.)
                 .max_size(max_editor)
-                .frame(frame(PANEL, 0, 0))
-                .show(ui, |ui| self.editor(ui, &doc));
+                .frame(frame(PANEL, 0, 0));
+            if tall {
+                editor.exact_size((ctx.content_rect().height() * 0.65).min(max_editor))
+            } else {
+                editor.default_size(h)
+            }
+            .show(ui, |ui| self.editor(ui, &doc));
             egui::CentralPanel::default()
                 .frame(frame(INK, 0, 0))
                 .show(ui, |ui| self.studio_view(ui, &doc));
@@ -1374,6 +1385,7 @@ impl eframe::App for Studio {
 
 impl Studio {
     /// WAV files dropped on the window join the project; over a track they become clips there.
+    /// A dropped picture opens in Paint, to be heard.
     fn dropped_files(&mut self, ctx: &Context) {
         let (files, at) = ctx.input(|i| {
             (
@@ -1385,6 +1397,12 @@ impl Studio {
                 i.pointer.latest_pos(),
             )
         });
+        let (images, files): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|path| dialogs::is_supported_image(path));
+        if let Some(image) = images.last() {
+            self.paint_image(image.clone());
+        }
         if files.is_empty() {
             return;
         }
@@ -1393,7 +1411,7 @@ impl Studio {
                 .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
         });
         if !other.is_empty() {
-            self.error("Nada takes WAV files. Convert other audio to WAV first.");
+            self.error("Nada takes WAV files, and PNG or JPEG pictures for Paint.");
         }
         if wavs.is_empty() {
             return;
