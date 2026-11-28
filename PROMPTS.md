@@ -221,3 +221,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 37
 
 > ja op alle effecten
+
+### 38
+
+> ja zet daarna verchillende neon instances in om alles nog eens goed na te kijken en te verbeteren
