@@ -780,6 +780,7 @@ fn unique_studio_folder(base: &str) -> Result<PathBuf, String> {
 
 /// A living alien starter universe in Free time: Chimera with Lissajous orbit, Memory, Gravity,
 /// a shimmer Reverb return, and spacious haunting notes so pressing Space sounds otherworldly.
+/// The phrase loops four times and `alive` lets each repeat breathe a little differently.
 pub fn chimera_seed_project() -> Project {
     use nada_core::project::{Bus, Device, NoteClip, Setting, Track};
 
@@ -851,6 +852,7 @@ pub fn chimera_seed_project() -> Project {
     let mut project = Project {
         tempo_bpm: 72.,
         key: "D Dorian".into(),
+        alive: 0.35,
         order: vec!["chimera".into()],
         return_order: vec!["room".into()],
         ..Project::default()
@@ -864,7 +866,8 @@ pub fn chimera_seed_project() -> Project {
             sends: BTreeMap::from([("room".into(), -7.)]),
             clips: vec![Clip::Notes(NoteClip {
                 start_beats: 0.,
-                length_beats: 16.,
+                length_beats: 64.,
+                loop_beats: Some(16.),
                 notes: "\
 0    D3  5.5  0.62
 0.5  A3  5.0  0.54
@@ -877,7 +880,6 @@ pub fn chimera_seed_project() -> Project {
 12.5 D4  3.2  0.48
 "
                 .into(),
-                ..NoteClip::default()
             })],
             ..Track::default()
         },
@@ -985,6 +987,10 @@ mod tests {
             "chimera"
         );
         assert_eq!(parsed.tracks["chimera"].fx.len(), 2);
+        assert_eq!(
+            parsed.alive, 0.35,
+            "the summoned phrase breathes on every repeat"
+        );
         assert!(parsed.returns.contains_key("room"));
         assert!(parsed.sections.is_empty());
         let session = Session::from_text(Path::new("."), &text).expect("session from seed");

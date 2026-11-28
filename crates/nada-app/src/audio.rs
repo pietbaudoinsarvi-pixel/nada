@@ -6,6 +6,7 @@ use crate::{
 use eframe::egui::Context;
 use nada_core::{
     Engine, Frame, SAMPLE_RATE,
+    devices::kala::KalaSnapshot,
     live::{self, Input, Live},
 };
 use std::{
@@ -44,6 +45,8 @@ pub enum AudioCommand {
     Watch(Option<Channel>, Vec<String>),
     /// Capture the last few seconds of master output (Shesha remainder).
     CaptureRemainder(f32),
+    /// Drop a stone into a Kala track's pool at x, y (0..1, y down) with a velocity.
+    DropStone(String, f32, f32, f32),
     Shutdown,
 }
 
@@ -62,6 +65,8 @@ pub struct Position {
     /// Input level while recording or monitoring.
     pub input: Option<Frame>,
     pub dropouts: u64,
+    /// The live pool of the selected track, when it is a Kala.
+    pub kala: Option<Box<KalaSnapshot>>,
 }
 
 pub enum Event {
@@ -344,6 +349,11 @@ impl Audio {
                     .unwrap_or_default();
                 emit(Event::Remainder(frames));
             }
+            AudioCommand::DropStone(track, x, y, velocity) => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.drop_stone(&track, x, y, velocity);
+                }
+            }
             AudioCommand::Shutdown => (),
         }
         Ok(())
@@ -593,6 +603,11 @@ impl Audio {
                 gr,
                 input,
                 dropouts: live.output_status().dropouts,
+                kala: self
+                    .selected
+                    .as_ref()
+                    .and_then(|track| live.take_kala_snapshot(track))
+                    .map(Box::new),
             };
             let decay = |next: &mut Frame, before: Frame| {
                 for (value, old) in next.iter_mut().zip(before) {

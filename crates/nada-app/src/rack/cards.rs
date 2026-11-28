@@ -1,4 +1,4 @@
-//! Rack cards for Chimera, NeuralAmp and the experimental effects.
+//! Rack cards for Chimera, Kala, NeuralAmp and the experimental effects.
 use super::*;
 use crate::panels::SoundDrag;
 use nada_core::devices::{
@@ -164,6 +164,66 @@ impl Studio {
             corners.to_vec()
         };
         self.edit(doc, project);
+    }
+
+    /// The golden ripple pool: the live Kala, and a surface to drop stones on.
+    pub(super) fn kala_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        channel: &Channel,
+        d: &'a Device,
+    ) -> Cow<'a, Device> {
+        let shown = self.device_with_drag(channel, "instrument", d);
+        let law = param_value(&shown, "law") as u8;
+        ui.add_space(4.);
+        ui.horizontal_top(|ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(175., 150.), Sense::click_and_drag());
+            let id = response.id.with("stone");
+            let mut last = ui.data(|m| m.get_temp(id)).unwrap_or([0.5; 2]);
+            if let (Some((xy, velocity)), Channel::Track(track)) =
+                (crate::pool::stone(&response, rect, &mut last), channel)
+            {
+                self.audio(AudioCommand::DropStone(
+                    track.clone(),
+                    xy[0],
+                    xy[1],
+                    velocity,
+                ));
+                ui.data_mut(|m| m.insert_temp(id, last));
+            }
+            response
+                .on_hover_cursor(CursorIcon::Crosshair)
+                .on_hover_text("Click or drag to drop stones into the pool");
+            let painter = ui.painter_at(rect.expand(1.));
+            painter.rect(rect, 6., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
+            // The audio thread watches the selected track, which is the one in the rack.
+            let live = self.position.kala.as_deref().copied();
+            let snapshot = live.unwrap_or_else(crate::pool::resting);
+            crate::pool::paint(&painter, rect.shrink(4.), &snapshot, law, 1.);
+            if live.is_some() {
+                ui.ctx().request_repaint();
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
+                let words = [
+                    ("Cycle", "A tala circles to sam; tihai cadences land on it"),
+                    (
+                        "Weave",
+                        "Two lanes interlock, three against two and further",
+                    ),
+                    ("Drop", "Stones bounce faster until rhythm turns to pitch"),
+                    ("Swarm", "Six nodes flock in and out of one pulse"),
+                    ("Mycelium", "Signals travel the threads and slow time"),
+                ];
+                let (name, line) = words[usize::from(law).min(4)];
+                ui.label(egui::RichText::new(name).size(13.).color(GOLD).strong());
+                ui.add(egui::Label::new(small(line)).wrap());
+                ui.add_space(2.);
+                ui.label(small("Click the pool to drop a stone"));
+            });
+        });
+        shown
     }
 
     /// Model pickers and the live transfer curve above the knobs.
