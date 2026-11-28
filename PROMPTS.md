@@ -309,3 +309,11 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 57
 
 > waar is nada shesha nu?
+
+### 58
+
+> krijg net een workflow fout mail van gh
+
+### 59
+
+> Ja maak een icoontje en zet hem in mn application finder

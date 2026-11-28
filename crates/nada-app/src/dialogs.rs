@@ -720,6 +720,7 @@ pub fn save_keys(path: &Path, keys: &[(&str, &str)]) -> Result<usize, String> {
         let mut draft_file = options.open(&draft)?;
         draft_file.write_all(file.to_string().as_bytes())?;
         draft_file.sync_all()?;
+        drop(draft_file);
         fs::rename(&draft, path)
     };
     write().map_err(|error| {

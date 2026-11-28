@@ -283,7 +283,7 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
 
 enum WsStream {
     Plain(TcpStream),
-    Tls(TlsStream<TcpStream>),
+    Tls(Box<TlsStream<TcpStream>>),
 }
 
 impl WsStream {
@@ -348,7 +348,7 @@ impl WsClient {
             let tls_stream = connector
                 .connect(&host, tcp)
                 .map_err(|_| "TLS handshake with Lyria RealTime failed")?;
-            WsStream::Tls(tls_stream)
+            WsStream::Tls(Box::new(tls_stream))
         } else {
             WsStream::Plain(tcp)
         };
