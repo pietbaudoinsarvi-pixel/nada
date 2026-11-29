@@ -534,3 +534,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 108
 
 > je hebt hydrogen de review laten doen laat gewoon fable 5.2 of sol 6.2 die doen
+
+### 109
+
+> always neon check as the last check
