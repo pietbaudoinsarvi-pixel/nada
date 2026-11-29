@@ -588,3 +588,29 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 121
 
 > ok dus laat ze als muzikant naar de app kijken. Zonder de og visie op te offeren. en doe dat zo: Jij kijkt er zelf naar en komt met ideeen en theorieen over verbeteringen, vervolgens stuur je dat naar opus 5.5 fable 5.2 sol 6.2 en astra 6.2 afwisselend en dan weer naar jezelf allemaal moeten ze hun best doen om te kijken hoe kunnen we de app zo goed mogelijk maken in het creeeren van ECHT nieuwe muziek zonder dat je muziek gestudeerd hoeft te hebben en hoe maken we het leuk en interactief en dynamisch en verzin nog meer manieren om het helemaal goed in te kaderen. Sterker nog stel me eerst maar ee nbunch meerkeuzevragen zodat je echt goed de prompts kan schrijven aan de anderen. Jullie moeten elkaars ideeen heen en weer sturen en steeds erop bouwen en het nog unieker en revolutionairder maken. eb je de vragen?
+
+### 122 (Interview-antwoorden voor de creatieve 5-modellen estafette)
+
+**Welke "eerste 60 seconden"-magie moet een niet-geschoolde maker direct voelen als hij Nada Shesha opent?**
+
+> Ik vind het zoals het is wel redelijk maar zit nu te denken aan nog een derde optie naast guide en studio: Een soort van guided method alleen dan generatief in de zin van: HEt laat je telkens kiezen uit een palet van mogelijkheden die je echt kan luisteren : ritmes, tonen geluiden structuren melodieeen hooks etc heel comprehensive en compleet en dan kies je telkens en aan het eind heb je een nummer. Maak dat en haal die knoppen chimera en first light weg uit het beginscherm en maak de suggesties anders maak de textbox groter de inspiratie moet niet zijn Osho+lovers of thawing obsidian ofzo maar het moet echt een stuk uit je gevoel zijn of wat dan ook het kan alles zijn maar gewoon een langer verhaal is beter dan twee van die bijvoegelijknaamwoorden enzo. Schrijf zoveel je kan zelfs! De LLM maakt er wel wat van. (Kan je trouwens ook de AGY cli aansluiten en de engine achter de agent overzetten naar de agy cli? (neon) Misschien is het zelfs nog beter om niet een enkele prompt in te voeren maar de agent zo te programmeren dat hij eerst drie keer antwoord of meerkeuzevragen met open optie stelt of vaker totdat de llm en jij beide vinden dat je eerste prompt goed genoeg is. Het begin moet je meteen in het gebruik van AI om muziek te maken trekken.
+
+**Wat betekent "ÉCHT nieuwe muziek" voor jou in de praktijk?**
+
+> Al die dingen kunnen meespelen. Ik vind onmogelijke kruisbestuivingen, dat deed me het meest. Ook klanken die fysiek niet kunnen bestaan en tijd en ritme maar dat tijd en ritme is wel een moeilijke want dat is niet altijd mooi dus daar moet over gespard worden als het een totale cacofonie word altijd is ook niet nice het moet een soort geordende chaos zijn en veel meer lagen hebben. Ik heb een idee analyseer lars zijn schilderijen eens. staan die op deze computer? en pas dan die principes toe op ideeen om nieuwe muziek te maken.
+
+**Welke interactieve "speel"-vormen vind je het leukst om uit te diepen of toe te voegen?**
+
+> ik denk dat ik stem en kweken het leukst vind om uit te diepen. MAar manieren vinden om speelvelden te laten werken met standaardinputapparaten en misschien mijn midi toetsenbord totaal anders te laten functioneren dan hij normaal doet als inputapparaat (velocitysensitive) lijkt me ook cool. Ik denk dat ritme in visuals laten analyseren door modellen en die dan toe laten passen op de gelaagdheid en structuur van je hele compositie in 1 druk ook interessant kan zijn. WElk model zou dat het bet analyseren?
+
+**Hoe streng moet het estafette-panel zijn op minimalisme en "geen clutter"?**
+
+> We gaan echt even heen en weer ik verwacht fundamenteel goede ideeen we limiteren ons niet tot 2-3 ze gaan gewoon vrij los en aan het eind presenteer jij alles en selecteren we samen met jouw recommendaties. Ik hou er trouwens niet van als er gewoon van die afgeronde knoppen " opgestapeld "  worden met vage namen zoals nu in het beginscherm het geval is.
+
+**Hoe wil je dat de estafette tussen Neon, Opus 5.5, Fable 5.2, Sol 6.2 en Astra 6.2 loopt?**
+
+> doe maar 2 rondes totaal vrij maar blijven fantaseren en onderzoeken en verbeteren (je kan ook onderzoek doen op internet naar rare tecnologieen waar niemand van afweet of exotische instrumenten voor unieke texturen he dat mag ieder ook doen in de estaffete.) En dan beoordelen we of we nog meer rondes willen doen of dat we gaan bouwen
+
+**Wat doen we met de 5 echte gebruikersbugs die Astra 6.2 net in ronde 23 vond?**
+
+> (Recommended) Laat Sol 6.2 die 5 echte gebruikersbugs eerst snel fixen (o.a. alien_sparks nootlengte, RAVE stereo-writer, 2 slider-randgevallen) en start tegelijk de 5-modellen estafette
