@@ -530,3 +530,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > also add standard western sounds to the percussion ok and your own percussion shots that dont exist yet
 > but also run through the guide mode yourself ok? wit dogfooding
+
+### 108
+
+> je hebt hydrogen de review laten doen laat gewoon fable 5.2 of sol 6.2 die doen
