@@ -584,3 +584,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 > ok op je ideeen maar hou het elegant he geen clutter.
 > laat sol bouwen trouwens jij orchestrate
 > wees even kritisch op jezelf werken die controlerondes nog? Is er een dieper fundamenteel patroon wat uit alle kapotte dingen komt wat misschien in de architectuur zelf aangepast moet worden. 22 is wel veel doet fable niet te moeilijk dat kan ie soms doen het moet wel elegant blijven
+
+### 121
+
+> ok dus laat ze als muzikant naar de app kijken. Zonder de og visie op te offeren. en doe dat zo: Jij kijkt er zelf naar en komt met ideeen en theorieen over verbeteringen, vervolgens stuur je dat naar opus 5.5 fable 5.2 sol 6.2 en astra 6.2 afwisselend en dan weer naar jezelf allemaal moeten ze hun best doen om te kijken hoe kunnen we de app zo goed mogelijk maken in het creeeren van ECHT nieuwe muziek zonder dat je muziek gestudeerd hoeft te hebben en hoe maken we het leuk en interactief en dynamisch en verzin nog meer manieren om het helemaal goed in te kaderen. Sterker nog stel me eerst maar ee nbunch meerkeuzevragen zodat je echt goed de prompts kan schrijven aan de anderen. Jullie moeten elkaars ideeen heen en weer sturen en steeds erop bouwen en het nog unieker en revolutionairder maken. eb je de vragen?
