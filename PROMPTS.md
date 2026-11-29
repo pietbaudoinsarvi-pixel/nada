@@ -570,3 +570,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 117
 
 > also let neon review the work you did last night in accordance with the original vision and let it extrapolate that vision while doing it in a fun way
+
+### 118
+
+> inderdaad gebruik nu iedere songkit als basis en doe er iets magisch mee met neurale netwerken e.d. en door texturen toe te voegen, heb je nog meer ideeen om de songkits nog beter te maken?
