@@ -578,3 +578,9 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 119
 
 > doe de rest van wat je voorsteld ook
+
+### 120
+
+> ok op je ideeen maar hou het elegant he geen clutter.
+> laat sol bouwen trouwens jij orchestrate
+> wees even kritisch op jezelf werken die controlerondes nog? Is er een dieper fundamenteel patroon wat uit alle kapotte dingen komt wat misschien in de architectuur zelf aangepast moet worden. 22 is wel veel doet fable niet te moeilijk dat kan ie soms doen het moet wel elegant blijven
