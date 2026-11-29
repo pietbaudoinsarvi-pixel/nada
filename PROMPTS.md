@@ -538,3 +538,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 109
 
 > always neon check as the last check
+
+### 110
+
+> kijk ook de ui nog een keer na op de desktop staat een screenshot met een hele lijst ui achtige skills ed gebruik ze allemaal vooral die van emil en make interfaces feel better. Verander alleen iets als het het niet slechter maakt
