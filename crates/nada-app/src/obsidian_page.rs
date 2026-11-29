@@ -202,7 +202,7 @@ fn advice_lines(answer: &str) -> Option<[String; 4]> {
 }
 
 impl Studio {
-    pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) {
+    pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) -> f32 {
         self.poll_start_advice();
         if let Some(path) = ui.input(|i| {
             i.raw
@@ -216,6 +216,7 @@ impl Studio {
             self.obsidian.pending_image = Some(path);
         }
         let width = (ui.available_width() - 96.).clamp(400., 1050.);
+        let mut links_top = ui.clip_rect().bottom();
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -239,12 +240,16 @@ impl Studio {
                                 self.socratic_margin(ui);
                             }
                             ui.add_space(36.);
-                            self.start_project_links(ui);
+                            let links = self.start_project_links(ui);
+                            if links.intersects(ui.clip_rect()) {
+                                links_top = links.top().max(ui.clip_rect().top());
+                            }
                         },
                     );
                     ui.add_space(28.);
                 });
             });
+        links_top
     }
 
     fn ink_stroke(&mut self, ui: &mut Ui) {
@@ -253,11 +258,26 @@ impl Studio {
         let enter_on_ink = ui
             .ctx()
             .memory(|m| m.focused().is_none_or(|id| id == response.id));
+        let holding = self.obsidian.ink.is_some();
         let keyboard = self.editor_keys(ui.ctx())
             && ui.input(|i| {
+                let touch = |key| {
+                    if holding {
+                        i.key_down(key)
+                    } else {
+                        // egui includes key repeats in key_pressed.
+                        i.key_pressed(key) && i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key { key: event_key, pressed: true, repeat: false, .. }
+                                if *event_key == key
+                        )
+                    })
+                    }
+                };
                 i.focused
                     && !i.modifiers.any()
-                    && (i.key_down(Key::Space) || i.key_down(Key::Enter) && enter_on_ink)
+                    && (touch(Key::Space) || touch(Key::Enter) && enter_on_ink)
             })
             && !self.agent_open;
         let now = Instant::now();
@@ -286,7 +306,10 @@ impl Studio {
                 ))));
             }
         }
-        if response.clicked() && !down && self.obsidian.last_lift != Some(now) {
+        if response.clicked_by(egui::PointerButton::Primary)
+            && !down
+            && self.obsidian.last_lift != Some(now)
+        {
             self.stop_start_sketch();
             self.obsidian.last_lift = Some(now);
             let frames = render_knock_release_preview(0.025, true, 174.61, 0.27);
@@ -580,7 +603,7 @@ impl Studio {
         self.obsidian.creating = false;
     }
 
-    fn start_project_links(&mut self, ui: &mut Ui) {
+    fn start_project_links(&mut self, ui: &mut Ui) -> egui::Rect {
         ui.horizontal_wrapped(|ui| {
             let kweek =
                 crate::glyphs::button(ui, crate::glyphs::Glyph::Kweek, "Naar Kweek", false, 0.0);
@@ -624,13 +647,46 @@ impl Studio {
                     }
                 }
             });
-        });
+        })
+        .response
+        .rect
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submitting_the_start_answer_does_not_start_ink_while_enter_is_held() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let enter = |pressed, repeat| egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        ui.studio.obsidian.input = "Wind".into();
+        ui.draw(vec![]);
+        ui.ctx
+            .memory_mut(|m| m.request_focus(egui::Id::unique("obsidian_answer")));
+        ui.draw(vec![enter(true, false)]);
+        assert_eq!(ui.studio.obsidian.conversation.turn(), 1);
+
+        ui.draw(vec![]);
+        assert!(ui.studio.obsidian.ink.is_none());
+        ui.draw(vec![enter(true, true)]);
+        assert!(ui.studio.obsidian.ink.is_none());
+
+        ui.draw(vec![enter(false, false)]);
+        ui.draw(vec![enter(true, false)]);
+        assert!(ui.studio.obsidian.ink.is_some());
+        ui.draw(vec![]);
+        assert!(ui.studio.obsidian.ink.is_some());
+        ui.draw(vec![enter(false, false)]);
+        assert!(ui.studio.obsidian.ink.is_none());
+    }
 
     #[test]
     fn start_page_clicks_reach_the_guide_with_the_entered_story() {

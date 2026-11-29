@@ -1064,10 +1064,6 @@ impl Studio {
             });
         });
     }
-    pub fn welcome(&mut self, ui: &mut Ui) {
-        self.obsidian_page(ui);
-    }
-
     pub fn sounds_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.painter().vline(
             ui.max_rect().left(),

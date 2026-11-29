@@ -117,8 +117,8 @@ if [ "$1" = "--model" ]; then
     echo "Unknown model gemini-4-neon" >&2
     exit 2
 fi
-[ "$#" = 2 ] && [ "$1" = "--" ] || exit 7
-case "$2" in
+[ "$#" = 0 ] || exit 7
+case "$(cat)" in
     *'Agent Nada'*'Current project.toml:'*'How do I hear the wood?'*) ;;
     *) exit 8 ;;
 esac
@@ -147,14 +147,45 @@ printf '\nListen for the ring after the lift.\n'
 
 #[cfg(unix)]
 #[test]
+fn agy_receives_a_large_prompt_on_stdin_with_no_prompt_arguments() {
+    let dir = ProjectDir::new();
+    let api = agy_fixture(
+        &dir,
+        r#"
+[ "$#" = 6 ] || exit 5
+dd if=/dev/zero bs=1024 count=192 2>/dev/null | tr '\000' x >&2
+[ "$(wc -c)" -gt 262144 ] || exit 6
+printf 'Received the complete prompt.\n'
+"#,
+    );
+    let message =
+        json!({"role": "user", "content": [{"type": "text", "text": "p".repeat(262_144)}]});
+    let mut events = Vec::new();
+    agy::turn(
+        api.agy.as_deref().unwrap(),
+        "auto",
+        &json!([]),
+        &[message],
+        &mut |event| events.push(event),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [Update::Event(Event::Text(answer))] if answer == "Received the complete prompt."
+    ));
+}
+
+#[cfg(unix)]
+#[test]
 fn cancelling_while_agy_is_running_returns_without_an_answer() {
     let dir = ProjectDir::new();
     let mut api = agy_fixture(
         &dir,
         r#"
-[ "$7" = "--" ] || exit 5
-echo "started" > "$0.started"
-exec sleep 30
+sleep 30 &
+printf '%s\n' "$!" > "$0.started"
+wait
 "#,
     );
     api.model = "auto".into();
@@ -162,7 +193,9 @@ exec sleep 30
     let begin = std::time::Instant::now();
     let outcome = std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !dir.0.join("agy.started").is_file() && begin.elapsed() < Duration::from_secs(2) {
+            while !fs::metadata(dir.0.join("agy.started")).is_ok_and(|file| file.len() > 0)
+                && begin.elapsed() < Duration::from_secs(2)
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             cancel.store(true, Ordering::Relaxed);
@@ -182,7 +215,19 @@ exec sleep 30
             Some(&cancel),
         )
     });
-    assert!(dir.0.join("agy.started").is_file());
+    let descendant = fs::read_to_string(dir.0.join("agy.started")).unwrap();
+    let pid = descendant.trim();
+    let status = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&status.stdout);
+    if !state.trim().is_empty() && !state.trim().starts_with('Z') {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", pid])
+            .status();
+        panic!("AGY descendant was still running after cancellation");
+    }
     assert!(outcome.err().unwrap().contains("Stopped assistant request"));
     assert!(begin.elapsed() < Duration::from_secs(3));
 }

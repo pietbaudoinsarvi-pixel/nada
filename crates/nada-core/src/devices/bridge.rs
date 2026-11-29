@@ -111,10 +111,15 @@ impl Contact {
         let m = controls.material;
         let contact = controls.contact;
         let motion = self.bodies[0][0].x - self.bodies[1][0].x;
-        let compression = (input + 0.34 * motion - gap).max(0.0);
+        // Motion colors the driven contact. The unforced modes exchange only stored energy.
+        let compression = (input + 0.34 * motion * input.abs().min(1.0) - gap).max(0.0);
         let knee = 0.1 + 2.0 * controls.curve;
         let force = contact * compression * compression / (knee + compression);
-        let velocity = input - self.previous;
+        let velocity = if input == 0.0 {
+            0.0
+        } else {
+            input - self.previous
+        };
         self.previous = input;
 
         let fundamental = TAU * controls.pitch_hz / RATE;
@@ -138,8 +143,8 @@ impl Contact {
         let [a, b] = &mut self.bodies;
         // An equal and opposite exchange of the two bodies' quadratures.
         let coupling = fundamental * (0.012 + contact * 0.025);
+        let direct = (1.0 - coupling * coupling).sqrt();
         for (a, b) in a.iter_mut().zip(b.iter_mut()) {
-            let direct = 1.0 - coupling * coupling * 0.5;
             (a.x, b.x) = (direct * a.x + coupling * b.x, direct * b.x - coupling * a.x);
             (a.y, b.y) = (direct * a.y + coupling * b.y, direct * b.y - coupling * a.y);
         }
@@ -352,6 +357,30 @@ mod tests {
 
     fn defaults() -> [f64; SPEC.params.len()] {
         std::array::from_fn(|i| SPEC.params[i].default)
+    }
+
+    #[test]
+    fn maximum_contact_decays_after_the_input_stops() {
+        let mut bridge = Bridge::new();
+        let mut params = [0.0; SPEC.params.len()];
+        params[Slot::pitch_hz as usize] = 440.0;
+        params[Slot::contact as usize] = 1.0;
+        params[Slot::mix as usize] = 1.0;
+        let rate = SAMPLE_RATE as usize;
+        for i in 0..rate / 10 {
+            let input = 0.5 * (TAU * 440.0 * i as f32 / RATE).sin();
+            bridge.process([input; 2], None, &params, false);
+        }
+        let tail = rate / 10;
+        let mut squares = 0.0;
+        for i in 0..3 * rate {
+            let output = bridge.process([0.0; 2], None, &params, false);
+            if i >= 3 * rate - tail {
+                squares += output[0].powi(2);
+            }
+        }
+        let rms = (squares / tail as f32).sqrt();
+        assert!(rms < 0.005, "tail RMS was {rms}");
     }
 
     #[test]

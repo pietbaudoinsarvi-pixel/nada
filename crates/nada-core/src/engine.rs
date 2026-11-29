@@ -37,7 +37,7 @@ pub(crate) enum FxOwner {
     Master,
 }
 
-fn frame_at(beat: f64, tempo: f64) -> u64 {
+pub(crate) fn frame_at(beat: f64, tempo: f64) -> u64 {
     (beat * (60.0 * f64::from(SAMPLE_RATE) / tempo)).round() as u64
 }
 

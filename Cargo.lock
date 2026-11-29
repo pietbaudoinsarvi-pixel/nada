@@ -1486,6 +1486,7 @@ name = "nada-agent"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "minreq",
  "nada-core",
  "nada-gen",

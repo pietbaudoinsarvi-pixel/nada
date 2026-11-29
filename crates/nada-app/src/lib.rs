@@ -24,6 +24,8 @@ mod project_io;
 mod rack;
 mod songkits_ui;
 mod stillness;
+#[cfg(test)]
+mod test_ui;
 mod theme;
 mod timeline;
 mod vibes;
@@ -2914,6 +2916,9 @@ impl Studio {
         ));
     }
     fn play(&mut self, on: bool) {
+        if on {
+            self.stop_craft_preview();
+        }
         self.running = on;
         self.audio(AudioCommand::Play(on));
         if !on {
@@ -3027,8 +3032,11 @@ impl Studio {
                 return;
             }
             let start = self.position.beat;
-            if !sketch && self.running {
-                self.play(false);
+            if !sketch {
+                self.stop_craft_preview();
+                if self.running {
+                    self.play(false);
+                }
             }
             self.audio(AudioCommand::Capture(
                 doc,
@@ -3715,13 +3723,13 @@ impl eframe::App for Studio {
         {
             self.panic_silence();
         }
-        Panel::bottom("status")
+        let status_bar = Panel::bottom("status")
             .exact_size(27.)
             .frame(frame(PANEL, 13, 0))
             .show(ui, |ui| self.status_bar(ui));
-        if self.stillness_frame(ui) {
+        if let Some(bottom_bar_top) = self.stillness_frame(ui) {
             self.visuals_listen(false);
-            self.show_info_view(&ctx);
+            self.show_info_view(&ctx, bottom_bar_top);
             self.agent_window(&ctx);
             return;
         }
@@ -3739,17 +3747,18 @@ impl eframe::App for Studio {
         } else {
             self.visuals_listen(false);
         }
-        if self.main_mode == MainMode::Kweek {
-            self.kweek_frame(ui);
+        let bottom_bar_top = if self.main_mode == MainMode::Kweek {
+            self.kweek_frame(ui)
         } else if self.main_mode == MainMode::Guide
             && let Some(doc) = self.doc.clone()
         {
-            egui::CentralPanel::default()
+            let guide = egui::CentralPanel::default()
                 .frame(frame(DARK, 0, 0))
                 .show(ui, |ui| self.guide_view(ui, &doc));
             self.dropped_files(&ctx);
+            guide.inner
         } else if let Some(doc) = self.doc.clone() {
-            Panel::bottom("prompt")
+            let prompt = Panel::bottom("prompt")
                 .exact_size(if self.pending_change.is_some() {
                     118.
                 } else {
@@ -3789,11 +3798,13 @@ impl eframe::App for Studio {
                 .frame(frame(INK, 0, 0))
                 .show(ui, |ui| self.studio_view(ui, &doc));
             self.dropped_files(&ctx);
+            prompt.response.rect.top()
         } else {
-            egui::CentralPanel::default()
+            let start = egui::CentralPanel::default()
                 .frame(frame(OBSIDIAN, 0, 0))
-                .show(ui, |ui| self.welcome(ui));
-        }
+                .show(ui, |ui| self.obsidian_page(ui));
+            start.inner.min(status_bar.response.rect.top())
+        };
         self.dialogs(&ctx);
         self.songkits_window(&ctx);
         if self.main_mode != MainMode::Guide {
@@ -3802,7 +3813,7 @@ impl eframe::App for Studio {
         if self.main_mode != MainMode::Kweek {
             self.stop_kweek_audition();
         }
-        self.show_info_view(&ctx);
+        self.show_info_view(&ctx, bottom_bar_top);
         self.agent_window(&ctx);
         if self.editor_keys(&ctx)
             && self.doc.is_some()

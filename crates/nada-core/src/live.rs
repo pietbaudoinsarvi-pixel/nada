@@ -17,8 +17,8 @@ use std::{
     sync::{
         Arc,
         atomic::{
-            AtomicBool, AtomicU32, AtomicU64,
-            Ordering::{Acquire, Relaxed, Release},
+            AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
             fence,
         },
     },
@@ -367,6 +367,10 @@ struct Player {
     current: Box<Deck>,
     cut: Declick,
     commands: Consumer<Command>,
+    panic_pending: Arc<AtomicBool>,
+    panic_through: Arc<AtomicUsize>,
+    processed: usize,
+    panic_boundary: Option<usize>,
     retired: Producer<Box<Deck>>,
     retired_sounds: Producer<Arc<[Frame]>>,
     retired_monitors: Producer<Consumer<Frame>>,
@@ -397,6 +401,16 @@ impl Player {
     }
 
     fn commands(&mut self) {
+        if self.panic_pending.swap(false, AcqRel) {
+            let boundary = self.panic_through.load(Relaxed);
+            let remaining = boundary.wrapping_sub(self.processed);
+            // If the boundary passed, the queue nudge already applied Panic.
+            if remaining <= COMMANDS {
+                self.panic();
+                self.panic_boundary = (remaining != 0).then_some(boundary);
+            }
+        }
+        let start = self.processed;
         for _ in 0..self.commands.slots() {
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
                 break;
@@ -414,12 +428,22 @@ impl Player {
                 break;
             }
             match self.commands.pop().expect("peeked command") {
-                Command::Panic => self.panic(),
+                Command::Panic => {
+                    // A request can arrive after the block's flag check.
+                    if self.panic_pending.load(Relaxed) {
+                        self.panic();
+                    }
+                }
                 Command::Running(on) => {
                     if !on && self.running {
                         self.current.engine.silence_sequence();
                     }
                     if on && !self.running {
+                        let preview = &mut self.auditions[PREVIEW_LANE];
+                        if preview.repeat {
+                            preview.cut.start(EDGE);
+                            preview.cursor = usize::MAX;
+                        }
                         let pos = self.current.engine.position();
                         self.current.engine.seek(pos, true, TRANSITION);
                     }
@@ -449,7 +473,11 @@ impl Player {
                         self.retired_sounds.push(previous).expect("free sound slot");
                     }
                     voice.cut.start(EDGE);
-                    voice.cursor = 0;
+                    voice.cursor = if repeat && self.running {
+                        usize::MAX
+                    } else {
+                        0
+                    };
                     voice.repeat = repeat;
                 }
                 Command::Monitor(rx) => {
@@ -484,6 +512,16 @@ impl Player {
                     self.retired.push(old).expect("free retirement slot");
                 }
             }
+            self.processed = self.processed.wrapping_add(1);
+            if self.panic_boundary == Some(self.processed) {
+                self.panic_boundary = None;
+                self.panic();
+            }
+        }
+        // A blocked retirement can leave older commands queued for another
+        // block. Keep them from restarting voices before the panic boundary.
+        if self.panic_boundary.is_some() && self.processed != start {
+            self.panic();
         }
     }
 
@@ -622,6 +660,9 @@ impl NullOutput {
 /// Commands take effect at the next block (up to 128 engine frames plus device latency).
 pub struct Live {
     commands: Producer<Command>,
+    panic_pending: Arc<AtomicBool>,
+    panic_through: Arc<AtomicUsize>,
+    submitted: usize,
     retired: Consumer<Box<Deck>>,
     retired_sounds: Consumer<Arc<[Frame]>>,
     retired_monitors: Consumer<Consumer<Frame>>,
@@ -659,6 +700,8 @@ impl Live {
         let tracks = Self::tracks(&deck.engine);
         let position = Arc::new(AtomicU64::new(deck.engine.position()));
         let (commands, rx) = RingBuffer::new(COMMANDS);
+        let panic_pending = Arc::new(AtomicBool::new(false));
+        let panic_through = Arc::new(AtomicUsize::new(0));
         let (tx, retired) = RingBuffer::new(COMMANDS + 2);
         let (sound_tx, retired_sounds) = RingBuffer::new(COMMANDS);
         let (mon_tx, retired_monitors) = RingBuffer::new(COMMANDS);
@@ -670,6 +713,9 @@ impl Live {
             Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let live = Self {
             commands,
+            panic_pending: panic_pending.clone(),
+            panic_through: panic_through.clone(),
+            submitted: 0,
             retired,
             retired_sounds,
             retired_monitors,
@@ -697,6 +743,10 @@ impl Live {
             current: deck,
             cut: Default::default(),
             commands: rx,
+            panic_pending,
+            panic_through,
+            processed: 0,
+            panic_boundary: None,
             retired: tx,
             retired_sounds: sound_tx,
             retired_monitors: mon_tx,
@@ -759,9 +809,17 @@ impl Live {
     }
     fn send(&mut self, c: Command) -> Result<(), String> {
         self.check()?;
-        self.commands
-            .push(c)
-            .map_err(|_| "audio command queue is full".into())
+        self.enqueue(c)
+            .then_some(())
+            .ok_or_else(|| "audio command queue is full".into())
+    }
+    fn enqueue(&mut self, command: Command) -> bool {
+        if self.commands.push(command).is_ok() {
+            self.submitted = self.submitted.wrapping_add(1);
+            true
+        } else {
+            false
+        }
     }
     /// Service device recovery and retire old projects on the control thread.
     pub fn check(&mut self) -> Result<(), String> {
@@ -823,7 +881,11 @@ impl Live {
     }
     /// Stop transport, release every voice and discard all effect tails.
     pub fn panic(&mut self) -> Result<(), String> {
-        self.send(Command::Panic)
+        self.panic_through.store(self.submitted, Relaxed);
+        self.panic_pending.store(true, Release);
+        self.check()?;
+        self.enqueue(Command::Panic);
+        Ok(())
     }
     /// Play a sound at half amplitude without moving the transport.
     pub fn audition(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
@@ -834,6 +896,7 @@ impl Live {
         })
     }
 
+    /// Repeat a preview at half amplitude while the transport is stopped.
     pub fn audition_loop(&mut self, sound: Arc<[Frame]>) -> Result<(), String> {
         self.send(Command::Audition {
             lane: PREVIEW_LANE,
@@ -1211,6 +1274,11 @@ kind='synth'
             live.audition(Some(Arc::clone(&audition))).unwrap();
             output.render(&mut block);
             assert!(block.iter().any(|f| f[0].abs() > 0.04));
+            if running {
+                for _ in 0..COMMANDS {
+                    live.play().unwrap();
+                }
+            }
             live.panic().unwrap();
             output.render(&mut block);
             assert!(block[480..].iter().all(|f| *f == [0.0; 2]));

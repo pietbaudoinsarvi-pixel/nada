@@ -236,6 +236,27 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::{TestUi, text_rect};
+
+    #[test]
+    fn raising_ear_in_default_kweek_renders_before_the_edit_is_reloaded() {
+        let mut ui = TestUi::new();
+        let original = ui.open_empty_project();
+        ui.studio.main_mode = crate::MainMode::Kweek;
+        ui.studio.ear.tap(1., 0., original.project.tempo_bpm, false);
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Til op (Raise)").center());
+
+        assert!(ui.studio.pending);
+        assert_eq!(ui.studio.track, Some(model::Channel::Track("Ear".into())));
+        assert!(std::sync::Arc::ptr_eq(
+            ui.studio.doc.as_ref().unwrap(),
+            &original
+        ));
+        assert!(ui.commands.try_iter().any(|command| matches!(
+            command, crate::Command::Edit(_, project) if project.tracks.contains_key("Ear")
+        )));
+    }
 
     #[test]
     fn raise_keeps_relative_beats_and_accents_in_an_editable_clip() {

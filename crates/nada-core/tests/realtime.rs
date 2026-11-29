@@ -66,6 +66,48 @@ fn callback(null: &mut nada_core::live::NullOutput, out: &mut [[f32; 2]]) {
         "callback allocated or freed memory"
     );
 }
+
+#[test]
+fn transport_cuts_repeating_auditions_and_ignores_new_ones_while_running() {
+    let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+    let (mut live, mut output) = nada_core::live::Live::null(engine);
+    let mut block = [[0.0; 2]; 1024];
+    let sound = std::sync::Arc::from(vec![[0.4; 2]; 1024]);
+    live.audition_loop(std::sync::Arc::clone(&sound)).unwrap();
+    callback(&mut output, &mut block);
+    assert!(level(&block) > 0.1);
+
+    live.play().unwrap();
+    callback(&mut output, &mut block);
+    assert_eq!(level(&block[480..]), 0.0);
+    live.audition_loop(sound).unwrap();
+    callback(&mut output, &mut block);
+    assert_eq!(level(&block), 0.0);
+}
+
+#[test]
+fn panic_stops_audio_allocation_free_even_with_a_saturated_command_queue() {
+    let (mut live, mut output) = nada_core::live::Live::null(keys(120.0, 0.0));
+    let mut block = [[0.0; 2]; 1024];
+    live.play().unwrap();
+    callback(&mut output, &mut block);
+    assert!(level(&block) > 0.01);
+
+    live.audition_loop(vec![[0.4; 2]; 1024].into()).unwrap();
+    for _ in 1..256 {
+        live.play().unwrap();
+    }
+    assert!(live.play().is_err());
+    live.panic().unwrap();
+    let pos = live.position();
+    callback(&mut output, &mut block);
+    assert_eq!(live.position(), pos);
+    assert_eq!(level(&block), 0.0);
+
+    live.play().unwrap();
+    callback(&mut output, &mut block);
+    assert!(live.position() > pos);
+}
 fn level(wave: &[[f32; 2]]) -> f32 {
     wave.iter().flatten().map(|x| x.abs()).fold(0., f32::max)
 }

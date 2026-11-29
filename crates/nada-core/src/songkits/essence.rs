@@ -2,6 +2,7 @@ use super::SongKitId;
 use crate::{
     SAMPLE_RATE,
     e8_ontology::{RootId, cadence_resolve, coxeter_next, dot, roots},
+    engine::frame_at,
     project::{Bus, Clip, Project, Setting, TidePoint, Track, WarpLink, parse_tuned_notes},
     rigs::{MAX_WRITTEN_E8_BARS, append_named_fx, clip_end, device, e8_device},
 };
@@ -328,20 +329,27 @@ fn number(value: f64) -> Setting {
     Setting::Number(value)
 }
 
-fn value_at(points: &[(f64, Setting)], beat: f64, base: f64, discrete: bool) -> f64 {
-    let index = points.partition_point(|(t, _)| *t <= beat);
+fn value_at(points: &[(u64, &Setting)], frame: u64, base: f64, discrete: bool) -> f64 {
+    let index = points.partition_point(|(t, _)| *t <= frame);
     let Some((left, value)) = index.checked_sub(1).and_then(|i| points.get(i)) else {
         return base;
     };
-    let value = match *value {
+    let value = match **value {
         Setting::Number(n) => n,
         Setting::Switch(b) => f64::from(b),
         _ => base,
     };
     if !discrete && let Some(&(right, Setting::Number(end))) = points.get(index) {
-        return value + (end - value) * (beat - left) / (right - left);
+        return value + (end - value) * (frame - left) as f64 / (right - left) as f64;
     }
     value
+}
+
+fn frame_lane(points: &[(f64, Setting)], tempo: f64) -> Vec<(u64, &Setting)> {
+    points
+        .iter()
+        .map(|(beat, value)| (frame_at(*beat, tempo), value))
+        .collect()
 }
 
 fn layer_lane(
@@ -350,23 +358,42 @@ fn layer_lane(
     base: f64,
     shape: &[(f64, Setting)],
     discrete: bool,
-    beat_per_frame: f64,
+    tempo: f64,
     combine: impl Fn(f64, f64) -> f64,
 ) {
     let lane = track.automation.entry(key.into()).or_default();
-    let beats: BTreeMap<_, _> = lane
+    let existing = frame_lane(lane, tempo);
+    let overlay = frame_lane(shape, tempo);
+    let mut beats: BTreeMap<_, _> = lane
         .iter()
         .chain(shape)
-        .map(|&(t, _)| ((t / beat_per_frame).round() as u64, t))
+        .map(|&(beat, _)| (frame_at(beat, tempo), beat))
         .collect();
+    if !discrete {
+        // Before its first point each lane holds its static value. Preserve that
+        // edge when the other lane supplies an earlier interpolation point.
+        for points in [&existing, &overlay] {
+            if let Some(&(first, _)) = points.first()
+                && let Some(before) = first.checked_sub(1)
+                && beats
+                    .first_key_value()
+                    .is_some_and(|(&frame, _)| frame < first)
+            {
+                let beat = before as f64 / (60.0 * f64::from(SAMPLE_RATE) / tempo);
+                if frame_at(beat, tempo) == before {
+                    beats.entry(before).or_insert(beat);
+                }
+            }
+        }
+    }
     *lane = beats
-        .into_values()
-        .map(|beat| {
+        .into_iter()
+        .map(|(frame, beat)| {
             (
                 beat,
                 number(combine(
-                    value_at(lane, beat, base, discrete),
-                    value_at(shape, beat, 0.0, discrete),
+                    value_at(&existing, frame, base, discrete),
+                    value_at(&overlay, frame, 0.0, discrete),
                 )),
             )
         })
@@ -398,7 +425,7 @@ impl Form {
             track.gain_db,
             &shape,
             false,
-            self.beat_per_frame,
+            self.tempo,
             |base, extra| (base + extra).clamp(-96.0, 24.0),
         );
     }
@@ -415,7 +442,7 @@ impl Form {
                 f64::from(track.mute),
                 &[(start, number(1.0)), (end, number(0.0))],
                 true,
-                self.beat_per_frame,
+                self.tempo,
                 f64::max,
             );
         } else {
@@ -825,6 +852,52 @@ notes = '''
     }
 
     #[test]
+    fn mute_overlay_keeps_an_existing_mute_on_the_gate_end_frame() {
+        let mut project = bare();
+        project.tempo_bpm = 120.0;
+        project
+            .tracks
+            .get_mut("lead")
+            .unwrap()
+            .automation
+            .insert("mute".into(), vec![(4.000001, Setting::Switch(true))]);
+        let plan = blend_essences(&[(SongKitId::InfectedMushroom, 1.0)]).unwrap();
+        let project = drape_songkit_essence(&project, &plan, 1.0, &BTreeMap::new()).unwrap();
+        let lane = frame_lane(
+            &project.tracks["lead"].automation["mute"],
+            project.tempo_bpm,
+        );
+        assert_eq!(value_at(&lane, 89_999, 0.0, true), 0.0);
+        assert_eq!(value_at(&lane, 90_000, 0.0, true), 1.0);
+        assert_eq!(value_at(&lane, 96_000, 0.0, true), 1.0);
+        assert_eq!(value_at(&lane, 192_000, 0.0, true), 1.0);
+    }
+
+    #[test]
+    fn continuous_overlay_preserves_the_static_gain_until_the_first_jump() {
+        let mut track = Track {
+            gain_db: -96.0,
+            ..Default::default()
+        };
+        track
+            .automation
+            .insert("gain_db".into(), vec![(8.0, number(0.0))]);
+        let form = Form {
+            algo: FormAlgo::Stasis,
+            strength: 1.0,
+            beat_per_frame: 1.0 / 24_000.0,
+            bar: 4.0,
+            tempo: 120.0,
+        };
+        form.apply(&mut track, TrackRole::Lead, 0);
+        let lane = frame_lane(&track.automation["gain_db"], form.tempo);
+        for frame in [0, 96_000, 191_999] {
+            assert_eq!(value_at(&lane, frame, track.gain_db, false), -96.0);
+        }
+        assert_eq!(value_at(&lane, 192_000, track.gain_db, false), -12.0);
+    }
+
+    #[test]
     fn all_essences_are_distinct_preserve_material_and_change_a_four_bar_render() {
         let original = bare();
         let text = original.to_text().unwrap();
@@ -1014,10 +1087,12 @@ notes = '''
         );
         let plan = blend_essences(&[(SongKitId::InfectedMushroom, 1.0)]).unwrap();
         let p = drape_songkit_essence(&p, &plan, 1.0, &BTreeMap::new()).unwrap();
-        let lane = &p.tracks["lead"].automation["mute"];
-        assert_eq!(value_at(lane, 2.1, 0.0, true), 1.0);
-        assert_eq!(value_at(lane, 3.9, 0.0, true), 1.0);
-        assert_eq!(value_at(lane, 4.0, 0.0, true), 0.0);
-        assert_eq!(value_at(lane, 5.2, 0.0, true), 1.0);
+        let lane = frame_lane(&p.tracks["lead"].automation["mute"], p.tempo_bpm);
+        for (beat, expected) in [(2.1, 1.0), (3.9, 1.0), (4.0, 0.0), (5.2, 1.0)] {
+            assert_eq!(
+                value_at(&lane, frame_at(beat, p.tempo_bpm), 0.0, true),
+                expected
+            );
+        }
     }
 }

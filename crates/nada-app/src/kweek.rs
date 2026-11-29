@@ -854,7 +854,7 @@ impl Studio {
         true
     }
 
-    pub(crate) fn kweek_frame(&mut self, ui: &mut Ui) {
+    pub(crate) fn kweek_frame(&mut self, ui: &mut Ui) -> f32 {
         if self.doc.is_none() {
             self.poll_start_advice();
         }
@@ -885,7 +885,7 @@ impl Studio {
         }
 
         let tray_height = if self.kweek.tray.is_some() { 88. } else { 43. };
-        egui::Panel::bottom("kweek_tray")
+        let tray = egui::Panel::bottom("kweek_tray")
             .exact_size(tray_height)
             .show_separator_line(false)
             .frame(frame(OBSIDIAN, 25, 9).stroke(egui::Stroke::new(1., SOFT_LINE)))
@@ -909,6 +909,7 @@ impl Studio {
                     });
             });
         self.kweek_audition_tick(ui.ctx());
+        tray.response.rect.top()
     }
 
     fn kweek_grounds(&mut self, ui: &mut Ui) {
@@ -1046,11 +1047,13 @@ impl Studio {
                 _ => None,
             };
             let accepts = |name: &&String| {
-                !percussion
-                    || doc.project.tracks[*name]
-                        .instrument
-                        .as_ref()
-                        .is_some_and(|i| matches!(i.kind.as_str(), "drums" | "kit" | "kala"))
+                doc.project.tracks.get(*name).is_some_and(|track| {
+                    !percussion
+                        || track
+                            .instrument
+                            .as_ref()
+                            .is_some_and(|i| matches!(i.kind.as_str(), "drums" | "kit" | "kala"))
+                })
             };
             selected
                 .filter(accepts)

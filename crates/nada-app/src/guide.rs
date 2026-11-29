@@ -1219,7 +1219,7 @@ impl Studio {
     }
 
     /// Full single-focus `Guide` creation sanctuary.
-    pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+    pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
         if self.running
             || self.ask_job.is_some()
             || self.master_job.is_some()
@@ -1742,6 +1742,7 @@ impl Studio {
                 }
             },
         );
+        coach_bar.top()
     }
 
     /// Unobtrusive audio-reactive Wekker whisper chip based on live engine telemetry & project state.

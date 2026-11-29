@@ -127,7 +127,7 @@ impl Studio {
         });
     }
 
-    pub(crate) fn show_info_view(&mut self, ctx: &Context) {
+    pub(crate) fn show_info_view(&mut self, ctx: &Context, bottom_bar_top: f32) {
         if !self.info_view {
             self.last_hover_info = None;
             return;
@@ -139,15 +139,16 @@ impl Studio {
             return;
         };
         let mut ask = false;
-        let (corner, offset) = if self.stillness {
-            (Align2::RIGHT_BOTTOM, vec2(-12., -76.))
-        } else if self.main_mode == MainMode::Kweek {
-            (Align2::RIGHT_BOTTOM, vec2(-12., -126.))
+        let (corner, x) = if self.stillness || self.main_mode == MainMode::Kweek {
+            (Align2::RIGHT_BOTTOM, -12.)
         } else {
-            (Align2::LEFT_BOTTOM, vec2(12., -34.))
+            (Align2::LEFT_BOTTOM, 12.)
         };
         Area::new(egui::Id::unique("nada_info_view"))
-            .anchor(corner, offset)
+            .anchor(
+                corner,
+                vec2(x, bottom_bar_top - ctx.content_rect().bottom() - 7.),
+            )
             .order(Order::Foreground)
             .movable(false)
             .show(ctx, |ui| {
@@ -177,12 +178,23 @@ impl Studio {
 
     pub(crate) fn agent_window(&mut self, ctx: &Context) {
         if !self.agent_open {
+            self.agent_focus = false;
             return;
+        }
+        let id = egui::Id::unique("nada_agent_window");
+        // Earlier versions allowed this window to be collapsed.
+        if let Some(mut state) =
+            egui::collapsing_header::CollapsingState::load(ctx, id.with("collapsing"))
+            && !state.is_open()
+        {
+            state.set_open(true);
+            state.store(ctx);
         }
         let mut open = self.agent_open;
         egui::Window::new("Agent Nada")
-            .id(egui::Id::unique("nada_agent_window"))
+            .id(id)
             .open(&mut open)
+            .collapsible(false)
             .default_width(460.)
             .default_pos(egui::pos2(
                 (ctx.content_rect().right() - 500.).max(16.),
@@ -214,7 +226,7 @@ impl Studio {
                         .desired_rows(3)
                         .hint_text("Wat wil je muzikaal onderzoeken?"),
                 );
-                if std::mem::take(&mut self.agent_focus) {
+                if self.agent_focus {
                     response.request_focus();
                 }
                 if busy {
@@ -231,6 +243,7 @@ impl Studio {
                     }
                 }
             });
+        self.agent_focus = false;
         self.agent_open = open;
     }
 }
@@ -238,7 +251,109 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::{TestUi, text_rect};
     use egui::{Event, RawInput};
+
+    #[test]
+    fn info_view_clears_bottom_controls_in_each_mode_at_1080_by_620() {
+        let mut ui = TestUi::new();
+        ui.studio.info_view = true;
+        ui.studio.last_hover_info = Some(HoverInfo {
+            title: "Info View".into(),
+            body: "Read about the active control.".into(),
+            tip: None,
+        });
+        let card = |ctx: &Context| {
+            egui::AreaState::load(ctx, egui::Id::unique("nada_info_view"))
+                .unwrap()
+                .rect()
+        };
+        ui.draw(vec![]);
+        let frame = ui.draw(vec![]);
+        for link in ["Naar Kweek", "Open een project…", "Recent", "Voorbeelden"] {
+            assert!(!card(&ui.ctx).intersects(text_rect(&frame, link)), "{link}");
+        }
+
+        let doc = ui.open_empty_project();
+        let proposed = "tempo_bpm = 132";
+        let change = PendingChange {
+            dir: doc.dir.clone(),
+            original_text: doc.text.clone(),
+            proposed_text: proposed.into(),
+            generated_files: vec![],
+            diff: nada_agent::ProjectDiff::between(&doc.text, proposed),
+            wrote_full_project: false,
+        };
+        for preview in [false, true] {
+            ui.studio.pending_change = preview.then(|| Box::new(change.clone()));
+            for (mode, controls) in [
+                (MainMode::Studio, ["Before", "After"]),
+                (MainMode::Guide, ["Voor", "Na"]),
+            ] {
+                ui.studio.main_mode = mode;
+                ui.draw(vec![]);
+                let frame = ui.draw(vec![]);
+                let card = card(&ui.ctx);
+                let prompt = ui
+                    .ctx
+                    .read_response(egui::Id::unique("nada_prompt"))
+                    .unwrap();
+                assert!(
+                    card.bottom() < prompt.rect.top(),
+                    "{mode:?}, preview={preview}"
+                );
+                if preview {
+                    for control in controls {
+                        assert!(
+                            card.bottom() < text_rect(&frame, control).top(),
+                            "{control}"
+                        );
+                    }
+                }
+            }
+        }
+        ui.studio.main_mode = MainMode::Kweek;
+        for stillness in [false, true] {
+            ui.studio.stillness = stillness;
+            ui.draw(vec![]);
+            let frame = ui.draw(vec![]);
+            assert!(card(&ui.ctx).bottom() < text_rect(&frame, "Tik").top());
+        }
+    }
+
+    #[test]
+    fn agent_window_reopens_old_collapsed_state_and_cannot_collapse_again() {
+        use egui::collapsing_header::CollapsingState;
+
+        let mut ui = TestUi::new();
+        let window = egui::Id::unique("nada_agent_window");
+        let collapsing = window.with("collapsing");
+        let mut state = CollapsingState::load_with_default_open(&ui.ctx, collapsing, false);
+        state.set_open(false);
+        state.store(&ui.ctx);
+        ui.studio.agent_open = true;
+        ui.studio.agent_focus = true;
+        ui.draw(vec![]);
+        assert!(!ui.studio.agent_focus);
+        assert!(
+            CollapsingState::load(&ui.ctx, collapsing)
+                .unwrap()
+                .is_open()
+        );
+
+        ui.draw(vec![]);
+        let rect = egui::AreaState::load(&ui.ctx, window).unwrap().rect();
+        let title = egui::pos2(rect.center().x, rect.top() + 12.);
+        ui.click(title);
+        ui.click(title);
+        assert!(
+            CollapsingState::load(&ui.ctx, collapsing)
+                .unwrap()
+                .is_open()
+        );
+        ui.draw(vec![]);
+        assert!(ui.studio.editor_keys(&ui.ctx));
+    }
 
     #[test]
     fn hover_captures_title_body_and_tip() {

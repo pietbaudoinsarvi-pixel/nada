@@ -4,10 +4,10 @@ use crate::{Event, Result, Update, check_cancel};
 use serde_json::{Value, json};
 use std::{
     env,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::{atomic::AtomicBool, mpsc},
+    sync::atomic::AtomicBool,
     thread,
     time::Duration,
 };
@@ -144,73 +144,90 @@ fn run(
         ])
         .current_dir(env::temp_dir())
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(model) = model {
         command.args(["--model", model]);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = command
-        .args(["--", prompt])
         .spawn()
         .map_err(|error| format!("Could not start AGY CLI: {error}"))?;
 
-    // Drain both streams concurrently so AGY can write a long answer or error
-    // while the caller polls cancellation and retains ownership of the child.
+    // Move all three pipes concurrently so a large prompt and a verbose child
+    // cannot block each other while the caller polls cancellation.
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let prompt = prompt.as_bytes().to_owned();
+    let stdin = thread::spawn(move || stdin.write_all(&prompt));
     let stdout = read_pipe(child.stdout.take().expect("piped stdout"));
     let stderr = read_pipe(child.stderr.take().expect("piped stderr"));
     let result = (|| {
         let mut status = None;
-        let mut output = None;
-        let mut errors = None;
         loop {
             check_cancel(cancel)?;
             if status.is_none() {
                 status = child.try_wait().map_err(|error| error.to_string())?;
             }
-            collect(&stdout, &mut output)?;
-            collect(&stderr, &mut errors)?;
-            if let (Some(status), Some(stdout), Some(stderr)) = (status, &mut output, &mut errors) {
-                return Ok(Output {
-                    status,
-                    stdout: std::mem::take(stdout),
-                    stderr: std::mem::take(stderr),
-                });
+            if let Some(status) = status
+                && stdin.is_finished()
+                && stdout.is_finished()
+                && stderr.is_finished()
+            {
+                return Ok(status);
             }
             thread::sleep(Duration::from_millis(15));
         }
     })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+    let status = match result {
+        Ok(status) => status,
+        Err(error) => {
+            #[cfg(unix)]
+            {
+                // SAFETY: process_group(0) made the child's PID its process group.
+                // The group can still hold the pipes after its leader has exited.
+                unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            #[cfg(unix)]
+            {
+                let _ = stdin.join();
+                let _ = stdout.join();
+                let _ = stderr.join();
+            }
+            return Err(error);
+        }
+    };
+    let written = join_pipe(stdin);
+    let stdout = join_pipe(stdout)?;
+    let stderr = join_pipe(stderr)?;
+    // An early failure (such as an unknown model) may close stdin before the
+    // write completes. Preserve its CLI diagnostic for the model retry.
+    if status.success() {
+        written?;
     }
-    result
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
-fn read_pipe(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<String>> {
-    let (send, receive) = mpsc::channel();
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        let output = pipe
-            .read_to_end(&mut bytes)
-            .map(|_| String::from_utf8_lossy(&bytes).into_owned());
-        let _ = send.send(output);
-    });
-    receive
+        pipe.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
 }
 
-fn collect(
-    pipe: &mpsc::Receiver<std::io::Result<String>>,
-    output: &mut Option<String>,
-) -> Result<()> {
-    if output.is_none() {
-        match pipe.try_recv() {
-            Ok(result) => *output = Some(result.map_err(|error| error.to_string())?),
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("AGY output pipe closed unexpectedly.".into());
-            }
-        }
-    }
-    Ok(())
+fn join_pipe<T>(pipe: thread::JoinHandle<io::Result<T>>) -> Result<T> {
+    pipe.join()
+        .map_err(|_| "AGY pipe worker stopped unexpectedly.".to_owned())?
+        .map_err(|error| format!("AGY pipe I/O failed: {error}"))
 }

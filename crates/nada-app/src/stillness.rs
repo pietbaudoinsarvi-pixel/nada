@@ -567,25 +567,25 @@ impl Studio {
         };
     }
 
-    /// Tab enters. Inside, the stillness is the whole frame; says whether it was.
-    pub(crate) fn stillness_frame(&mut self, ui: &mut Ui) -> bool {
+    /// Tab enters. If Stillness draws the frame, return the top of its bottom bar.
+    pub(crate) fn stillness_frame(&mut self, ui: &mut Ui) -> Option<f32> {
         let ctx = ui.ctx().clone();
         let Some(doc) = self.doc.clone() else {
             if self.stillness {
                 self.stillness = false;
                 ctx.set_cursor_icon(CursorIcon::Default);
             }
-            return false;
+            return None;
         };
         if !self.stillness {
             if !(self.editor_keys(&ctx)
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)))
             {
-                return false;
+                return None;
             }
             self.enter_stillness();
         }
-        egui::Panel::bottom("stillness_ear")
+        let ear_bar = egui::Panel::bottom("stillness_ear")
             .exact_size(39.)
             .show_separator_line(false)
             .frame(crate::theme::frame(OBSIDIAN, 16, 7))
@@ -676,7 +676,7 @@ impl Studio {
             self.shortcuts(&ctx);
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        true
+        Some(ear_bar.response.rect.top())
     }
 }
 

@@ -390,7 +390,10 @@ impl Studio {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             let listening = self.guide.crafter.listening;
-            let preview = ui.toggle_value(&mut self.guide.crafter.listening, "Proefluister");
+            let preview = ui.add_enabled_ui(
+                !self.running && self.audio_capture != Some(false),
+                |ui| ui.toggle_value(&mut self.guide.crafter.listening, "Proefluister"),
+            ).inner;
             self.note_hover(&preview, "Proefluister", "Hoor de partij los van je arrangement. Keuzes en knoppen klinken door zodra ze tot rust komen.", Some("Stilte · Esc"));
             if preview.changed() {
                 if listening {
@@ -618,6 +621,33 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starting_transport_stops_crafter_preview_before_play() {
+        let mut ui = crate::test_ui::TestUi::new();
+        ui.studio.main_mode = MainMode::Guide;
+        let state = &mut ui.studio.guide.crafter;
+        state.playing = true;
+        state.listening = true;
+        state.requested = Some(state.spec.clone());
+        state.dirty_at = Some(Instant::now());
+
+        ui.studio.play(true);
+
+        let state = &ui.studio.guide.crafter;
+        assert!(!state.playing);
+        assert!(!state.listening);
+        assert!(state.requested.is_none());
+        assert!(state.dirty_at.is_none());
+        assert!(matches!(
+            ui.audio.try_recv().unwrap(),
+            AudioCommand::Audition(None)
+        ));
+        assert!(matches!(
+            ui.audio.try_recv().unwrap(),
+            AudioCommand::Play(true)
+        ));
+    }
 
     #[test]
     fn five_substeps_preserve_previous_controls_and_build_a_real_preview() {
