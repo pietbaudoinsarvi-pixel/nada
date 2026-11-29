@@ -558,3 +558,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 114
 
 > lol heb je 20 rondes gedraait voordat het goed was wat was er allemaal mis in laymans terms?
+
+### 115
+
+> jij staat nu op neon je checked zelf op neon en wisselt af met fable en astra 6.2
