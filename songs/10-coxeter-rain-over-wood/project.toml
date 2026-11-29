@@ -1,0 +1,798 @@
+tempo_bpm = 98.0
+time_signature = [
+    4,
+    4,
+]
+key = "D minor"
+story = "A warm sunlit timber room where open-tuned guitars sing on the release of every chord, while E8-warped drums and tabla walk golden-ratio gaps and flip through the antipode mirror at the quiet eye of the storm."
+light = 0.78
+alive = 0.36
+field_gravity = 0.42
+order = [
+    "facgce_guitar",
+    "emo_counter",
+    "warm_anchor_bass",
+    "e8_warped_drums",
+    "quasicrystal_kala",
+    "chimera_rain_halo",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.22
+
+[[tide]]
+beat = 32.0
+value = 0.45
+
+[[tide]]
+beat = 96.0
+value = 0.76
+
+[[tide]]
+beat = 128.0
+value = 0.06
+snap = true
+
+[[tide]]
+beat = 144.0
+value = 0.88
+snap = true
+
+[[tide]]
+beat = 216.0
+value = 0.3
+
+[[tide]]
+beat = 256.0
+value = 0.14
+
+[[links]]
+from = "e8_warped_drums"
+to = "quasicrystal_kala"
+sound_warp = 0.34
+cadence_warp = 0.46
+bidirectional = true
+
+[[links]]
+from = "facgce_guitar"
+to = "chimera_rain_halo"
+sound_warp = 0.3
+cadence_warp = 0.24
+
+[sounds]
+
+[tracks.chimera_rain_halo]
+gain_db = -10.5
+pan = -0.44
+mute = false
+solo = false
+depth = 0.52
+chaos = 0.54
+tide_follow = 0.78
+field_x = 0.24
+field_y = 0.76
+field_orbit = 0.32
+
+[tracks.chimera_rain_halo.instrument]
+kind = "chimera"
+corners = [
+    "bowed_glass",
+    "throat_choir",
+    "midwest_guitar",
+    "breath_voice",
+]
+
+[tracks.chimera_rain_halo.instrument.params]
+attack_ms = 680.0
+body_warp = 0.08
+breath = 0.42
+decay_ms = 900.0
+faces = 6.0
+morph_x = 0.46
+morph_y = 0.52
+mutate = 0.28
+orbit_depth = 0.44
+orbit_rate_hz = 0.14
+orbit_shape = "lissajous"
+release_ms = 1400.0
+stereo_spread = 0.68
+sustain = 0.82
+
+[[tracks.chimera_rain_halo.fx]]
+name = "halo_e8"
+kind = "e8"
+
+[tracks.chimera_rain_halo.fx.params]
+chimera = 0.64
+drift = 0.3
+memory = 0.52
+mix = 0.52
+root = 128.0
+turing = 0.48
+
+[[tracks.chimera_rain_halo.fx]]
+name = "halo_verb"
+kind = "reverb"
+
+[tracks.chimera_rain_halo.fx.params]
+damping = 0.28
+mix = 0.46
+shimmer = 0.28
+size = 0.86
+
+[tracks.chimera_rain_halo.sends]
+
+[[tracks.chimera_rain_halo.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 256.0
+notes = """
+0.00  D4  7.60  0.62
+0.00  A4  7.60  0.54
+8.00  F4  7.60  0.64
+8.00  C5  7.60  0.50
+16.00 G4  7.60  0.62
+16.00 D5  7.60  0.48
+24.00 E4  7.60  0.60
+24.00 A4  7.60  0.54
+"""
+loop_beats = 32.0
+
+[tracks.chimera_rain_halo.automation]
+gain_db = [
+    [
+    0.0,
+    -14.0,
+],
+    [
+    48.0,
+    -10.5,
+],
+    [
+    128.0,
+    -8.2,
+],
+    [
+    144.0,
+    -9.8,
+],
+    [
+    224.0,
+    -11.5,
+],
+    [
+    256.0,
+    -18.0,
+],
+]
+
+[tracks.e8_warped_drums]
+gain_db = -4.2
+pan = 0.0
+mute = false
+solo = false
+depth = 0.32
+chaos = 0.26
+tide_follow = 0.68
+field_x = 0.48
+field_y = 0.44
+
+[tracks.e8_warped_drums.instrument]
+kind = "kit"
+
+[tracks.e8_warped_drums.instrument.params]
+gain_db = 0.0
+neural_morph = 0.38
+punch = 0.74
+room = 0.34
+snare_wire = 0.58
+style = "midwest_emo"
+taiko_depth = 0.56
+tone = 0.06
+
+[[tracks.e8_warped_drums.fx]]
+name = "drum_e8"
+kind = "e8"
+
+[tracks.e8_warped_drums.fx.params]
+chimera = 0.46
+drift = 0.22
+gain_db = 0.0
+memory = 0.34
+mix = 0.44
+morph = 0.0
+root = 12.0
+target_root = 15.0
+turing = 0.4
+
+[[tracks.e8_warped_drums.fx]]
+name = "snare_bridge"
+kind = "bridge"
+
+[tracks.e8_warped_drums.fx.params]
+contact = 0.36
+felt_release = 0.42
+material = "bone"
+mix = 0.24
+pitch_hz = 165.0
+saturate_2to1 = 0.3
+wear = 0.36
+
+[tracks.e8_warped_drums.sends]
+
+[[tracks.e8_warped_drums.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 192.0
+notes = """
+0.00  36  0.40  0.92
+0.00  42  0.25  0.64
+1.00  42  0.25  0.52
+1.50  36  0.35  0.76
+2.00  38  0.40  0.86
+2.50  42  0.25  0.56
+3.25  38  0.25  0.48
+4.00  36  0.40  0.90
+4.50  42  0.25  0.60
+5.50  36  0.35  0.80
+6.00  38  0.45  0.90
+7.00  42  0.25  0.54
+7.50  50  0.40  0.72
+"""
+loop_beats = 8.0
+
+[tracks.e8_warped_drums.automation]
+"fx.drum_e8.root" = [
+    [
+    32.0,
+    12.0,
+],
+    [
+    96.0,
+    15.0,
+],
+    [
+    128.0,
+    15.0,
+],
+    [
+    144.0,
+    5.0,
+],
+    [
+    192.0,
+    12.0,
+],
+]
+gain_db = [
+    [
+    32.0,
+    -7.0,
+],
+    [
+    48.0,
+    -4.2,
+],
+    [
+    128.0,
+    -24.0,
+],
+    [
+    144.0,
+    -3.6,
+],
+    [
+    208.0,
+    -5.5,
+],
+    [
+    224.0,
+    -18.0,
+],
+]
+
+[tracks.emo_counter]
+gain_db = -8.4
+pan = 0.46
+mute = false
+solo = false
+depth = 0.22
+chaos = 0.28
+tide_follow = 0.7
+field_x = 0.68
+field_y = 0.62
+
+[tracks.emo_counter.instrument]
+kind = "guitar"
+
+[tracks.emo_counter.instrument.params]
+body_res = 0.56
+cutoff_hz = 10400.0
+damping = 0.26
+decay_ms = 2600.0
+grit = 0.2
+pick_pos = 0.18
+ring = 0.48
+stereo_width = 0.38
+strum_ms = 12.0
+style = "emo_drive"
+twang = 0.68
+voicing = "single"
+
+[[tracks.emo_counter.fx]]
+name = "counter_amp"
+kind = "neural_amp"
+model_a = "tweed_grit"
+model_b = "high_gain_wavenet"
+
+[tracks.emo_counter.fx.params]
+cabinet = "vintage_4x12"
+feedback = 0.14
+input_db = 4.2
+mix = 0.88
+morph = 0.32
+output_db = -3.4
+route = "parallel"
+sag = 0.34
+tone = 0.14
+
+[[tracks.emo_counter.fx]]
+name = "glass_bridge"
+kind = "bridge"
+
+[tracks.emo_counter.fx.params]
+contact = 0.28
+felt_release = 0.58
+material = "glass"
+mix = 0.32
+pitch_hz = 293.66
+saturate_2to1 = 0.26
+wear = 0.3
+
+[[tracks.emo_counter.fx]]
+name = "counter_verb"
+kind = "reverb"
+
+[tracks.emo_counter.fx.params]
+damping = 0.36
+mix = 0.34
+size = 0.76
+
+[tracks.emo_counter.sends]
+
+[[tracks.emo_counter.clips]]
+kind = "notes"
+start_beats = 64.0
+length_beats = 160.0
+notes = """
+1.00  A4  1.25  0.74
+3.50  G4  1.10  0.70
+5.00  F4  1.60  0.76
+7.50  E4  0.85  0.66
+9.00  C5  1.50  0.82
+11.00 A4  1.20  0.74
+13.00 G4  1.45  0.72
+15.00 D4  0.90  0.64
+"""
+loop_beats = 16.0
+
+[tracks.emo_counter.automation]
+gain_db = [
+    [
+    64.0,
+    -13.0,
+],
+    [
+    96.0,
+    -8.4,
+],
+    [
+    128.0,
+    -18.0,
+],
+    [
+    144.0,
+    -6.8,
+],
+    [
+    208.0,
+    -8.8,
+],
+    [
+    224.0,
+    -16.0,
+],
+]
+
+[tracks.facgce_guitar]
+gain_db = -5.8
+pan = -0.34
+mute = false
+solo = false
+depth = 0.14
+chaos = 0.24
+tide_follow = 0.62
+field_x = 0.32
+field_y = 0.56
+
+[tracks.facgce_guitar.instrument]
+kind = "guitar"
+
+[tracks.facgce_guitar.instrument.params]
+body_res = 0.64
+cutoff_hz = 11200.0
+damping = 0.22
+decay_ms = 3400.0
+grit = 0.12
+pick_pos = 0.21
+ring = 0.66
+stereo_width = 0.48
+strum_ms = 26.0
+style = "midwest_emo"
+twang = 0.72
+voicing = "facgce_maj9"
+
+[[tracks.facgce_guitar.fx]]
+name = "tube_warmth"
+kind = "neural_amp"
+model_a = "boutique_tube"
+model_b = "tweed_grit"
+
+[tracks.facgce_guitar.fx.params]
+cabinet = "open_1x12"
+feedback = 0.1
+input_db = 3.0
+mix = 0.92
+morph = 0.34
+output_db = -2.2
+route = "parallel"
+sag = 0.32
+tone = 0.18
+
+[[tracks.facgce_guitar.fx]]
+name = "wood_bridge"
+kind = "bridge"
+
+[tracks.facgce_guitar.fx.params]
+contact = 0.34
+curve = 0.48
+felt_release = 0.62
+material = "wood"
+mix = 0.38
+pitch_hz = 146.83
+saturate_2to1 = 0.32
+threshold = 0.44
+wear = 0.38
+
+[[tracks.facgce_guitar.fx]]
+name = "e8_wood"
+kind = "e8"
+
+[tracks.facgce_guitar.fx.params]
+chimera = 0.44
+drift = 0.18
+gain_db = 0.0
+memory = 0.46
+mix = 0.42
+morph = 0.0
+root = 121.0
+target_root = 128.0
+turing = 0.28
+
+[[tracks.facgce_guitar.fx]]
+name = "room_memory"
+kind = "memory"
+
+[tracks.facgce_guitar.fx.params]
+drift_cents = 9.0
+forgetting = 0.42
+mix = 0.26
+span_ms = 520.0
+vividness = 0.72
+
+[tracks.facgce_guitar.sends]
+
+[[tracks.facgce_guitar.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 256.0
+notes = """
+0.00  F3  1.45  0.84
+1.50  G3  1.40  0.76
+3.00  A3  0.90  0.80
+4.00  C3  1.45  0.86
+5.50  D3  0.90  0.74
+6.50  E3  1.40  0.82
+8.00  F3  1.45  0.88
+9.50  E3  0.45  0.70
+10.00 D3  1.85  0.84
+12.00 C3  1.40  0.82
+13.50 G3  0.90  0.74
+14.50 F3  1.40  0.80
+"""
+loop_beats = 16.0
+
+[tracks.facgce_guitar.automation]
+"fx.e8_wood.morph" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    96.0,
+    0.35,
+],
+    [
+    128.0,
+    0.5,
+],
+    [
+    144.0,
+    0.92,
+],
+    [
+    216.0,
+    0.25,
+],
+    [
+    256.0,
+    0.0,
+],
+]
+gain_db = [
+    [
+    0.0,
+    -7.2,
+],
+    [
+    32.0,
+    -5.8,
+],
+    [
+    128.0,
+    -11.5,
+],
+    [
+    144.0,
+    -4.6,
+],
+    [
+    216.0,
+    -6.4,
+],
+    [
+    256.0,
+    -14.0,
+],
+]
+
+[tracks.quasicrystal_kala]
+gain_db = -9.2
+pan = 0.42
+mute = false
+solo = false
+depth = 0.46
+chaos = 0.44
+tide_follow = 0.72
+field_x = 0.62
+field_y = 0.38
+field_orbit = 0.24
+
+[tracks.quasicrystal_kala.instrument]
+kind = "kala"
+
+[tracks.quasicrystal_kala.instrument.params]
+alive = 0.62
+autonomous = true
+body = 0.56
+cohesion = 0.58
+decay_ms = 420.0
+density = 0.46
+law = "weave"
+matter = "tabla"
+pitch_hz = 146.83
+pocket_sway = 0.36
+speed_hz = 2.45
+sub_weight = 0.38
+tension = 0.44
+
+[[tracks.quasicrystal_kala.fx]]
+name = "kala_e8"
+kind = "e8"
+
+[tracks.quasicrystal_kala.fx.params]
+chimera = 0.52
+drift = 0.26
+memory = 0.42
+mix = 0.4
+root = 13.0
+turing = 0.36
+
+[tracks.quasicrystal_kala.sends]
+
+[[tracks.quasicrystal_kala.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 224.0
+notes = """
+0.00  D3  0.40  0.72
+1.00  A3  0.35  0.58
+3.24  F3  0.45  0.74
+4.24  C4  0.35  0.60
+6.47  D3  0.45  0.76
+8.71  G3  0.40  0.66
+9.71  A3  0.35  0.62
+11.94 F3  0.45  0.74
+14.18 E3  0.40  0.64
+"""
+loop_beats = 16.0
+
+[tracks.quasicrystal_kala.automation]
+gain_db = [
+    [
+    16.0,
+    -13.0,
+],
+    [
+    48.0,
+    -9.2,
+],
+    [
+    128.0,
+    -8.4,
+],
+    [
+    144.0,
+    -9.0,
+],
+    [
+    224.0,
+    -14.0,
+],
+]
+
+[tracks.warm_anchor_bass]
+gain_db = -4.8
+pan = 0.0
+mute = false
+solo = false
+depth = 0.68
+chaos = 0.08
+tide_follow = 0.32
+field_x = 0.5
+field_y = 0.22
+
+[tracks.warm_anchor_bass.instrument]
+kind = "guitar"
+
+[tracks.warm_anchor_bass.instrument.params]
+body_res = 0.72
+cutoff_hz = 2400.0
+damping = 0.38
+decay_ms = 3100.0
+grit = 0.06
+pick_pos = 0.3
+ring = 0.14
+stereo_width = 0.08
+strum_ms = 0.0
+style = "warm_bass"
+twang = 0.32
+voicing = "single"
+
+[[tracks.warm_anchor_bass.fx]]
+name = "bass_eq"
+kind = "eq"
+
+[tracks.warm_anchor_bass.fx.params]
+high_cut_hz = 1900.0
+low_db = 3.2
+low_shelf_hz = 140.0
+mid_db = -1.5
+
+[tracks.warm_anchor_bass.sends]
+
+[[tracks.warm_anchor_bass.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 232.0
+notes = """
+0.00  D2  3.60  0.88
+4.00  A1  3.60  0.84
+8.00  Bb1 3.60  0.86
+12.00 C2  2.60  0.84
+14.50 A1  1.40  0.78
+"""
+loop_beats = 16.0
+
+[tracks.warm_anchor_bass.automation]
+gain_db = [
+    [
+    16.0,
+    -8.0,
+],
+    [
+    32.0,
+    -4.8,
+],
+    [
+    128.0,
+    -6.5,
+],
+    [
+    144.0,
+    -4.2,
+],
+    [
+    224.0,
+    -5.8,
+],
+    [
+    248.0,
+    -14.0,
+],
+]
+
+[returns]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 2.32
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = -0.46
+low_shelf_hz = 110.0
+mid_db = -0.94
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 8.83
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -11.29
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.3
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

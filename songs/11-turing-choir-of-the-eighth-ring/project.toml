@@ -1,0 +1,695 @@
+tempo_bpm = 76.0
+time_signature = [
+    4,
+    4,
+]
+key = "F# minor"
+story = "Eight concentric rings turning in dusk — a breathy shakuhachi and an eight-band auditory chimera trading envelope and fine structure while an E8 Leviathan sacred kit and a Turing reaction-diffusion comb sculpt cathedrals out of dark silence."
+light = 0.46
+alive = 0.42
+field_gravity = 0.52
+order = [
+    "eighth_ring_chimera",
+    "night_bansuri",
+    "obsidian_sub_anchor",
+    "leviathan_e8_kit",
+    "lsystem_bell_spark",
+    "mycelium_kala",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.24
+
+[[tide]]
+beat = 32.0
+value = 0.48
+
+[[tide]]
+beat = 96.0
+value = 0.82
+
+[[tide]]
+beat = 112.0
+value = 0.05
+snap = true
+
+[[tide]]
+beat = 124.0
+value = 0.9
+snap = true
+
+[[tide]]
+beat = 192.0
+value = 0.28
+
+[[tide]]
+beat = 224.0
+value = 0.12
+
+[[links]]
+from = "night_bansuri"
+to = "eighth_ring_chimera"
+sound_warp = 0.36
+cadence_warp = 0.3
+
+[[links]]
+from = "leviathan_e8_kit"
+to = "mycelium_kala"
+sound_warp = 0.42
+cadence_warp = 0.5
+bidirectional = true
+
+[sounds]
+
+[tracks.eighth_ring_chimera]
+gain_db = -7.6
+pan = -0.14
+mute = false
+solo = false
+depth = 0.48
+chaos = 0.48
+tide_follow = 0.72
+field_x = 0.3
+field_y = 0.66
+field_orbit = 0.26
+
+[tracks.eighth_ring_chimera.instrument]
+kind = "chimera"
+corners = [
+    "throat_choir",
+    "bowed_glass",
+    "electric_bow",
+    "breath_voice",
+]
+
+[tracks.eighth_ring_chimera.instrument.params]
+attack_ms = 920.0
+body_warp = 0.14
+breath = 0.4
+decay_ms = 1200.0
+faces = 8.0
+morph_x = 0.52
+morph_y = 0.44
+mutate = 0.32
+orbit_depth = 0.52
+orbit_rate_hz = 0.12
+orbit_shape = "figure8"
+release_ms = 1800.0
+stereo_spread = 0.72
+sustain = 0.86
+
+[[tracks.eighth_ring_chimera.fx]]
+name = "ring8_e8"
+kind = "e8"
+
+[tracks.eighth_ring_chimera.fx.params]
+chimera = 0.72
+drift = 0.28
+memory = 0.56
+mix = 0.58
+morph = 0.0
+root = 118.0
+target_root = 128.0
+turing = 0.58
+
+[[tracks.eighth_ring_chimera.fx]]
+name = "cathedral"
+kind = "reverb"
+
+[tracks.eighth_ring_chimera.fx.params]
+damping = 0.24
+mix = 0.48
+shimmer = 0.32
+size = 0.9
+
+[tracks.eighth_ring_chimera.sends]
+
+[[tracks.eighth_ring_chimera.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 224.0
+notes = """
+0.00  F#3 7.60  0.72
+0.00  C#4 7.60  0.60
+8.00  D3  7.60  0.70
+8.00  A3  7.60  0.62
+16.00 E3  7.60  0.72
+16.00 B3  7.60  0.60
+24.00 C#3 7.60  0.68
+24.00 G#3 7.60  0.58
+"""
+loop_beats = 32.0
+
+[tracks.eighth_ring_chimera.automation]
+"fx.ring8_e8.morph" = [
+    [
+    0.0,
+    0.0,
+],
+    [
+    64.0,
+    0.45,
+],
+    [
+    112.0,
+    0.85,
+],
+    [
+    168.0,
+    0.3,
+],
+    [
+    224.0,
+    0.0,
+],
+]
+"fx.ring8_e8.root" = [
+    [
+    0.0,
+    118.0,
+],
+    [
+    64.0,
+    128.0,
+],
+    [
+    112.0,
+    121.0,
+],
+    [
+    168.0,
+    118.0,
+],
+]
+gain_db = [
+    [
+    0.0,
+    -11.0,
+],
+    [
+    32.0,
+    -7.6,
+],
+    [
+    112.0,
+    -6.2,
+],
+    [
+    124.0,
+    -7.2,
+],
+    [
+    192.0,
+    -9.0,
+],
+    [
+    224.0,
+    -16.0,
+],
+]
+
+[tracks.leviathan_e8_kit]
+gain_db = -5.4
+pan = 0.0
+mute = false
+solo = false
+depth = 0.42
+chaos = 0.32
+tide_follow = 0.7
+field_x = 0.46
+field_y = 0.42
+
+[tracks.leviathan_e8_kit.instrument]
+kind = "kit"
+
+[tracks.leviathan_e8_kit.instrument.params]
+gain_db = 0.0
+neural_morph = 0.46
+punch = 0.72
+room = 0.4
+snare_wire = 0.44
+style = "indian_sacred"
+taiko_depth = 0.82
+tone = -0.14
+
+[[tracks.leviathan_e8_kit.fx]]
+name = "leviathan_e8"
+kind = "e8"
+
+[tracks.leviathan_e8_kit.fx.params]
+chimera = 0.56
+drift = 0.24
+memory = 0.48
+mix = 0.5
+root = 119.0
+turing = 0.52
+
+[[tracks.leviathan_e8_kit.fx]]
+name = "dub_echo"
+kind = "delay"
+
+[tracks.leviathan_e8_kit.fx.params]
+feedback = 0.42
+feedback_cutoff_hz = 2200.0
+mix = 0.24
+ping_pong = true
+sync = true
+time_beats = 0.75
+
+[tracks.leviathan_e8_kit.sends]
+
+[[tracks.leviathan_e8_kit.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 160.0
+notes = """
+0.00  74  0.60  0.90
+1.00  58  0.40  0.70
+2.24  60  0.35  0.68
+3.24  65  0.45  0.78
+4.50  58  0.40  0.74
+5.47  62  0.35  0.66
+6.71  74  0.55  0.86
+7.50  60  0.35  0.64
+"""
+loop_beats = 8.0
+
+[tracks.leviathan_e8_kit.automation]
+gain_db = [
+    [
+    32.0,
+    -9.5,
+],
+    [
+    48.0,
+    -5.4,
+],
+    [
+    112.0,
+    -24.0,
+],
+    [
+    124.0,
+    -4.6,
+],
+    [
+    176.0,
+    -6.4,
+],
+    [
+    192.0,
+    -18.0,
+],
+]
+
+[tracks.lsystem_bell_spark]
+gain_db = -10.8
+pan = -0.44
+mute = false
+solo = false
+depth = 0.12
+chaos = 0.42
+tide_follow = 0.64
+field_x = 0.22
+field_y = 0.82
+field_orbit = 0.36
+
+[tracks.lsystem_bell_spark.instrument]
+kind = "chimera"
+corners = [
+    "bowed_glass",
+    "shamisen_pluck",
+    "sadness_piano",
+    "bowed_glass",
+]
+
+[tracks.lsystem_bell_spark.instrument.params]
+attack_corner = "a"
+attack_graft = 0.68
+attack_ms = 6.0
+body_warp = 0.22
+breath = 0.16
+decay_ms = 920.0
+faces = 4.0
+morph_x = 0.38
+morph_y = 0.28
+mutate = 0.24
+release_ms = 1200.0
+stereo_spread = 0.64
+sustain = 0.18
+
+[[tracks.lsystem_bell_spark.fx]]
+name = "bell_e8"
+kind = "e8"
+
+[tracks.lsystem_bell_spark.fx.params]
+chimera = 0.58
+drift = 0.2
+memory = 0.54
+mix = 0.48
+root = 30.0
+turing = 0.44
+
+[[tracks.lsystem_bell_spark.fx]]
+name = "ember_mirror"
+kind = "mirror"
+
+[tracks.lsystem_bell_spark.fx.params]
+antimatter = 0.26
+fold_ms = 340.0
+mix = 0.28
+sensitivity = 0.58
+
+[tracks.lsystem_bell_spark.sends]
+
+[[tracks.lsystem_bell_spark.clips]]
+kind = "notes"
+start_beats = 48.0
+length_beats = 144.0
+notes = """
+2.00  F#5 0.65  0.66
+5.24  C#6 0.55  0.62
+7.50  A5  0.70  0.70
+11.71 G#5 0.60  0.64
+14.00 E5  0.75  0.68
+"""
+loop_beats = 16.0
+
+[tracks.lsystem_bell_spark.automation]
+gain_db = [
+    [
+    48.0,
+    -14.5,
+],
+    [
+    80.0,
+    -10.8,
+],
+    [
+    112.0,
+    -9.2,
+],
+    [
+    124.0,
+    -10.0,
+],
+    [
+    176.0,
+    -12.5,
+],
+    [
+    192.0,
+    -18.0,
+],
+]
+
+[tracks.mycelium_kala]
+gain_db = -9.6
+pan = 0.34
+mute = false
+solo = false
+depth = 0.56
+chaos = 0.52
+tide_follow = 0.76
+field_x = 0.74
+field_y = 0.44
+field_orbit = 0.28
+
+[tracks.mycelium_kala.instrument]
+kind = "kala"
+
+[tracks.mycelium_kala.instrument.params]
+alive = 0.66
+autonomous = true
+body = 0.62
+cohesion = 0.52
+decay_ms = 520.0
+density = 0.48
+law = "mycelium"
+matter = "clay"
+pitch_hz = 185.0
+pocket_sway = 0.4
+speed_hz = 1.9
+sub_weight = 0.44
+tension = 0.48
+
+[[tracks.mycelium_kala.fx]]
+name = "heal_e8"
+kind = "e8"
+
+[tracks.mycelium_kala.fx.params]
+chimera = 0.48
+drift = 0.22
+memory = 0.56
+mix = 0.46
+root = 85.0
+turing = 0.42
+
+[[tracks.mycelium_kala.fx]]
+name = "kala_memory"
+kind = "memory"
+
+[tracks.mycelium_kala.fx.params]
+drift_cents = 12.0
+forgetting = 0.44
+mix = 0.3
+span_ms = 620.0
+vividness = 0.68
+
+[tracks.mycelium_kala.sends]
+
+[[tracks.mycelium_kala.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 192.0
+notes = """
+0.50  F#3 0.45  0.66
+2.74  C#4 0.40  0.62
+5.00  A3  0.45  0.70
+7.24  E3  0.40  0.60
+9.47  B3  0.45  0.68
+12.71 F#3 0.50  0.72
+"""
+loop_beats = 16.0
+
+[tracks.mycelium_kala.automation]
+
+[tracks.night_bansuri]
+gain_db = -6.8
+pan = 0.16
+mute = false
+solo = false
+depth = 0.18
+chaos = 0.3
+tide_follow = 0.58
+field_x = 0.64
+field_y = 0.68
+
+[tracks.night_bansuri.instrument]
+kind = "bansuri"
+
+[tracks.night_bansuri.instrument.params]
+breath = 0.48
+meend_ms = 165.0
+style = "shakuhachi"
+vibrato_depth = 0.36
+warmth = 0.66
+
+[[tracks.night_bansuri.fx]]
+name = "water_bridge"
+kind = "bridge"
+
+[tracks.night_bansuri.fx.params]
+contact = 0.24
+felt_release = 0.64
+material = "water"
+mix = 0.34
+pitch_hz = 185.0
+saturate_2to1 = 0.24
+wear = 0.32
+
+[[tracks.night_bansuri.fx]]
+name = "breath_e8"
+kind = "e8"
+
+[tracks.night_bansuri.fx.params]
+chimera = 0.42
+drift = 0.16
+memory = 0.5
+mix = 0.38
+root = 6.0
+turing = 0.26
+
+[[tracks.night_bansuri.fx]]
+name = "bansuri_verb"
+kind = "reverb"
+
+[tracks.night_bansuri.fx.params]
+damping = 0.3
+mix = 0.42
+size = 0.84
+
+[tracks.night_bansuri.sends]
+
+[[tracks.night_bansuri.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 192.0
+notes = """
+1.00  C#5 2.60  0.74
+4.50  B4  1.80  0.68
+7.00  A4  2.40  0.76
+10.50 G#4 1.60  0.64
+12.50 F#4 3.00  0.78
+"""
+loop_beats = 16.0
+
+[tracks.night_bansuri.automation]
+gain_db = [
+    [
+    16.0,
+    -10.5,
+],
+    [
+    48.0,
+    -6.8,
+],
+    [
+    112.0,
+    -5.8,
+],
+    [
+    124.0,
+    -6.5,
+],
+    [
+    192.0,
+    -8.5,
+],
+    [
+    208.0,
+    -15.0,
+],
+]
+
+[tracks.obsidian_sub_anchor]
+gain_db = -5.6
+pan = 0.0
+mute = false
+solo = false
+depth = 0.78
+chaos = 0.08
+tide_follow = 0.24
+field_x = 0.5
+field_y = 0.18
+
+[tracks.obsidian_sub_anchor.instrument]
+kind = "synth"
+
+[tracks.obsidian_sub_anchor.instrument.params]
+attack_ms = 140.0
+cutoff_hz = 380.0
+decay_ms = 420.0
+detune_cents = 6.0
+osc_mix = 0.38
+release_ms = 680.0
+resonance = 0.8
+sub = 0.86
+sustain = 0.84
+unison = 2.0
+wave_a = "saw"
+wave_b = "triangle"
+
+[[tracks.obsidian_sub_anchor.fx]]
+name = "bone_bridge"
+kind = "bridge"
+
+[tracks.obsidian_sub_anchor.fx.params]
+contact = 0.22
+felt_release = 0.52
+material = "bone"
+mix = 0.28
+pitch_hz = 92.5
+saturate_2to1 = 0.44
+wear = 0.3
+
+[tracks.obsidian_sub_anchor.sends]
+
+[[tracks.obsidian_sub_anchor.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 224.0
+notes = """
+0.00  F#1 7.80  0.88
+8.00  D1  7.80  0.84
+16.00 E1  7.80  0.86
+24.00 C#1 7.80  0.82
+"""
+loop_beats = 32.0
+
+[tracks.obsidian_sub_anchor.automation]
+
+[returns]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 3.6
+high_shelf_hz = 7500.0
+low_cut_hz = 24.0
+low_db = -1.19
+low_shelf_hz = 110.0
+mid_db = 0.03
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 38.0
+knee_db = 12.0
+makeup_db = 9.95
+mix = 1.0
+ratio = 1.6
+release_ms = 240.0
+sc_hp_hz = 80.0
+threshold_db = -12.88
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 1.4
+mix = 0.14
+tone_hz = 21000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 100.0
+width = 1.18
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.5
+release_ms = 170.0
+
+[master.automation]
