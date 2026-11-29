@@ -487,3 +487,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 > ok vergeet niet ook af en toe codex sol 6.2 en fable 5.2 in te zetten he. Maar altijd checken met neon en finetunen met neon
 > JA maar je kan guidemode in een selectiescherm selecteren naast de gewone modus en dat bepaalt de rest van je ervaring maar je kan ook switchen naar guidemode of studiomode halverwege en dan hou je je arrangement
 > Ik ga naar bed perfectioneer de guidemode helemaal test hem zelf uit en maak hem echt flawless. Dan sta ik zodadelijk weer op om hem zelf uit te testen
+
+### 98
+
+> je moet ALTIJD in IEDERE prompt window de HELE DAW EN IEDERE MOGELIJKE OPTIE OF BEWERKING OF EXPORT OF WAT DAN OOK KUNNEN VERANDEREN DOOR HET TE VRAGEN AAN DE AGENT dus ook bijvoorbeeld : ik wil niet meer verder met guide mode zet me om naar studio mode en geef me een paar tips hoe ik verder kan gaan. MAar in studio mode kan je ook prompten en dan kan je zeggen ok ik wil dat er afwisselend reverb word geplaatst op de helft van de instrumentatie OF  WAT DAN OOK ALLES MOET WERKEN VAN UIT DE AGENT/PROMPT
