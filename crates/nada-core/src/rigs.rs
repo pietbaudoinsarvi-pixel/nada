@@ -57,15 +57,15 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
                     ("style".into(), choice("emo_drive")),
                     ("voicing".into(), choice("cluster_bite")),
                     ("strum_ms".into(), num(18.0)),
-                    ("grit".into(), num(0.56)),
+                    ("grit".into(), num(0.18)),
                     ("pick_pos".into(), num(0.17)),
-                    ("twang".into(), num(0.78)),
-                    ("ring".into(), num(0.58)),
-                    ("damping".into(), num(0.24)),
-                    ("body_res".into(), num(0.60)),
+                    ("twang".into(), num(0.76)),
+                    ("ring".into(), num(0.55)),
+                    ("damping".into(), num(0.26)),
+                    ("body_res".into(), num(0.58)),
                     ("decay_ms".into(), num(2300.0)),
                     ("cutoff_hz".into(), num(9600.0)),
-                    ("stereo_width".into(), num(0.70)),
+                    ("stereo_width".into(), num(0.26)),
                 ]),
                 ..Device::default()
             };
@@ -75,15 +75,15 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
                 model_a: Some("tweed_grit".into()),
                 model_b: Some("high_gain_wavenet".into()),
                 params: BTreeMap::from([
-                    ("input_db".into(), num(7.0)),
+                    ("input_db".into(), num(5.5)),
                     ("morph".into(), num(0.42)),
                     ("route".into(), choice("parallel")),
                     ("sag".into(), num(0.36)),
-                    ("mutate".into(), num(0.08)),
+                    ("mutate".into(), num(0.0)),
                     ("feedback".into(), num(0.08)),
-                    ("cabinet".into(), choice("open_1x12")),
-                    ("tone".into(), num(0.22)),
-                    ("output_db".into(), num(-3.5)),
+                    ("cabinet".into(), choice("vintage_4x12")),
+                    ("tone".into(), num(0.20)),
+                    ("output_db".into(), num(-3.0)),
                     ("mix".into(), num(1.0)),
                 ]),
                 ..Device::default()
@@ -149,15 +149,15 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
                     ("style".into(), choice("midwest_emo")),
                     ("voicing".into(), choice("facgce_maj9")),
                     ("strum_ms".into(), num(26.0)),
-                    ("grit".into(), num(0.24)),
+                    ("grit".into(), num(0.10)),
                     ("pick_pos".into(), num(0.20)),
-                    ("twang".into(), num(0.82)),
-                    ("ring".into(), num(0.70)),
-                    ("damping".into(), num(0.20)),
-                    ("body_res".into(), num(0.56)),
+                    ("twang".into(), num(0.78)),
+                    ("ring".into(), num(0.68)),
+                    ("damping".into(), num(0.22)),
+                    ("body_res".into(), num(0.54)),
                     ("decay_ms".into(), num(3400.0)),
-                    ("cutoff_hz".into(), num(12000.0)),
-                    ("stereo_width".into(), num(0.64)),
+                    ("cutoff_hz".into(), num(11500.0)),
+                    ("stereo_width".into(), num(0.32)),
                 ]),
                 ..Device::default()
             };
@@ -167,13 +167,13 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
                 model_a: Some("boutique_tube".into()),
                 model_b: Some("tweed_grit".into()),
                 params: BTreeMap::from([
-                    ("input_db".into(), num(4.2)),
-                    ("morph".into(), num(0.44)),
+                    ("input_db".into(), num(3.2)),
+                    ("morph".into(), num(0.38)),
                     ("route".into(), choice("parallel")),
                     ("sag".into(), num(0.28)),
                     ("cabinet".into(), choice("open_1x12")),
-                    ("tone".into(), num(0.26)),
-                    ("output_db".into(), num(-2.2)),
+                    ("tone".into(), num(0.22)),
+                    ("output_db".into(), num(-2.0)),
                     ("mix".into(), num(1.0)),
                 ]),
                 ..Device::default()
@@ -255,15 +255,15 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
                 model_a: Some("high_gain_wavenet".into()),
                 model_b: Some("broken_silicon".into()),
                 params: BTreeMap::from([
-                    ("input_db".into(), num(8.0)),
-                    ("morph".into(), num(0.38)),
+                    ("input_db".into(), num(4.8)),
+                    ("morph".into(), num(0.30)),
                     ("route".into(), choice("series")),
                     ("sag".into(), num(0.32)),
-                    ("mutate".into(), num(0.14)),
-                    ("feedback".into(), num(0.10)),
+                    ("mutate".into(), num(0.04)),
+                    ("feedback".into(), num(0.08)),
                     ("cabinet".into(), choice("vintage_4x12")),
                     ("tone".into(), num(0.16)),
-                    ("output_db".into(), num(-5.2)),
+                    ("output_db".into(), num(-4.2)),
                     ("mix".into(), num(1.0)),
                 ]),
                 ..Device::default()
@@ -438,6 +438,403 @@ pub fn add_chopped_chord_sampler(
     project.order.push(track_name.clone());
     project.tracks.insert(track_name.clone(), track);
     Ok(track_name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PercEnsembleStyle {
+    /// Layered Indian sacred ensemble: Tabla Bayan (heel-bend Ge), Tabla Dayan (Syahi Na/Tin/Tun),
+    /// Ghatam, Mridangam, Dhol + autonomous Tala Kala + Tape Console warmth + Field Cross-Warp!
+    IndianSacredEnsemble,
+    /// Radically transforming 6-neuron Echo-State percussion swarm: NeuralRitual kit + Kala
+    /// mycelium/swarm + Mirror antimatter + Erosion moss + continuous Field Cross-Warp!
+    TransformingNeuralSwarm,
+    /// Full Western acoustic studio kit (kick, snare, brush snare, hats, toms, ride bell,
+    /// tambourine, splash, cowbell, shaker) + organic Kala wood/skin room counterpoint!
+    WesternStudioKit,
+    /// Otherworldly "never-existed" alien percussion shots (LiquidMercuryDrop, GlassImplosion,
+    /// NeuralCymbalFold, SubQuakePulse, QuantumRimFracture, BreathGongHalo) + Kala obsidian!
+    AlienShotEnsemble,
+}
+
+/// Add a 2-track layered revolutionary Indian / Neural-Organic percussion ensemble wired together
+/// with a live STFT Field Cross-Warp link!
+pub fn add_neural_percussion_ensemble(
+    project: &mut Project,
+    style: PercEnsembleStyle,
+) -> (String, String) {
+    use crate::project::WarpLink;
+    let num = |v: f64| Setting::Number(v);
+    let choice = |s: &str| Setting::Choice(s.into());
+
+    match style {
+        PercEnsembleStyle::IndianSacredEnsemble => {
+            let kit_name = unique_track_name(project, "indian_tabla");
+            let kala_name = unique_track_name(project, "sacred_kala");
+            let kit = Device {
+                kind: "kit".into(),
+                params: BTreeMap::from([
+                    ("style".into(), choice("indian_sacred")),
+                    ("punch".into(), num(0.74)),
+                    ("tone".into(), num(0.06)),
+                    ("room".into(), num(0.36)),
+                    ("taiko_depth".into(), num(0.72)),
+                    ("neural_morph".into(), num(0.58)),
+                ]),
+                ..Device::default()
+            };
+            let warm_amp = Device {
+                name: Some("tabla_tape".into()),
+                kind: "neural_amp".into(),
+                model_a: Some("tape_console".into()),
+                model_b: Some("boutique_tube".into()),
+                params: BTreeMap::from([
+                    ("input_db".into(), num(2.2)),
+                    ("morph".into(), num(0.28)),
+                    ("cabinet".into(), choice("off")),
+                    ("output_db".into(), num(-1.0)),
+                    ("mix".into(), num(0.42)),
+                ]),
+                ..Device::default()
+            };
+            // Expressive 16-beat Teental / Rupak inspired Tabla Bayan + Dayan + Ghatam + Mridangam groove!
+            let notes = "\
+0.00  58  0.45  0.92
+0.00  60  0.30  0.76
+0.50  63  0.25  0.64
+1.00  60  0.30  0.80
+1.50  66  0.22  0.60
+2.00  58  0.45  0.86
+2.00  64  0.32  0.78
+2.75  62  0.35  0.82
+3.25  67  0.25  0.62
+3.50  60  0.25  0.74
+4.00  65  0.45  0.90
+4.50  63  0.25  0.68
+5.00  60  0.30  0.84
+5.50  62  0.30  0.72
+6.00  58  0.45  0.88
+6.50  64  0.30  0.80
+7.00  60  0.25  0.86
+7.50  67  0.25  0.70
+";
+            let kit_track = Track {
+                gain_db: -5.5,
+                chaos: Some(0.30),
+                tide_follow: Some(0.55),
+                field_x: Some(0.26),
+                field_y: Some(0.72),
+                field_orbit: 0.18,
+                instrument: Some(kit),
+                fx: vec![warm_amp],
+                clips: vec![Clip::Notes(NoteClip {
+                    start_beats: 0.0,
+                    length_beats: 32.0,
+                    loop_beats: Some(8.0),
+                    notes: notes.into(),
+                })],
+                ..Track::default()
+            };
+            let kala = Device {
+                kind: "kala".into(),
+                params: BTreeMap::from([
+                    ("law".into(), choice("cycle")),
+                    ("matter".into(), choice("tabla")),
+                    ("autonomous".into(), num(1.0)),
+                    ("density".into(), num(0.44)),
+                    ("tension".into(), num(0.38)),
+                    ("alive".into(), num(0.58)),
+                ]),
+                ..Device::default()
+            };
+            let grav = Device {
+                name: Some("tala_orbit".into()),
+                kind: "gravity".into(),
+                params: BTreeMap::from([
+                    ("mass".into(), num(0.45)),
+                    ("orbit".into(), num(0.52)),
+                    ("mix".into(), num(0.30)),
+                ]),
+                ..Device::default()
+            };
+            let kala_track = Track {
+                gain_db: -9.5,
+                chaos: Some(0.50),
+                tide_follow: Some(0.60),
+                field_x: Some(0.42),
+                field_y: Some(0.64),
+                field_orbit: 0.26,
+                instrument: Some(kala),
+                fx: vec![grav],
+                ..Track::default()
+            };
+            project.order.push(kit_name.clone());
+            project.tracks.insert(kit_name.clone(), kit_track);
+            project.order.push(kala_name.clone());
+            project.tracks.insert(kala_name.clone(), kala_track);
+            project.field_gravity = project.field_gravity.max(0.42);
+            project.links.push(WarpLink {
+                from: kit_name.clone(),
+                to: kala_name.clone(),
+                sound_warp: 0.42,
+                cadence_warp: 0.50,
+                bidirectional: true,
+            });
+            (kit_name, kala_name)
+        }
+        PercEnsembleStyle::TransformingNeuralSwarm => {
+            let kit_name = unique_track_name(project, "neural_perc");
+            let kala_name = unique_track_name(project, "swarm_kala");
+            let kit = Device {
+                kind: "kit".into(),
+                params: BTreeMap::from([
+                    ("style".into(), choice("neural_ritual")),
+                    ("punch".into(), num(0.80)),
+                    ("room".into(), num(0.38)),
+                    ("neural_morph".into(), num(0.88)),
+                ]),
+                ..Device::default()
+            };
+            let mirror = Device {
+                name: Some("perc_mirror".into()),
+                kind: "mirror".into(),
+                params: BTreeMap::from([
+                    ("fold_ms".into(), num(210.0)),
+                    ("sensitivity".into(), num(0.64)),
+                    ("antimatter".into(), num(0.24)),
+                    ("mix".into(), num(0.24)),
+                ]),
+                ..Device::default()
+            };
+            let notes = "\
+0.00  36  0.30  0.90
+0.50  63  0.22  0.66
+1.00  38  0.25  0.80
+1.25  60  0.20  0.70
+1.75  58  0.35  0.82
+2.50  66  0.22  0.64
+3.00  38  0.28  0.86
+3.50  74  0.50  0.84
+3.75  67  0.20  0.62
+";
+            let kit_track = Track {
+                gain_db: -5.8,
+                chaos: Some(0.42),
+                tide_follow: Some(0.75),
+                field_x: Some(0.22),
+                field_y: Some(0.74),
+                field_orbit: 0.28,
+                instrument: Some(kit),
+                fx: vec![mirror],
+                clips: vec![Clip::Notes(NoteClip {
+                    start_beats: 0.0,
+                    length_beats: 32.0,
+                    loop_beats: Some(4.0),
+                    notes: notes.into(),
+                })],
+                ..Track::default()
+            };
+            let kala = Device {
+                kind: "kala".into(),
+                params: BTreeMap::from([
+                    ("law".into(), choice("mycelium")),
+                    ("matter".into(), choice("obsidian")),
+                    ("autonomous".into(), num(1.0)),
+                    ("density".into(), num(0.52)),
+                    ("tension".into(), num(0.54)),
+                    ("alive".into(), num(0.76)),
+                ]),
+                ..Device::default()
+            };
+            let moss = Device {
+                name: Some("swarm_moss".into()),
+                kind: "erosion".into(),
+                params: BTreeMap::from([
+                    ("material".into(), choice("moss")),
+                    ("age".into(), num(0.36)),
+                    ("mix".into(), num(0.28)),
+                ]),
+                ..Device::default()
+            };
+            let kala_track = Track {
+                gain_db: -9.0,
+                chaos: Some(0.64),
+                tide_follow: Some(-0.65),
+                field_x: Some(0.44),
+                field_y: Some(0.62),
+                field_orbit: 0.38,
+                instrument: Some(kala),
+                fx: vec![moss],
+                ..Track::default()
+            };
+            project.order.push(kit_name.clone());
+            project.tracks.insert(kit_name.clone(), kit_track);
+            project.order.push(kala_name.clone());
+            project.tracks.insert(kala_name.clone(), kala_track);
+            project.field_gravity = project.field_gravity.max(0.52);
+            project.links.push(WarpLink {
+                from: kit_name.clone(),
+                to: kala_name.clone(),
+                sound_warp: 0.56,
+                cadence_warp: 0.48,
+                bidirectional: true,
+            });
+            (kit_name, kala_name)
+        }
+        PercEnsembleStyle::WesternStudioKit => {
+            let kit_name = unique_track_name(project, "western_studio_kit");
+            let kala_name = unique_track_name(project, "studio_perc_bed");
+            let kit = Device {
+                kind: "kit".into(),
+                params: BTreeMap::from([
+                    ("style".into(), choice("midwest_emo")),
+                    ("punch".into(), num(0.76)),
+                    ("room".into(), num(0.40)),
+                    ("neural_morph".into(), num(0.32)),
+                ]),
+                ..Device::default()
+            };
+            let notes = "\
+0.00  36  0.30  0.90
+0.50  42  0.18  0.58
+1.00  40  0.24  0.72
+1.50  54  0.18  0.56
+2.00  38  0.30  0.86
+2.50  44  0.16  0.58
+3.00  53  0.24  0.62
+3.50  57  0.18  0.54
+4.00  36  0.30  0.92
+4.50  55  0.26  0.60
+5.00  45  0.26  0.74
+5.50  56  0.20  0.58
+6.00  38  0.32  0.88
+6.50  50  0.26  0.72
+7.00  48  0.26  0.70
+7.50  52  0.34  0.68
+";
+            let kit_track = Track {
+                gain_db: -6.0,
+                chaos: Some(0.18),
+                field_x: Some(0.24),
+                field_y: Some(0.78),
+                instrument: Some(kit),
+                clips: vec![Clip::Notes(NoteClip {
+                    start_beats: 0.0,
+                    length_beats: 32.0,
+                    loop_beats: Some(8.0),
+                    notes: notes.into(),
+                })],
+                ..Track::default()
+            };
+            let kala = Device {
+                kind: "kala".into(),
+                params: BTreeMap::from([
+                    ("law".into(), choice("weave")),
+                    ("matter".into(), choice("wood")),
+                    ("autonomous".into(), num(1.0)),
+                    ("density".into(), num(0.36)),
+                    ("tension".into(), num(0.46)),
+                    ("alive".into(), num(0.55)),
+                ]),
+                ..Device::default()
+            };
+            let kala_track = Track {
+                gain_db: -10.5,
+                chaos: Some(0.24),
+                field_x: Some(0.36),
+                field_y: Some(0.74),
+                instrument: Some(kala),
+                ..Track::default()
+            };
+            project.order.push(kit_name.clone());
+            project.tracks.insert(kit_name.clone(), kit_track);
+            project.order.push(kala_name.clone());
+            project.tracks.insert(kala_name.clone(), kala_track);
+            project.field_gravity = project.field_gravity.max(0.32);
+            project.links.push(WarpLink {
+                from: kit_name.clone(),
+                to: kala_name.clone(),
+                sound_warp: 0.28,
+                cadence_warp: 0.36,
+                bidirectional: true,
+            });
+            (kit_name, kala_name)
+        }
+        PercEnsembleStyle::AlienShotEnsemble => {
+            let kit_name = unique_track_name(project, "alien_perc_shots");
+            let kala_name = unique_track_name(project, "alien_obsidian_kala");
+            let kit = Device {
+                kind: "kit".into(),
+                params: BTreeMap::from([
+                    ("style".into(), choice("psy_shpongle")),
+                    ("punch".into(), num(0.78)),
+                    ("room".into(), num(0.48)),
+                    ("neural_morph".into(), num(0.86)),
+                ]),
+                ..Device::default()
+            };
+            let notes = "\
+0.00  71  0.42  0.90
+0.75  68  0.34  0.74
+1.50  72  0.28  0.78
+2.00  69  0.40  0.84
+3.00  70  0.50  0.76
+4.00  73  1.60  0.88
+5.50  68  0.34  0.76
+6.50  72  0.28  0.80
+7.00  69  0.38  0.82
+";
+            let kit_track = Track {
+                gain_db: -6.2,
+                chaos: Some(0.46),
+                tide_follow: Some(0.72),
+                field_x: Some(0.72),
+                field_y: Some(0.68),
+                field_orbit: 0.36,
+                instrument: Some(kit),
+                clips: vec![Clip::Notes(NoteClip {
+                    start_beats: 0.0,
+                    length_beats: 32.0,
+                    loop_beats: Some(8.0),
+                    notes: notes.into(),
+                })],
+                ..Track::default()
+            };
+            let kala = Device {
+                kind: "kala".into(),
+                params: BTreeMap::from([
+                    ("law".into(), choice("mycelium")),
+                    ("matter".into(), choice("obsidian")),
+                    ("autonomous".into(), num(1.0)),
+                    ("density".into(), num(0.44)),
+                    ("tension".into(), num(0.58)),
+                    ("alive".into(), num(0.82)),
+                ]),
+                ..Device::default()
+            };
+            let kala_track = Track {
+                gain_db: -9.4,
+                chaos: Some(0.58),
+                field_x: Some(0.60),
+                field_y: Some(0.62),
+                field_orbit: 0.42,
+                instrument: Some(kala),
+                ..Track::default()
+            };
+            project.order.push(kit_name.clone());
+            project.tracks.insert(kit_name.clone(), kit_track);
+            project.order.push(kala_name.clone());
+            project.tracks.insert(kala_name.clone(), kala_track);
+            project.field_gravity = project.field_gravity.max(0.54);
+            project.links.push(WarpLink {
+                from: kit_name.clone(),
+                to: kala_name.clone(),
+                sound_warp: 0.58,
+                cadence_warp: 0.46,
+                bidirectional: true,
+            });
+            (kit_name, kala_name)
+        }
+    }
 }
 
 #[cfg(test)]

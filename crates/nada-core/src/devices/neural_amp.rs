@@ -5,6 +5,8 @@
 //! immutable weights, and all sample and block methods use preallocated state.
 
 use crate::Frame;
+use crate::dsp::{OVERSAMPLE4X_LATENCY, Oversampler4x, zap};
+use rustfft::{FftPlanner, num_complex::Complex32};
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
@@ -15,6 +17,7 @@ const DEFAULT_RATE: f32 = crate::SAMPLE_RATE as f32;
 const STATE_LIMIT: f32 = 1.0e6;
 // A tiny file with an enormous dilation must fail before allocating a ring.
 const MAX_HISTORY: usize = 4 * 1024 * 1024;
+const CAB_IR_LEN: usize = 128;
 
 #[derive(Debug)]
 pub struct NamModel {
@@ -22,6 +25,7 @@ pub struct NamModel {
     sample_rate: f32,
     metadata: Option<Value>,
     network: Network,
+    builtin: Option<BuiltInRig>,
 }
 
 #[derive(Debug)]
@@ -85,6 +89,7 @@ impl NamModel {
             sample_rate,
             metadata: file.metadata,
             network,
+            builtin: None,
         })
     }
 
@@ -623,18 +628,19 @@ impl NamInstance {
     }
 }
 
-/// Blend in an asymmetrically folded stage. The offset cancels at zero.
+/// Blend in a smooth asymmetric sine wavefolder (C-infinity smooth, rich even+odd harmonics,
+/// far cleaner than hard-cornered triangle folding). Zero at x == 0.
 #[inline]
 fn bend(x: f32, mutate: f32) -> f32 {
     if mutate == 0.0 {
         return x;
     }
-    let x = bounded(x, STATE_LIMIT);
-    // The triangle is symmetric about its trough, so positive phase suffices.
-    let phase = (2.6 * x + 0.43 * x.abs() + 2.0).abs();
-    let wrapped = phase - 8.0 * (phase * 0.125).floor();
-    let fold = 2.0 - (wrapped - 4.0).abs();
-    x + mutate * (0.54 * fold - x)
+    let x = bounded(x, STATE_LIMIT).clamp(-16.0, 16.0);
+    // Smooth asymmetric sine fold + even-harmonic cosine bias (zero at x = 0)
+    let odd = (x * (2.65 + 0.35 * x.abs().min(4.0))).sin();
+    let even = 0.42 * (1.0 - (x * 2.15).cos()) * (x * 1.4).tanh().abs().max(0.15);
+    let fold = (odd + even).clamp(-1.35, 1.35);
+    x + mutate * (0.78 * fold - x)
 }
 
 struct WaveState {
@@ -1048,6 +1054,7 @@ pub fn builtin_model(rig: BuiltInRig) -> Arc<NamModel> {
         sample_rate: DEFAULT_RATE,
         metadata: None,
         network,
+        builtin: Some(rig),
     })
 }
 
@@ -1216,11 +1223,17 @@ impl Controls {
 
     fn drive(&self, amp: &mut AmpPair, input: f32, envelope: f32) -> f32 {
         let drop = self.sag * envelope.min(3.0) / (1.0 + envelope.min(3.0));
-        let drive = input * (1.0 - 0.52 * drop);
-        amp.process(drive, -0.63 * drop, self) * (1.0 - 0.28 * drop)
+        // Real power-amp sag: slight input cushion + genuine rail-voltage headroom compression!
+        let drive = input * (1.0 - 0.24 * drop);
+        let raw = amp.process(drive, -0.58 * drop, self);
+        let v_rail = (1.0 - 0.36 * drop).max(0.45);
+        v_rail * (raw / v_rail).tanh()
     }
 
     fn blend(&self, input: f32, wet: f32) -> f32 {
+        if self.mix <= 0.0 {
+            return input.clamp(-1.0, 1.0);
+        }
         lerp(
             input.clamp(-1.0, 1.0),
             output_limit(wet * self.output_gain),
@@ -1229,24 +1242,625 @@ impl Controls {
     }
 }
 
+/// Zero-alloc multi-stage 12AX7 analog tube / console / fuzz circuit running at 4x (192 kHz)
+/// inside `Oversampler4x` for all 6 built-in rigs (external `.nam` captures run bit-exact 1x).
+#[derive(Clone)]
+struct AnalogTubeCore {
+    rig: BuiltInRig,
+    r_hp: [f32; 4],
+    a_lp: [f32; 4],
+    grid_atk: f32,
+    grid_rel: f32,
+    a_bright: f32,
+    a_xfmr: f32,
+    hpf_x: [f32; 4],
+    hpf_y: [f32; 4],
+    miller_lp: [f32; 4],
+    grid_env: [f32; 4],
+    bright_lp: f32,
+    xfmr_lp: f32,
+    tape_hyst: f32,
+    gate_env: f32,
+}
+
+impl AnalogTubeCore {
+    fn new(rig: BuiltInRig, sample_rate: f32) -> Self {
+        let rate_4x = (sample_rate * 4.0).max(32_000.0);
+        let (hp_hz, lp_hz): ([f32; 4], [f32; 4]) = match rig {
+            BuiltInRig::BoutiqueTube => (
+                [52.0, 78.0, 78.0, 78.0],
+                [11_800.0, 10_500.0, 10_500.0, 10_500.0],
+            ),
+            BuiltInRig::TweedGrit => (
+                [78.0, 112.0, 132.0, 132.0],
+                [10_200.0, 9_200.0, 8_800.0, 8_800.0],
+            ),
+            BuiltInRig::HighGainWaveNet => (
+                [112.0, 148.0, 178.0, 195.0],
+                [9_400.0, 8_400.0, 7_800.0, 7_600.0],
+            ),
+            BuiltInRig::TapeConsole => (
+                [52.0, 52.0, 52.0, 52.0],
+                [11_200.0, 11_200.0, 11_200.0, 11_200.0],
+            ),
+            BuiltInRig::SubFuzz => (
+                [68.0, 92.0, 92.0, 92.0],
+                [8_600.0, 7_200.0, 7_200.0, 7_200.0],
+            ),
+            BuiltInRig::BrokenSilicon => (
+                [95.0, 125.0, 125.0, 125.0],
+                [8_200.0, 7_400.0, 7_400.0, 7_400.0],
+            ),
+        };
+        let r_hp = hp_hz.map(|hz| Self::pole_from_hz(hz, rate_4x));
+        let a_lp = lp_hz.map(|hz| 1.0 - Self::pole_from_hz(hz, rate_4x));
+        Self {
+            rig,
+            r_hp,
+            a_lp,
+            grid_atk: 1.0 - (-1.0 / (rate_4x * 0.0015)).exp(),
+            grid_rel: 1.0 - (-1.0 / (rate_4x * 0.065)).exp(),
+            a_bright: 1.0 - Self::pole_from_hz(3200.0, rate_4x),
+            a_xfmr: 1.0 - Self::pole_from_hz(220.0, rate_4x),
+            hpf_x: [0.0; 4],
+            hpf_y: [0.0; 4],
+            miller_lp: [0.0; 4],
+            grid_env: [0.0; 4],
+            bright_lp: 0.0,
+            xfmr_lp: 0.0,
+            tape_hyst: 0.0,
+            gate_env: 0.0,
+        }
+    }
+
+    #[inline]
+    fn pole_from_hz(hz: f32, rate: f32) -> f32 {
+        (-std::f32::consts::TAU * hz / rate).exp()
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn triode_stage(
+        &mut self,
+        idx: usize,
+        x: f32,
+        gain: f32,
+        static_bias: f32,
+        grid_k: f32,
+        bias_shift: f32,
+        mutate: f32,
+    ) -> f32 {
+        // 1. Inter-stage bass-tightening coupling HPF (precomputed pole)
+        let hp = zap(x - self.hpf_x[idx] + self.r_hp[idx] * self.hpf_y[idx]);
+        self.hpf_x[idx] = x;
+        self.hpf_y[idx] = hp;
+
+        // 2. Dynamic grid-conduction bias shift (authentic 12AX7 sag & blooming crunch)
+        let pos_peak = (hp * gain - 0.35).max(0.0);
+        let coeff = if pos_peak > self.grid_env[idx] {
+            self.grid_atk
+        } else {
+            self.grid_rel
+        };
+        self.grid_env[idx] = zap(self.grid_env[idx] + coeff * (pos_peak - self.grid_env[idx]));
+
+        let v = hp * gain - static_bias - grid_k * self.grid_env[idx] + bias_shift * 0.32;
+        let v = if mutate > 0.0 {
+            bend(v, mutate * 0.65)
+        } else {
+            v
+        };
+
+        // 3. Asymmetric 12AX7 triode waveshaper (softer grid-current clamp on +, warmer bend on -)
+        let y = if v >= 0.0 {
+            fast_tanh(v * 1.16) * 0.87
+        } else {
+            fast_tanh(v * 0.78) * 1.12
+        };
+
+        // 4. Miller capacitance LPF rolls ultra-high hash cleanly before the next stage
+        self.miller_lp[idx] = zap(self.miller_lp[idx] + self.a_lp[idx] * (y - self.miller_lp[idx]));
+        self.miller_lp[idx]
+    }
+
+    #[inline]
+    fn process_sample_4x(&mut self, x: f32, bias_shift: f32, mutate: f32) -> f32 {
+        let x = bounded(x, STATE_LIMIT);
+        // Subtle treble-bleed bright cap on input (adds Midwest Emo sparkle at lower dynamics)
+        self.bright_lp = zap(self.bright_lp + self.a_bright * (x - self.bright_lp));
+        let bright = x - self.bright_lp;
+
+        let out = match self.rig {
+            BuiltInRig::BoutiqueTube => {
+                // Vox AC30 / Fender Twin chime: 2 airy triode stages + bright cap + warm transformer
+                let s0 = x + bright * 0.24;
+                let s1 = self.triode_stage(0, s0, 1.85, 0.08, 0.14, bias_shift, mutate);
+                let s2 = self.triode_stage(1, s1, 1.45, 0.05, 0.12, bias_shift, mutate);
+                s2 * 0.86
+            }
+            BuiltInRig::TweedGrit => {
+                // 5E3 Fender Tweed Deluxe / Midwest Emo edge-of-breakup: 3 dynamic triode stages
+                let s0 = x + bright * 0.28;
+                let s1 = self.triode_stage(0, s0, 2.75, 0.14, 0.24, bias_shift, mutate);
+                let s2 = self.triode_stage(1, s1, 2.10, 0.10, 0.22, bias_shift, mutate);
+                let s3 = self.triode_stage(2, s2, 1.45, 0.06, 0.16, bias_shift, mutate);
+                s3 * 0.84
+            }
+            BuiltInRig::HighGainWaveNet => {
+                // Soldano SLO / Peavey 5150 / Orange post-hardcore crunch: 4 tight cascaded stages
+                let s0 = x + bright * 0.30;
+                let s1 = self.triode_stage(0, s0, 4.40, 0.18, 0.28, bias_shift, mutate);
+                let s2 = self.triode_stage(1, s1, 3.30, 0.14, 0.26, bias_shift, mutate);
+                let s3 = self.triode_stage(2, s2, 2.35, 0.10, 0.22, bias_shift, mutate);
+                let s4 = self.triode_stage(3, s3, 1.55, 0.06, 0.16, bias_shift, mutate);
+                s4 * 0.82
+            }
+            BuiltInRig::TapeConsole => {
+                // Analog console transformer + magnetic tape hysteresis warmth
+                let driven = x * 1.95 + bias_shift * 0.2;
+                let driven = if mutate > 0.0 {
+                    bend(driven, mutate * 0.7)
+                } else {
+                    driven
+                };
+                self.tape_hyst = zap(self.tape_hyst + 0.18 * (driven - self.tape_hyst));
+                let mag = fast_tanh(driven * 0.85 + self.tape_hyst * 0.35);
+                self.miller_lp[0] =
+                    zap(self.miller_lp[0] + self.a_lp[0] * (mag - self.miller_lp[0]));
+                self.miller_lp[0] * 0.90
+            }
+            BuiltInRig::SubFuzz => {
+                // Dual opposing silicon/germanium octave fuzz at 192 kHz (huge sub+octave, zero alias)
+                let s1 = self.triode_stage(0, x, 5.2, 0.32, 0.30, bias_shift, mutate);
+                let rect = (s1 * 2.4).abs() - 0.38;
+                let s2 = self.triode_stage(
+                    1,
+                    s1 * 0.65 + rect * 0.55,
+                    2.6,
+                    0.12,
+                    0.22,
+                    bias_shift,
+                    mutate,
+                );
+                s2 * 0.86
+            }
+            BuiltInRig::BrokenSilicon => {
+                // Starved-voltage velcro transistor gate with tactile sputter
+                let level = x.abs();
+                let a_g = if level > self.gate_env { 0.04 } else { 0.0018 };
+                self.gate_env = zap(self.gate_env + a_g * (level - self.gate_env));
+                let gate = ((self.gate_env - 0.014) * 28.0).clamp(0.0, 1.0);
+                let s1 = self.triode_stage(
+                    0,
+                    x * (0.25 + 0.75 * gate),
+                    5.6,
+                    0.35 - 0.28 * gate,
+                    0.36,
+                    bias_shift,
+                    mutate,
+                );
+                let s2 = self.triode_stage(1, s1, 2.4, -0.18, 0.25, bias_shift, mutate);
+                s2 * 0.88
+            }
+        };
+
+        // Output transformer core saturation on < 220 Hz low band -> chesty analog glue!
+        self.xfmr_lp = zap(self.xfmr_lp + self.a_xfmr * (out - self.xfmr_lp));
+        let low = self.xfmr_lp;
+        let high = out - low;
+        let low_sat = fast_tanh(low * 1.55) / 1.55;
+        let final_out = high + low_sat;
+        if mutate > 0.0 {
+            bend(final_out, mutate * 0.55)
+        } else {
+            final_out
+        }
+    }
+
+    /// Memoryless DC static transfer curve for Rack UI preview (`y(0) == 0`, monotonic without AC coupling HPFs).
+    fn process_static_curve(&self, x: f32, bias_shift: f32, mutate: f32) -> f32 {
+        let x = bounded(x, STATE_LIMIT);
+        let stage = |v_in: f32, gain: f32, static_bias: f32| -> f32 {
+            let v0 = -static_bias + bias_shift * 0.32;
+            let z = if v0 >= 0.0 {
+                fast_tanh(v0 * 1.16) * 0.87
+            } else {
+                fast_tanh(v0 * 0.78) * 1.12
+            };
+            let v = v_in * gain + v0;
+            let v = if mutate > 0.0 {
+                bend(v, mutate * 0.65)
+            } else {
+                v
+            };
+            let y = if v >= 0.0 {
+                fast_tanh(v * 1.16) * 0.87
+            } else {
+                fast_tanh(v * 0.78) * 1.12
+            };
+            y - z
+        };
+        let out = match self.rig {
+            BuiltInRig::BoutiqueTube => {
+                let s1 = stage(x, 1.85, 0.08);
+                stage(s1, 1.45, 0.05) * 0.86
+            }
+            BuiltInRig::TweedGrit => {
+                let s1 = stage(x, 2.75, 0.14);
+                let s2 = stage(s1, 2.10, 0.10);
+                stage(s2, 1.45, 0.06) * 0.84
+            }
+            BuiltInRig::HighGainWaveNet => {
+                let s1 = stage(x, 4.40, 0.18);
+                let s2 = stage(s1, 3.30, 0.14);
+                let s3 = stage(s2, 2.35, 0.10);
+                stage(s3, 1.55, 0.06) * 0.82
+            }
+            BuiltInRig::TapeConsole => {
+                let v0 = bias_shift * 0.2;
+                let z = fast_tanh(v0 * 1.20);
+                let driven = x * 1.95 + v0;
+                let driven = if mutate > 0.0 {
+                    bend(driven, mutate * 0.7)
+                } else {
+                    driven
+                };
+                (fast_tanh(driven * 1.20) - z) * 0.90
+            }
+            BuiltInRig::SubFuzz => {
+                let s1 = stage(x, 5.2, 0.32);
+                stage(s1, 2.6, 0.12) * 0.86
+            }
+            BuiltInRig::BrokenSilicon => {
+                let s1 = stage(x, 5.6, 0.15);
+                stage(s1, 2.4, -0.18) * 0.88
+            }
+        };
+        if mutate > 0.0 {
+            bend(out, mutate * 0.55)
+        } else {
+            out
+        }
+    }
+}
+
+enum AmpSlot {
+    /// External `.nam` capture: bit-exact native 48 kHz WaveNet/LSTM inference.
+    Nam {
+        instance: NamInstance,
+        align: [f32; OVERSAMPLE4X_LATENCY],
+        align_pos: usize,
+    },
+    /// Built-in boutique rig: 4x-oversampled (192 kHz) multi-stage analog tube circuit.
+    BuiltIn {
+        model: Arc<NamModel>,
+        core: AnalogTubeCore,
+        os: Oversampler4x,
+    },
+}
+
+impl AmpSlot {
+    fn new(model: Arc<NamModel>, sample_rate: f32) -> Self {
+        if let Some(rig) = model.builtin {
+            Self::BuiltIn {
+                model,
+                core: AnalogTubeCore::new(rig, sample_rate),
+                os: Oversampler4x::default(),
+            }
+        } else {
+            Self::Nam {
+                instance: NamInstance::new(model),
+                align: [0.0; OVERSAMPLE4X_LATENCY],
+                align_pos: 0,
+            }
+        }
+    }
+
+    fn model(&self) -> &Arc<NamModel> {
+        match self {
+            Self::Nam { instance, .. } => instance.model(),
+            Self::BuiltIn { model, .. } => model,
+        }
+    }
+
+    fn is_oversampled(&self) -> bool {
+        matches!(self, Self::BuiltIn { .. })
+    }
+
+    #[inline]
+    fn process_sample(&mut self, x: f32, bias: f32, mutate: f32, pad_to_os: bool) -> f32 {
+        match self {
+            Self::BuiltIn { core, os, .. } => {
+                os.process(x, |s| core.process_sample_4x(s, bias, mutate))
+            }
+            Self::Nam {
+                instance,
+                align,
+                align_pos,
+            } => {
+                let y = instance.process_sample(x, bias, mutate);
+                if pad_to_os {
+                    let out = align[*align_pos];
+                    align[*align_pos] = y;
+                    *align_pos = (*align_pos + 1) % OVERSAMPLE4X_LATENCY;
+                    out
+                } else {
+                    y
+                }
+            }
+        }
+    }
+
+    /// Direct 1x static curve evaluation used exclusively by `transfer_curve()` for the rack UI preview.
+    fn process_preview(&mut self, x: f32, bias: f32, mutate: f32) -> f32 {
+        match self {
+            Self::BuiltIn { core, .. } => core.process_static_curve(x, bias, mutate),
+            Self::Nam { instance, .. } => instance.process_sample(x, bias, mutate),
+        }
+    }
+}
+
+/// Precomputed 128-tap minimum-phase + early-reflection dual-mic FIR speaker cabinet IRs.
+/// Channel 0 = SM57 on-axis presence; Channel 1 = Royer R-121 warmer off-axis ribbon.
+struct CabinetIrBank {
+    /// `[cabinet_idx 0..5][channel 0..2][tap 0..128]`
+    irs: [[[f32; CAB_IR_LEN]; 2]; 5],
+}
+
+fn cabinet_ir_bank() -> &'static CabinetIrBank {
+    static BANK: OnceLock<CabinetIrBank> = OnceLock::new();
+    BANK.get_or_init(CabinetIrBank::synthesize)
+}
+
+impl CabinetIrBank {
+    fn synthesize() -> Self {
+        let mut planner = FftPlanner::<f32>::new();
+        let n = 512usize;
+        let fwd = planner.plan_fft_forward(n);
+        let inv = planner.plan_fft_inverse(n);
+        let kinds = [
+            CabinetKind::Open1x12,
+            CabinetKind::Vintage4x12,
+            CabinetKind::TinyRadio,
+            CabinetKind::CathedralHorn,
+            CabinetKind::GlassResonator,
+        ];
+        let mut irs = [[[0.0f32; CAB_IR_LEN]; 2]; 5];
+        for (ci, kind) in kinds.iter().enumerate() {
+            for (ch, slot) in irs[ci].iter_mut().enumerate() {
+                *slot = Self::build_ir(*kind, ch, &*fwd, &*inv);
+            }
+        }
+        Self { irs }
+    }
+
+    fn build_ir(
+        kind: CabinetKind,
+        ch: usize,
+        fwd: &dyn rustfft::Fft<f32>,
+        inv: &dyn rustfft::Fft<f32>,
+    ) -> [f32; CAB_IR_LEN] {
+        const N: usize = 512;
+        let rate = DEFAULT_RATE;
+        // Channel 1 (Royer R-121 off-axis) is slightly darker & warmer than Channel 0 (SM57)
+        let mic_lp_scale = if ch == 0 { 1.0 } else { 0.92 };
+        let mic_pres_db = if ch == 0 { 0.8 } else { -0.7 };
+        let mic_low_db = if ch == 0 { 0.0 } else { 0.9 };
+
+        let bell = |f: f32, fc: f32, oct_w: f32, db: f32| -> f32 {
+            if f < 5.0 {
+                return 0.0;
+            }
+            let d = (f / fc).log2() / oct_w;
+            db * (-0.5 * d * d).exp()
+        };
+
+        let mut log_mag = [0.0f32; N];
+        for k in 0..=(N / 2) {
+            let f = (k as f32) * rate / (N as f32);
+            let mut db = match kind {
+                CabinetKind::Open1x12 => {
+                    // Jensen C12N / Alnico Blue open-back 1x12: sparkling Midwest Emo chime + 36 dB/oct rolloff
+                    let hp = if f < 1.0 {
+                        -60.0
+                    } else {
+                        -12.0 * (1.0 + (72.0 / f).powi(4)).log10()
+                    };
+                    let lp = -18.0 * (1.0 + (f / (4850.0 * mic_lp_scale)).powi(6)).log10();
+                    hp + lp
+                        + bell(f, 118.0, 0.48, 3.1 + mic_low_db)
+                        + bell(f, 320.0, 0.52, -2.3)
+                        + bell(f, 2150.0, 0.45, 2.4 + mic_pres_db)
+                        + bell(f, 3350.0, 0.34, 1.9 + mic_pres_db * 0.6)
+                        + bell(f, 4300.0, 0.16, -2.8) // dust-cap cone notch
+                }
+                CabinetKind::Vintage4x12 => {
+                    // Marshall 1960B + Celestion Vintage 30: tight palm-mute punch, iconic 2.2 kHz snarl, 36 dB/oct LP
+                    let hp = if f < 1.0 {
+                        -60.0
+                    } else {
+                        -12.0 * (1.0 + (82.0 / f).powi(4)).log10()
+                    };
+                    let lp = -18.0 * (1.0 + (f / (4350.0 * mic_lp_scale)).powi(6)).log10();
+                    hp + lp
+                        + bell(f, 128.0, 0.42, 3.9 + mic_low_db)
+                        + bell(f, 460.0, 0.55, -2.8)
+                        + bell(f, 2200.0, 0.46, 3.2 + mic_pres_db)
+                        + bell(f, 3850.0, 0.15, -4.2) // V30 dust-cap dispersion notch
+                }
+                CabinetKind::TinyRadio => {
+                    let hp = if f < 1.0 {
+                        -60.0
+                    } else {
+                        -15.0 * (1.0 + (320.0 / f).powi(4)).log10()
+                    };
+                    let lp = -15.0 * (1.0 + (f / (2800.0 * mic_lp_scale)).powi(4)).log10();
+                    hp + lp + bell(f, 680.0, 0.45, 3.6) + bell(f, 1550.0, 0.36, 3.4)
+                }
+                CabinetKind::CathedralHorn => {
+                    let hp = if f < 1.0 {
+                        -60.0
+                    } else {
+                        -10.0 * (1.0 + (95.0 / f).powi(4)).log10()
+                    };
+                    let lp = -14.0 * (1.0 + (f / (5600.0 * mic_lp_scale)).powi(4)).log10();
+                    hp + lp
+                        + bell(f, 235.0, 0.24, 5.2)
+                        + bell(f, 1080.0, 0.28, 4.4)
+                        + bell(f, 2700.0, 0.32, 2.2)
+                }
+                CabinetKind::GlassResonator => {
+                    let hp = if f < 1.0 {
+                        -60.0
+                    } else {
+                        -10.0 * (1.0 + (155.0 / f).powi(4)).log10()
+                    };
+                    let lp = -14.0 * (1.0 + (f / (7800.0 * mic_lp_scale)).powi(4)).log10();
+                    hp + lp
+                        + bell(f, 1430.0, 0.14, 6.2)
+                        + bell(f, 3220.0, 0.12, 5.8)
+                        + bell(f, 4950.0, 0.16, 3.2)
+                }
+                CabinetKind::Off => 0.0,
+            };
+            db = db.clamp(-72.0, 12.0);
+            let ln_m = db * (std::f32::consts::LN_10 / 20.0);
+            log_mag[k] = ln_m;
+            if k > 0 && k < N / 2 {
+                log_mag[N - k] = ln_m;
+            }
+        }
+
+        // Minimum-phase reconstruction via real cepstrum Hilbert folding
+        let mut buf: Vec<Complex32> = log_mag.iter().map(|&v| Complex32::new(v, 0.0)).collect();
+        inv.process(&mut buf);
+        let inv_n = 1.0 / N as f32;
+        for c in &mut buf {
+            *c *= inv_n;
+        }
+        for c in buf.iter_mut().take(N / 2).skip(1) {
+            *c *= 2.0;
+        }
+        for c in buf.iter_mut().skip(N / 2 + 1) {
+            *c = Complex32::new(0.0, 0.0);
+        }
+        fwd.process(&mut buf);
+        for c in &mut buf {
+            let mag = c.re.exp();
+            let (s, co) = c.im.sin_cos();
+            *c = Complex32::new(mag * co, mag * s);
+        }
+        inv.process(&mut buf);
+
+        let mut ir = [0.0f32; CAB_IR_LEN];
+        for (i, slot) in ir.iter_mut().enumerate() {
+            // Smooth Hann taper on last 24 taps so truncation has zero ringing
+            let w = if i >= CAB_IR_LEN - 24 {
+                let t = (i - (CAB_IR_LEN - 24)) as f32 / 24.0;
+                0.5 * (1.0 + (std::f32::consts::PI * t).cos())
+            } else {
+                1.0
+            };
+            *slot = buf[i].re * inv_n * w;
+        }
+
+        // Add subtle physical cabinet-box early reflections (decorrelated L vs R for realism)
+        let refls: &[(usize, f32)] = match kind {
+            CabinetKind::Open1x12 => {
+                if ch == 0 {
+                    &[(21, -0.09), (47, 0.055), (83, -0.03)]
+                } else {
+                    &[(25, -0.085), (53, 0.05), (91, -0.028)]
+                }
+            }
+            CabinetKind::Vintage4x12 => {
+                if ch == 0 {
+                    &[(17, 0.08), (39, -0.06), (71, 0.035)]
+                } else {
+                    &[(20, 0.075), (44, -0.055), (79, 0.032)]
+                }
+            }
+            CabinetKind::CathedralHorn => &[(29, 0.16), (63, -0.11), (99, 0.07)],
+            CabinetKind::GlassResonator => &[(19, 0.18), (43, -0.14), (77, 0.10), (105, -0.06)],
+            _ => &[],
+        };
+        let base = ir;
+        for &(delay, gain) in refls {
+            for i in delay..CAB_IR_LEN {
+                ir[i] += base[i - delay] * gain;
+            }
+        }
+
+        // Passband-RMS normalize across 280..3000 Hz (bins 3..=32 at 48 kHz / 512) so every
+        // speaker cabinet matches CabinetKind::Off in musical midrange loudness without spikes.
+        for (i, slot) in buf.iter_mut().enumerate() {
+            *slot = Complex32::new(if i < CAB_IR_LEN { ir[i] } else { 0.0 }, 0.0);
+        }
+        fwd.process(&mut buf);
+        let (k_lo, k_hi) = match kind {
+            CabinetKind::TinyRadio => (5usize, 30usize),
+            CabinetKind::GlassResonator => (4usize, 38usize),
+            _ => (3usize, 32usize),
+        };
+        let count = (k_hi - k_lo + 1) as f32;
+        let passband_energy: f32 = buf[k_lo..=k_hi].iter().map(|c| c.norm_sqr()).sum();
+        let passband_rms = (passband_energy / count).sqrt();
+        let target_rms = match kind {
+            CabinetKind::TinyRadio => 0.90,
+            CabinetKind::CathedralHorn | CabinetKind::GlassResonator => 0.95,
+            _ => 1.0,
+        };
+        let norm = if passband_rms > 1e-6 {
+            target_rms / passband_rms
+        } else {
+            1.0
+        };
+        for v in &mut ir {
+            *v *= norm;
+        }
+        ir
+    }
+}
+
 /// Stereo dual-amp engine. Use a separate processor per track and construct
 /// it off the audio thread. Both channels advance their own neural and DSP state.
 pub struct NeuralAmpProcessor {
     channels: [AmpChannel; 2],
     coefficients: DspCoefficients,
+    has_oversampling: bool,
 }
 
 impl NeuralAmpProcessor {
-    /// Prepare both stereo paths at the host rate. Models advance one sample
-    /// per frame. Supply audio at the capture rate for exact capture timing.
+    /// Prepare both stereo paths at the host rate. Built-in rigs run a 4x-oversampled
+    /// multi-stage analog tube circuit + 128-tap dual-mic FIR cabinet IRs; external `.nam`
+    /// captures run bit-exact native 48 kHz WaveNet/LSTM inference.
     pub fn new(sample_rate: f32, model_a: Arc<NamModel>, model_b: Option<Arc<NamModel>>) -> Self {
         let sample_rate = finite_param(sample_rate, 8_000.0, 384_000.0, DEFAULT_RATE);
         let coefficients = DspCoefficients::new(sample_rate);
+        // Ensure the cabinet IR bank is synthesized off the audio thread during construction!
+        let _ = cabinet_ir_bank();
+        let has_oversampling =
+            model_a.builtin.is_some() || model_b.as_ref().is_some_and(|m| m.builtin.is_some());
         Self {
-            channels: std::array::from_fn(|_| {
-                AmpChannel::new(&model_a, model_b.as_ref(), sample_rate)
+            channels: std::array::from_fn(|ch| {
+                AmpChannel::new(
+                    ch,
+                    &model_a,
+                    model_b.as_ref(),
+                    sample_rate,
+                    has_oversampling,
+                )
             }),
             coefficients,
+            has_oversampling,
+        }
+    }
+
+    pub fn latency_frames(&self) -> usize {
+        if self.has_oversampling {
+            OVERSAMPLE4X_LATENCY
+        } else {
+            0
         }
     }
 
@@ -1278,14 +1892,15 @@ impl NeuralAmpProcessor {
         let live = &self.channels[0].amp;
         let mut amp = AmpPair::new(
             live.a.model(),
-            live.b.as_ref().map(NamInstance::model),
+            live.b.as_ref().map(AmpSlot::model),
             DEFAULT_RATE,
+            false,
         );
         let controls = Controls::new(params);
         let start: f32 = if points == 1 { 0.0 } else { -1.0 };
         let input = start * controls.input_gain;
         for _ in 0..128 {
-            controls.drive(&mut amp, input, input.abs());
+            amp.process_preview(input, 0.0, &controls);
         }
         (0..points)
             .map(|index| {
@@ -1295,9 +1910,11 @@ impl NeuralAmpProcessor {
                     2.0 * index as f32 / (points - 1) as f32 - 1.0
                 };
                 let input = x * controls.input_gain;
+                let sag_in = input / (1.0 + 0.42 * controls.sag * input.abs());
                 let mut wet = 0.0;
                 for _ in 0..16 {
-                    wet = controls.drive(&mut amp, input, input.abs());
+                    let raw = amp.process_preview(sag_in, 0.0, &controls);
+                    wet = raw.tanh();
                 }
                 (x, controls.blend(x, wet))
             })
@@ -1316,8 +1933,9 @@ impl Default for NeuralAmpProcessor {
 }
 
 struct AmpPair {
-    a: NamInstance,
-    b: Option<NamInstance>,
+    a: AmpSlot,
+    b: Option<AmpSlot>,
+    pad_nam_to_os: bool,
     route: Option<CrossRoute>,
     prev_route: CrossRoute,
     route_fade: f32,
@@ -1326,10 +1944,20 @@ struct AmpPair {
 }
 
 impl AmpPair {
-    fn new(a: &Arc<NamModel>, b: Option<&Arc<NamModel>>, sample_rate: f32) -> Self {
+    fn new(
+        a: &Arc<NamModel>,
+        b: Option<&Arc<NamModel>>,
+        sample_rate: f32,
+        has_oversampling: bool,
+    ) -> Self {
+        let slot_a = AmpSlot::new(Arc::clone(a), sample_rate);
+        let slot_b = b.map(|model| AmpSlot::new(Arc::clone(model), sample_rate));
+        let pad_nam_to_os = has_oversampling
+            && (!slot_a.is_oversampled() || slot_b.as_ref().is_some_and(|s| !s.is_oversampled()));
         Self {
-            a: NamInstance::new(Arc::clone(a)),
-            b: b.map(|model| NamInstance::new(Arc::clone(model))),
+            a: slot_a,
+            b: slot_b,
+            pad_nam_to_os,
             route: None,
             prev_route: CrossRoute::Parallel,
             route_fade: 1.0,
@@ -1347,7 +1975,9 @@ impl AmpPair {
     }
 
     fn process(&mut self, x: f32, bias: f32, params: &Controls) -> f32 {
-        let a = self.a.process_sample(x, bias, params.mutate);
+        let a = self
+            .a
+            .process_sample(x, bias, params.mutate, self.pad_nam_to_os);
         let Some(b) = &mut self.b else { return a };
         let cur_route = match self.route {
             None => {
@@ -1382,13 +2012,13 @@ impl AmpPair {
         } else {
             self.series_mix = series_goal;
         }
+        // Cascaded inter-amp drive in Series mode so Amp A genuinely pushes Amp B into harmonic saturation!
         let b_input = if self.series_mix > 0.0 {
-            lerp(x, a, params.morph * self.series_mix)
+            lerp(x, a * 1.35, params.morph * self.series_mix)
         } else {
             x
         };
-        // Keep B in time even at the A endpoint of the morph.
-        let b = b.process_sample(b_input, bias, params.mutate);
+        let b = b.process_sample(b_input, bias, params.mutate, self.pad_nam_to_os);
         let target = if self.route_fade < 1.0 {
             let t = self.route_fade;
             let smooth = t * t * (3.0 - 2.0 * t);
@@ -1400,6 +2030,19 @@ impl AmpPair {
         } else {
             Self::route_target(cur_route, a, b)
         };
+        lerp(a, target, params.morph)
+    }
+
+    fn process_preview(&mut self, x: f32, bias: f32, params: &Controls) -> f32 {
+        let a = self.a.process_preview(x, bias, params.mutate);
+        let Some(b) = &mut self.b else { return a };
+        let b_in = if params.route == CrossRoute::Series {
+            lerp(x, a * 1.35, params.morph)
+        } else {
+            x
+        };
+        let b = b.process_preview(b_in, bias, params.mutate);
+        let target = Self::route_target(params.route, a, b);
         lerp(a, target, params.morph)
     }
 }
@@ -1422,65 +2065,161 @@ fn output_limit(x: f32) -> f32 {
     (x.abs().min(0.9) + 0.1 * excess / (0.1 + excess)).copysign(x)
 }
 
+/// Compact Schroeder allpass diffuser for singing, non-metallic acoustic stage feedback.
+struct FeedbackAllpass {
+    buf: Vec<f32>,
+    pos: usize,
+    g: f32,
+}
+
+impl FeedbackAllpass {
+    fn new(len: usize, g: f32) -> Self {
+        Self {
+            buf: vec![0.0; len.max(1)],
+            pos: 0,
+            g,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let d = self.buf[self.pos];
+        let v = zap(x - self.g * d);
+        self.buf[self.pos] = v;
+        self.pos += 1;
+        if self.pos == self.buf.len() {
+            self.pos = 0;
+        }
+        zap(d + self.g * v)
+    }
+}
+
 struct AmpChannel {
+    ch_index: usize,
     amp: AmpPair,
+    has_oversampling: bool,
+    dry_delay: [f32; OVERSAMPLE4X_LATENCY],
+    dry_pos: usize,
     envelope: f32,
     dc_input: f32,
     dc_output: f32,
+    // Diffused stereo acoustic stage feedback (no metallic single-pitch comb!)
     feedback: Vec<f32>,
     feedback_pos: usize,
     feedback_lp: f32,
+    feedback_hp_x: f32,
+    feedback_hp_y: f32,
+    fb_ap1: FeedbackAllpass,
+    fb_ap2: FeedbackAllpass,
+    // Speaker excursion low-frequency coil compression (< 180 Hz)
+    exc_lp: f32,
+    exc_env: f32,
+    // 128-tap doubled ring buffer for zero-alloc contiguous FIR convolution
+    cab_ring: [f32; CAB_IR_LEN * 2],
+    cab_pos: usize,
     cabinet: Option<CabinetKind>,
-    cabinet_state: [BiquadState; 4],
     prev_cabinet: CabinetKind,
-    prev_cabinet_state: [BiquadState; 4],
     cabinet_fade: f32,
     cabinet_fade_step: f32,
+    // Speaker low-frequency cabinet HPF (72 Hz) + resonant chest thump (115 Hz) biquad states
+    cab_hp_state: BiquadState,
+    cab_thump_state: BiquadState,
+    // Passive TMB tone stack states (mid-scoop + presence tilt)
+    tone_mid_state: BiquadState,
     tone_lp: f32,
 }
 
 impl AmpChannel {
-    fn new(a: &Arc<NamModel>, b: Option<&Arc<NamModel>>, sample_rate: f32) -> Self {
+    fn new(
+        ch_index: usize,
+        a: &Arc<NamModel>,
+        b: Option<&Arc<NamModel>>,
+        sample_rate: f32,
+        has_oversampling: bool,
+    ) -> Self {
+        // Decorrelated L (7.3 ms) / R (9.1 ms) feedback delays for wide natural harmonic bloom
+        let fb_s = if ch_index == 0 { 0.0073 } else { 0.0091 };
+        let ap1_len = if ch_index == 0 { 37 } else { 43 };
+        let ap2_len = if ch_index == 0 { 61 } else { 67 };
         Self {
-            amp: AmpPair::new(a, b, sample_rate),
+            ch_index,
+            amp: AmpPair::new(a, b, sample_rate, has_oversampling),
+            has_oversampling,
+            dry_delay: [0.0; OVERSAMPLE4X_LATENCY],
+            dry_pos: 0,
             envelope: 0.0,
             dc_input: 0.0,
             dc_output: 0.0,
-            feedback: vec![0.0; (0.0063 * sample_rate).round() as usize],
+            feedback: vec![0.0; (fb_s * sample_rate).round().max(16.0) as usize],
             feedback_pos: 0,
             feedback_lp: 0.0,
+            feedback_hp_x: 0.0,
+            feedback_hp_y: 0.0,
+            fb_ap1: FeedbackAllpass::new(ap1_len, 0.52),
+            fb_ap2: FeedbackAllpass::new(ap2_len, 0.48),
+            exc_lp: 0.0,
+            exc_env: 0.0,
+            cab_ring: [0.0; CAB_IR_LEN * 2],
+            cab_pos: 0,
             cabinet: None,
-            cabinet_state: [BiquadState::default(); 4],
             prev_cabinet: CabinetKind::Off,
-            prev_cabinet_state: [BiquadState::default(); 4],
             cabinet_fade: 1.0,
             cabinet_fade_step: 1.0 / (0.012 * sample_rate).max(1.0),
+            cab_hp_state: BiquadState::default(),
+            cab_thump_state: BiquadState::default(),
+            tone_mid_state: BiquadState::default(),
             tone_lp: 0.0,
         }
     }
 
     #[inline]
-    fn run_cabinet(
-        kind: CabinetKind,
-        state: &mut [BiquadState; 4],
-        mut x: f32,
-        dsp: &DspCoefficients,
-    ) -> f32 {
-        if kind != CabinetKind::Off {
-            let filters = &dsp.cabinets[kind as usize - 1];
-            for (s, filter) in state.iter_mut().zip(filters) {
-                x = s.process(x, filter);
-            }
+    fn convolve_cabinet(&self, kind: CabinetKind) -> f32 {
+        if kind == CabinetKind::Off {
+            return self.cab_ring[self.cab_pos];
         }
-        x
+        let ir = &cabinet_ir_bank().irs[kind as usize - 1][self.ch_index];
+        // Fixed-size array slice eliminates all 256 bounds checks so LLVM emits SIMD FMA!
+        let slice: &[f32; CAB_IR_LEN] = self.cab_ring[self.cab_pos..self.cab_pos + CAB_IR_LEN]
+            .try_into()
+            .unwrap();
+        let mut s0 = 0.0f32;
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        let mut s3 = 0.0f32;
+        for (a, b) in slice
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(ir.as_chunks::<4>().0.iter())
+        {
+            s0 += a[0] * b[0];
+            s1 += a[1] * b[1];
+            s2 += a[2] * b[2];
+            s3 += a[3] * b[3];
+        }
+        zap(s0 + s1 + s2 + s3)
     }
 
     fn process(&mut self, input: f32, params: &Controls, dsp: &DspCoefficients) -> f32 {
-        let dry = bounded(input, STATE_LIMIT);
-        let driven = bounded(dry * params.input_gain, STATE_LIMIT);
+        let dry_now = bounded(input, STATE_LIMIT);
+        let dry_aligned = if self.has_oversampling {
+            let out = self.dry_delay[self.dry_pos];
+            self.dry_delay[self.dry_pos] = dry_now;
+            self.dry_pos = (self.dry_pos + 1) % OVERSAMPLE4X_LATENCY;
+            out
+        } else {
+            dry_now
+        };
+
+        let driven = bounded(dry_now * params.input_gain, STATE_LIMIT);
+        // Diffused acoustic guitar-to-amp feedback loop (bandpassed 90..2300 Hz + 2x Schroeder AP)
         let delayed = self.feedback[self.feedback_pos];
-        self.feedback_lp = bounded(lerp(self.feedback_lp, delayed, dsp.damping), 1.0);
-        let driven = driven + 1.55 * params.feedback * self.feedback_lp;
+        let diffused = self.fb_ap2.process(self.fb_ap1.process(delayed));
+        self.feedback_lp = bounded(lerp(self.feedback_lp, diffused, dsp.damping), 1.0);
+        let fb_hp = zap(self.feedback_lp - self.feedback_hp_x + 0.988 * self.feedback_hp_y);
+        self.feedback_hp_x = self.feedback_lp;
+        self.feedback_hp_y = fb_hp;
+        let driven = driven + 1.65 * params.feedback * fb_hp;
 
         let level = driven.abs();
         let speed = if level > self.envelope {
@@ -1503,6 +2242,27 @@ impl AmpChannel {
             self.feedback_pos = 0;
         }
 
+        // Speaker excursion low-end coil compression (< 180 Hz) for tight palm-mute thump
+        self.exc_lp = zap(self.exc_lp + dsp.excursion_lp * (dc - self.exc_lp));
+        let exc_lvl = self.exc_lp.abs();
+        let exc_sp = if exc_lvl > self.exc_env {
+            dsp.excursion_atk
+        } else {
+            dsp.excursion_rel
+        };
+        self.exc_env = zap(self.exc_env + exc_sp * (exc_lvl - self.exc_env));
+        let exc_gain = 1.0 / (1.0 + 0.55 * (self.exc_env - 0.25).max(0.0));
+        let to_cab = (dc - self.exc_lp) + self.exc_lp * exc_gain;
+
+        // Push newest sample into doubled FIR ring buffer (decrement index so newest is at cab_pos)
+        self.cab_pos = if self.cab_pos == 0 {
+            CAB_IR_LEN - 1
+        } else {
+            self.cab_pos - 1
+        };
+        self.cab_ring[self.cab_pos] = to_cab;
+        self.cab_ring[self.cab_pos + CAB_IR_LEN] = to_cab;
+
         let cur_cabinet = match self.cabinet {
             None => {
                 self.cabinet = Some(params.cabinet);
@@ -1512,29 +2272,45 @@ impl AmpChannel {
             }
             Some(cur) if cur != params.cabinet => {
                 self.prev_cabinet = cur;
-                self.prev_cabinet_state = self.cabinet_state;
                 self.cabinet = Some(params.cabinet);
-                self.cabinet_state.fill(BiquadState::default());
                 self.cabinet_fade = 0.0;
                 params.cabinet
             }
             Some(cur) => cur,
         };
-        let next_wet = Self::run_cabinet(cur_cabinet, &mut self.cabinet_state, dc, dsp);
-        let wet = if self.cabinet_fade < 1.0 {
-            let prev_wet =
-                Self::run_cabinet(self.prev_cabinet, &mut self.prev_cabinet_state, dc, dsp);
+        let next_wet = self.convolve_cabinet(cur_cabinet);
+        let cab_iir_weight = |k: CabinetKind| if k == CabinetKind::Off { 0.0 } else { 1.0 };
+        let (fir_wet, iir_mix) = if self.cabinet_fade < 1.0 {
+            let prev_wet = self.convolve_cabinet(self.prev_cabinet);
             let t = self.cabinet_fade;
             let smooth = t * t * (3.0 - 2.0 * t);
             self.cabinet_fade = (self.cabinet_fade + self.cabinet_fade_step).min(1.0);
-            lerp(prev_wet, next_wet, smooth)
+            (
+                lerp(prev_wet, next_wet, smooth),
+                lerp(
+                    cab_iir_weight(self.prev_cabinet),
+                    cab_iir_weight(cur_cabinet),
+                    smooth,
+                ),
+            )
         } else {
-            next_wet
+            (next_wet, cab_iir_weight(cur_cabinet))
         };
+        // True IIR sub-72 Hz cabinet rolloff + 115 Hz speaker-cone resonance (impossible in 2.7 ms FIR alone!)
+        let cab_shaped = self.cab_thump_state.process(
+            self.cab_hp_state.process(fir_wet, &dsp.cab_hp),
+            &dsp.cab_thump,
+        );
+        let wet = lerp(fir_wet, cab_shaped, iir_mix);
 
-        self.tone_lp = bounded(lerp(self.tone_lp, wet, dsp.tone), STATE_LIMIT);
-        let tilt = wet + 0.62 * params.tone * (wet - 2.0 * self.tone_lp);
-        params.blend(dry, tilt)
+        // Passive TMB tone stack: subtle Fender/Marshall mid-contour + presence tilt
+        let mid_shaped = self.tone_mid_state.process(wet, &dsp.tone_mid);
+        let stacked = lerp(wet, mid_shaped, 0.35 + 0.35 * params.tone.abs());
+        self.tone_lp = bounded(lerp(self.tone_lp, stacked, dsp.tone), STATE_LIMIT);
+        let tilt = stacked + 0.65 * params.tone * (stacked - 2.0 * self.tone_lp);
+        // Phase-aligned 12-frame dry path across ALL mix values (including mix == 0) so DAW PDC
+        // never comb-filters parallel tracks when mix is automated down to 0!
+        params.blend(dry_aligned, tilt)
     }
 }
 
@@ -1544,67 +2320,35 @@ struct DspCoefficients {
     dc_pole: f32,
     damping: f32,
     tone: f32,
-    cabinets: [[Biquad; 4]; 5],
+    excursion_lp: f32,
+    excursion_atk: f32,
+    excursion_rel: f32,
+    cab_hp: Biquad,
+    cab_thump: Biquad,
+    tone_mid: Biquad,
 }
 
 impl DspCoefficients {
     fn new(rate: f32) -> Self {
         use std::f32::consts::TAU;
-        fn cabinet(rate: f32, cuts: [f32; 2], peaks: [[f32; 3]; 2]) -> [Biquad; 4] {
-            [
-                Biquad::new(rate, cuts[0], 0.707, FilterKind::HighPass),
-                Biquad::new(
-                    rate,
-                    peaks[0][0],
-                    peaks[0][1],
-                    FilterKind::Peak(peaks[0][2]),
-                ),
-                Biquad::new(
-                    rate,
-                    peaks[1][0],
-                    peaks[1][1],
-                    FilterKind::Peak(peaks[1][2]),
-                ),
-                Biquad::new(rate, cuts[1], 0.707, FilterKind::LowPass),
-            ]
-        }
         Self {
-            attack: 1.0 - (-1.0 / (rate * 0.006)).exp(),
-            release: 1.0 - (-1.0 / (rate * 0.105)).exp(),
+            // Realistic tube rectifier sag timing (14 ms attack, 155 ms release)
+            attack: 1.0 - (-1.0 / (rate * 0.014)).exp(),
+            release: 1.0 - (-1.0 / (rate * 0.155)).exp(),
             dc_pole: (-TAU * 12.0 / rate).exp(),
-            damping: 1.0 - (-TAU * 1_450.0 / rate).exp(),
-            tone: 1.0 - (-TAU * 920.0 / rate).exp(),
-            cabinets: [
-                cabinet(
-                    rate,
-                    [66.0, 5_200.0],
-                    [[115.0, 0.95, 2.7], [2_300.0, 1.5, 1.8]],
-                ),
-                cabinet(
-                    rate,
-                    [76.0, 4_150.0],
-                    [[135.0, 1.2, 4.1], [780.0, 0.8, -2.5]],
-                ),
-                cabinet(
-                    rate,
-                    [260.0, 2_850.0],
-                    [[610.0, 1.05, 5.0], [1_600.0, 2.1, 4.2]],
-                ),
-                cabinet(
-                    rate,
-                    [90.0, 6_100.0],
-                    [[230.0, 5.1, 9.5], [1_060.0, 3.4, 6.0]],
-                ),
-                cabinet(
-                    rate,
-                    [160.0, 8_800.0],
-                    [[1_430.0, 11.0, 12.0], [3_220.0, 17.0, 11.0]],
-                ),
-            ],
+            damping: 1.0 - (-TAU * 2_200.0 / rate).exp(),
+            tone: 1.0 - (-TAU * 980.0 / rate).exp(),
+            excursion_lp: 1.0 - (-TAU * 180.0 / rate).exp(),
+            excursion_atk: 1.0 - (-1.0 / (rate * 0.004)).exp(),
+            excursion_rel: 1.0 - (-1.0 / (rate * 0.045)).exp(),
+            cab_hp: Biquad::new(rate, 72.0, 0.707, FilterKind::HighPass),
+            cab_thump: Biquad::new(rate, 115.0, 1.15, FilterKind::Peak(3.0)),
+            tone_mid: Biquad::new(rate, 580.0, 0.85, FilterKind::Peak(-1.6)),
         }
     }
 }
 
+#[allow(dead_code)]
 enum FilterKind {
     HighPass,
     LowPass,
@@ -2268,7 +3012,19 @@ mod tests {
             mix: 0.0,
             ..Default::default()
         };
-        assert_eq!(amp.process_frame([0.7, -0.83], &bypass), [0.7, -0.83]);
+        // Built-in oversampled processor delays mix=0 by exact `latency_frames()` (12) so DAW PDC aligns!
+        let lat = amp.latency_frames();
+        assert_eq!(lat, OVERSAMPLE4X_LATENCY);
+        let mut out = amp.process_frame([0.7, -0.83], &bypass);
+        for _ in 0..lat {
+            out = amp.process_frame([0.0, 0.0], &bypass);
+        }
+        assert_eq!(out, [0.7, -0.83]);
+
+        // External 1x `.nam` capture has 0 latency and passes mix=0 on the immediate frame.
+        let mut nam_amp = NeuralAmpProcessor::new(DEFAULT_RATE, model(WAVE), None);
+        assert_eq!(nam_amp.latency_frames(), 0);
+        assert_eq!(nam_amp.process_frame([0.7, -0.83], &bypass), [0.7, -0.83]);
     }
 
     thread_local! { static ALLOC_CALLS: Cell<Option<usize>> = const { Cell::new(None) }; }
@@ -2384,6 +3140,75 @@ mod tests {
             assert!(
                 step < steady * 2.5 + 0.05,
                 "{label} clicked: step={step:.4} vs steady={steady:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_transfer_curves_are_centered_monotonic_and_cabinets_preserve_midrange_level() {
+        for preset in BUILTIN_RIGS {
+            let model_a = builtin_model(preset);
+            let amp = NeuralAmpProcessor::new(DEFAULT_RATE, model_a, None);
+            let params = NeuralAmpParams {
+                cabinet: CabinetKind::Off,
+                ..Default::default()
+            };
+            let curve = amp.transfer_curve(&params, 65);
+            let mid = curve[32].1;
+            let lo = curve[0].1;
+            let hi = curve[64].1;
+            assert!(
+                mid.abs() < 0.05,
+                "{preset:?}: static curve at x=0 must stay centered near 0, got {mid}"
+            );
+            assert!(
+                lo < mid - 0.05 && hi > mid + 0.05,
+                "{preset:?}: static curve endpoints must span negative..positive ({lo} .. {mid} .. {hi})"
+            );
+            for w in curve.windows(2) {
+                assert!(
+                    w[1].1 >= w[0].1 - 1e-4,
+                    "{preset:?}: static transfer curve must be monotonic ({:?} -> {:?})",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+
+        // Verify passband-normalized cabinets keep a broadband guitar harmonic chord within +/- 4 dB of Off
+        let measure_chord_rms = |cabinet: CabinetKind| -> f32 {
+            let mut amp = NeuralAmpProcessor::default();
+            let params = NeuralAmpParams {
+                cabinet,
+                input_db: -6.0,
+                ..Default::default()
+            };
+            let freqs = [220.0f32, 440.0, 880.0, 1320.0, 1760.0, 2640.0];
+            let mut sum = 0.0f32;
+            let n = 4096usize;
+            for i in 0..(n + 1024) {
+                let t = i as f32 / DEFAULT_RATE;
+                let x: f32 = freqs.iter().map(|&f| (TAU * f * t).sin()).sum::<f32>() * 0.08;
+                let y = amp.process_frame([x, x], &params)[0];
+                if i >= 1024 {
+                    sum += y * y;
+                }
+            }
+            (sum / n as f32).sqrt()
+        };
+        let off_rms = measure_chord_rms(CabinetKind::Off);
+        for cab in [
+            CabinetKind::Open1x12,
+            CabinetKind::Vintage4x12,
+            CabinetKind::TinyRadio,
+            CabinetKind::CathedralHorn,
+            CabinetKind::GlassResonator,
+        ] {
+            let cab_rms = measure_chord_rms(cab);
+            let ratio_db = 20.0 * (cab_rms / off_rms).log10();
+            assert!(
+                ratio_db.abs() < 4.5,
+                "{cab:?} broadband guitar RMS {cab_rms:.4} drifted {ratio_db:+.2} dB from Off ({off_rms:.4})"
             );
         }
     }

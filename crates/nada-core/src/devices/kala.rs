@@ -17,7 +17,7 @@ const RELEASE_FRAMES: u32 = 1_920;
 /// Synth, Chimera and Drums while keeping linear transient headroom up to `SOFT_KNEE`.
 const OUTPUT_GAIN: f32 = 2.0;
 /// Transparent linear ceiling before smooth soft-saturation safety engages.
-const SOFT_KNEE: f32 = 0.92;
+const SOFT_KNEE: f32 = 0.78;
 const ROLE_PITCH: [f32; NODES] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
 const ANCHORS: [[f32; 2]; NODES] = [
     [0.48, 0.15],
@@ -47,6 +47,8 @@ pub enum KalaMatter {
     Obsidian,
     Water,
     Ice,
+    Tabla,
+    Clay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,7 +169,7 @@ struct Material {
     scatter: f32,
 }
 
-const MATERIALS: [Material; 6] = [
+const MATERIALS: [Material; 8] = [
     Material {
         ratio: [1.0, 1.59, 2.14, 2.30, 2.65, 2.92, 3.16, 3.50],
         gain: [1.0, 0.80, 0.62, 0.46, 0.35, 0.30, 0.22, 0.16],
@@ -216,18 +218,38 @@ const MATERIALS: [Material; 6] = [
         sub: 0.04,
         scatter: 0.91,
     },
+    // Tabla: Syahi black-iron-paste loaded membrane locks partials to exact integer harmonics 1:2:3:4:5!
+    Material {
+        ratio: [1.0, 2.0, 3.0, 4.0, 5.0, 6.02, 7.08, 8.15],
+        gain: [0.85, 1.0, 0.64, 0.38, 0.24, 0.16, 0.11, 0.07],
+        decay: [1.25, 1.10, 0.76, 0.54, 0.40, 0.30, 0.22, 0.16],
+        exciter: [0.24, 0.52, 0.016],
+        sub: 0.72,
+        scatter: 0.30,
+    },
+    // Clay (Ghatam / Udu): resonant baked clay pot with warm Helmholtz cavity & crisp finger knock.
+    Material {
+        ratio: [1.0, 1.46, 2.28, 3.12, 4.18, 5.34, 6.72, 8.15],
+        gain: [1.0, 0.58, 0.44, 0.34, 0.24, 0.18, 0.12, 0.08],
+        decay: [1.05, 0.58, 0.42, 0.32, 0.24, 0.18, 0.14, 0.10],
+        exciter: [0.26, 0.46, 0.018],
+        sub: 0.48,
+        scatter: 0.28,
+    },
 ];
 
 impl KalaMatter {
     fn neighbors(self) -> [Self; 2] {
         use KalaMatter::*;
         match self {
-            Skin => [Wood, Water],
-            Wood => [Skin, Bronze],
+            Skin => [Tabla, Water],
+            Wood => [Clay, Bronze],
             Bronze => [Wood, Obsidian],
             Obsidian => [Bronze, Water],
-            Water => [Obsidian, Ice],
+            Water => [Clay, Ice],
             Ice => [Water, Bronze],
+            Tabla => [Skin, Clay],
+            Clay => [Tabla, Wood],
         }
     }
 
@@ -237,6 +259,16 @@ impl KalaMatter {
             Self::Skin => {
                 let t = (age / (0.72 * decay)).min(1.0);
                 1.0 + pressure * (0.36 + 2.4 * t) * (1.0 - t).powi(2)
+            }
+            // Tabla Bayan upward vocal heel-pressure inflection!
+            Self::Tabla => {
+                let rise = (1.0 - (-age / 0.048).exp()) * (-age / (0.55 * decay).max(0.08)).exp();
+                1.0 + (0.28 + 0.32 * pressure.abs()) * rise
+            }
+            // Clay Ghatam/Udu Helmholtz belly-opening pitch glide!
+            Self::Clay => {
+                let rise = (1.0 - (-age / 0.036).exp()) * (-age / (0.42 * decay).max(0.06)).exp();
+                1.0 + (0.34 + 0.22 * pressure) * rise
             }
             // Minnaert-inspired bubble resonance with a linear rise during the plop.
             Self::Water => 1.0 + 0.72 * (age / decay).min(2.0),
@@ -329,7 +361,8 @@ impl Voice {
                 // Strike location changes which parts of a mode shape are excited.
                 0.26 + 0.74 * (position * (partial + 1.0) * FRAC_PI_2).sin().abs()
             };
-            let brightness = lerp(1.22, 0.50, p.body);
+            let vel_bright = 0.55 + 0.65 * hit.velocity.powf(0.7);
+            let brightness = lerp(1.22, 0.50, p.body) * vel_bright;
             let amp = hit.velocity * depth * 0.19 * material.gain[i] * shape
                 / (1.0 + 0.17 * partial)
                 * lerp(1.0, brightness, partial / 7.0);
@@ -346,8 +379,14 @@ impl Voice {
             } else {
                 detune
             };
+            // Organic stick-impact phase scatter on upper modes (prevents synthetic laser impulse)
+            let (s_ph, c_ph) = if i >= 2 {
+                (0.38 * p.alive * rng.bipolar()).sin_cos()
+            } else {
+                (0.0, 1.0)
+            };
             Mode {
-                state: [zap(amp), 0.0],
+                state: [zap(amp * c_ph), zap(amp * s_ph)],
                 pan: pan(x + scatter * partial / 7.0),
                 detune,
                 ..Default::default()
@@ -377,7 +416,11 @@ impl Voice {
                 * material.sub
                 * lerp(0.28, 1.0, p.body)
                 * if hit.node < 2 { 0.41 } else { 0.23 }),
-            sub_hz: (0.44 * hit.hz).clamp(29.0, 68.0),
+            sub_hz: if hit.note.is_some() {
+                (0.50 * hit.hz).clamp(32.0, 75.0)
+            } else {
+                (0.44 * hit.hz).clamp(29.0, 68.0)
+            },
         }
     }
 

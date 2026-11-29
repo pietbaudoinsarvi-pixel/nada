@@ -1,0 +1,726 @@
+tempo_bpm = 96.0
+time_signature = [
+    4,
+    4,
+]
+key = "C minor"
+alive = 0.3
+field_gravity = 0.46
+order = [
+    "thievery_bossa",
+    "thievery_dub_bass",
+    "kurt_vocal_dna",
+    "nirvana_grunge",
+    "avicii_hook",
+    "la_femme_groove",
+    "swarm_kala",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.24
+
+[[tide]]
+beat = 64.0
+value = 0.78
+
+[[tide]]
+beat = 112.0
+value = 0.22
+
+[[tide]]
+beat = 128.0
+value = 0.9
+
+[[tide]]
+beat = 176.0
+value = 0.3
+
+[[links]]
+from = "thievery_bossa"
+to = "kurt_vocal_dna"
+sound_warp = 0.3
+cadence_warp = 0.24
+
+[[links]]
+from = "la_femme_groove"
+to = "swarm_kala"
+sound_warp = 0.48
+cadence_warp = 0.44
+bidirectional = true
+
+[sounds]
+
+[tracks.avicii_hook]
+gain_db = -9.0
+pan = -0.14
+mute = false
+solo = false
+chaos = 0.14
+tide_follow = 0.42
+field_x = 0.68
+field_y = 0.24
+
+[tracks.avicii_hook.instrument]
+kind = "chimera"
+corners = [
+    "imagine_saw",
+    "sadness_piano",
+    "midwest_guitar",
+    "ice_marimba",
+]
+
+[tracks.avicii_hook.instrument.params]
+attack_ms = 6.0
+glide_ms = 16.0
+morph_x = 0.28
+morph_y = 0.22
+release_ms = 240.0
+
+[[tracks.avicii_hook.fx]]
+name = "hook_hall"
+kind = "reverb"
+
+[tracks.avicii_hook.fx.params]
+damping = 0.34
+mix = 0.28
+size = 0.74
+
+[tracks.avicii_hook.sends]
+
+[[tracks.avicii_hook.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 96.0
+notes = """
+0.00  G5  0.65  0.84
+0.75  F5  0.65  0.80
+1.50  Eb5 0.85  0.86
+2.50  Bb4 0.45  0.76
+3.00  C5  0.85  0.82
+4.00  Eb5 0.65  0.84
+4.75  F5  0.65  0.82
+5.50  G5  0.90  0.88
+6.50  Bb5 0.65  0.90
+7.25  G5  0.65  0.80
+8.00  G5  0.65  0.84
+8.75  F5  0.65  0.80
+9.50  Eb5 0.85  0.86
+10.50 F5  0.45  0.78
+11.00 G5  0.85  0.84
+12.00 F5  0.65  0.82
+12.75 Eb5 0.65  0.80
+13.50 C5  1.25  0.84
+15.00 Bb4 0.85  0.78
+"""
+loop_beats = 16.0
+
+[tracks.avicii_hook.automation]
+gain_db = [
+    [
+    80.0,
+    -12.0,
+],
+    [
+    96.0,
+    -8.4,
+],
+    [
+    112.0,
+    -15.0,
+],
+    [
+    128.0,
+    -7.8,
+],
+    [
+    168.0,
+    -13.0,
+],
+]
+
+[tracks.kurt_vocal_dna]
+gain_db = -8.2
+pan = 0.04
+mute = false
+solo = false
+chaos = 0.24
+tide_follow = 0.54
+field_x = 0.56
+field_y = 0.38
+
+[tracks.kurt_vocal_dna.instrument]
+kind = "chimera"
+corners = [
+    "breath_voice",
+    "throat_choir",
+    "electric_bow",
+    "vapor_brass",
+]
+
+[tracks.kurt_vocal_dna.instrument.params]
+attack_ms = 64.0
+glide_ms = 58.0
+morph_x = 0.24
+morph_y = 0.32
+release_ms = 340.0
+
+[[tracks.kurt_vocal_dna.fx]]
+name = "kurt_grit"
+kind = "neural_amp"
+model_a = "tweed_grit"
+model_b = "tape_console"
+
+[tracks.kurt_vocal_dna.fx.params]
+cabinet = "tiny_radio"
+input_db = 3.2
+mix = 0.42
+morph = 0.35
+output_db = -2.2
+route = "parallel"
+sag = 0.36
+tone = 0.14
+
+[[tracks.kurt_vocal_dna.fx]]
+name = "seattle_verb"
+kind = "reverb"
+
+[tracks.kurt_vocal_dna.fx.params]
+damping = 0.38
+mix = 0.28
+size = 0.72
+
+[tracks.kurt_vocal_dna.sends]
+
+[[tracks.kurt_vocal_dna.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 160.0
+notes = """
+0.50  G3      1.80  0.74
+2.50  Eb3     1.40  0.70
+4.50  F3      1.60  0.76
+6.50  Eb3     1.20  0.68
+8.50  C4-14c  2.20  0.86
+11.00 Bb3     1.50  0.80
+12.75 G3      2.40  0.84
+"""
+loop_beats = 16.0
+
+[tracks.kurt_vocal_dna.automation]
+gain_db = [
+    [
+    16.0,
+    -11.4,
+],
+    [
+    60.0,
+    -10.0,
+],
+    [
+    64.0,
+    -6.2,
+],
+    [
+    96.0,
+    -6.0,
+],
+    [
+    112.0,
+    -12.0,
+],
+    [
+    128.0,
+    -5.8,
+],
+    [
+    168.0,
+    -11.5,
+],
+]
+"instrument.morph_x" = [
+    [
+    16.0,
+    0.16,
+],
+    [
+    64.0,
+    0.76,
+],
+    [
+    112.0,
+    0.2,
+],
+    [
+    128.0,
+    0.84,
+],
+]
+
+[tracks.la_femme_groove]
+gain_db = -6.8
+pan = 0.0
+mute = false
+solo = false
+chaos = 0.18
+field_x = 0.22
+field_y = 0.78
+fx = []
+
+[tracks.la_femme_groove.instrument]
+kind = "kit"
+
+[tracks.la_femme_groove.instrument.params]
+neural_morph = 0.56
+punch = 0.76
+room = 0.34
+style = "neural_ritual"
+
+[tracks.la_femme_groove.sends]
+
+[[tracks.la_femme_groove.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 112.0
+notes = """
+0.00  36  0.30  0.88
+0.50  57  0.18  0.54
+1.00  40  0.24  0.68
+1.50  54  0.18  0.52
+2.00  38  0.28  0.82
+2.50  44  0.16  0.56
+3.00  58  0.34  0.74
+3.50  68  0.26  0.58
+4.00  36  0.30  0.90
+4.50  57  0.18  0.56
+5.00  40  0.24  0.70
+5.50  53  0.22  0.54
+6.00  38  0.30  0.84
+6.50  44  0.16  0.58
+7.00  63  0.24  0.66
+7.50  72  0.24  0.62
+"""
+loop_beats = 8.0
+
+[[tracks.la_femme_groove.clips]]
+kind = "notes"
+start_beats = 112.0
+length_beats = 16.0
+notes = """
+0.00  69  2.00  0.76
+4.00  73  3.50  0.82
+8.00  71  2.00  0.80
+12.00 68  1.50  0.72
+14.00 72  1.50  0.78
+"""
+
+[[tracks.la_femme_groove.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 56.0
+notes = """
+0.00  36  0.32  0.94
+0.50  57  0.18  0.60
+1.00  42  0.18  0.66
+1.50  54  0.18  0.58
+2.00  38  0.30  0.90
+2.50  44  0.16  0.60
+3.00  71  0.36  0.78
+3.50  68  0.26  0.64
+4.00  36  0.32  0.94
+4.50  55  0.26  0.62
+5.00  40  0.24  0.74
+5.50  53  0.22  0.60
+6.00  38  0.32  0.92
+6.50  70  0.30  0.64
+7.00  65  0.28  0.80
+7.50  72  0.26  0.68
+"""
+loop_beats = 8.0
+
+[tracks.la_femme_groove.automation]
+"instrument.neural_morph" = [
+    [
+    0.0,
+    0.3,
+],
+    [
+    64.0,
+    0.68,
+],
+    [
+    112.0,
+    0.88,
+],
+    [
+    128.0,
+    0.78,
+],
+    [
+    176.0,
+    0.36,
+],
+]
+
+[tracks.nirvana_grunge]
+gain_db = -8.4
+pan = 0.26
+mute = false
+solo = false
+chaos = 0.2
+field_x = 0.74
+field_y = 0.46
+
+[tracks.nirvana_grunge.instrument]
+kind = "guitar"
+
+[tracks.nirvana_grunge.instrument.params]
+body_res = 0.54
+cutoff_hz = 9600.0
+damping = 0.24
+decay_ms = 2600.0
+grit = 0.26
+pick_pos = 0.2
+ring = 0.5
+stereo_width = 0.44
+style = "midwest_emo"
+twang = 0.52
+voicing = "overtone_wall"
+
+[[tracks.nirvana_grunge.fx]]
+name = "grunge_fuzz"
+kind = "neural_amp"
+model_a = "high_gain_wavenet"
+model_b = "sub_fuzz"
+
+[tracks.nirvana_grunge.fx.params]
+cabinet = "vintage_4x12"
+input_db = 7.2
+mix = 0.92
+morph = 0.42
+output_db = -4.2
+route = "parallel"
+sag = 0.54
+tone = 0.12
+
+[tracks.nirvana_grunge.sends]
+
+[[tracks.nirvana_grunge.clips]]
+kind = "notes"
+start_beats = 64.0
+length_beats = 48.0
+notes = """
+0.00  C2  1.80  0.90
+0.00  G2  1.80  0.84
+2.00  C2  0.90  0.86
+3.00  Eb2 0.90  0.88
+4.00  Ab1 1.80  0.90
+4.00  Eb2 1.80  0.84
+6.00  Ab1 1.40  0.86
+8.00  F1  1.80  0.90
+8.00  C2  1.80  0.84
+10.00 F1  1.40  0.86
+12.00 G1  1.80  0.92
+12.00 D2  1.80  0.86
+14.00 G1  1.60  0.88
+"""
+loop_beats = 16.0
+
+[[tracks.nirvana_grunge.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 48.0
+notes = """
+0.00  C2  1.80  0.92
+0.00  G2  1.80  0.86
+2.00  C2  0.90  0.88
+3.00  Eb2 0.90  0.90
+4.00  Ab1 1.80  0.92
+4.00  Eb2 1.80  0.86
+6.00  Ab1 1.40  0.88
+8.00  F1  1.80  0.92
+8.00  C2  1.80  0.86
+10.00 F1  1.40  0.88
+12.00 G1  1.80  0.94
+12.00 D2  1.80  0.88
+14.00 G1  1.60  0.90
+"""
+loop_beats = 16.0
+
+[tracks.nirvana_grunge.automation]
+gain_db = [
+    [
+    64.0,
+    -8.2,
+],
+    [
+    96.0,
+    -7.2,
+],
+    [
+    110.0,
+    -16.0,
+],
+    [
+    128.0,
+    -6.8,
+],
+    [
+    164.0,
+    -7.6,
+],
+    [
+    175.0,
+    -18.0,
+],
+]
+
+[tracks.swarm_kala]
+gain_db = -9.6
+pan = 0.16
+mute = false
+solo = false
+chaos = 0.26
+field_x = 0.28
+field_y = 0.76
+fx = []
+
+[tracks.swarm_kala.instrument]
+kind = "kala"
+
+[tracks.swarm_kala.instrument.params]
+alive = 0.56
+body = 0.6
+cohesion = 0.52
+decay_ms = 680.0
+matter = "clay"
+sub_weight = 0.42
+tension = 0.58
+
+[tracks.swarm_kala.sends]
+
+[[tracks.swarm_kala.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 164.0
+notes = """
+0.75  C2  0.40  0.68
+2.25  G2  0.35  0.62
+4.75  Ab2 0.40  0.66
+6.25  Eb3 0.35  0.60
+"""
+loop_beats = 8.0
+
+[tracks.swarm_kala.automation]
+
+[tracks.thievery_bossa]
+gain_db = -7.6
+pan = -0.22
+mute = false
+solo = false
+chaos = 0.16
+field_x = 0.26
+field_y = 0.34
+
+[tracks.thievery_bossa.instrument]
+kind = "guitar"
+
+[tracks.thievery_bossa.instrument.params]
+body_res = 0.66
+cutoff_hz = 7400.0
+damping = 0.3
+decay_ms = 2400.0
+grit = 0.08
+pick_pos = 0.34
+ring = 0.48
+stereo_width = 0.34
+style = "midwest_emo"
+twang = 0.56
+voicing = "single"
+
+[[tracks.thievery_bossa.fx]]
+name = "paris_tape"
+kind = "neural_amp"
+model_a = "tape_console"
+model_b = "boutique_tube"
+
+[tracks.thievery_bossa.fx.params]
+cabinet = "open_1x12"
+input_db = 2.4
+mix = 0.78
+morph = 0.38
+output_db = -1.8
+route = "parallel"
+sag = 0.28
+tone = 0.08
+
+[[tracks.thievery_bossa.fx]]
+name = "dub_spring"
+kind = "reverb"
+
+[tracks.thievery_bossa.fx.params]
+damping = 0.42
+mix = 0.3
+size = 0.66
+
+[tracks.thievery_bossa.sends]
+
+[[tracks.thievery_bossa.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 188.0
+notes = """
+0.00  C3   1.40  0.76
+0.00  Eb3  1.40  0.68
+0.00  G3   1.40  0.70
+0.00  Bb3  1.40  0.66
+1.50  D4   1.10  0.72
+3.00  C4   0.90  0.68
+4.00  Ab2  1.40  0.78
+4.00  Eb3  1.40  0.68
+4.00  G3   1.40  0.70
+5.50  C4   1.10  0.72
+7.00  Bb3  0.90  0.66
+8.00  F2   1.40  0.78
+8.00  C3   1.40  0.70
+8.00  Eb3  1.40  0.68
+9.50  G3   1.20  0.72
+12.00 G2   1.40  0.80
+12.00 B2   1.40  0.70
+12.00 F3   1.40  0.72
+13.50 Eb4  1.20  0.76
+"""
+loop_beats = 16.0
+
+[tracks.thievery_bossa.automation]
+"fx.dub_spring.mix" = [
+    [
+    0.0,
+    0.38,
+],
+    [
+    32.0,
+    0.14,
+],
+    [
+    64.0,
+    0.32,
+],
+    [
+    96.0,
+    0.12,
+],
+    [
+    128.0,
+    0.36,
+],
+    [
+    160.0,
+    0.46,
+],
+]
+
+[tracks.thievery_dub_bass]
+gain_db = -6.8
+pan = 0.0
+mute = false
+solo = false
+field_x = 0.34
+field_y = 0.78
+fx = []
+
+[tracks.thievery_dub_bass.instrument]
+kind = "synth"
+
+[tracks.thievery_dub_bass.instrument.params]
+attack_ms = 14.0
+cutoff_hz = 520.0
+release_ms = 240.0
+resonance = 1.4
+sub = 0.55
+wave_a = "triangle"
+wave_b = "sine"
+
+[tracks.thievery_dub_bass.sends]
+
+[[tracks.thievery_dub_bass.clips]]
+kind = "notes"
+start_beats = 8.0
+length_beats = 176.0
+notes = """
+0.00  C2   1.60  0.88
+2.50  G1   1.10  0.78
+4.00  Ab1  1.60  0.86
+6.50  Eb2  1.10  0.76
+8.00  F1   1.60  0.88
+10.50 C2   1.10  0.78
+12.00 G1   1.60  0.90
+14.50 Bb1  1.10  0.80
+"""
+loop_beats = 16.0
+
+[tracks.thievery_dub_bass.automation]
+
+[returns]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 0.72
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = -0.74
+low_shelf_hz = 110.0
+mid_db = -2.26
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 6.19
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -9.79
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.3
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

@@ -7,7 +7,7 @@
 
 use nada_core::{
     Project,
-    project::{Bus, Clip, Device, NoteClip, Setting, Track},
+    project::{Bus, Clip, Device, NoteClip, Setting, TidePoint, Track, WarpLink},
 };
 use std::{
     collections::BTreeMap,
@@ -17,7 +17,7 @@ use std::{
 
 static SUMMON_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-const ARCHETYPES: [&str; 8] = [
+const ARCHETYPES: [&str; 15] = [
     "bowed_glass",
     "throat_choir",
     "bronze_reed",
@@ -26,6 +26,13 @@ const ARCHETYPES: [&str; 8] = [
     "vapor_brass",
     "ice_marimba",
     "electric_bow",
+    "midwest_guitar",
+    "bansuri_flute",
+    "lovers_pad",
+    "imagine_saw",
+    "sadness_piano",
+    "breath_voice",
+    "shamisen_pluck",
 ];
 
 const ORBITS: [&str; 4] = ["lissajous", "figure8", "drift", "chaos"];
@@ -468,31 +475,31 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
     }
     let recipe = match mood {
         Mood::Crystal => MoodRecipe {
-            corners: &["bowed_glass", "ice_marimba", "electric_bow"],
+            corners: &["bowed_glass", "ice_marimba", "breath_voice"],
             scales: &[1, 3, 5],
             tempo: (62.0, 82.0),
             add_kala: rng.usize(3) == 0,
             kala_law: "drop",
-            kala_matter: "ice",
+            kala_matter: rng.pick(&["ice", "clay"]),
         },
         Mood::BronzePulse => MoodRecipe {
-            corners: &["bronze_reed", "plucked_membrane", "sub_organ"],
+            corners: &["shamisen_pluck", "bronze_reed", "plucked_membrane"],
             scales: &[0, 4, 2],
             tempo: (74.0, 98.0),
             add_kala: true,
             kala_law: rng.pick(&["cycle", "weave"]),
-            kala_matter: rng.pick(&["bronze", "wood", "skin"]),
+            kala_matter: rng.pick(&["tabla", "clay", "bronze", "wood"]),
         },
         Mood::DeepWater => MoodRecipe {
-            corners: &["throat_choir", "bowed_glass", "sub_organ"],
+            corners: &["bansuri_flute", "throat_choir", "bowed_glass"],
             scales: &[0, 1, 5],
             tempo: (56.0, 74.0),
             add_kala: rng.usize(2) == 0,
             kala_law: "mycelium",
-            kala_matter: "water",
+            kala_matter: rng.pick(&["water", "clay"]),
         },
         Mood::Obsidian => MoodRecipe {
-            corners: &["sub_organ", "electric_bow", "bronze_reed"],
+            corners: &["sub_organ", "electric_bow", "sadness_piano"],
             scales: &[2, 4, 3],
             tempo: (58.0, 78.0),
             add_kala: rng.usize(2) == 0,
@@ -500,7 +507,7 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
             kala_matter: "obsidian",
         },
         Mood::Cosmos => MoodRecipe {
-            corners: &["vapor_brass", "electric_bow", "bowed_glass"],
+            corners: &["lovers_pad", "vapor_brass", "imagine_saw"],
             scales: &[1, 0, 3],
             tempo: (66.0, 88.0),
             add_kala: rng.usize(3) == 0,
@@ -508,12 +515,12 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
             kala_matter: "bronze",
         },
         Mood::Organic => MoodRecipe {
-            corners: &["plucked_membrane", "throat_choir", "vapor_brass"],
+            corners: &["midwest_guitar", "bansuri_flute", "breath_voice"],
             scales: &[0, 5, 1],
             tempo: (64.0, 86.0),
             add_kala: rng.usize(2) == 0,
             kala_law: "cycle",
-            kala_matter: "wood",
+            kala_matter: rng.pick(&["tabla", "wood", "clay"]),
         },
     };
     let (preferred_corners, scale_choices, tempo_range, add_kala, kala_law, kala_matter) = (
@@ -671,15 +678,49 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
     };
 
     let notes = generate_phrase(scale, loop_beats, &mut rng);
+    let add_alien_sparks = !add_kala && rng.usize(2) == 0;
     let mut order = vec!["chimera".into()];
     if add_kala {
         order.push("kala".into());
+    } else if add_alien_sparks {
+        order.push("sparks".into());
     }
+    let has_companion = order.len() >= 2;
+    let companion_name = order.get(1).cloned();
 
     let mut project = Project {
         tempo_bpm,
         key: scale.name.into(),
         alive,
+        warp: if has_companion { 0.48 } else { 0.34 },
+        field_gravity: if has_companion { 0.45 } else { 0.0 },
+        tide: vec![
+            TidePoint {
+                beat: 0.0,
+                value: 0.22,
+                snap: false,
+            },
+            TidePoint {
+                beat: loop_beats,
+                value: 0.52,
+                snap: false,
+            },
+            TidePoint {
+                beat: loop_beats * 2.0,
+                value: 0.14,
+                snap: false,
+            },
+            TidePoint {
+                beat: loop_beats * 3.0,
+                value: 0.72,
+                snap: false,
+            },
+            TidePoint {
+                beat: loop_beats * 4.0,
+                value: 0.28,
+                snap: false,
+            },
+        ],
         order,
         return_order: vec!["room".into()],
         ..Project::default()
@@ -688,6 +729,11 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
         "chimera".into(),
         Track {
             gain_db: -4.,
+            chaos: Some(0.42),
+            tide_follow: Some(0.55),
+            field_x: Some(0.36),
+            field_y: Some(0.38),
+            field_orbit: if has_companion { 0.32 } else { 0.0 },
             instrument: Some(chimera),
             fx,
             sends: BTreeMap::from([("room".into(), -7.)]),
@@ -719,11 +765,63 @@ pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
             "kala".into(),
             Track {
                 gain_db: -7.,
+                chaos: Some(0.56),
+                tide_follow: Some(0.62),
+                field_x: Some(0.66),
+                field_y: Some(0.60),
+                field_orbit: 0.38,
                 instrument: Some(kala),
                 sends: BTreeMap::from([("room".into(), -11.)]),
                 ..Track::default()
             },
         );
+    } else if add_alien_sparks {
+        let kit = Device {
+            kind: "kit".into(),
+            params: BTreeMap::from([
+                ("style".into(), choice("neural_ritual")),
+                ("punch".into(), num(0.58)),
+                ("room".into(), num(0.54)),
+                ("neural_morph".into(), num(rng.range(0.52, 0.84))),
+            ]),
+            ..Device::default()
+        };
+        let spark_notes = "\
+0.50  68  0.55  0.60
+3.25  72  0.35  0.54
+6.00  73  1.45  0.58
+8.75  69  0.50  0.56
+10.50 70  0.80  0.52
+";
+        project.tracks.insert(
+            "sparks".into(),
+            Track {
+                gain_db: -11.,
+                chaos: Some(0.64),
+                tide_follow: Some(0.70),
+                field_x: Some(0.72),
+                field_y: Some(0.56),
+                field_orbit: 0.42,
+                instrument: Some(kit),
+                sends: BTreeMap::from([("room".into(), -9.)]),
+                clips: vec![Clip::Notes(NoteClip {
+                    start_beats: 0.,
+                    length_beats: loop_beats * 4.0,
+                    loop_beats: Some(loop_beats),
+                    notes: spark_notes.into(),
+                })],
+                ..Track::default()
+            },
+        );
+    }
+    if let Some(comp) = companion_name {
+        project.links.push(WarpLink {
+            from: "chimera".into(),
+            to: comp,
+            sound_warp: (rng.range(0.34, 0.62) * 100.0).round() / 100.0,
+            cadence_warp: (rng.range(0.28, 0.56) * 100.0).round() / 100.0,
+            bidirectional: true,
+        });
     }
     project.returns.insert(
         "room".into(),

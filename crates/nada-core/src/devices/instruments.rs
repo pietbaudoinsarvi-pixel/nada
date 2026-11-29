@@ -224,8 +224,10 @@ impl Instrument {
     }
     pub(crate) fn sustain(&mut self, down: bool, p: &[f64]) {
         self.sustain_down = down;
-        if let Kind::Chimera(engine) = &mut self.kind {
-            return engine.set_sustain(down);
+        match &mut self.kind {
+            Kind::Chimera(engine) => return engine.set_sustain(down),
+            Kind::Guitar(engine) => return engine.set_sustain(down),
+            _ => {}
         }
         if !down {
             if matches!(self.kind, Kind::Drums(..))
@@ -249,6 +251,8 @@ impl Instrument {
         match &mut self.kind {
             Kind::Chimera(engine) => engine.set_pitch_bend(semitones),
             Kind::Kala(engine) => engine.set_pitch_bend(semitones),
+            Kind::Guitar(engine) => engine.set_pitch_bend(semitones),
+            Kind::Bansuri(engine) => engine.set_pitch_bend(semitones),
             _ => {}
         }
     }
@@ -444,9 +448,7 @@ impl Instrument {
                 v.active = false;
                 held = true;
             }
-            if held
-                && let Some(engine) = self.kind.engine()
-            {
+            if held && let Some(engine) = self.kind.engine() {
                 engine.note_off(pitch);
             }
             return;
@@ -1193,6 +1195,8 @@ pub fn kala_params(p: &[f64]) -> KalaParams {
             3 => KalaMatter::Obsidian,
             4 => KalaMatter::Water,
             5 => KalaMatter::Ice,
+            6 => KalaMatter::Tabla,
+            7 => KalaMatter::Clay,
             _ => KalaMatter::Skin,
         },
         cohesion: k(cohesion),
@@ -1271,6 +1275,9 @@ pub fn kit_params(p: &[f64]) -> KitParams {
         style: match p[style as usize] as u8 {
             1 => KitStyle::ImagineLovers,
             2 => KitStyle::NarutoTaiko,
+            3 => KitStyle::IndianSacred,
+            4 => KitStyle::NeuralRitual,
+            5 => KitStyle::PsyShpongle,
             _ => KitStyle::MidwestEmo,
         },
         punch: k(punch),
@@ -1278,6 +1285,7 @@ pub fn kit_params(p: &[f64]) -> KitParams {
         snare_wire: k(snare_wire),
         room: k(room),
         taiko_depth: k(taiko_depth),
+        neural_morph: k(neural_morph),
         gain_db: k(gain_db),
     }
 }

@@ -20,6 +20,7 @@ pub(crate) struct EditLayout {
     track_fx_latencies: Vec<Vec<usize>>,
     return_fx_latencies: Vec<Vec<usize>>,
     master_fx_latencies: Vec<usize>,
+    field_warp_latency: usize,
     stem: Option<usize>,
     return_names: Vec<String>,
 }
@@ -72,6 +73,7 @@ impl EditLayout {
         returns: &[Strip],
         master: &Strip,
         stem: Option<usize>,
+        field_warp_latency: usize,
     ) -> Self {
         Self {
             project: project.clone(),
@@ -86,6 +88,7 @@ impl EditLayout {
                 .collect(),
             return_fx_latencies: returns.iter().map(strip_fx_latencies).collect(),
             master_fx_latencies: strip_fx_latencies(master),
+            field_warp_latency,
             stem,
             return_names: project.ordered_returns().cloned().collect(),
         }
@@ -139,10 +142,17 @@ impl EditLayout {
                 sends: Vec::new(),
             }
         };
+        let old_field_edges = crate::field_warp::directed_edge_names(before);
+        let new_field_edges = crate::field_warp::directed_edge_names(next);
+        let field_edge_dropped = old_field_edges
+            .iter()
+            .any(|edge| !new_field_edges.contains(edge));
         let mut discontinuity = !same_tempo
             || next.order.len() != before.order.len()
             || next.returns.len() != before.returns.len()
-            || self.stem != old.stem;
+            || self.stem != old.stem
+            || self.field_warp_latency != old.field_warp_latency
+            || field_edge_dropped;
         let tracks = next
             .order
             .iter()
@@ -282,6 +292,7 @@ impl StripEdit {
         next.mixer.inherit(&mut old.mixer);
         next.chaos_ramp.inherit(old.chaos_ramp);
         std::mem::swap(&mut next.direct, &mut old.direct);
+        std::mem::swap(&mut next.solo_gate, &mut old.solo_gate);
         if self.instrument {
             let next = next.instrument.as_mut().unwrap();
             let old = old.instrument.as_mut().unwrap();
@@ -388,5 +399,12 @@ impl Engine {
         }
         self.master.automate(position, true);
         edit.master.apply(&mut self.master, &mut old.master);
+        std::mem::swap(&mut self.attractor, &mut old.attractor);
+        self.field_warp.inherit(&mut old.field_warp, |idx| {
+            edit.tracks
+                .get(idx)
+                .and_then(|t| t.as_ref().map(|s| s.from))
+        });
+        self.tide_hop = 0;
     }
 }

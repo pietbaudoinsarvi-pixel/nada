@@ -201,14 +201,26 @@ pub fn analyse_audio(frames: &[Frame], tempo_bpm: f64) -> SpeechAnalysis {
             });
         }
     }
-    // Set natural syllable durations up to next onset or pause.
+    // Set natural syllable durations up to next onset or first upcoming pause.
     for i in 0..onsets.len() {
         let cur = onsets[i].beat;
-        let next_beat = onsets
+        let next_onset = onsets
             .get(i + 1)
             .map_or(total_beats, |n| n.beat)
             .min(total_beats);
-        onsets[i].length_beats = ((next_beat - cur) * 0.85).clamp(0.18, 2.5);
+        let next_pause = pauses
+            .iter()
+            .find(|p| p.start_beat > cur)
+            .map(|p| p.start_beat);
+        let boundary = next_pause.map_or(next_onset, |ps| next_onset.min(ps));
+        let mut dur = ((boundary - cur) * 0.85).clamp(0.18, 2.5);
+        if let Some(ps) = next_pause
+            && ps <= next_onset
+        {
+            // End crisply right as the Osho silence opens (never bleed into pause).
+            dur = dur.min((ps - cur).max(0.05));
+        }
+        onsets[i].length_beats = dur;
     }
 
     SpeechAnalysis {
@@ -218,41 +230,69 @@ pub fn analyse_audio(frames: &[Frame], tempo_bpm: f64) -> SpeechAnalysis {
     }
 }
 
-/// Simple autocorrelation voice pitch tracker in human fundamental range (`75..=380 Hz`).
+/// Autocorrelation voice pitch tracker in human fundamental range (`75..=380 Hz`).
+/// Subtracts DC mean and selects the first local peak `>= 0.85 * best_corr` to avoid octave-down errors.
 fn estimate_voice_pitch(mono: &[f32], start: usize) -> Option<f32> {
-    let win = 1440usize; // 30 ms at 48 kHz
-    if start + win > mono.len() {
+    const WIN: usize = 1440; // 30 ms at 48 kHz
+    if start + WIN > mono.len() {
         return None;
     }
-    let slice = &mono[start..start + win];
-    let energy: f32 = slice.iter().map(|x| x * x).sum();
+    let slice = &mono[start..start + WIN];
+    let mean = slice.iter().copied().sum::<f32>() / WIN as f32;
+    let mut centered = [0.0f32; WIN];
+    let mut energy = 0.0f32;
+    for (dst, &x) in centered.iter_mut().zip(slice) {
+        let c = x - mean;
+        *dst = c;
+        energy += c * c;
+    }
     if energy < 1e-4 {
         return None;
     }
     let min_lag = (SAMPLE_RATE as usize) / 380;
-    let max_lag = ((SAMPLE_RATE as usize) / 75).min(win / 2);
+    let max_lag = ((SAMPLE_RATE as usize) / 75).min(WIN / 2);
+    let span = max_lag - min_lag + 1;
+    let mut corrs = [0.0f32; WIN / 2 + 1];
     let mut best_lag = 0usize;
     let mut best_corr = 0.0f32;
-    for lag in min_lag..=max_lag {
+    for (idx, lag) in (min_lag..=max_lag).enumerate() {
         let mut dot = 0.0f32;
         let mut e1 = 0.0f32;
         let mut e2 = 0.0f32;
-        let n = win - lag;
+        let n = WIN - lag;
         for i in 0..n {
-            let a = slice[i];
-            let b = slice[i + lag];
+            let a = centered[i];
+            let b = centered[i + lag];
             dot += a * b;
             e1 += a * a;
             e2 += b * b;
         }
         let denom = (e1 * e2).sqrt().max(1e-9);
         let r = dot / denom;
+        corrs[idx] = r;
         if r > best_corr {
             best_corr = r;
             best_lag = lag;
         }
     }
-    (best_corr > 0.42 && best_lag > 0).then(|| SAMPLE_RATE as f32 / best_lag as f32)
+    if best_corr <= 0.42 || best_lag == 0 {
+        return None;
+    }
+    // Pick the first local peak >= 0.85 * best_corr (shortest valid period -> true fundamental).
+    let thresh = best_corr * 0.85;
+    let mut chosen_lag = best_lag;
+    if span >= 2 && corrs[0] >= thresh && corrs[0] >= corrs[1] {
+        chosen_lag = min_lag;
+    } else {
+        for idx in 1..span.saturating_sub(1) {
+            let r = corrs[idx];
+            if r >= thresh && r >= corrs[idx - 1] && r >= corrs[idx + 1] {
+                chosen_lag = min_lag + idx;
+                break;
+            }
+        }
+    }
+    Some(SAMPLE_RATE as f32 / chosen_lag as f32)
 }
 
 /// Generate an archetypal speech cadence & pause structure (Osho, Sadhguru, or Maharishi)
@@ -547,14 +587,13 @@ pub fn add_cadence_track(
         if onset.beat + 0.08 >= length_beats {
             continue;
         }
-        let ratio = onset.pitch_hz.map_or(1.0, |hz| (hz / avg_hz).clamp(0.5, 2.0));
+        let ratio = onset
+            .pitch_hz
+            .map_or(1.0, |hz| (hz / avg_hz).clamp(0.5, 2.0));
         let semi_offset = (12.0 * ratio.log2()).round() as i32;
         let octave = semi_offset.div_euclid(12);
         let rem = semi_offset.rem_euclid(12);
-        let nearest = *scale
-            .iter()
-            .min_by_key(|&&s| (s - rem).abs())
-            .unwrap_or(&0);
+        let nearest = *scale.iter().min_by_key(|&&s| (s - rem).abs()).unwrap_or(&0);
         let base_oct = match target {
             CadenceTarget::Bansuri => 12,
             CadenceTarget::Guitar => 0,
@@ -572,8 +611,18 @@ pub fn add_cadence_track(
         } else {
             String::new()
         };
-        let max_len = (length_beats - onset.beat).max(0.05);
-        // Overlap consecutive Bansuri notes slightly so true Indian *meend* glides sing!
+        let next_pause = analysis
+            .pauses
+            .iter()
+            .find(|p| p.start_beat > onset.beat)
+            .map(|p| p.start_beat);
+        let max_len = next_pause
+            .map_or(length_beats - onset.beat, |ps| {
+                (length_beats - onset.beat).min(ps - onset.beat)
+            })
+            .max(0.05);
+        // Overlap consecutive Bansuri notes slightly so true Indian *meend* glides sing,
+        // unless an Osho silence opens before the next syllable.
         let desired_len = match target {
             CadenceTarget::Bansuri => {
                 let next_start = analysis
@@ -581,7 +630,7 @@ pub fn add_cadence_track(
                     .get(idx + 1)
                     .map_or(length_beats, |n| n.beat);
                 let gap = next_start - onset.beat;
-                if gap > 0.15 && gap < 2.2 {
+                if gap > 0.15 && gap < 2.2 && next_pause.is_none_or(|ps| ps >= next_start) {
                     gap + 0.14
                 } else {
                     onset.length_beats.max(0.6)
@@ -757,9 +806,7 @@ pub fn add_voice_neural_drone(project: &mut Project, sound_name: &str) -> Result
         start_beats: 0.0,
         length_beats,
         loop_beats: Some(16.0),
-        notes: format!(
-            "0.00 {root} 15.80 0.72\n0.50 {fifth} 15.30 0.48\n"
-        ),
+        notes: format!("0.00 {root} 15.80 0.72\n0.50 {fifth} 15.30 0.48\n"),
     });
     let track = Track {
         gain_db: -9.5,
@@ -952,6 +999,277 @@ fn arrangement_beats(project: &Project) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
+/// Apply a complete 48-bar whole-song arc + breathing volume & filter/morph automation across all tracks!
+pub fn apply_whole_song_arc(project: &mut Project, with_osho_threshold: bool) {
+    use crate::project::Section;
+    let bar = project.beats_per_bar();
+    let total_beats = 48.0 * bar;
+
+    project.sections.clear();
+    for (name, start_b, len_b) in [
+        ("intro", 0.0, 8.0),
+        ("opbouw", 8.0, 12.0),
+        ("drempel", 20.0, 8.0),
+        ("climax", 28.0, 12.0),
+        ("uitloop", 40.0, 8.0),
+    ] {
+        project.sections.insert(
+            name.into(),
+            Section {
+                start_beats: start_b * bar,
+                length_beats: len_b * bar,
+                key: None,
+            },
+        );
+    }
+
+    for track in project.tracks.values_mut() {
+        for clip in &mut track.clips {
+            if let Clip::Notes(nc) = clip
+                && nc.start_beats == 0.0
+                && nc.length_beats < total_beats
+            {
+                if nc.loop_beats.is_none() && nc.length_beats >= bar {
+                    nc.loop_beats = Some(nc.length_beats);
+                }
+                if nc.loop_beats.is_some() {
+                    nc.length_beats = total_beats;
+                }
+            }
+        }
+    }
+
+    let intro_end = 8.0 * bar;
+    let build_end = 20.0 * bar;
+    let thresh_mid = 24.0 * bar;
+    let climax_start = 28.0 * bar;
+    let outro_start = 40.0 * bar;
+
+    let pre_climax = climax_start - (0.5_f64).min(bar * 2.0);
+    for (name, track) in &mut project.tracks {
+        let base_db = track.gain_db.clamp(-96.0, 24.0);
+        let peak_cap = base_db.clamp(6.0, 24.0);
+        let kind = track
+            .instrument
+            .as_ref()
+            .map_or("audio", |d| d.kind.as_str());
+        let is_bed = name.contains("bed")
+            || name.contains("drone")
+            || matches!(kind, "chimera" | "bansuri" | "texture");
+        let is_rhythm = matches!(kind, "kit" | "drums" | "kala");
+
+        let gain_lane = if base_db <= -90.0 {
+            vec![
+                (0.0, Setting::Number(base_db)),
+                (total_beats, Setting::Number(base_db)),
+            ]
+        } else if is_bed {
+            vec![
+                (0.0, Setting::Number((base_db - 2.0).clamp(-96.0, 24.0))),
+                (intro_end, Setting::Number(base_db)),
+                (
+                    build_end,
+                    Setting::Number((base_db - 1.5).clamp(-96.0, 24.0)),
+                ),
+                (
+                    thresh_mid,
+                    Setting::Number((base_db + 3.0).clamp(-96.0, peak_cap)),
+                ),
+                (
+                    climax_start,
+                    Setting::Number((base_db + 1.0).clamp(-96.0, peak_cap)),
+                ),
+                (outro_start, Setting::Number(base_db)),
+                (
+                    total_beats,
+                    Setting::Number((base_db - 14.0).clamp(-96.0, 24.0)),
+                ),
+            ]
+        } else if is_rhythm {
+            vec![
+                (0.0, Setting::Number((base_db - 9.0).clamp(-96.0, 24.0))),
+                (intro_end, Setting::Number(base_db)),
+                (
+                    build_end,
+                    Setting::Number((base_db - 12.0).clamp(-96.0, 24.0)),
+                ),
+                (
+                    pre_climax,
+                    Setting::Number((base_db - 12.0).clamp(-96.0, 24.0)),
+                ),
+                (
+                    climax_start,
+                    Setting::Number((base_db + 1.5).clamp(-96.0, peak_cap)),
+                ),
+                (
+                    outro_start,
+                    Setting::Number((base_db - 3.5).clamp(-96.0, 24.0)),
+                ),
+                (
+                    total_beats,
+                    Setting::Number((base_db - 18.0).clamp(-96.0, 24.0)),
+                ),
+            ]
+        } else {
+            vec![
+                (0.0, Setting::Number((base_db - 4.0).clamp(-96.0, 24.0))),
+                (
+                    intro_end,
+                    Setting::Number((base_db - 1.0).clamp(-96.0, 24.0)),
+                ),
+                (
+                    build_end,
+                    Setting::Number((base_db - 3.0).clamp(-96.0, 24.0)),
+                ),
+                (
+                    thresh_mid,
+                    Setting::Number((base_db - 1.0).clamp(-96.0, 24.0)),
+                ),
+                (
+                    climax_start,
+                    Setting::Number((base_db + 1.5).clamp(-96.0, peak_cap)),
+                ),
+                (
+                    outro_start,
+                    Setting::Number((base_db - 2.5).clamp(-96.0, 24.0)),
+                ),
+                (
+                    total_beats,
+                    Setting::Number((base_db - 16.0).clamp(-96.0, 24.0)),
+                ),
+            ]
+        };
+        track.automation.insert("gain_db".into(), gain_lane);
+
+        match kind {
+            "synth" | "guitar" => {
+                let (default_cut, min_hz, max_hz) = if kind == "guitar" {
+                    (7800.0, 200.0, 18_000.0)
+                } else {
+                    (2200.0, 20.0, 22_000.0)
+                };
+                let base_cut = track
+                    .instrument
+                    .as_ref()
+                    .and_then(|d| d.params.get("cutoff_hz"))
+                    .and_then(|s| match s {
+                        Setting::Number(v) => Some(*v),
+                        _ => None,
+                    })
+                    .unwrap_or(default_cut);
+                let lo = (base_cut * 0.65).clamp(min_hz, max_hz);
+                let mid = base_cut.clamp(min_hz, max_hz);
+                let hi = (base_cut * 1.48).clamp(min_hz, max_hz);
+                track.automation.insert(
+                    "instrument.cutoff_hz".into(),
+                    vec![
+                        (0.0, Setting::Number(lo)),
+                        (intro_end, Setting::Number(mid)),
+                        (
+                            build_end,
+                            Setting::Number((lo * 1.12).clamp(min_hz, max_hz)),
+                        ),
+                        (climax_start, Setting::Number(hi)),
+                        (outro_start, Setting::Number(mid)),
+                        (total_beats, Setting::Number(lo)),
+                    ],
+                );
+            }
+            "chimera" => {
+                track.automation.insert(
+                    "instrument.morph_x".into(),
+                    vec![
+                        (0.0, Setting::Number(0.18)),
+                        (intro_end, Setting::Number(0.46)),
+                        (build_end, Setting::Number(0.32)),
+                        (climax_start, Setting::Number(0.78)),
+                        (outro_start, Setting::Number(0.44)),
+                        (total_beats, Setting::Number(0.20)),
+                    ],
+                );
+            }
+            "kit" => {
+                track.automation.insert(
+                    "instrument.neural_morph".into(),
+                    vec![
+                        (0.0, Setting::Number(0.26)),
+                        (intro_end, Setting::Number(0.48)),
+                        (build_end, Setting::Number(0.62)),
+                        (climax_start, Setting::Number(0.84)),
+                        (outro_start, Setting::Number(0.42)),
+                        (total_beats, Setting::Number(0.24)),
+                    ],
+                );
+            }
+            _ => {}
+        }
+    }
+
+    project.alive = project.alive.max(0.28);
+    if with_osho_threshold {
+        project.tide = vec![
+            TidePoint {
+                beat: 0.0,
+                value: 0.22,
+                snap: false,
+            },
+            TidePoint {
+                beat: intro_end,
+                value: 0.16,
+                snap: false,
+            },
+            TidePoint {
+                beat: build_end,
+                value: 0.86,
+                snap: true,
+            },
+            TidePoint {
+                beat: thresh_mid,
+                value: 0.94,
+                snap: false,
+            },
+            TidePoint {
+                beat: climax_start,
+                value: 0.14,
+                snap: true,
+            },
+            TidePoint {
+                beat: outro_start,
+                value: 0.72,
+                snap: false,
+            },
+            TidePoint {
+                beat: total_beats,
+                value: 0.90,
+                snap: false,
+            },
+        ];
+    } else if project.tide.is_empty() {
+        project.tide = vec![
+            TidePoint {
+                beat: 0.0,
+                value: 0.24,
+                snap: false,
+            },
+            TidePoint {
+                beat: build_end,
+                value: 0.76,
+                snap: false,
+            },
+            TidePoint {
+                beat: climax_start,
+                value: 0.18,
+                snap: false,
+            },
+            TidePoint {
+                beat: total_beats,
+                value: 0.82,
+                snap: false,
+            },
+        ];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -976,7 +1294,8 @@ mod tests {
             for &(s, e, hz) in &intervals {
                 if t >= s && t <= e {
                     let env = ((t - s) / 0.03).min(1.0) * ((e - t) / 0.04).min(1.0);
-                    let sig = ((TAU * hz * t).sin() + 0.4 * (TAU * 2.0 * hz * t).sin()) * 0.45 * env;
+                    let sig =
+                        ((TAU * hz * t).sin() + 0.4 * (TAU * 2.0 * hz * t).sin()) * 0.45 * env;
                     frame[0] += sig;
                     frame[1] += sig;
                 }
@@ -994,7 +1313,10 @@ mod tests {
             analysis.pauses
         );
         assert!(
-            analysis.onsets.iter().any(|o| o.pitch_hz.is_some_and(|hz| (115.0..=180.0).contains(&hz))),
+            analysis
+                .onsets
+                .iter()
+                .any(|o| o.pitch_hz.is_some_and(|hz| (115.0..=180.0).contains(&hz))),
             "expected voiced pitch estimate around 140 Hz, got {:?}",
             analysis.onsets
         );
@@ -1029,8 +1351,38 @@ mod tests {
         add_voice_neural_drone(&mut project, "guru_talk").unwrap();
         add_organic_underlayer(&mut project, UnderlayerStyle::LivingBed);
         add_organic_underlayer(&mut project, UnderlayerStyle::GhostKala);
-        project.validate().expect("generated cadence/underlayer project must be valid");
+        project
+            .validate()
+            .expect("generated cadence/underlayer project must be valid");
         assert!(project.tide.len() >= 4);
         assert_eq!(project.order.len(), 6);
+
+        // Deliberately quiet tracks (-60 dB and -96 dB) must stay quiet under apply_whole_song_arc,
+        // and extreme supported time signatures (1/64, 1/128) must produce strictly ascending valid automation!
+        project.tracks.get_mut(&project.order[0]).unwrap().gain_db = -60.0;
+        project.tracks.get_mut(&project.order[1]).unwrap().gain_db = -96.0;
+        for denom in [4, 64, 128] {
+            project.time_signature = [1, denom];
+            apply_whole_song_arc(&mut project, true);
+            project
+                .validate()
+                .expect("whole_song_arc project must validate at every supported meter");
+            for (_, val) in &project.tracks[&project.order[0]].automation["gain_db"] {
+                if let Setting::Number(db) = *val {
+                    assert!(
+                        (-80.0..=-56.0).contains(&db),
+                        "quiet -60 dB track jumped to {db} dB!"
+                    );
+                }
+            }
+            for (_, val) in &project.tracks[&project.order[1]].automation["gain_db"] {
+                if let Setting::Number(db) = *val {
+                    assert!(
+                        (db - -96.0).abs() < 1e-9,
+                        "minimum -96 dB fader moved to {db} dB!"
+                    );
+                }
+            }
+        }
     }
 }

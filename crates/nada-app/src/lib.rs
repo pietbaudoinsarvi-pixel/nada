@@ -3,6 +3,7 @@ mod audio;
 mod cloud;
 pub mod dialogs;
 mod field;
+mod guide;
 pub mod mixer;
 mod model;
 mod paint;
@@ -11,6 +12,7 @@ mod piano;
 mod pool;
 mod project_io;
 mod rack;
+mod songkits_ui;
 mod stillness;
 mod theme;
 mod timeline;
@@ -30,11 +32,12 @@ use nada_core::{
     project::{Clip, Note, NoteClip},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
+    path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, Sender},
     },
     time::{Duration, Instant},
@@ -139,6 +142,28 @@ enum ExportReply {
     Done(Result<String, String>),
 }
 
+struct MasterJob {
+    rx: Receiver<Result<(String, String), String>>,
+    dir: PathBuf,
+    from_pending: bool,
+    source_text: String,
+    source_project: Project,
+}
+
+struct PostLoadActions {
+    tag: u64,
+    carried_draft: Option<Box<PendingChange>>,
+    discard_stale_preview: bool,
+    actions: Vec<nada_agent::StudioAction>,
+    alt_fx: Option<String>,
+    expect_reset: bool,
+}
+
+fn next_barrier_tag() -> u64 {
+    static NEXT_TAG: AtomicU64 = AtomicU64::new(1);
+    NEXT_TAG.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Studio {
     doc: Option<Arc<Document>>,
     file: Sender<Command>,
@@ -199,13 +224,22 @@ struct Studio {
     settings: bool,
     export: Option<dialogs::ExportDialogState>,
     export_job: Option<Receiver<ExportReply>>,
-    master_job: Option<Receiver<Result<(PendingChange, String), String>>>,
+    pending_exports_after_master:
+        VecDeque<(dialogs::ExportSettings, Option<std::ops::Range<f64>>, bool)>,
+    master_job: Option<MasterJob>,
     pulse: bool,
     metronome: bool,
     sent_metronome: Option<Option<f64>>,
     monitoring: bool,
     view: View,
     field: field::FieldState,
+    guided_mode: bool,
+    guide: guide::GuideState,
+    pending_guide_vision: Option<String>,
+    pending_post_load_actions: Option<PostLoadActions>,
+    pending_record: Option<String>,
+    songkits_open: bool,
+    songkits: songkits_ui::SongKitsState,
     stillness: bool,
     stillness_state: stillness::StillnessState,
     meters: mixer::MixerMeterState,
@@ -237,6 +271,7 @@ struct Studio {
     status: String,
     fault: bool,
     pending: bool,
+    pending_refreshes: usize,
     preview_at: Option<Instant>,
 }
 
@@ -304,6 +339,7 @@ impl Studio {
             settings: false,
             export: None,
             export_job: None,
+            pending_exports_after_master: VecDeque::new(),
             master_job: None,
             pulse: false,
             metronome: false,
@@ -311,6 +347,13 @@ impl Studio {
             monitoring: false,
             view: View::Arrangement,
             field: field::FieldState::default(),
+            guided_mode: false,
+            guide: guide::GuideState::default(),
+            pending_guide_vision: None,
+            pending_post_load_actions: None,
+            pending_record: None,
+            songkits_open: false,
+            songkits: songkits_ui::SongKitsState::default(),
             stillness: false,
             stillness_state: stillness::StillnessState::default(),
             meters: mixer::MixerMeterState::default(),
@@ -341,6 +384,7 @@ impl Studio {
             status: String::new(),
             fault: false,
             pending: false,
+            pending_refreshes: 0,
             preview_at: None,
         }
     }
@@ -348,6 +392,17 @@ impl Studio {
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
+            self.pending_refreshes = 0;
+            self.pending_record = None;
+            if self
+                .pending_post_load_actions
+                .as_ref()
+                .is_some_and(|p| !p.expect_reset)
+                && let Some(stale) = self.pending_post_load_actions.take()
+                && let Some(draft) = stale.carried_draft
+            {
+                draft.discard();
+            }
             self.cancel_ask();
             self.cancel_stage();
             self.staged.clear();
@@ -382,6 +437,15 @@ impl Studio {
             self.automation.clear();
             self.deep_open.clear();
             self.view = View::Arrangement;
+            self.field = field::FieldState::default();
+            self.pending_exports_after_master.clear();
+            self.master_job = None;
+            self.show_tide = false;
+            self.guide = guide::GuideState::default();
+            self.songkits_open = false;
+            self.songkits.slots.clear();
+            self.songkits.own_sound_dna = None;
+            self.songkits.last_message = None;
             self.piano = piano::Piano::default();
             self.editor = Editor::Devices;
             self.timeline_scroll = Vec2::ZERO;
@@ -452,13 +516,19 @@ impl Studio {
         self.automation.retain(|(channel, _)| {
             channel.track(&doc.project).is_some() || channel.bus(&doc.project).is_some()
         });
-        self.pending = false;
+        if self.pending_refreshes > 0 {
+            self.pending_refreshes -= 1;
+        } else {
+            self.pending = false;
+        }
         // Edits made while the last one saved: save them on top of what just landed.
-        let queued = std::mem::take(&mut self.queued)
+        let queued = (!self.pending && std::mem::take(&mut self.queued))
             .then(|| self.doc.as_ref().map(|d| d.project.clone()))
             .flatten()
             .filter(|project| !reset && *project != doc.project);
-        self.doc = Some(doc.clone());
+        if !self.pending {
+            self.doc = Some(doc.clone());
+        }
         if let Some(project) = queued {
             self.edit(&doc, project.clone());
             self.doc = Some(Arc::new(doc.with_project(project)));
@@ -467,21 +537,144 @@ impl Studio {
             self.hear_change(true);
         }
         self.send_selected_track();
+        if reset && self.guided_mode {
+            if let Some(vision) = self.pending_guide_vision.take() {
+                self.start_blueprint_from_vision(&doc, vision);
+            } else if !doc.project.order.is_empty() {
+                self.adopt_existing_project_in_guide(&doc);
+            }
+        } else if reset {
+            self.pending_guide_vision = None;
+        }
+        if !self.pending
+            && let Some(rec) = self.pending_record.take()
+        {
+            self.start_record_mode(&rec);
+        }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
                 Event::Loaded(doc, reset, mode) => self.loaded(doc, reset, mode),
+                Event::Barrier(tag, res) => match res {
+                    Ok(()) => {
+                        if self
+                            .pending_post_load_actions
+                            .as_ref()
+                            .is_some_and(|p| p.tag == tag)
+                            && let Some(post) = self.pending_post_load_actions.take()
+                        {
+                            let mut restored_draft = false;
+                            if let Some(mut draft) = post.carried_draft {
+                                if let Some(doc) = self.doc.clone() {
+                                    match draft.rebase_onto_loaded_doc(&doc.dir, &doc.text) {
+                                        Ok(()) => {
+                                            if let Some(old) = self.pending_change.take() {
+                                                old.discard_transferring(&mut draft);
+                                            }
+                                            self.pending_change = Some(draft);
+                                            self.keep_conflict = None;
+                                            self.hear_change(true);
+                                            restored_draft = true;
+                                        }
+                                        Err(err) => {
+                                            draft.discard();
+                                            self.error(err);
+                                        }
+                                    }
+                                } else {
+                                    draft.discard();
+                                }
+                            } else if post.discard_stale_preview {
+                                self.discard_change();
+                            }
+                            if !post.actions.is_empty() || post.alt_fx.is_some() {
+                                self.apply_studio_actions_with_origin(
+                                    ctx,
+                                    &post.actions,
+                                    post.alt_fx.as_deref(),
+                                    restored_draft,
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.error(error);
+                        if self.pending_refreshes > 0 {
+                            self.pending_refreshes -= 1;
+                        } else {
+                            self.pending = false;
+                            if std::mem::take(&mut self.queued) {
+                                self.doc = self.saved.clone();
+                            }
+                        }
+                        if self
+                            .pending_post_load_actions
+                            .as_ref()
+                            .is_some_and(|p| p.tag == tag)
+                            && let Some(post) = self.pending_post_load_actions.take()
+                        {
+                            // Even when Undo/Redo/NewVoid failed (e.g. `nothing to undo` at the
+                            // first revision), preserve the same turn's carried draft (and its
+                            // generated WAVs!) against the still-open document rather than losing work!
+                            let mut restored_draft = false;
+                            if let Some(mut draft) = post.carried_draft {
+                                if let Some(doc) = self.doc.clone() {
+                                    match draft.rebase_onto_loaded_doc(&doc.dir, &doc.text) {
+                                        Ok(()) => {
+                                            if let Some(old) = self.pending_change.take() {
+                                                old.discard_transferring(&mut draft);
+                                            }
+                                            self.pending_change = Some(draft);
+                                            self.keep_conflict = None;
+                                            self.hear_change(true);
+                                            restored_draft = true;
+                                        }
+                                        Err(err) => {
+                                            draft.discard();
+                                            self.error(err);
+                                        }
+                                    }
+                                } else {
+                                    draft.discard();
+                                }
+                            } else if self.pending_change.is_some() {
+                                // `Command::Barrier` restored the committed engine on error;
+                                // re-sync the audio engine to match the retained preview's Before/After state!
+                                self.hear_change(self.hear_after);
+                            }
+                            if !post.expect_reset
+                                && (!post.actions.is_empty() || post.alt_fx.is_some())
+                            {
+                                self.apply_studio_actions_with_origin(
+                                    ctx,
+                                    &post.actions,
+                                    post.alt_fx.as_deref(),
+                                    restored_draft,
+                                );
+                            }
+                        }
+                    }
+                },
                 Event::Status(text) => {
                     self.notice(text);
-                    self.pending = false;
+                    if self.pending_refreshes > 0 {
+                        self.pending_refreshes -= 1;
+                    } else {
+                        self.pending = false;
+                    }
                 }
                 Event::Failed(text) => {
                     self.error(text);
-                    self.pending = false;
-                    if std::mem::take(&mut self.queued) {
-                        self.doc = self.saved.clone();
+                    if self.pending_refreshes > 0 {
+                        self.pending_refreshes -= 1;
+                    } else {
+                        self.pending = false;
+                        self.pending_record = None;
+                        if std::mem::take(&mut self.queued) {
+                            self.doc = self.saved.clone();
+                        }
                     }
                 }
                 Event::Kept(path, name) => {
@@ -566,7 +759,7 @@ impl Studio {
             }
         }
         self.poll_stage();
-        self.poll_export();
+        self.poll_export(ctx);
         while let Some(reply) = self
             .ask_job
             .as_ref()
@@ -605,46 +798,199 @@ impl Studio {
                 }
                 cloud::Reply::Done(reply) => {
                     self.ask_job = None;
-                    let message = self.messages.last_mut().unwrap();
+                    let last_prompt = self
+                        .messages
+                        .last()
+                        .map(|m| m.prompt.clone())
+                        .unwrap_or_default();
                     match reply {
                         Ok((conversation, outcome)) => {
                             self.conversation = conversation;
                             self.chat_restored = false;
-                            message.result = if outcome.committed {
-                                "Saved as one undo step".into()
-                            } else if outcome.pending.is_some() {
-                                "Listen, then keep or discard".into()
-                            } else {
-                                "Conversation only".into()
-                            };
-                            if outcome.committed {
-                                self.send(Command::Refresh);
+                            let had_actions = !outcome.studio_actions.is_empty();
+                            if let Some(message) = self.messages.last_mut() {
+                                message.result = if outcome.committed {
+                                    "Saved as one undo step".into()
+                                } else if outcome.pending.is_some() {
+                                    "Listen, then keep or discard".into()
+                                } else if had_actions {
+                                    "DAW updated".into()
+                                } else {
+                                    "Conversation only".into()
+                                };
                             }
-                            if let Some(change) = outcome.pending {
-                                self.discard_change();
-                                self.pending_change = Some(change);
-                                self.keep_conflict = None;
-                                self.hear_change(true);
+                            if !outcome.answer.trim().is_empty() {
+                                self.guide.advice = outcome.answer.clone();
+                            }
+                            if outcome.committed {
+                                self.send_refresh_if_worker_stale();
+                            }
+                            let had_open_preview = self.pending_change.is_some();
+                            let turn_created_pending = outcome.pending.is_some();
+                            let mut actions = outcome.studio_actions.clone();
+                            let mut same_turn_keep_result: Option<(String, String)> = None;
+                            let mut same_turn_keep_conflicted = false;
+                            if had_open_preview {
+                                let mut early_decision = None;
+                                for act in &mut actions {
+                                    if let Some(d) = act.preview_decision.take() {
+                                        early_decision = Some(d);
+                                    }
+                                }
+                                if let Some(dec) = early_decision {
+                                    match dec.as_str() {
+                                        "keep" => {
+                                            if let Some(pair) = self.keep_change(false) {
+                                                same_turn_keep_result = Some(pair);
+                                            } else {
+                                                same_turn_keep_conflicted = true;
+                                            }
+                                        }
+                                        "discard" => {
+                                            if !turn_created_pending {
+                                                self.discard_change();
+                                                self.notice("Discarded the assistant's change");
+                                            }
+                                        }
+                                        "before" => self.hear_change(false),
+                                        "after" => self.hear_change(true),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if let Some(mut change) = outcome.pending {
+                                if same_turn_keep_conflicted {
+                                    change.discard();
+                                    let msg = self
+                                        .keep_conflict
+                                        .clone()
+                                        .unwrap_or_else(|| "Resolve the open preview conflict before applying a new draft.".into());
+                                    if let Some(message) = self.messages.last_mut() {
+                                        message.result = msg.clone();
+                                    }
+                                    self.error(msg);
+                                } else if let Some((pre_disk, post_disk)) = same_turn_keep_result {
+                                    let allow_sequential = pre_disk == change.original_text;
+                                    match change.rebase_onto_text(&post_disk, allow_sequential) {
+                                        Ok(()) => {
+                                            if let Some(old) = self.pending_change.take() {
+                                                old.discard_transferring(&mut change);
+                                            }
+                                            self.pending_change = Some(change);
+                                            self.keep_conflict = None;
+                                            self.hear_change(true);
+                                        }
+                                        Err(err) => {
+                                            change.discard();
+                                            if let Some(message) = self.messages.last_mut() {
+                                                message.result = err.clone();
+                                            }
+                                            self.error(err);
+                                        }
+                                    }
+                                } else {
+                                    if let Some(old) = self.pending_change.take() {
+                                        old.discard_transferring(&mut change);
+                                    }
+                                    self.pending_change = Some(change);
+                                    self.keep_conflict = None;
+                                    self.hear_change(true);
+                                }
+                            }
+                            if had_actions && !same_turn_keep_conflicted {
+                                self.apply_studio_actions_with_origin(
+                                    ctx,
+                                    &actions,
+                                    None,
+                                    turn_created_pending,
+                                );
                             }
                         }
-                        Err(error) => message.result = error,
+                        Err(error) => {
+                            if let Some(local_reply) =
+                                self.apply_offline_studio_fallback(ctx, &last_prompt, &error)
+                            {
+                                if let Some(message) = self.messages.last_mut() {
+                                    message.answer = local_reply.clone();
+                                    message.result = "DAW updated (local)".into();
+                                }
+                                self.guide.advice = local_reply;
+                            } else if let Some(message) = self.messages.last_mut() {
+                                message.result = error;
+                            }
+                        }
                     }
                 }
             }
         }
-        if let Some(rx) = &self.master_job
-            && let Ok(result) = rx.try_recv()
+        let master_wait_for_io = self
+            .master_job
+            .as_ref()
+            .is_some_and(|job| !job.from_pending && (self.pending || self.queued));
+        if master_wait_for_io {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if let Some(job) = &self.master_job
+            && let Ok(result) = job.rx.try_recv()
         {
+            let job_dir = job.dir.clone();
+            let from_pending = job.from_pending;
+            let source_text = job.source_text.clone();
+            let source_project = job.source_project.clone();
             self.master_job = None;
             match result {
-                Ok((change, summary)) => {
-                    self.discard_change();
-                    self.pending_change = Some(Box::new(change));
-                    self.keep_conflict = None;
-                    self.hear_change(true);
-                    self.notice(summary);
+                Ok((proposed_text, summary)) => {
+                    if let Some(doc) = self.doc.clone()
+                        && doc.dir == job_dir
+                    {
+                        let base = if from_pending {
+                            if self
+                                .pending_change
+                                .as_ref()
+                                .is_some_and(|old| old.proposed_text == source_text)
+                            {
+                                let old = self.pending_change.take().unwrap();
+                                Some((old.original_text, old.generated_files))
+                            } else if self.pending_change.is_none() && doc.project == source_project
+                            {
+                                Some((doc.text.clone(), Vec::new()))
+                            } else {
+                                None
+                            }
+                        } else if self.pending_change.is_none() && doc.project == source_project {
+                            Some((doc.text.clone(), Vec::new()))
+                        } else {
+                            None
+                        };
+                        if let Some((original_text, generated_files)) = base {
+                            let diff =
+                                nada_agent::ProjectDiff::between(&original_text, &proposed_text);
+                            let change = PendingChange {
+                                dir: job_dir,
+                                original_text,
+                                proposed_text,
+                                generated_files,
+                                diff,
+                                wrote_full_project: false,
+                            };
+                            self.pending_change = Some(Box::new(change));
+                            self.keep_conflict = None;
+                            self.hear_change(true);
+                            self.notice(summary);
+                            self.drain_queued_exports(ctx);
+                        } else {
+                            self.pending_exports_after_master.clear();
+                            self.notice(
+                                "Het project is gewijzigd terwijl AI Master rekende — start AI Master opnieuw voor de nieuwste versie.",
+                            );
+                        }
+                    } else {
+                        self.pending_exports_after_master.clear();
+                    }
                 }
-                Err(error) => self.error(error),
+                Err(error) => {
+                    self.pending_exports_after_master.clear();
+                    self.error(error);
+                }
             }
         }
         if self
@@ -656,40 +1002,65 @@ impl Studio {
         }
     }
 
+    fn drain_queued_exports(&mut self, ctx: &Context) {
+        while self.master_job.is_none() && self.export_job.is_none() {
+            let Some((settings, range, from_dialog)) =
+                self.pending_exports_after_master.pop_front()
+            else {
+                break;
+            };
+            self.start_export_with_range_from(ctx, settings, range, from_dialog);
+        }
+    }
+
     fn run_ai_master(
         &mut self,
         ctx: &Context,
         doc: &Arc<Document>,
         style: nada_core::master::MasterStyle,
-    ) {
-        if self.master_job.is_some() {
-            return;
-        }
-        let project = doc.project.clone();
+    ) -> bool {
+        let (project, from_pending, source_text) = if let Some(change) = &self.pending_change {
+            if !self.hear_after {
+                self.notice(
+                    "Behoud of verwerp eerst het openstaande voorstel (of zet Voorbeeld op Na) voordat AI Master draait",
+                );
+                return false;
+            }
+            match Project::parse(&change.proposed_text) {
+                Ok(proj) => (proj, true, change.proposed_text.clone()),
+                Err(err) => {
+                    self.error(err);
+                    return false;
+                }
+            }
+        } else {
+            (doc.project.clone(), false, doc.text.clone())
+        };
+        // Only supersede an in-flight AI Master job AFTER the new request validates, so a
+        // refused request never cancels a running valid master or drops its queued exports!
+        self.master_job = None;
+        let prior_queued_exports = std::mem::take(&mut self.pending_exports_after_master);
+        let source_project = project.clone();
         let dir = doc.dir.clone();
-        let original_text = doc.text.clone();
+        let job_dir = dir.clone();
         let repaint = ctx.clone();
         let (send, recv) = std::sync::mpsc::channel();
-        self.master_job = Some(recv);
+        self.master_job = Some(MasterJob {
+            rx: recv,
+            dir: job_dir,
+            from_pending,
+            source_text,
+            source_project,
+        });
+        self.pending_exports_after_master = prior_queued_exports;
         self.notice(format!("Analyzing mix for AI Master ({})…", style.label()));
         std::thread::spawn(move || {
-            let outcome = nada_core::master::auto_master(&project, &dir, style).and_then(
-                |(mastered, report)| {
-                    let proposed_text = mastered.to_text()?;
-                    let diff = nada_agent::ProjectDiff::between(&original_text, &proposed_text);
-                    let change = PendingChange {
-                        dir,
-                        original_text,
-                        proposed_text,
-                        generated_files: Vec::new(),
-                        diff,
-                    };
-                    Ok((change, report.summary()))
-                },
-            );
+            let outcome = nada_core::master::auto_master(&project, &dir, style)
+                .and_then(|(mastered, report)| Ok((mastered.to_text()?, report.summary())));
             let _ = send.send(outcome);
             repaint.request_repaint();
         });
+        true
     }
 
     fn launch_ask(&mut self, ctx: &Context) {
@@ -759,7 +1130,1363 @@ impl Studio {
             playhead_beats: Some(beats(self.position.beat)),
             free_mode: !self.pulse,
             armed_track: self.armed.clone(),
+            guided_mode: self.guided_mode,
+            view: Some(
+                match self.view {
+                    View::Arrangement => "arrangement",
+                    View::Field => "field",
+                    View::Mixer => "mixer",
+                }
+                .into(),
+            ),
+            mentor_level: Some(self.mentor_level().label().into()),
+            guide_step: self.guide_current_step_label(),
+            playing: self.running,
+            stillness: self.stillness,
         }
+    }
+
+    /// Execute live DAW interface, transport, mode, workflow, mastering, and export actions
+    /// requested by the assistant via `control_studio`.
+    fn apply_studio_actions_inner(
+        &mut self,
+        ctx: &Context,
+        actions: &[nada_agent::StudioAction],
+        offline_alt_fx: Option<&str>,
+    ) {
+        self.apply_studio_actions_with_origin(ctx, actions, offline_alt_fx, false);
+    }
+
+    fn apply_studio_actions_with_origin(
+        &mut self,
+        ctx: &Context,
+        actions: &[nada_agent::StudioAction],
+        offline_alt_fx: Option<&str>,
+        turn_created_pending: bool,
+    ) {
+        // When `new_project`, `undo`, or `redo` appears in the turn, run that worker command FIRST
+        // behind an exact `Command::Barrier(tag, ...)` and defer any remaining actions/mutations/drafts
+        // onto `pending_post_load_actions` so neither an unrelated in-flight `Import` nor stale `doc`
+        // can race or drop the follow-up!
+        if let Some((idx, kind)) = actions.iter().enumerate().find_map(|(i, a)| {
+            if a.new_project == Some(true) {
+                Some((i, "new"))
+            } else if a.undo == Some(true) {
+                Some((i, "undo"))
+            } else if a.redo == Some(true) {
+                Some((i, "redo"))
+            } else {
+                None
+            }
+        }) {
+            if kind != "new" && self.doc.is_none() {
+                return;
+            }
+            let mut stripped: Vec<nada_agent::StudioAction> = actions.to_vec();
+            match kind {
+                "new" => stripped[idx].new_project = None,
+                "undo" => stripped[idx].undo = None,
+                _ => stripped[idx].redo = None,
+            }
+            let mut discard_stale_preview = false;
+            let carried_draft = if turn_created_pending {
+                self.pending_change.take()
+            } else {
+                if kind != "new" && self.pending_change.is_some() {
+                    discard_stale_preview = true;
+                }
+                None
+            };
+            let has_action_followup = offline_alt_fx.is_some()
+                || stripped
+                    .iter()
+                    .any(|a| *a != nada_agent::StudioAction::default());
+            if !has_action_followup {
+                stripped.clear();
+            }
+            let tag = next_barrier_tag();
+            if has_action_followup || carried_draft.is_some() || discard_stale_preview {
+                self.pending_post_load_actions = Some(PostLoadActions {
+                    tag,
+                    carried_draft,
+                    discard_stale_preview,
+                    actions: stripped,
+                    alt_fx: offline_alt_fx.map(str::to_owned),
+                    expect_reset: kind == "new",
+                });
+            } else {
+                self.pending_post_load_actions = None;
+            }
+            if self.pending {
+                self.pending_refreshes += 1;
+            } else {
+                self.pending = true;
+            }
+            let inner_cmd = match kind {
+                "new" => Command::NewVoid,
+                "undo" => Command::Undo(false),
+                _ => Command::Undo(true),
+            };
+            self.send(Command::Barrier(tag, Box::new(inner_cmd)));
+            return;
+        }
+        // Accumulate ALL project-mutating actions across the entire turn onto ONE working Project
+        // so combining Songkits + Percussion + Whole Song + Auto-Weave + Alternating FX never
+        // overwrites an earlier edit and lands as a single undo step!
+        enum DeferredPostOp {
+            SelectTrack(String),
+            ArmTrack(String),
+            ShowAutomation(String, bool),
+            LoopSection(String),
+            LoopExplicit(Option<f64>, Option<f64>),
+            LoopEnabled(bool),
+            Seek(f64),
+            Transport(String),
+            Record(String),
+        }
+        let mut working_project: Option<Project> = None;
+        let mut working_doc: Option<Arc<Document>> = None;
+        let mut working_notices: Vec<String> = Vec::new();
+        let mut working_select: Option<String> = None;
+        let mut deferred_post_ops: Vec<DeferredPostOp> = Vec::new();
+        let mut deferred_master: Option<nada_core::master::MasterStyle> = None;
+        let mut deferred_export: Option<(String, Option<String>, Option<String>)> = None;
+
+        for action in actions {
+            if let Some(decision) = &action.preview_decision {
+                match decision.as_str() {
+                    "keep" => {
+                        let _ = self.keep_change(false);
+                    }
+                    "discard" => {
+                        self.discard_change();
+                        self.notice("Discarded the assistant's change");
+                    }
+                    "before" => self.hear_change(false),
+                    "after" => self.hear_change(true),
+                    _ => {}
+                }
+            }
+            if let Some(mode) = &action.mode {
+                match mode.as_str() {
+                    "guide" => {
+                        self.stop_guide_audition();
+                        self.guided_mode = true;
+                        if self.guide.blueprint.is_none()
+                            && let Some(doc) = self.doc.clone()
+                            && !doc.project.order.is_empty()
+                        {
+                            self.adopt_existing_project_in_guide(&doc);
+                        }
+                        self.notice("Overgeschakeld naar Guide Modus (arrangement behouden)");
+                    }
+                    "studio" => {
+                        self.stop_guide_audition();
+                        self.guided_mode = false;
+                        self.notice("Overgeschakeld naar Studio Modus (arrangement behouden)");
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(view) = &action.view {
+                self.stop_guide_audition();
+                if action.mode.as_deref() != Some("guide") {
+                    self.guided_mode = false;
+                }
+                self.view = match view.as_str() {
+                    "field" => View::Field,
+                    "mixer" => View::Mixer,
+                    _ => View::Arrangement,
+                };
+            }
+            if let Some(editor) = &action.editor {
+                let next_editor = match editor.as_str() {
+                    "notes" => Editor::Notes,
+                    "conversation" => Editor::Conversation,
+                    "paint" => Editor::Paint,
+                    _ => Editor::Devices,
+                };
+                if self.editor == Editor::Notes
+                    && next_editor != Editor::Notes
+                    && let Some(pitch) = self.piano.pressed_key()
+                {
+                    self.audio(AudioCommand::Key(pitch, None));
+                    self.piano = piano::Piano::default();
+                }
+                if matches!(next_editor, Editor::Devices | Editor::Notes | Editor::Paint) {
+                    self.stop_guide_audition();
+                    self.guided_mode = false;
+                }
+                self.editor = next_editor;
+                self.piano_focus = next_editor == Editor::Notes;
+            }
+            if let Some(sel) = &action.select_track {
+                deferred_post_ops.push(DeferredPostOp::SelectTrack(sel.clone()));
+            }
+            if let Some(lvl) = &action.mentor_level {
+                let target = match lvl.as_str() {
+                    "verkenner" => Some(guide::MentorLevel::Verkenner),
+                    "bouwer" => Some(guide::MentorLevel::Bouwer),
+                    "alchemist" => Some(guide::MentorLevel::Alchemist),
+                    _ => None,
+                };
+                if let Some(level) = target {
+                    self.set_mentor_level(level);
+                }
+            }
+            if let Some(vision) = &action.start_blueprint
+                && let Some(doc) = self.doc.clone()
+            {
+                self.guided_mode = true;
+                if self.pending_change.is_some() {
+                    self.start_blueprint_from_vision(&doc, vision.clone());
+                } else {
+                    let project = working_project.get_or_insert_with(|| doc.project.clone());
+                    if self.apply_blueprint_to_project(project, vision.clone()) {
+                        working_doc.get_or_insert(doc);
+                    }
+                }
+            }
+            if let Some(focus) = &action.guide_focus
+                && let Some(doc) = self.doc.clone()
+            {
+                if action.mode.as_deref() != Some("studio") {
+                    self.guided_mode = true;
+                }
+                self.guide_focus_from_name(focus, &doc);
+            }
+            if let Some(still) = action.stillness {
+                if still {
+                    self.enter_stillness();
+                } else {
+                    self.stillness = false;
+                    ctx.set_cursor_icon(egui::CursorIcon::Default);
+                }
+            }
+            if let Some(sounds) = action.sounds_panel {
+                self.sounds_open = sounds;
+            }
+            if let Some(maker) = &action.open_sound_maker {
+                self.stop_guide_audition();
+                self.guided_mode = false;
+                self.sounds_open = true;
+                self.sound.composer = true;
+                self.sound.mode = match maker.as_str() {
+                    "transform" => panels::Mode::Transform,
+                    "blend" => panels::Mode::Blend,
+                    "sketch" => panels::Mode::Sketch,
+                    "variations" => panels::Mode::Variations,
+                    _ => panels::Mode::Text,
+                };
+            }
+            if let Some(tide) = action.show_tide {
+                self.show_tide = tide;
+            }
+            if let Some(pulse) = action.pulse_mode {
+                self.pulse = pulse;
+                if !pulse {
+                    self.snap = false;
+                }
+            }
+            if let Some(snap) = action.snap {
+                self.snap = snap;
+            }
+            if let Some(click) = action.metronome {
+                self.metronome = click;
+                if click {
+                    self.pulse = true;
+                }
+            }
+            if let Some(follow) = action.follow {
+                self.follow = follow;
+                self.follow_suspended = false;
+            }
+            if let Some(draw) = action.draw_tool {
+                self.draw_tool = draw;
+            }
+            if let Some(arm) = &action.arm_track {
+                deferred_post_ops.push(DeferredPostOp::ArmTrack(arm.clone()));
+            }
+            if let Some(mon) = action.monitoring {
+                self.monitoring = mon;
+                self.audio(AudioCommand::Monitor(mon));
+            }
+            if let Some(rec) = &action.record {
+                deferred_post_ops.push(DeferredPostOp::Record(rec.clone()));
+            }
+            if action.capture_remainder == Some(true) {
+                self.audio(AudioCommand::CaptureRemainder(4.0));
+            }
+            if let Some(auto) = &action.show_automation {
+                deferred_post_ops.push(DeferredPostOp::ShowAutomation(
+                    auto.clone(),
+                    action.mode.as_deref() == Some("guide"),
+                ));
+            }
+            if let Some(sec_name) = &action.loop_section {
+                deferred_post_ops.push(DeferredPostOp::LoopSection(sec_name.clone()));
+            }
+            if let Some(beat) = action.seek_beat {
+                deferred_post_ops.push(DeferredPostOp::Seek(beat.max(0.0)));
+            }
+            if action.loop_start_beat.is_some() || action.loop_end_beat.is_some() {
+                deferred_post_ops.push(DeferredPostOp::LoopExplicit(
+                    action.loop_start_beat,
+                    action.loop_end_beat,
+                ));
+            }
+            if let Some(loop_on) = action.loop_enabled {
+                deferred_post_ops.push(DeferredPostOp::LoopEnabled(loop_on));
+            }
+            if let Some(tr) = &action.transport {
+                deferred_post_ops.push(DeferredPostOp::Transport(tr.clone()));
+            }
+            if let Some(b) = &action.boldness
+                && let Ok(parsed) = b.parse::<Boldness>()
+            {
+                self.boldness = parsed;
+            }
+            if let Some(open) = action.open_songkits {
+                if open {
+                    self.stop_guide_audition();
+                    if self.guided_mode {
+                        self.guide.detour = Some((
+                            "Songkits — 15 Artiesten & Stijlen Mengen".into(),
+                            "Kies tot 3 Songkits en meng precies de lagen die je wilt.".into(),
+                            guide::FocusKind::SongKits,
+                        ));
+                    } else {
+                        self.songkits_open = true;
+                    }
+                } else {
+                    self.songkits_open = false;
+                }
+            }
+
+            // Pipeline order for project mutations:
+            // 1. blend_songkits -> 2. add_perc_ensemble -> 3. whole_song_arc -> 4. field_auto_weave
+            if let Some(raw_kits) = &action.blend_songkits
+                && let Some(doc) = self.doc.clone()
+            {
+                use nada_core::songkits::{InfluenceLayers, SongKitId, blend_songkits};
+                let mut slots: Vec<(SongKitId, InfluenceLayers)> = Vec::new();
+                for raw in raw_kits {
+                    if slots.len() >= 3 {
+                        break;
+                    }
+                    if let Some(id) = SongKitId::parse(raw)
+                        && !slots.iter().any(|(k, _)| *k == id)
+                    {
+                        let layers = match slots.len() {
+                            0 => InfluenceLayers::ALL,
+                            1 => InfluenceLayers::LEAD_AND_VOCAL,
+                            _ => InfluenceLayers::RHYTHM_AND_FX,
+                        };
+                        slots.push((id, layers));
+                    }
+                }
+                if !slots.is_empty() {
+                    self.songkits.slots = slots.clone();
+                    if self.pending_change.is_some() {
+                        let mut summary = None;
+                        if let Some(change) = &mut self.pending_change
+                            && let Ok(mut project) = Project::parse(&change.proposed_text)
+                        {
+                            let rep = blend_songkits(&mut project, &slots, true);
+                            if let Ok(text) = project.to_text() {
+                                change.diff =
+                                    nada_agent::ProjectDiff::between(&change.original_text, &text);
+                                change.proposed_text = text;
+                                summary = Some(format!(
+                                    "Songkits gemengd op voorstel: {} sporen ({}), {} Field-links",
+                                    rep.tracks_added.len(),
+                                    rep.tracks_added.join(", "),
+                                    rep.links_added
+                                ));
+                            }
+                        }
+                        if let Some(msg) = summary {
+                            self.hear_change(true);
+                            self.songkits.last_message = Some(msg.clone());
+                            self.notice(msg);
+                        }
+                    } else {
+                        let project = working_project.get_or_insert_with(|| doc.project.clone());
+                        working_doc.get_or_insert(doc);
+                        let rep = blend_songkits(project, &slots, true);
+                        if let Some(first) = rep.tracks_added.first() {
+                            working_select = Some(first.clone());
+                        }
+                        let msg = format!(
+                            "Songkits gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
+                            rep.tracks_added.len(),
+                            rep.tracks_added.join(", "),
+                            rep.links_added,
+                            rep.tempo_bpm,
+                            rep.key
+                        );
+                        self.songkits.last_message = Some(msg.clone());
+                        working_notices.push(msg);
+                    }
+                }
+            }
+
+            if let Some(perc) = &action.add_perc_ensemble
+                && let Some(doc) = self.doc.clone()
+            {
+                let style = match perc.as_str() {
+                    "neural_swarm" => nada_core::rigs::PercEnsembleStyle::TransformingNeuralSwarm,
+                    "western_studio" => nada_core::rigs::PercEnsembleStyle::WesternStudioKit,
+                    "alien_shots" => nada_core::rigs::PercEnsembleStyle::AlienShotEnsemble,
+                    _ => nada_core::rigs::PercEnsembleStyle::IndianSacredEnsemble,
+                };
+                if self.pending_change.is_some() {
+                    let mut summary = None;
+                    if let Some(change) = &mut self.pending_change
+                        && let Ok(mut project) = Project::parse(&change.proposed_text)
+                    {
+                        let (a, b) =
+                            nada_core::rigs::add_neural_percussion_ensemble(&mut project, style);
+                        if let Ok(text) = project.to_text() {
+                            change.diff =
+                                nada_agent::ProjectDiff::between(&change.original_text, &text);
+                            change.proposed_text = text;
+                            summary = Some(format!(
+                                "Percussion ensemble ({a} ↔ {b}) toegevoegd op voorstel"
+                            ));
+                        }
+                    }
+                    if let Some(msg) = summary {
+                        self.hear_change(true);
+                        self.notice(msg);
+                    }
+                } else {
+                    let project = working_project.get_or_insert_with(|| doc.project.clone());
+                    working_doc.get_or_insert(doc);
+                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(project, style);
+                    working_select = Some(a.clone());
+                    working_notices.push(format!("Percussion ensemble ({a} ↔ {b}) toegevoegd"));
+                }
+            }
+
+            if action.whole_song_arc == Some(true)
+                && let Some(doc) = self.doc.clone()
+            {
+                if self.pending_change.is_some() {
+                    let mut updated = false;
+                    if let Some(change) = &mut self.pending_change
+                        && let Ok(mut project) = Project::parse(&change.proposed_text)
+                    {
+                        guide::apply_whole_song_arc(&mut project, true);
+                        if let Ok(text) = project.to_text() {
+                            change.diff =
+                                nada_agent::ProjectDiff::between(&change.original_text, &text);
+                            change.proposed_text = text;
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        self.hear_change(true);
+                        self.notice("Heel nummer (48 maten + levende volume/filter automation) toegepast op het voorstel");
+                    }
+                } else {
+                    let project = working_project.get_or_insert_with(|| doc.project.clone());
+                    working_doc.get_or_insert(doc);
+                    guide::apply_whole_song_arc(project, true);
+                    working_notices
+                        .push("Heel nummer (48 maten + levende automation) toegepast".into());
+                }
+            }
+
+            if action.field_auto_weave == Some(true)
+                && let Some(doc) = self.doc.clone()
+            {
+                let apply_weave = |p: &mut Project| -> bool {
+                    if p.order.len() < 2 {
+                        return false;
+                    }
+                    if p.links.is_empty() {
+                        p.links.push(nada_core::project::WarpLink {
+                            from: p.order[0].clone(),
+                            to: p.order[1].clone(),
+                            sound_warp: 0.62,
+                            cadence_warp: 0.48,
+                            bidirectional: true,
+                        });
+                    }
+                    p.field_gravity = p.field_gravity.max(0.58);
+                    p.warp = p.warp.max(0.65);
+                    for t in p.tracks.values_mut() {
+                        t.field_orbit = t.field_orbit.max(0.45);
+                    }
+                    true
+                };
+                if self.pending_change.is_some() {
+                    let mut updated = false;
+                    if let Some(change) = &mut self.pending_change
+                        && let Ok(mut p) = Project::parse(&change.proposed_text)
+                        && apply_weave(&mut p)
+                        && let Ok(text) = p.to_text()
+                    {
+                        change.diff =
+                            nada_agent::ProjectDiff::between(&change.original_text, &text);
+                        change.proposed_text = text;
+                        updated = true;
+                    }
+                    if updated {
+                        self.hear_change(true);
+                        self.notice(
+                            "Auto-Weave toegepast op het voorstel (STFT Sound + Kadans + Orbits)",
+                        );
+                    }
+                } else {
+                    let probe = working_project.as_ref().unwrap_or(&doc.project).order.len();
+                    if probe >= 2 {
+                        let project = working_project.get_or_insert_with(|| doc.project.clone());
+                        working_doc.get_or_insert(doc);
+                        if apply_weave(project) {
+                            working_notices.push(
+                                "Auto-Weave actief (sporen warpen live in klankkleur & kadans)"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+            }
+
+            if let Some(master) = &action.ai_master {
+                let style = match master.as_str() {
+                    "club" => nada_core::master::MasterStyle::Club,
+                    "vinyl" | "organic" => nada_core::master::MasterStyle::Vinyl,
+                    "cinema" | "experimental" => nada_core::master::MasterStyle::Cinema,
+                    _ => nada_core::master::MasterStyle::Streaming,
+                };
+                deferred_master = Some(style);
+            }
+            if let Some(exp) = &action.export {
+                deferred_export = Some((
+                    exp.clone(),
+                    action.export_range.clone(),
+                    action.export_path.clone(),
+                ));
+            }
+            if action.clear_chat == Some(true) {
+                self.new_chat();
+            }
+            if action.open_settings == Some(true) {
+                self.open_settings();
+            }
+        }
+
+        // Optional offline alternating FX (reverb/delay across half the tracks) merged into the
+        // exact same working revision or active draft so combined prompts commit atomically!
+        if let Some(fx_kind) = offline_alt_fx
+            && let Some(doc) = self.doc.clone()
+        {
+            if self.pending_change.is_some() {
+                let mut applied_msg = None;
+                if let Some(change) = &mut self.pending_change
+                    && let Ok(mut p) = Project::parse(&change.proposed_text)
+                    && let Some(msg) = Self::apply_alternating_fx(&mut p, fx_kind)
+                    && let Ok(text) = p.to_text()
+                {
+                    change.diff = nada_agent::ProjectDiff::between(&change.original_text, &text);
+                    change.proposed_text = text;
+                    applied_msg = Some(msg);
+                }
+                if let Some(msg) = applied_msg {
+                    self.hear_change(true);
+                    self.notice(msg);
+                }
+            } else {
+                let project = working_project.get_or_insert_with(|| doc.project.clone());
+                working_doc.get_or_insert(doc);
+                if let Some(msg) = Self::apply_alternating_fx(project, fx_kind) {
+                    working_notices.push(msg);
+                }
+            }
+        }
+
+        // Commit ALL accumulated project mutations in ONE single `self.edit` step!
+        if let (Some(doc), Some(project)) = (working_doc, working_project) {
+            let optimistic = Arc::new(doc.with_project(project.clone()));
+            self.edit(&doc, project);
+            self.doc = Some(optimistic);
+            if let Some(tr) = working_select {
+                self.select(Channel::Track(tr), None);
+            }
+            if !working_notices.is_empty() {
+                self.notice(working_notices.join(" · "));
+            }
+        }
+
+        for op in deferred_post_ops {
+            let active_proj = self
+                .pending_change
+                .as_ref()
+                .filter(|_| self.hear_after)
+                .and_then(|c| Project::parse(&c.proposed_text).ok())
+                .or_else(|| self.doc.as_ref().map(|d| d.project.clone()));
+            match op {
+                DeferredPostOp::SelectTrack(sel) => {
+                    let resolved = if sel.eq_ignore_ascii_case("master") {
+                        Some(Channel::Master)
+                    } else if let Some(ret) = sel.strip_prefix("return:") {
+                        Some(Channel::Return(ret.to_owned()))
+                    } else if let Some(p) = &active_proj {
+                        if p.tracks.contains_key(&sel) {
+                            Some(Channel::Track(sel))
+                        } else {
+                            p.order
+                                .iter()
+                                .find(|t| t.eq_ignore_ascii_case(&sel))
+                                .map(|found| Channel::Track(found.clone()))
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(channel) = resolved {
+                        self.select(channel, None);
+                    }
+                }
+                DeferredPostOp::ArmTrack(arm) => {
+                    if arm.trim().is_empty() {
+                        self.armed = None;
+                    } else if let Some(p) = &active_proj {
+                        let found = if p.tracks.contains_key(&arm) {
+                            Some(arm)
+                        } else {
+                            p.order
+                                .iter()
+                                .find(|t| t.eq_ignore_ascii_case(&arm))
+                                .cloned()
+                        };
+                        if let Some(name) = found {
+                            self.armed = Some(name);
+                        }
+                    }
+                }
+                DeferredPostOp::ShowAutomation(auto, keep_guide) => {
+                    if let Some(p) = &active_proj {
+                        let (channel, path) = if let Some((t, path_s)) = auto.split_once(':') {
+                            let ch = if t.eq_ignore_ascii_case("master") {
+                                Some(Channel::Master)
+                            } else if p.tracks.contains_key(t) {
+                                Some(Channel::Track(t.to_owned()))
+                            } else {
+                                p.order
+                                    .iter()
+                                    .find(|n| n.eq_ignore_ascii_case(t))
+                                    .map(|n| Channel::Track(n.clone()))
+                            };
+                            (ch, path_s.to_owned())
+                        } else {
+                            (
+                                self.track
+                                    .clone()
+                                    .or_else(|| p.order.first().cloned().map(Channel::Track)),
+                                auto,
+                            )
+                        };
+                        if let Some(ch) = channel {
+                            let entry = (ch, path);
+                            if !self.automation.contains(&entry) {
+                                self.automation.push(entry);
+                            }
+                            if !keep_guide {
+                                self.guided_mode = false;
+                                self.view = View::Arrangement;
+                            }
+                        }
+                    }
+                }
+                DeferredPostOp::LoopSection(sec_name) => {
+                    if let Some(p) = &active_proj {
+                        let found_range = p
+                            .sections
+                            .get(&sec_name)
+                            .or_else(|| {
+                                p.sections
+                                    .iter()
+                                    .find(|(k, _)| k.eq_ignore_ascii_case(&sec_name))
+                                    .map(|(_, v)| v)
+                            })
+                            .map(|sec| (sec.start_beats, sec.start_beats + sec.length_beats));
+                        if let Some((start, end)) = found_range {
+                            self.loop_range = start..end;
+                            self.looping = true;
+                            self.set_loop();
+                            self.seek(start);
+                        }
+                    }
+                }
+                DeferredPostOp::LoopExplicit(s_opt, e_opt) => {
+                    let start = s_opt.unwrap_or(self.loop_range.start).max(0.0);
+                    let end = e_opt.unwrap_or(self.loop_range.end);
+                    if end > start {
+                        self.loop_range = start..end;
+                        self.set_loop();
+                    }
+                }
+                DeferredPostOp::LoopEnabled(loop_on) => {
+                    self.looping = loop_on;
+                    self.set_loop();
+                }
+                DeferredPostOp::Seek(beat) => {
+                    self.seek(beat);
+                }
+                DeferredPostOp::Transport(tr) => match tr.as_str() {
+                    "play" => self.play(true),
+                    "stop" => self.play(false),
+                    "toggle" => self.play(!self.running),
+                    _ => {}
+                },
+                DeferredPostOp::Record(rec) => {
+                    if rec == "stop" {
+                        self.pending_record = None;
+                        self.start_record_mode("stop");
+                    } else if self.pending || self.queued {
+                        self.pending_record = Some(rec);
+                    } else {
+                        self.start_record_mode(&rec);
+                    }
+                }
+            }
+        }
+
+        let mut master_blocked = false;
+        if let Some(style) = deferred_master
+            && let Some(doc) = self.doc.clone()
+        {
+            master_blocked = !self.run_ai_master(ctx, &doc, style);
+        }
+
+        if !master_blocked
+            && let Some((exp, exp_range, exp_path)) = deferred_export
+            && let Some(doc) = self.doc.clone()
+        {
+            if exp == "dialog" {
+                let mut state = dialogs::ExportDialogState::new(&doc.dir);
+                if exp_range.as_deref() == Some("loop") && self.looping {
+                    state.scope = dialogs::ExportScope::Range;
+                }
+                self.export = Some(state);
+            } else {
+                let use_loop = exp_range.as_deref() == Some("loop");
+                let range_scope = if use_loop {
+                    dialogs::ExportScope::Range
+                } else {
+                    dialogs::ExportScope::FullPiece
+                };
+                let (scope, format, default_name) = match exp.as_str() {
+                    "stems" => (
+                        dialogs::ExportScope::Stems,
+                        dialogs::ExportFormat::Pcm24,
+                        "stems",
+                    ),
+                    "mp3" => (range_scope, dialogs::ExportFormat::Mp3, "mix-320kbps.mp3"),
+                    "wav_16" => (range_scope, dialogs::ExportFormat::Pcm16, "mix-16bit.wav"),
+                    "wav_24" => (range_scope, dialogs::ExportFormat::Pcm24, "mix-24bit.wav"),
+                    _ => (range_scope, dialogs::ExportFormat::Float32, "mix-32bit.wav"),
+                };
+                let unnamed_default = exp_path
+                    .is_none()
+                    .then(|| (doc.dir.clone(), default_name.to_owned()));
+                let path = exp_path
+                    .as_deref()
+                    .map(|raw| {
+                        let p = std::path::PathBuf::from(raw);
+                        if p.is_absolute() { p } else { doc.dir.join(p) }
+                    })
+                    .unwrap_or_else(|| {
+                        nada_core::export::unique_export_path(&doc.dir, default_name)
+                    });
+                let explicit_range = use_loop.then(|| self.loop_range.clone());
+                self.start_export_with_range(
+                    ctx,
+                    dialogs::ExportSettings {
+                        scope,
+                        format,
+                        sample_rate: 48_000,
+                        tail_seconds: None,
+                        normalize_dbtp: Some(-1.0),
+                        path,
+                        unnamed_default,
+                    },
+                    explicit_range,
+                );
+            }
+        }
+    }
+
+    fn apply_alternating_fx(project: &mut Project, fx_kind: &str) -> Option<String> {
+        if project.order.is_empty() {
+            return None;
+        }
+        let base_fx_name = if fx_kind == "delay" {
+            "alt_delay"
+        } else {
+            "alt_reverb"
+        };
+        let half = (project.order.len() / 2).max(1);
+        let total_beats = project
+            .tracks
+            .values()
+            .flat_map(|t| t.clips.iter())
+            .map(|c| match c {
+                Clip::Notes(n) => n.start_beats + n.length_beats,
+                Clip::Audio(a) => a.start_beats + a.length_beats,
+            })
+            .fold(64.0_f64, f64::max);
+        let step_beats = project.beats_per_bar() * 2.0; // alternate every 2 bars!
+        let sounds_snapshot = project.sounds.clone();
+        let mut touched = Vec::new();
+        for (i, tr_name) in project.order.iter().enumerate() {
+            if i % 2 == 0
+                && touched.len() < half
+                && let Some(track) = project.tracks.get_mut(tr_name)
+            {
+                let fx_name = if let Some(existing) = track.fx.iter().find(|d| {
+                    d.kind == fx_kind
+                        && d.name
+                            .as_deref()
+                            .is_some_and(|n| n == base_fx_name || n.starts_with(base_fx_name))
+                }) {
+                    existing.name.clone().unwrap()
+                } else {
+                    let chosen = crate::model::unique(base_fx_name, |cand| {
+                        track.fx.iter().any(|d| d.name.as_deref() == Some(cand))
+                    });
+                    let mut dev = crate::model::device(fx_kind, &sounds_snapshot);
+                    dev.name = Some(chosen.clone());
+                    track.fx.push(dev);
+                    chosen
+                };
+                let key = format!("fx.{fx_name}.mix");
+                let high = if fx_kind == "delay" { 0.36 } else { 0.44 };
+                use nada_core::project::Setting as S;
+                let phase_offset = touched.len() % 2;
+                let mut pts = Vec::new();
+                let mut beat = 0.0;
+                let mut step = 0usize;
+                while beat <= total_beats {
+                    let wet = if (step + phase_offset).is_multiple_of(2) {
+                        high
+                    } else {
+                        0.06
+                    };
+                    pts.push((beat, S::Number(wet)));
+                    beat += step_beats;
+                    step += 1;
+                }
+                track.automation.insert(key, pts);
+                touched.push(tr_name.clone());
+            }
+        }
+        if touched.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Afwisselende {fx_kind} + mix-automation geplaatst op {} sporen ({}).",
+                touched.len(),
+                touched.join(", ")
+            ))
+        }
+    }
+
+    /// Graceful offline fallback when no AI provider key is configured yet so mode switches,
+    /// views, transport, mastering, export, and next-step tips STILL work from any prompt box.
+    fn apply_offline_studio_fallback(
+        &mut self,
+        ctx: &Context,
+        prompt: &str,
+        error: &str,
+    ) -> Option<String> {
+        let err_low = error.to_ascii_lowercase();
+        // Never mask real rate-limit, quota, billing, or 5xx API errors behind offline keywords!
+        if err_low.contains("rate")
+            || err_low.contains("429")
+            || err_low.contains("overload")
+            || err_low.contains("529")
+            || err_low.contains("quota")
+            || err_low.contains("billing")
+            || err_low.contains("500")
+            || err_low.contains("502")
+            || err_low.contains("503")
+            || err_low.contains("504")
+        {
+            return None;
+        }
+        let is_no_key = err_low.contains("no api key")
+            || err_low.contains("missing api key")
+            || err_low.contains("api key not")
+            || err_low.contains("no key")
+            || err_low.contains("missing key")
+            || err_low.contains("configured")
+            || err_low.contains("no provider")
+            || err_low.contains("credential")
+            || err_low.contains("401")
+            || err_low.contains("403")
+            || err_low.contains("connect")
+            || err_low.contains("dns")
+            || err_low.contains("network")
+            || err_low.contains("lookup")
+            || err_low.contains("offline")
+            || err_low.contains("timeout")
+            || err_low.contains("unreachable")
+            || err_low.contains("unauthorized");
+        if !is_no_key {
+            return None;
+        }
+        // Strip ONLY Guide's own leading `[Guide Mode | ...]\n\n` or `[Guided Song Blueprint: ...]\n\n`
+        // context prefix (never user paragraphs!) and normalize typographic apostrophes.
+        let stripped_prompt = if prompt.starts_with("[Guide Mode | ")
+            || prompt.starts_with("[Guided Song Blueprint:")
+        {
+            prompt.split_once("\n\n").map_or(prompt, |(_, rest)| rest)
+        } else {
+            prompt
+        };
+        let user_text = stripped_prompt
+            .trim()
+            .replace(['\u{2019}', '\u{2018}', '`'], "'")
+            .to_ascii_lowercase();
+
+        // Guard against firing actions on pure questions ("hoe werkt...", "wat is...", "waarom...")
+        let is_pure_question = (user_text.starts_with("hoe werkt")
+            || user_text.starts_with("wat is")
+            || user_text.starts_with("wat doet")
+            || user_text.starts_with("waarom ")
+            || user_text.starts_with("leg uit")
+            || user_text.starts_with("kun je uitleggen")
+            || user_text.starts_with("how does")
+            || user_text.starts_with("what is"))
+            && ![
+                "zet ",
+                "schakel",
+                "open ",
+                "start ",
+                "stop ",
+                "exporteer",
+                "speel ",
+                "wis ",
+                "bouw ",
+                "pas toe",
+                "switch",
+            ]
+            .iter()
+            .any(|verb| user_text.contains(verb));
+        if is_pure_question {
+            return None;
+        }
+
+        let contains_word_or_phrase = |needle: &str| -> bool {
+            if needle.is_empty() || needle.len() > user_text.len() {
+                return false;
+            }
+            let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+            let hb = user_text.as_bytes();
+            let nb = needle.as_bytes();
+            let mut pos = 0;
+            while let Some(rel) = user_text[pos..].find(needle) {
+                let start = pos + rel;
+                let end = start + nb.len();
+                let left_ok = start == 0 || !is_word_byte(hb[start - 1]);
+                let right_ok = end == hb.len() || !is_word_byte(hb[end]);
+                if left_ok && right_ok {
+                    return true;
+                }
+                pos = start + user_text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+            false
+        };
+        let has = |words: &[&str]| words.iter().any(|w| contains_word_or_phrase(w));
+        if has(&["niet meer verder met guide"]) {
+            let action = nada_agent::StudioAction {
+                mode: Some("studio".into()),
+                editor: Some("conversation".into()),
+                ..Default::default()
+            };
+            self.apply_studio_actions_inner(ctx, std::slice::from_ref(&action), None);
+            return Some(
+                "Je bent nu in **Studio-modus** met je hele arrangement intact.\n\
+                 • Klik op een track en open **Devices** onderaan voor de versterker- en effectknoppen.\n\
+                 • Open **Field** bovenaan om tracks spectraal en harmonisch met elkaar te verweven.\n\
+                 • Klik op **AI Master** of **Export** rechtsboven zodra je nummer klaar is."
+                    .into(),
+            );
+        }
+        // Explicit short Dutch toggle-off idioms before the general negation guard.
+        if matches!(
+            user_text.as_str(),
+            "geen loop"
+                | "geen metronoom"
+                | "geen metronome"
+                | "geen click"
+                | "geen snap"
+                | "geen grid"
+                | "geen stillness"
+        ) {
+            let mut off_action = nada_agent::StudioAction::default();
+            if user_text == "geen loop" {
+                off_action.loop_enabled = Some(false);
+            } else if user_text == "geen stillness" {
+                off_action.stillness = Some(false);
+            } else if user_text.ends_with("snap") || user_text.ends_with("grid") {
+                off_action.snap = Some(false);
+            } else {
+                off_action.metronome = Some(false);
+            }
+            self.apply_studio_actions_inner(ctx, std::slice::from_ref(&off_action), None);
+            return Some("DAW-instelling direct bijgewerkt.".into());
+        }
+        // Never trigger local state mutations on negated sentences when offline.
+        if has(&[
+            "niet", "nooit", "geen", "zonder", "don't", "dont", "do not", "never", "not", "without",
+        ]) {
+            return None;
+        }
+        let mut action = nada_agent::StudioAction::default();
+        let mut matched = false;
+
+        if has(&["studio mode", "studio modus", "naar studio"]) {
+            action.mode = Some("studio".into());
+            action.editor = Some("conversation".into());
+            matched = true;
+        } else if has(&["guide mode", "guide modus", "naar guide"]) {
+            action.mode = Some("guide".into());
+            matched = true;
+        }
+        if has(&["field", "velden"]) {
+            action.view = Some("field".into());
+            matched = true;
+        } else if has(&["mixer"]) {
+            action.view = Some("mixer".into());
+            matched = true;
+        } else if has(&["canvas", "tijdlijn", "arrangement"]) {
+            action.view = Some("arrangement".into());
+            matched = true;
+        }
+        if has(&["paint", "schilder"]) {
+            action.editor = Some("paint".into());
+            matched = true;
+        } else if has(&["piano roll", "pianoroll", "noten"]) {
+            action.editor = Some("notes".into());
+            matched = true;
+        } else if has(&["devices", "effectenrek", "rack"]) {
+            action.editor = Some("devices".into());
+            matched = true;
+        }
+        if has(&["stillness"]) {
+            action.stillness = Some(!has(&["uit", "sluit", "stop", "exit", "geen stillness"]));
+            matched = true;
+        }
+        if has(&["stop afspelen", "stop playback", "pauzeer", "pause"]) || user_text == "stop" {
+            action.transport = Some("stop".into());
+            matched = true;
+        } else if has(&["speel af", "afspelen", "start play", "play"]) {
+            action.transport = Some("play".into());
+            matched = true;
+        }
+        if has(&[
+            "stop opname",
+            "stop opnemen",
+            "stop record",
+            "stop recording",
+        ]) {
+            action.record = Some("stop".into());
+            matched = true;
+        } else if has(&["start opname", "opnemen", "start record", "start recording"])
+            || user_text == "record"
+        {
+            let rec_kind = if has(&["sketch", "neurie", "schets"]) {
+                "sketch"
+            } else if has(&["audio", "microfoon", "mic", "gitaar input"]) {
+                "audio"
+            } else {
+                "notes"
+            };
+            action.record = Some(rec_kind.into());
+            matched = true;
+        }
+        if matches!(
+            user_text.as_str(),
+            "behoud" | "behoud voorstel" | "keep" | "keep change"
+        ) {
+            action.preview_decision = Some("keep".into());
+            matched = true;
+        } else if matches!(
+            user_text.as_str(),
+            "verwerp" | "verwerp voorstel" | "discard" | "discard change"
+        ) {
+            action.preview_decision = Some("discard".into());
+            matched = true;
+        }
+        if has(&["loop uit", "stop loop", "geen loop"]) {
+            action.loop_enabled = Some(false);
+            matched = true;
+        } else if has(&["loop aan", "herhaal", "zet loop"]) || user_text == "loop" {
+            action.loop_enabled = Some(true);
+            matched = true;
+        }
+        if has(&["metronoom", "metronome", "click"]) {
+            action.metronome = Some(!has(&[
+                "uit",
+                "off",
+                "geen metronoom",
+                "geen metronome",
+                "geen click",
+            ]));
+            matched = true;
+        }
+        if has(&["snap uit", "grid uit", "geen snap", "geen grid"]) {
+            action.snap = Some(false);
+            matched = true;
+        } else if has(&["snap aan", "snap", "grid"]) {
+            action.snap = Some(true);
+            matched = true;
+        }
+        if has(&["free mode", "free tijd", "vrije tijd"]) {
+            action.pulse_mode = Some(false);
+            matched = true;
+        } else if has(&["pulse mode", "pulse modus", "pulse aan"]) {
+            action.pulse_mode = Some(true);
+            matched = true;
+        }
+        if has(&["settings", "instellingen", "api sleutel", "api key"]) {
+            action.open_settings = Some(true);
+            matched = true;
+        }
+        if has(&["sounds", "geluiden"]) {
+            action.sounds_panel = Some(!has(&["verberg", "sluit", "uit", "hide"]));
+            matched = true;
+        }
+        if has(&["tide"]) {
+            action.show_tide = Some(!has(&["verberg", "uit", "hide"]));
+            matched = true;
+        }
+        if has(&["nieuwe chat", "clear chat", "wis chat"]) {
+            action.clear_chat = Some(true);
+            matched = true;
+        }
+        if let Some((lvl, _)) = guide::detect_level_command(&user_text) {
+            action.mentor_level = Some(lvl.label().to_ascii_lowercase());
+            matched = true;
+        }
+        if has(&["neurie", "voice sketch", "stem-opname", "microfoon"]) && action.record.is_none() {
+            action.guide_focus = Some("voice".into());
+            matched = true;
+        }
+        if has(&["auto-weave", "auto weave", "weef"]) {
+            action.field_auto_weave = Some(true);
+            matched = true;
+        }
+        // Detect Songkits blending or opening (specific titles checked exclusively first)
+        let mut found_kits: Vec<String> = Vec::new();
+        let has_elation = contains_word_or_phrase("elation");
+        let has_lebanese = contains_word_or_phrase("lebanese") || contains_word_or_phrase("blonde");
+        for (needle, slug) in [
+            ("cannons", "cannons_hurricane"),
+            ("hurricane", "cannons_hurricane"),
+            ("infected", "infected_mushroom"),
+            ("mushroom", "infected_mushroom"),
+            ("elation", "shpongle_elation"),
+            ("banner", "shpongle_star_banner"),
+            ("adagio", "bernstein_adagio"),
+            ("bernstein", "bernstein_adagio"),
+            ("hendrix", "hendrix_little_wing"),
+            ("little wing", "hendrix_little_wing"),
+            ("miles", "miles_davis"),
+            ("springsteen", "springsteen_fire"),
+            ("tears", "tears_for_fears"),
+            ("nirvana", "nirvana_kurt"),
+            ("kurt", "nirvana_kurt"),
+            ("avicii", "avicii_hooks"),
+            ("avicci", "avicii_hooks"),
+            ("bryan", "bryan_adams_run"),
+            ("ghostkeeper", "klangkarussell_ghostkeeper"),
+            ("klangkarussell", "klangkarussell_ghostkeeper"),
+            ("lebanese", "thievery_lebanese_blonde"),
+            ("la femme", "thievery_la_femme"),
+        ] {
+            if contains_word_or_phrase(needle)
+                && !found_kits.iter().any(|s| s == slug)
+                && found_kits.len() < 3
+            {
+                found_kits.push(slug.into());
+            }
+        }
+        if !has_elation
+            && (contains_word_or_phrase("shpongle") || contains_word_or_phrase("sphongle"))
+            && !found_kits.iter().any(|s| s == "shpongle_star_banner")
+            && found_kits.len() < 3
+        {
+            found_kits.push("shpongle_star_banner".into());
+        }
+        if !has_lebanese
+            && contains_word_or_phrase("thievery")
+            && !found_kits.iter().any(|s| s == "thievery_la_femme")
+            && found_kits.len() < 3
+        {
+            found_kits.push("thievery_la_femme".into());
+        }
+        if !found_kits.is_empty() {
+            action.blend_songkits = Some(found_kits);
+            matched = true;
+        } else if has(&["songkit", "songkits"]) {
+            action.open_songkits = Some(true);
+            matched = true;
+        }
+        if has(&[
+            "indian sacred",
+            "tabla",
+            "mridangam",
+            "ghatam",
+            "indiase percussie",
+        ]) {
+            action.add_perc_ensemble = Some("indian_sacred".into());
+            matched = true;
+        } else if has(&[
+            "alien perc",
+            "alien percussion",
+            "alien shots",
+            "mercury drop",
+            "glass implosion",
+            "buitenaardse percussie",
+        ]) {
+            action.add_perc_ensemble = Some("alien_shots".into());
+            matched = true;
+        } else if has(&[
+            "western drum",
+            "western drums",
+            "western kit",
+            "studio kit",
+            "westerse drums",
+            "westerse percussie",
+        ]) {
+            action.add_perc_ensemble = Some("western_studio".into());
+            matched = true;
+        } else if has(&[
+            "neural swarm",
+            "percussion swarm",
+            "percussie zwerm",
+            "neural perc",
+        ]) {
+            action.add_perc_ensemble = Some("neural_swarm".into());
+            matched = true;
+        }
+        if has(&["export", "exporteer", "mp3", "wav"]) {
+            action.export = Some(if has(&["stems", "losse sporen"]) {
+                "stems".into()
+            } else if has(&["mp3"]) {
+                "mp3".into()
+            } else if has(&["16-bit", "16 bit", "wav_16"]) {
+                "wav_16".into()
+            } else if has(&["24-bit", "24 bit", "wav_24"]) {
+                "wav_24".into()
+            } else if has(&["32-bit", "32 bit", "wav_32"]) {
+                "wav_32".into()
+            } else {
+                "dialog".into()
+            });
+            if has(&["loop", "selectie"]) {
+                action.export_range = Some("loop".into());
+            }
+            matched = true;
+        }
+        if has(&["master", "masteren", "mastering"]) {
+            action.ai_master = Some(if has(&["club"]) {
+                "club".into()
+            } else if has(&["vinyl"]) {
+                "vinyl".into()
+            } else if has(&["cinema", "film"]) {
+                "cinema".into()
+            } else {
+                "streaming".into()
+            });
+            matched = true;
+        }
+        if has(&["heel nummer", "hele nummer", "automatiseer"]) {
+            action.whole_song_arc = Some(true);
+            matched = true;
+        }
+        // Offline alternating reverb/delay across half the instrumentation (Prompt #98 example!)
+        let has_tracks_for_alt_fx = self
+            .pending_change
+            .as_ref()
+            .and_then(|c| Project::parse(&c.proposed_text).ok())
+            .is_some_and(|p| !p.order.is_empty())
+            || self
+                .doc
+                .as_ref()
+                .is_some_and(|d| !d.project.order.is_empty())
+            || action.blend_songkits.is_some()
+            || action.add_perc_ensemble.is_some();
+        let offline_alt_fx = if has_tracks_for_alt_fx
+            && has(&["afwisselend", "afwisselende", "alternating", "helft"])
+            && has(&["reverb", "galm", "delay", "echo"])
+        {
+            matched = true;
+            Some(if has(&["delay", "echo"]) && !has(&["reverb", "galm"]) {
+                "delay"
+            } else {
+                "reverb"
+            })
+        } else {
+            None
+        };
+        if has(&["redo", "herstel stap", "opnieuw toepassen"]) {
+            action.redo = Some(true);
+            matched = true;
+        } else if has(&["undo", "ongedaan"]) {
+            action.undo = Some(true);
+            matched = true;
+        }
+        if !matched {
+            return None;
+        }
+        self.apply_studio_actions_inner(ctx, std::slice::from_ref(&action), offline_alt_fx);
+
+        // Build concrete project-aware Dutch tips right from the live arrangement!
+        let mut tips = Vec::new();
+        if offline_alt_fx.is_some() {
+            tips.push(self.status.clone());
+        } else if action.mode.as_deref() == Some("studio") {
+            tips.push(
+                "Je bent nu omgeschakeld naar Studio Modus — je hele arrangement is bewaard."
+                    .to_owned(),
+            );
+        } else if action.mode.as_deref() == Some("guide") {
+            tips.push(
+                "Je bent nu terug in Guide Modus — je arrangement blijft volledig staan."
+                    .to_owned(),
+            );
+        } else {
+            tips.push("DAW-actie direct uitgevoerd.".to_owned());
+        }
+        if let Some(doc) = &self.doc {
+            let p = &doc.project;
+            let track_count = p.order.len();
+            if track_count == 0 {
+                tips.push("Tip 1: Voeg linksboven met '+ Track' direct een Midwest Emo Wall, Bansuri of Living Bed toe.".into());
+            } else {
+                tips.push(format!(
+                    "Je hebt nu {track_count} sporen ({}).",
+                    p.order.join(", ")
+                ));
+                if p.sections.is_empty() {
+                    tips.push("Tip 1: Bouw een 48-maten boog met secties (Intro → Opbouw → Drempel → Climax → Uitloop) en volume-automation zodat elke 8 maten iets beweegt.".into());
+                }
+                if !p.has_field_warp() && track_count >= 2 {
+                    tips.push("Tip 2: Klik op de 'Field'-tab en druk op 'Auto-Weave' om sporen organisch in elkaars klankkleur en kadans te laten warpen.".into());
+                }
+                if !p.has_tide_or_warp() {
+                    tips.push("Tip 3: Zet de 'Tide' lane aan of activeer continu 'Warp' om structuur en organische chaos tegen elkaar in te laten ademen.".into());
+                }
+            }
+        }
+        tips.push("Tip (AI-sleutel): Voeg via Settings een Anthropic/OpenAI/Gemini API-sleutel toe om ook vrije muzikale bewerkingen (zoals afwisselende reverb op de helft van je sporen) direct via elke prompt uit te laten voeren.".into());
+        Some(tips.join("\n"))
     }
 
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
@@ -771,31 +2498,95 @@ impl Studio {
         }
     }
 
-    fn keep_change(&mut self, force: bool) {
-        let Some(change) = self.pending_change.take() else {
-            return;
+    fn send_refresh_if_worker_stale(&mut self) {
+        let stale = match (&self.doc, &self.saved) {
+            (Some(_), None) => true,
+            (Some(doc), Some(saved)) => {
+                std::fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE))
+                    .ok()
+                    .is_some_and(|disk| disk != saved.text)
+            }
+            _ => false,
         };
+        if stale {
+            if self.pending {
+                self.pending_refreshes += 1;
+            } else {
+                self.pending = true;
+            }
+            self.send(Command::Refresh);
+        }
+    }
+
+    fn start_record_mode(&mut self, rec: &str) {
+        match rec {
+            "stop" => {
+                if self.audio_capture.is_some() {
+                    self.audio(AudioCommand::FinishCapture);
+                }
+                if self.take.is_some() {
+                    self.play(false);
+                }
+            }
+            "notes" => {
+                self.capture_mode = CaptureMode::Notes;
+                if self.audio_capture.is_none() && self.take.is_none() {
+                    self.record(false);
+                }
+            }
+            "audio" => {
+                self.capture_mode = CaptureMode::Audio;
+                if self.audio_capture.is_none() && self.take.is_none() {
+                    self.record(false);
+                }
+            }
+            "sketch" if self.audio_capture.is_none() && self.take.is_none() => {
+                self.record(true);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn keep_change(&mut self, force: bool) -> Option<(String, String)> {
+        let change = self.pending_change.take()?;
         let result = if force {
-            change.force_commit()
+            change.force_commit().map(|changed| {
+                (
+                    change.proposed_text.clone(),
+                    change.proposed_text.clone(),
+                    changed,
+                )
+            })
         } else {
-            change.commit()
+            change
+                .commit_with_base()
+                .map(|(changed, pre_disk, post_disk)| (pre_disk, post_disk, changed))
         };
         match result {
-            Ok(_) => {
+            Ok((pre_disk, post_disk, _)) => {
                 self.keep_conflict = None;
+                if let (Some(doc), Ok(proj)) = (&self.doc, Project::parse(&post_disk)) {
+                    self.doc = Some(Arc::new(doc.with_committed(post_disk.clone(), proj)));
+                }
                 self.send(Command::Restore);
-                self.send(Command::Refresh);
+                self.send_refresh_if_worker_stale();
                 self.notice("Kept the assistant's change as one undo step");
+                Some((pre_disk, post_disk))
             }
             Err(error) => {
                 self.keep_conflict = Some(error.clone());
                 self.pending_change = Some(change);
                 self.error(error);
+                None
             }
         }
     }
 
     fn discard_change(&mut self) {
+        if self.master_job.as_ref().is_some_and(|job| job.from_pending) {
+            self.master_job = None;
+            self.pending_exports_after_master.clear();
+        }
         if let Some(change) = self.pending_change.take() {
             change.discard();
             self.send(Command::Restore);
@@ -857,7 +2648,7 @@ impl Studio {
         }
     }
 
-    fn poll_export(&mut self) {
+    fn poll_export(&mut self, ctx: &Context) {
         while let Some(reply) = self.export_job.as_ref().and_then(|job| job.try_recv().ok()) {
             match reply {
                 ExportReply::Progress(p) => {
@@ -880,6 +2671,7 @@ impl Studio {
                             self.error(error);
                         }
                     }
+                    self.drain_queued_exports(ctx);
                 }
             }
         }
@@ -1056,6 +2848,7 @@ impl Studio {
     }
     fn history(&mut self, redo: bool) {
         if self.doc.is_some() && !self.pending {
+            self.pending = true;
             self.send(Command::Undo(redo));
         }
     }
@@ -1103,8 +2896,12 @@ impl Studio {
             } else {
                 "Opening input…"
             });
-        } else if let Some(name) = name.filter(|name| doc.project.tracks[name].instrument.is_some())
-        {
+        } else if let Some(name) = name.filter(|name| {
+            doc.project
+                .tracks
+                .get(name)
+                .is_some_and(|t| t.instrument.is_some())
+        }) {
             let start = self.position.beat;
             let clip = (self.track == Some(Channel::Track(name.clone()))).then_some(self.clip).flatten()
                 .filter(|i| matches!(doc.project.tracks[&name].clips.get(*i), Some(Clip::Notes(c)) if c.loop_beats.is_none() && c.start_beats <= start && start < c.start_beats + c.length_beats));
@@ -1264,6 +3061,7 @@ impl Studio {
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
             && !self.settings
+            && !self.songkits_open
             && self.dialog.is_none()
             && self.export.is_none()
     }
@@ -1355,6 +3153,8 @@ impl Studio {
         }
         self.piano.cancel();
         self.preview_at = None;
+        self.guide.auditioning_card = None;
+        self.guide.audition_started_play = false;
         self.send(Command::Restore);
         self.audio(AudioCommand::Audition(None));
         self.audition = None;
@@ -1394,202 +3194,10 @@ impl Studio {
             if pressed(Key::Space) {
                 self.play(!self.running);
             }
-            if pressed(Key::Home) {
-                self.locate(0.);
-                self.timeline_scroll.x = 0.;
-            }
-            // Move time indicator backward / forward with Left / Right arrows when not in Piano roll.
-            if !(self.piano_focus && self.editor == Editor::Notes)
-                && let Some(doc) = self.doc.clone()
-            {
-                let base_step = if self.pulse {
-                    1.0
-                } else {
-                    doc.project.tempo_bpm / 60.0
-                };
-                let delta = if combo(Modifiers::SHIFT, Key::ArrowLeft) {
-                    -4.0 * base_step
-                } else if combo(Modifiers::SHIFT, Key::ArrowRight) {
-                    4.0 * base_step
-                } else if combo(Modifiers::COMMAND, Key::ArrowLeft) {
-                    -0.25 * base_step
-                } else if combo(Modifiers::COMMAND, Key::ArrowRight) {
-                    0.25 * base_step
-                } else if pressed(Key::ArrowLeft) {
-                    -base_step
-                } else if pressed(Key::ArrowRight) {
-                    base_step
-                } else {
-                    0.0
-                };
-                if delta != 0.0 {
-                    let cur = if self.running {
-                        self.position.beat
-                    } else {
-                        self.cue
-                    };
-                    self.locate((cur + delta).max(0.0));
-                }
-            }
-            if pressed(Key::G) || combo(Modifiers::COMMAND, Key::Num4) {
-                self.snap = !self.snap;
-            }
-            if pressed(Key::M) {
-                self.view = match self.view {
-                    View::Arrangement => View::Field,
-                    View::Field => View::Mixer,
-                    View::Mixer => View::Arrangement,
-                };
-            }
-            // Ableton Live: Shift+Tab flips between Device rack and Piano roll.
-            if combo(Modifiers::SHIFT, Key::Tab) {
-                self.editor = match self.editor {
-                    Editor::Notes => {
-                        self.piano_focus = false;
-                        Editor::Devices
-                    }
-                    _ => {
-                        self.piano_focus = true;
-                        Editor::Notes
-                    }
-                };
-            }
-            if pressed(Key::L) {
-                self.looping = !self.looping;
-                self.set_loop();
-            }
-            // Ableton Live: Ctrl+Shift+L loops the selected clip.
-            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
-                && let Some(doc) = self.doc.clone()
-                && let (Some(Channel::Track(name)), Some(index)) = (&self.track, self.clip)
-                && let Some(clip) = doc
-                    .project
-                    .tracks
-                    .get(name)
-                    .and_then(|t| t.clips.get(index))
-            {
-                let (start, len) = crate::model::clip_range(clip);
-                if len > 0. {
-                    self.loop_range = start..start + len;
-                    self.looping = true;
-                    self.set_loop();
-                }
-            }
-            if pressed(Key::R) || pressed(Key::F9) {
-                self.record(false);
-            }
-            if pressed(Key::Num1) {
-                self.draw_tool = false;
-            }
-            if pressed(Key::Num2) {
-                self.draw_tool = true;
-            }
-            // Ableton Live: Ctrl+B toggles Draw mode (plain B plays G4 on QWERTY).
-            if combo(Modifiers::COMMAND, Key::B) {
-                self.draw_tool = !self.draw_tool;
-            }
-            // Ableton Live: Ctrl+Shift+F toggles Follow playhead.
-            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-                self.follow = !self.follow || self.follow_suspended;
-                self.follow_suspended = false;
-            }
-            // Ableton Live: 0 mutes/deactivates the selected track or return.
-            if pressed(Key::Num0)
-                && let Some(doc) = self.doc.clone()
-                && let Some(channel) = self.track.clone()
-            {
-                let mut project = doc.project.clone();
-                let toggled = match &channel {
-                    Channel::Track(name) => project.tracks.get_mut(name).map(|t| {
-                        t.mute = !t.mute;
-                    }),
-                    Channel::Return(name) => project.returns.get_mut(name).map(|r| {
-                        r.mute = !r.mute;
-                    }),
-                    Channel::Master => None,
-                };
-                if toggled.is_some() {
-                    self.edit(&doc, project);
-                }
-            }
-            // Ableton Live track creation: Ctrl+Shift+T (Instrument), Ctrl+T (Audio),
-            // Ctrl+Alt+T (Return), plus Ctrl+Shift+K (Kala).
-            if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::T)
-                && let Some(doc) = self.doc.clone()
-            {
-                let mut project = doc.project.clone();
-                let inst = crate::model::device("synth", &doc.project.sounds);
-                let name = crate::model::add_track(&mut project, "keys", Some(inst));
-                self.select(Channel::Track(name), None);
-                self.edit(&doc, project);
-            } else if combo(Modifiers::COMMAND | Modifiers::ALT, Key::T)
-                && let Some(doc) = self.doc.clone()
-            {
-                let mut project = doc.project.clone();
-                let name = crate::model::unique("return", |n| project.returns.contains_key(n));
-                project
-                    .returns
-                    .insert(name.clone(), nada_core::project::Bus::default());
-                if !project.return_order.is_empty() {
-                    project.return_order.push(name.clone());
-                }
-                self.select(Channel::Return(name), None);
-                self.edit(&doc, project);
-            } else if combo(Modifiers::COMMAND, Key::T)
-                && let Some(doc) = self.doc.clone()
-            {
-                let mut project = doc.project.clone();
-                let name = crate::model::add_track(&mut project, "audio", None);
-                self.select(Channel::Track(name), None);
-                self.edit(&doc, project);
-            } else if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::K)
-                && let Some(doc) = self.doc.clone()
-            {
-                let mut project = doc.project.clone();
-                let inst = crate::model::device("kala", &doc.project.sounds);
-                let name = crate::model::add_track(&mut project, "kala", Some(inst));
-                self.select(Channel::Track(name), None);
-                self.edit(&doc, project);
-            }
-            // Ableton Live: Ctrl+Shift+R exports audio; Ctrl+S confirms auto-save.
             if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
                 self.project_dialog(crate::panels::ProjectAction::Export);
             } else if combo(Modifiers::COMMAND, Key::S) {
                 self.notice("Project is auto-saved");
-            }
-            // Ableton Live zoom: =/+ / Ctrl+= / Z zooms in; - / Ctrl+- / X zooms out; Ctrl+0 resets.
-            let in_piano = self.piano_focus && self.editor == Editor::Notes;
-            if combo(Modifiers::COMMAND, Key::Num0) {
-                if in_piano {
-                    self.piano.reset_zoom();
-                } else {
-                    self.zoom = 49.;
-                    self.track_height = 47.;
-                    self.timeline_scroll.x = 0.;
-                    self.follow_suspended = false;
-                }
-            }
-            let zoom = if pressed(Key::Equals)
-                || pressed(Key::Plus)
-                || pressed(Key::Z)
-                || combo(Modifiers::COMMAND, Key::Equals)
-                || combo(Modifiers::COMMAND, Key::Plus)
-            {
-                1.25
-            } else if pressed(Key::Minus)
-                || pressed(Key::X)
-                || combo(Modifiers::COMMAND, Key::Minus)
-            {
-                0.8
-            } else {
-                1.
-            };
-            if zoom != 1. {
-                if in_piano {
-                    self.piano.zoom_by(zoom);
-                } else {
-                    self.zoom_at(zoom, self.timeline_pivot);
-                }
             }
             let redo = combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
                 || combo(Modifiers::COMMAND, Key::Y);
@@ -1597,6 +3205,199 @@ impl Studio {
             if redo || undo {
                 self.cancel_gestures();
                 self.history(redo);
+            }
+            if !self.guided_mode {
+                if pressed(Key::Home) {
+                    self.locate(0.);
+                    self.timeline_scroll.x = 0.;
+                }
+                // Move time indicator backward / forward with Left / Right arrows when not in Piano roll.
+                if !(self.piano_focus && self.editor == Editor::Notes)
+                    && let Some(doc) = self.doc.clone()
+                {
+                    let base_step = if self.pulse {
+                        1.0
+                    } else {
+                        doc.project.tempo_bpm / 60.0
+                    };
+                    let delta = if combo(Modifiers::SHIFT, Key::ArrowLeft) {
+                        -4.0 * base_step
+                    } else if combo(Modifiers::SHIFT, Key::ArrowRight) {
+                        4.0 * base_step
+                    } else if combo(Modifiers::COMMAND, Key::ArrowLeft) {
+                        -0.25 * base_step
+                    } else if combo(Modifiers::COMMAND, Key::ArrowRight) {
+                        0.25 * base_step
+                    } else if pressed(Key::ArrowLeft) {
+                        -base_step
+                    } else if pressed(Key::ArrowRight) {
+                        base_step
+                    } else {
+                        0.0
+                    };
+                    if delta != 0.0 {
+                        let cur = if self.running {
+                            self.position.beat
+                        } else {
+                            self.cue
+                        };
+                        self.locate((cur + delta).max(0.0));
+                    }
+                }
+                if pressed(Key::G) || combo(Modifiers::COMMAND, Key::Num4) {
+                    self.snap = !self.snap;
+                }
+                if pressed(Key::M) {
+                    self.view = match self.view {
+                        View::Arrangement => View::Field,
+                        View::Field => View::Mixer,
+                        View::Mixer => View::Arrangement,
+                    };
+                }
+                // Ableton Live: Shift+Tab flips between Device rack and Piano roll.
+                if combo(Modifiers::SHIFT, Key::Tab) {
+                    self.editor = match self.editor {
+                        Editor::Notes => {
+                            self.piano_focus = false;
+                            Editor::Devices
+                        }
+                        _ => {
+                            self.piano_focus = true;
+                            Editor::Notes
+                        }
+                    };
+                }
+                if pressed(Key::L) {
+                    self.looping = !self.looping;
+                    self.set_loop();
+                }
+                // Ableton Live: Ctrl+Shift+L loops the selected clip.
+                if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
+                    && let Some(doc) = self.doc.clone()
+                    && let (Some(Channel::Track(name)), Some(index)) = (&self.track, self.clip)
+                    && let Some(clip) = doc
+                        .project
+                        .tracks
+                        .get(name)
+                        .and_then(|t| t.clips.get(index))
+                {
+                    let (start, len) = crate::model::clip_range(clip);
+                    if len > 0. {
+                        self.loop_range = start..start + len;
+                        self.looping = true;
+                        self.set_loop();
+                    }
+                }
+                if pressed(Key::R) || pressed(Key::F9) {
+                    self.record(false);
+                }
+                if pressed(Key::Num1) {
+                    self.draw_tool = false;
+                }
+                if pressed(Key::Num2) {
+                    self.draw_tool = true;
+                }
+                // Ableton Live: Ctrl+B toggles Draw mode (plain B plays G4 on QWERTY).
+                if combo(Modifiers::COMMAND, Key::B) {
+                    self.draw_tool = !self.draw_tool;
+                }
+                // Ableton Live: Ctrl+Shift+F toggles Follow playhead.
+                if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
+                    self.follow = !self.follow || self.follow_suspended;
+                    self.follow_suspended = false;
+                }
+                // Ableton Live: 0 mutes/deactivates the selected track or return.
+                if pressed(Key::Num0)
+                    && let Some(doc) = self.doc.clone()
+                    && let Some(channel) = self.track.clone()
+                {
+                    let mut project = doc.project.clone();
+                    let toggled = match &channel {
+                        Channel::Track(name) => project.tracks.get_mut(name).map(|t| {
+                            t.mute = !t.mute;
+                        }),
+                        Channel::Return(name) => project.returns.get_mut(name).map(|r| {
+                            r.mute = !r.mute;
+                        }),
+                        Channel::Master => None,
+                    };
+                    if toggled.is_some() {
+                        self.edit(&doc, project);
+                    }
+                }
+                // Ableton Live track creation: Ctrl+Shift+T (Instrument), Ctrl+T (Audio),
+                // Ctrl+Alt+T (Return), plus Ctrl+Shift+K (Kala).
+                if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::T)
+                    && let Some(doc) = self.doc.clone()
+                {
+                    let mut project = doc.project.clone();
+                    let inst = crate::model::device("synth", &doc.project.sounds);
+                    let name = crate::model::add_track(&mut project, "keys", Some(inst));
+                    self.select(Channel::Track(name), None);
+                    self.edit(&doc, project);
+                } else if combo(Modifiers::COMMAND | Modifiers::ALT, Key::T)
+                    && let Some(doc) = self.doc.clone()
+                {
+                    let mut project = doc.project.clone();
+                    let name = crate::model::unique("return", |n| project.returns.contains_key(n));
+                    project
+                        .returns
+                        .insert(name.clone(), nada_core::project::Bus::default());
+                    if !project.return_order.is_empty() {
+                        project.return_order.push(name.clone());
+                    }
+                    self.select(Channel::Return(name), None);
+                    self.edit(&doc, project);
+                } else if combo(Modifiers::COMMAND, Key::T)
+                    && let Some(doc) = self.doc.clone()
+                {
+                    let mut project = doc.project.clone();
+                    let name = crate::model::add_track(&mut project, "audio", None);
+                    self.select(Channel::Track(name), None);
+                    self.edit(&doc, project);
+                } else if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::K)
+                    && let Some(doc) = self.doc.clone()
+                {
+                    let mut project = doc.project.clone();
+                    let inst = crate::model::device("kala", &doc.project.sounds);
+                    let name = crate::model::add_track(&mut project, "kala", Some(inst));
+                    self.select(Channel::Track(name), None);
+                    self.edit(&doc, project);
+                }
+                // Ableton Live zoom: =/+ / Ctrl+= / Z zooms in; - / Ctrl+- / X zooms out; Ctrl+0 resets.
+                let in_piano = self.piano_focus && self.editor == Editor::Notes;
+                if combo(Modifiers::COMMAND, Key::Num0) {
+                    if in_piano {
+                        self.piano.reset_zoom();
+                    } else {
+                        self.zoom = 49.;
+                        self.track_height = 47.;
+                        self.timeline_scroll.x = 0.;
+                        self.follow_suspended = false;
+                    }
+                }
+                let zoom = if pressed(Key::Equals)
+                    || pressed(Key::Plus)
+                    || pressed(Key::Z)
+                    || combo(Modifiers::COMMAND, Key::Equals)
+                    || combo(Modifiers::COMMAND, Key::Plus)
+                {
+                    1.25
+                } else if pressed(Key::Minus)
+                    || pressed(Key::X)
+                    || combo(Modifiers::COMMAND, Key::Minus)
+                {
+                    0.8
+                } else {
+                    1.
+                };
+                if zoom != 1. {
+                    if in_piano {
+                        self.piano.zoom_by(zoom);
+                    } else {
+                        self.zoom_at(zoom, self.timeline_pivot);
+                    }
+                }
             }
         }
         if self
@@ -1652,7 +3453,7 @@ impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.paint_tick(&ctx);
-        self.poll();
+        self.poll(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
         if self.stillness_frame(ui) {
@@ -1667,15 +3468,22 @@ impl eframe::App for Studio {
             .exact_size(66.)
             .frame(frame(PANEL, 14, 0))
             .show(ui, |ui| self.transport(ui));
-        Panel::bottom("prompt")
-            .exact_size(if self.pending_change.is_some() {
-                118.
-            } else {
-                76.
-            })
-            .frame(frame(PANEL, 16, 0))
-            .show(ui, |ui| self.prompt_panel(ui));
-        if let Some(doc) = self.doc.clone() {
+        if self.guided_mode
+            && let Some(doc) = self.doc.clone()
+        {
+            egui::CentralPanel::default()
+                .frame(frame(DARK, 0, 0))
+                .show(ui, |ui| self.guide_view(ui, &doc));
+            self.dropped_files(&ctx);
+        } else if let Some(doc) = self.doc.clone() {
+            Panel::bottom("prompt")
+                .exact_size(if self.pending_change.is_some() {
+                    118.
+                } else {
+                    76.
+                })
+                .frame(frame(PANEL, 16, 0))
+                .show(ui, |ui| self.prompt_panel(ui));
             if self.sounds_open {
                 let width = if ui.available_width() < 1050. {
                     241.
@@ -1714,6 +3522,7 @@ impl eframe::App for Studio {
                 .show(ui, |ui| self.welcome(ui));
         }
         self.dialogs(&ctx);
+        self.songkits_window(&ctx);
         if self.editor_keys(&ctx)
             && self.doc.is_some()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
@@ -1724,6 +3533,7 @@ impl eframe::App for Studio {
         }
         let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)
+            && !self.guided_mode
             && let Some(doc) = self.doc.clone()
         {
             if self.piano_focus && self.editor == Editor::Notes {
@@ -1748,6 +3558,7 @@ impl eframe::App for Studio {
         if self.ask_job.is_some()
             || self.stage_job.is_some()
             || self.export_job.is_some()
+            || self.master_job.is_some()
             || self.audio_capture.is_some()
             || self.audition.is_some()
             || self.monitoring

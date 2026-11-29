@@ -11,6 +11,13 @@ use crate::{
 use std::{collections::BTreeMap, path::Path};
 
 const AI_MASTER_PREFIX: &str = "ai_master_";
+const AI_MASTER_STAGES: [&str; 5] = [
+    "ai_master_eq",
+    "ai_master_glue",
+    "ai_master_color",
+    "ai_master_width",
+    "ai_master_limiter",
+];
 /// Analyze up to 45 seconds so AI Master finishes quickly in the Studio UI even on
 /// dense multi-track Chimera + Kala + NeuralAmp arrangements.
 const MAX_ANALYZE_FRAMES: u64 = SAMPLE_RATE as u64 * 45;
@@ -112,7 +119,14 @@ fn strip_ai_master(project: &mut Project) {
     project.master.fx.retain(|d| {
         !d.name
             .as_deref()
-            .is_some_and(|n| n.starts_with(AI_MASTER_PREFIX))
+            .is_some_and(|n| AI_MASTER_STAGES.contains(&n))
+    });
+    project.master.automation.retain(|k, _| {
+        let mut parts = k.split('.');
+        !matches!(
+            (parts.next(), parts.next()),
+            (Some("fx"), Some(stage)) if AI_MASTER_STAGES.contains(&stage)
+        )
     });
 }
 
@@ -292,11 +306,6 @@ pub fn auto_master(
 ) -> Result<(Project, MasterReport), String> {
     let mut base = project.clone();
     strip_ai_master(&mut base);
-    // Also remove any bare default limiter at the very end when replacing with our
-    // calibrated mastering chain so the mix isn't double-limited.
-    if base.master.fx.last().is_some_and(|d| d.kind == "limiter") {
-        base.master.fx.pop();
-    }
 
     let before = analyze_project(&base, dir)?;
     if !before.loudness_lufs.is_finite() {
@@ -401,5 +410,70 @@ notes = """
         let err =
             auto_master(&Project::default(), Path::new("."), MasterStyle::Streaming).unwrap_err();
         assert!(err.contains("silent"), "{err}");
+    }
+
+    #[test]
+    fn auto_master_preserves_user_limiter_and_its_automation() {
+        let mut project = quiet_dark_project();
+        project.master.fx.push(Device {
+            name: Some("user_lim".into()),
+            kind: "limiter".into(),
+            params: BTreeMap::from([("ceiling_db".into(), Setting::Number(-2.5))]),
+            ..Device::default()
+        });
+        project.master.automation.insert(
+            "fx.user_lim.ceiling_db".into(),
+            vec![(0.0, Setting::Number(-2.5)), (4.0, Setting::Number(-2.0))],
+        );
+        let (mastered, _) = auto_master(&project, Path::new("."), MasterStyle::Streaming).unwrap();
+        let round_trip = Project::parse(&mastered.to_text().unwrap())
+            .expect("mastered project with user limiter + automation must validate");
+        assert!(
+            round_trip
+                .master
+                .fx
+                .iter()
+                .any(|d| d.name.as_deref() == Some("user_lim") && d.kind == "limiter"),
+            "user limiter must remain intact"
+        );
+        assert!(
+            round_trip
+                .master
+                .automation
+                .contains_key("fx.user_lim.ceiling_db")
+        );
+        assert_eq!(round_trip.master.fx.len(), 6);
+
+        // A user-authored limiter named `ai_master_custom` (matching prefix `ai_master_` but not
+        // one of the 5 managed AI Master stage names) and its automation MUST also survive!
+        let mut custom_proj = project.clone();
+        custom_proj.master.fx.push(Device {
+            name: Some("ai_master_custom".into()),
+            kind: "limiter".into(),
+            params: BTreeMap::from([("ceiling_db".into(), Setting::Number(-1.8))]),
+            ..Device::default()
+        });
+        custom_proj.master.automation.insert(
+            "fx.ai_master_custom.ceiling_db".into(),
+            vec![(0.0, Setting::Number(-1.8)), (4.0, Setting::Number(-1.2))],
+        );
+        let (mastered_custom, _) =
+            auto_master(&custom_proj, Path::new("."), MasterStyle::Vinyl).unwrap();
+        let rt_custom = Project::parse(&mastered_custom.to_text().unwrap()).unwrap();
+        assert!(
+            rt_custom
+                .master
+                .fx
+                .iter()
+                .any(|d| d.name.as_deref() == Some("ai_master_custom") && d.kind == "limiter"),
+            "user limiter `ai_master_custom` must not be stripped by prefix"
+        );
+        assert!(
+            rt_custom
+                .master
+                .automation
+                .contains_key("fx.ai_master_custom.ceiling_db")
+        );
+        assert_eq!(rt_custom.master.fx.len(), 7);
     }
 }

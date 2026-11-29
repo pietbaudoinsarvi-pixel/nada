@@ -25,6 +25,10 @@ pub struct Preferences {
     pub model: String,
     pub effort: String,
     pub recent: Vec<PathBuf>,
+    /// Adaptive Guide mentor level (`0` = Verkenner, `1` = Bouwer, `2` = Alchemist).
+    pub mentor_level: u8,
+    /// Cumulative Guide actions so mentor depth grows gently over time.
+    pub mentor_xp: u32,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -40,6 +44,8 @@ impl Default for Preferences {
             model: String::new(),
             effort: String::new(),
             recent: Vec::new(),
+            mentor_level: 0,
+            mentor_xp: 0,
         }
     }
 }
@@ -107,8 +113,8 @@ pub struct SoundForm {
     pub mode: Mode,
     pub sources: [String; 2],
     pub composer: bool,
-    name: String,
-    prompt: String,
+    pub(crate) name: String,
+    pub(crate) prompt: String,
     focus_prompt: bool,
     seconds: f64,
     strength: f32,
@@ -320,20 +326,39 @@ impl Studio {
                     Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                     Color32::WHITE,
                 );
-                let lockup_w = if narrow { 138. } else { 164. };
+                let compact_lockup = viewport_w < 1200. && self.pulse;
+                let lockup_w = if compact_lockup {
+                    112.
+                } else if narrow {
+                    138.
+                } else {
+                    164.
+                };
                 ui.allocate_ui_with_layout(
                     vec2(lockup_w, 40.),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 1.;
                         ui.label(
-                            strong("NADA SHESHA", if narrow { 15.5 } else { 18.5 }).color(BONE),
+                            strong(
+                                "NADA SHESHA",
+                                if compact_lockup {
+                                    13.5
+                                } else if narrow {
+                                    15.5
+                                } else {
+                                    18.5
+                                },
+                            )
+                            .color(BONE),
                         );
-                        ui.label(
-                            RichText::new("SOUNDS FROM ANOTHER UNIVERSE")
-                                .size(if narrow { 7.8 } else { 9.0 })
-                                .color(FAINT),
-                        );
+                        if !compact_lockup {
+                            ui.label(
+                                RichText::new("SOUNDS FROM ANOTHER UNIVERSE")
+                                    .size(if narrow { 7.8 } else { 9.0 })
+                                    .color(FAINT),
+                            );
+                        }
                     },
                 );
                 ui.add_space(if narrow { 4. } else { 8. });
@@ -478,7 +503,7 @@ impl Studio {
                     {
                         self.open_settings();
                     }
-                    if action(ui, "Sounds", self.sounds_open).clicked() {
+                    if !self.guided_mode && action(ui, "Sounds", self.sounds_open).clicked() {
                         self.sounds_open = !self.sounds_open;
                     }
                     let meter_width = if tight {
@@ -634,7 +659,7 @@ impl Studio {
                     .desired_width(width)
                     .margin(vec2(11., 9.))
                     .hint_text(if enabled {
-                        "Ask for an idea or describe a change…"
+                        "Ask the AI to change anything in the music or DAW — alternating effects, automation, Guide mode, Field, Master, Export…"
                     } else {
                         "Open a project to ask the assistant…"
                     }),
@@ -723,7 +748,7 @@ impl Studio {
     }
 
     /// Before and After of the assistant's draft, heard live, kept or discarded in one click.
-    fn preview_bar(&mut self, ui: &mut Ui) {
+    pub(crate) fn preview_bar(&mut self, ui: &mut Ui) {
         let Some(change) = &self.pending_change else {
             return;
         };
@@ -732,6 +757,14 @@ impl Studio {
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;
+        let nl = self.guided_mode;
+        let max_chips = if ui.available_width() < 780. {
+            1
+        } else if ui.available_width() < 1040. {
+            2
+        } else {
+            chips.len()
+        };
         Frame::new()
             .fill(SAFFRON.gamma_multiply(0.16))
             .stroke(Stroke::new(1.0_f32, SAFFRON))
@@ -741,8 +774,13 @@ impl Studio {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
-                    ui.label(label("PREVIEW"));
-                    for (text, after) in [("Before", false), ("After", true)] {
+                    ui.label(label(if nl { "VOORBEELD" } else { "PREVIEW" }));
+                    let pairs = if nl {
+                        [("Voor", false), ("Na", true)]
+                    } else {
+                        [("Before", false), ("After", true)]
+                    };
+                    for (text, after) in pairs {
                         if action(ui, text, self.hear_after == after)
                             .on_hover_text(if after {
                                 "Hear the assistant's draft"
@@ -755,24 +793,35 @@ impl Studio {
                         }
                     }
                     ui.add_space(6.);
-                    for chip in &chips {
+                    for chip in chips.iter().take(max_chips) {
                         Frame::new()
                             .fill(RAISED)
                             .corner_radius(9)
                             .inner_margin(egui::Margin::symmetric(8, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(chip).size(11.).color(BONE));
+                                ui.add(
+                                    egui::Label::new(RichText::new(chip).size(11.).color(BONE))
+                                        .truncate(),
+                                );
                             })
                             .response
                             .on_hover_text(&summary);
                     }
+                    if chips.len() > max_chips {
+                        ui.label(small(format!("+{}", chips.len() - max_chips)))
+                            .on_hover_text(&summary);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Discard").clicked() {
+                        if ui.button(if nl { "Verwerp" } else { "Discard" }).clicked() {
                             discard = true;
                         }
                         if self.keep_conflict.is_some()
                             && ui
-                                .button("Keep AI version")
+                                .button(if nl {
+                                    "Behoud AI-versie"
+                                } else {
+                                    "Keep AI version"
+                                })
                                 .on_hover_text(
                                     "Keep the draft exactly. Your edit stays in the history.",
                                 )
@@ -782,9 +831,11 @@ impl Studio {
                         }
                         if ui
                             .add(
-                                egui::Button::new(strong("Keep", 13.).color(INK))
-                                    .fill(SAFFRON)
-                                    .min_size(vec2(58., 24.)),
+                                egui::Button::new(
+                                    strong(if nl { "Behoud" } else { "Keep" }, 13.).color(INK),
+                                )
+                                .fill(SAFFRON)
+                                .min_size(vec2(58., 24.)),
                             )
                             .on_hover_text("Keep as one undo step")
                             .clicked()
@@ -963,132 +1014,229 @@ impl Studio {
         ));
         painter.circle_filled(center, 11., GOLD.gamma_multiply(0.10));
         painter.circle_filled(center, 4., SAFFRON);
-        let at = pos2(
-            area.left() + (area.width() * 0.095).max(32.),
-            area.center().y - 186.,
-        );
+        let box_w = (area.width() * 0.78)
+            .clamp(640., 960.)
+            .min(area.width() - 48.);
+        let box_h = (area.height() - 32.).max(320.);
+        let card_min_h = (area.height() - 210.).clamp(230., 310.);
+        let at = pos2(area.center().x - box_w * 0.5, area.top() + 16.);
         ui.scope_builder(
-            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(area.width() * 0.56, 400.))),
+            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(box_w, box_h))),
             |ui| {
-                ui.spacing_mut().item_spacing = vec2(8., 9.);
-                ui.label(strong("Nada Shesha", 46.).color(BONE));
-                ui.label(strong("Sounds from another universe.", 18.).color(GOLD));
-                ui.label(small(
-                    "Summon a unique morphing creature, paint light into audio, or drop a few loose words to shape a world.",
-                ));
-                ui.add_space(12.);
-                // Quiet vibe seed bar + poetic word-soup chips so every summon births a new world.
-                let mut summon_now = false;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
-                    let vibe_box = ui.add(
-                        TextEdit::singleline(&mut self.vibe_seed)
-                            .desired_width((ui.available_width() - 86.).clamp(180., 360.))
-                            .margin(vec2(10., 7.))
-                            .hint_text("Optional vibe or word-soup… (e.g. thawing obsidian)"),
-                    );
-                    if vibe_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        summon_now = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Shuffle").size(11.5).color(MUTED))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(0.8, LINE)),
-                        )
-                        .on_hover_text("Stir fresh word-soup vibes")
-                        .clicked()
-                    {
-                        self.vibe_salt = crate::vibes::fresh_salt();
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6., 5.);
-                    for chip in crate::vibes::world_vibe_chips(self.vibe_salt, 4) {
-                        let chosen = self.vibe_seed.eq_ignore_ascii_case(&chip);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(&chip)
-                                        .size(11.5)
-                                        .color(if chosen { GOLD } else { MUTED }),
-                                )
-                                .fill(if chosen { RAISED } else { DARK })
-                                .stroke(Stroke::new(
-                                    0.9,
-                                    if chosen { SAFFRON } else { SOFT_LINE },
-                                )),
-                            )
-                            .on_hover_text("Click to summon a Chimera universe in this mood")
-                            .clicked()
-                        {
-                            self.vibe_seed = chip;
-                            summon_now = true;
-                        }
-                    }
-                });
-                ui.add_space(10.);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8., 8.);
-                    if action(ui, "Open First Light", true)
-                        .on_hover_text("Open the bundled piece to listen and explore")
-                        .clicked()
-                    {
-                        self.send(Command::Example);
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(strong("Summon a Chimera", 12.5).color(GOLD))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0_f32, SAFFRON)),
-                        )
-                        .on_hover_text(
-                            "Every summon births a distinct Chimera creature, FX chain, and phrase — shaped by your vibe if entered",
-                        )
-                        .clicked()
-                        || summon_now
-                    {
-                        let vibe = (!self.vibe_seed.trim().is_empty())
-                            .then(|| self.vibe_seed.trim().to_owned());
-                        self.send(Command::SeedChimera(vibe));
-                    }
-                    if action(ui, "Paint a Sound", false)
-                        .on_hover_text("Open straight into a blank spectral canvas or load an image")
-                        .clicked()
-                    {
-                        self.send(Command::NewPaint);
-                    }
-                });
-                ui.add_space(2.);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.;
-                    if ui
-                        .button("New Void")
-                        .on_hover_text("Start with a clean empty project in Free mode")
-                        .clicked()
-                    {
-                        self.send(Command::NewVoid);
-                    }
-                    if ui
-                        .button("Open folder…")
-                        .on_hover_text("Open an existing Nada project folder")
-                        .clicked()
-                    {
-                        self.project_dialog(ProjectAction::Open);
-                    }
-                });
-                if let Some(path) = self.prefs.recent.first() {
-                    ui.add_space(4.);
-                    if ui
-                        .link(format!(
-                            "Reopen {}",
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ))
-                        .clicked()
-                    {
-                        self.send(Command::Open(path.clone()));
-                    }
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                let pad_top = ((box_h - (card_min_h + 185.)) * 0.35).clamp(0., 56.);
+                if pad_top > 1. {
+                    ui.add_space(pad_top);
                 }
+                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                ui.label(strong("Nada Shesha", 42.).color(BONE));
+                ui.label(strong("Sounds from another universe.", 16.5).color(GOLD));
+                ui.label(small(
+                    "Kies je werkmodus — je kunt halverwege een nummer altijd schakelen tussen Guide en Studio zonder iets van je arrangement te verliezen.",
+                ));
+                ui.add_space(10.);
+
+                let guide_cyan = Color32::from_rgb(90, 212, 232);
+                let mut summon_now = false;
+                ui.columns(2, |cols| {
+                    // --- Left Card: Guide Modus (AI Muziek-Mentor) ---
+                    Frame::new()
+                        .fill(Color32::from_rgb(31, 27, 24))
+                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 212, 232, 135)))
+                        .corner_radius(12.)
+                        .inner_margin(18.)
+                        .show(&mut cols[0], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(card_min_h);
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.label(strong("Guide Modus", 20.).color(guide_cyan));
+                            ui.label(
+                                RichText::new("AI Muziek-Mentor · Één rustig scherm tegelijk")
+                                    .size(12.)
+                                    .color(GOLD),
+                            );
+                            ui.add_space(6.);
+                            ui.label(small(
+                                "Vertel wat voor nummer je wilt maken. De Gids maakt een bouwplan op maat, laat je opties live proefluisteren, leert je Nada Shesha op jouw tempo en helpt je hele nummers + levende automation bouwen.",
+                            ));
+                            ui.add_space(10.);
+                            let mut start_guide_now = false;
+                            let gbox = ui.add(
+                                TextEdit::singleline(&mut self.guide.spark_input)
+                                    .desired_width(ui.available_width())
+                                    .margin(vec2(9., 7.))
+                                    .hint_text("Bijv. Math rock × Osho pauzes, of Lovers × Bansuri…"),
+                            );
+                            if gbox.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                start_guide_now = true;
+                            }
+                            ui.add_space(10.);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        strong("Start nieuw nummer in Guide →", 13.)
+                                            .color(guide_cyan),
+                                    )
+                                    .fill(RAISED)
+                                    .stroke(Stroke::new(1.2, guide_cyan)),
+                                )
+                                .clicked()
+                                || start_guide_now
+                            {
+                                let seed = self.guide.spark_input.trim().to_owned();
+                                self.guided_mode = true;
+                                self.guide = crate::guide::GuideState::default();
+                                self.pending_guide_vision = (!seed.is_empty()).then_some(seed);
+                                self.send(Command::NewVoid);
+                            }
+                            ui.add_space(6.);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Open First Light in Guide").clicked() {
+                                    self.guided_mode = true;
+                                    self.guide = crate::guide::GuideState::default();
+                                    self.pending_guide_vision = None;
+                                    self.send(Command::Example);
+                                }
+                                if ui.button("Open project in Guide…").clicked() {
+                                    self.guided_mode = true;
+                                    self.guide = crate::guide::GuideState::default();
+                                    self.pending_guide_vision = None;
+                                    self.project_dialog(ProjectAction::Open);
+                                }
+                            });
+                            });
+                        });
+
+                    // --- Right Card: Studio Modus (Volledige DAW) ---
+                    Frame::new()
+                        .fill(Color32::from_rgb(31, 27, 24))
+                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 172, 103, 130)))
+                        .corner_radius(12.)
+                        .inner_margin(18.)
+                        .show(&mut cols[1], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(card_min_h);
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.label(strong("Studio Modus", 20.).color(GOLD));
+                            ui.label(
+                                RichText::new("Volledige DAW · Canvas · 2D Field · Paint · Mixer")
+                                    .size(12.)
+                                    .color(MUTED),
+                            );
+                            ui.add_space(6.);
+                            ui.label(small(
+                                "Direct werken op de traditionele tijdlijn (Canvas), het 2D Field Cross-Warp krachtenveld, Paint Canvas, Piano Roll en Mixer.",
+                            ));
+                            ui.add_space(8.);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                let vibe_box = ui.add(
+                                    TextEdit::singleline(&mut self.vibe_seed)
+                                        .desired_width((ui.available_width() - 68.).max(140.))
+                                        .margin(vec2(9., 6.))
+                                        .hint_text("Optionele vibe… (bijv. thawing obsidian)"),
+                                );
+                                if vibe_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    summon_now = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Shuffle").size(11.).color(MUTED),
+                                        )
+                                        .fill(RAISED)
+                                        .stroke(Stroke::new(0.8, LINE)),
+                                    )
+                                    .on_hover_text("Stir fresh word-soup vibes")
+                                    .clicked()
+                                {
+                                    self.vibe_salt = crate::vibes::fresh_salt();
+                                }
+                            });
+                            ui.add_space(4.);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5., 4.);
+                                for chip in crate::vibes::world_vibe_chips(self.vibe_salt, 4) {
+                                    let chosen = self.vibe_seed.eq_ignore_ascii_case(&chip);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(&chip)
+                                                    .size(11.)
+                                                    .color(if chosen { GOLD } else { MUTED }),
+                                            )
+                                            .fill(if chosen { RAISED } else { DARK })
+                                            .stroke(Stroke::new(
+                                                0.9,
+                                                if chosen { SAFFRON } else { SOFT_LINE },
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.vibe_seed = chip;
+                                        summon_now = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(8.);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                if ui
+                                    .add(
+                                        egui::Button::new(strong("Summon a Chimera", 12.5).color(GOLD))
+                                            .fill(RAISED)
+                                            .stroke(Stroke::new(1.0_f32, SAFFRON)),
+                                    )
+                                    .clicked()
+                                    || summon_now
+                                {
+                                    self.guided_mode = false;
+                                    let vibe = (!self.vibe_seed.trim().is_empty())
+                                        .then(|| self.vibe_seed.trim().to_owned());
+                                    self.send(Command::SeedChimera(vibe));
+                                }
+                                if action(ui, "Open First Light", true).clicked() {
+                                    self.guided_mode = false;
+                                    self.send(Command::Example);
+                                }
+                                if action(ui, "Paint a Sound", false).clicked() {
+                                    self.guided_mode = false;
+                                    self.send(Command::NewPaint);
+                                }
+                                if ui.button("New Void").clicked() {
+                                    self.guided_mode = false;
+                                    self.send(Command::NewVoid);
+                                }
+                                if ui.button("Open folder…").clicked() {
+                                    self.guided_mode = false;
+                                    self.project_dialog(ProjectAction::Open);
+                                }
+                            });
+                            });
+                        });
+                });
+
+                if let Some(path) = self.prefs.recent.first().cloned() {
+                    let fname = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    ui.add_space(8.);
+                    ui.horizontal(|ui| {
+                        ui.label(small("Laatst geopend:"));
+                        if ui.link(format!("{fname} (Guide)")).clicked() {
+                            self.guided_mode = true;
+                            self.guide = crate::guide::GuideState::default();
+                            self.pending_guide_vision = None;
+                            self.send(Command::Open(path.clone()));
+                        }
+                        ui.label(small("·"));
+                        if ui.link(format!("{fname} (Studio)")).clicked() {
+                            self.guided_mode = false;
+                            self.send(Command::Open(path));
+                        }
+                    });
+                }
+                });
             },
         );
     }
@@ -1215,32 +1363,42 @@ impl Studio {
                                     {
                                         remove = Some(name.clone());
                                     }
-                                    ui.menu_button(small("Morph ▾"), |ui| {
+                                    ui.menu_button(small("Morph ↓"), |ui| {
                                         if ui.button("Distill → Playable Chimera").clicked() {
                                             chimera = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.button("Voice → Neural Drone Underlayer").clicked() {
+                                        if ui.button("Voice → Neural Drone Underlayer").clicked()
+                                        {
                                             neural_drone = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.button("Chop / Slice → Neural Chord Sampler").clicked() {
+                                        if ui
+                                            .button("Chop / Slice → Neural Chord Sampler")
+                                            .clicked()
+                                        {
                                             chop_sampler = Some((name.clone(), seconds));
                                             ui.close();
                                         }
                                         if all_sound_names.len() >= 2 {
-                                            ui.menu_button("Latent Morph with… (RAVE / STFT)", |ui| {
-                                                for other in &all_sound_names {
-                                                    if other == name {
-                                                        continue;
+                                            ui.menu_button(
+                                                "Latent Morph with… (RAVE / STFT)",
+                                                |ui| {
+                                                    for other in &all_sound_names {
+                                                        if other == name {
+                                                            continue;
+                                                        }
+                                                        if ui
+                                                            .button(format!("{name} ↔ {other}"))
+                                                            .clicked()
+                                                        {
+                                                            latent_morph =
+                                                                Some((name.clone(), other.clone()));
+                                                            ui.close();
+                                                        }
                                                     }
-                                                    if ui.button(format!("{name} ⇄ {other}")).clicked() {
-                                                        latent_morph =
-                                                            Some((name.clone(), other.clone()));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            });
+                                                },
+                                            );
                                         }
                                         ui.separator();
                                         if ui.button("Speech Pauses → Tide Wave").clicked() {
@@ -1340,7 +1498,9 @@ impl Studio {
                     Ok(track) => {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
-                        self.notice(format!("Created neural drone underlayer {track} from {name}"));
+                        self.notice(format!(
+                            "Created neural drone underlayer {track} from {name}"
+                        ));
                     }
                     Err(e) => self.error(e),
                 }
@@ -1351,7 +1511,9 @@ impl Studio {
                     Ok(track) => {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
-                        self.notice(format!("Sliced {name} into chopped Neural Chord Sampler {track}"));
+                        self.notice(format!(
+                            "Sliced {name} into chopped Neural Chord Sampler {track}"
+                        ));
                     }
                     Err(e) => self.error(e),
                 }
@@ -1370,7 +1532,7 @@ impl Studio {
                     Ok(res) => {
                         self.edit(doc, project);
                         self.notice(format!(
-                            "Morphed {a} ⇄ {b} into {} via {}",
+                            "Morphed {a} ↔ {b} into {} via {}",
                             res.sound_name, res.backend
                         ));
                     }
@@ -1380,8 +1542,7 @@ impl Studio {
             if let Some(name) = speech_pauses
                 && let Some(frames) = doc.assets.sound_frames(&name)
             {
-                let analysis =
-                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let analysis = nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
                 let mut project = doc.project.clone();
                 nada_core::cadence::apply_pauses_to_tide(&mut project, &analysis, true);
                 self.show_tide = true;
@@ -1394,8 +1555,7 @@ impl Studio {
             if let Some(name) = speech_kala
                 && let Some(frames) = doc.assets.sound_frames(&name)
             {
-                let analysis =
-                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let analysis = nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
                 let mut project = doc.project.clone();
                 let track = nada_core::cadence::add_cadence_track(
                     &mut project,
@@ -1413,8 +1573,7 @@ impl Studio {
             if let Some(name) = speech_bansuri
                 && let Some(frames) = doc.assets.sound_frames(&name)
             {
-                let analysis =
-                    nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                let analysis = nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
                 let mut project = doc.project.clone();
                 let track = nada_core::cadence::add_cadence_track(
                     &mut project,
@@ -1858,7 +2017,28 @@ impl Studio {
         self.audio(AudioCommand::InspectInput(self.prefs.input.clone()));
     }
 
-    fn start_export(&mut self, ctx: &Context, settings: dialogs::ExportSettings) {
+    pub(crate) fn start_export(&mut self, ctx: &Context, settings: dialogs::ExportSettings) {
+        let range =
+            (settings.scope == dialogs::ExportScope::Range).then(|| self.loop_range.clone());
+        self.start_export_with_range_from(ctx, settings, range, true);
+    }
+
+    pub(crate) fn start_export_with_range(
+        &mut self,
+        ctx: &Context,
+        settings: dialogs::ExportSettings,
+        range: Option<std::ops::Range<f64>>,
+    ) {
+        self.start_export_with_range_from(ctx, settings, range, false);
+    }
+
+    pub(crate) fn start_export_with_range_from(
+        &mut self,
+        ctx: &Context,
+        mut settings: dialogs::ExportSettings,
+        range: Option<std::ops::Range<f64>>,
+        from_dialog: bool,
+    ) {
         let Some(doc) = &self.doc else {
             return;
         };
@@ -1868,9 +2048,59 @@ impl Studio {
             }
             return;
         }
+        if settings.format == dialogs::ExportFormat::Mp3 && settings.sample_rate > 48_000 {
+            settings.sample_rate = 48_000;
+        }
+        if self.master_job.is_some() || self.export_job.is_some() {
+            if from_dialog {
+                self.pending_exports_after_master
+                    .retain(|(_, _, dlg)| !*dlg);
+            }
+            let waiting_master = self.master_job.is_some();
+            self.pending_exports_after_master
+                .push_back((settings, range, from_dialog));
+            self.notice(if waiting_master {
+                "Export wacht op AI Master en start automatisch zodra de master klaar is…"
+            } else {
+                "Export in wachtrij geplaatst en start zodra de huidige export klaar is…"
+            });
+            return;
+        }
         let dir = doc.dir.clone();
-        let range =
-            (settings.scope == dialogs::ExportScope::Range).then(|| self.loop_range.clone());
+        let mut extra_protected: Vec<std::path::PathBuf> = doc
+            .project
+            .sounds
+            .values()
+            .map(|s| doc.dir.join(&s.file))
+            .collect();
+        if let Some(change) = &self.pending_change {
+            extra_protected.extend(change.generated_files.iter().cloned());
+            if let Ok(draft_proj) = Project::parse(&change.proposed_text) {
+                extra_protected.extend(draft_proj.sounds.values().map(|s| doc.dir.join(&s.file)));
+            }
+        }
+        let snapshot_text = if let Some(change) = &self.pending_change
+            && self.hear_after
+        {
+            Ok(change.proposed_text.clone())
+        } else {
+            doc.project.to_text()
+        };
+        // Pre-open the Session (decoding all referenced WAVs, including unkept draft WAVs, into
+        // Arc<[Frame]> in memory) BEFORE spawning the worker so a subsequent Discard cannot delete
+        // audio out from under an active export!
+        let preloaded = snapshot_text.and_then(|text| nada_core::Session::from_text(&dir, &text));
+        let session = match preloaded {
+            Ok(s) => s,
+            Err(error) => {
+                if let Some(state) = &mut self.export {
+                    state.progress = None;
+                    state.error = Some(error.clone());
+                }
+                self.error(error);
+                return;
+            }
+        };
         let (send, recv) = mpsc::channel();
         self.export_job = Some(recv);
         if let Some(state) = &mut self.export {
@@ -1880,10 +2110,22 @@ impl Studio {
         let ctx = ctx.clone();
         thread::spawn(move || {
             let result = (|| {
-                let session = nada_core::Session::open(&dir)?;
+                let probe = if settings.scope == dialogs::ExportScope::Stems {
+                    settings.path.join("__stem_probe__.wav")
+                } else {
+                    settings.path.clone()
+                };
+                nada_core::export::ensure_safe_export_target_with_extra(
+                    &session,
+                    &probe,
+                    &extra_protected,
+                )?;
+                let is_mp3 = settings.format == dialogs::ExportFormat::Mp3;
                 let options = nada_core::ExportOptions {
                     bit_depth: match settings.format {
-                        dialogs::ExportFormat::Float32 => nada_core::BitDepth::Float32,
+                        dialogs::ExportFormat::Float32 | dialogs::ExportFormat::Mp3 => {
+                            nada_core::BitDepth::Float32
+                        }
                         dialogs::ExportFormat::Pcm24 => nada_core::BitDepth::Int24,
                         dialogs::ExportFormat::Pcm16 => nada_core::BitDepth::Int16,
                     },
@@ -1896,22 +2138,247 @@ impl Studio {
                     normalize_peak_db: settings.normalize_dbtp,
                     track: None,
                 };
+
+                let encode_mp3_staged = |tmp_wav: &std::path::Path,
+                                         stage_dir: &std::path::Path|
+                 -> Result<std::path::PathBuf, String> {
+                    let mp3_rate = settings.sample_rate.clamp(32_000, 48_000).to_string();
+                    let staged_mp3 = stage_dir.join("encoded.mp3");
+                    let output = std::process::Command::new("ffmpeg")
+                        .arg("-y")
+                        .arg("-i")
+                        .arg(tmp_wav)
+                        .args(["-ar", &mp3_rate, "-codec:a", "libmp3lame", "-b:a", "320k"])
+                        .arg(&staged_mp3)
+                        .output();
+                    let _ = fs::remove_file(tmp_wav);
+                    match output {
+                        Ok(out) if out.status.success() => Ok(staged_mp3),
+                        Ok(out) => {
+                            let _ = fs::remove_file(&staged_mp3);
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            let last = stderr
+                                .lines()
+                                .rev()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("ffmpeg exited with an error");
+                            Err(format!("MP3 encoding failed ({last})."))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            let _ = fs::remove_file(&staged_mp3);
+                            Err(
+                                "MP3 export requires 'ffmpeg' (with libmp3lame) installed on PATH. Install ffmpeg or choose a WAV format.".into(),
+                            )
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_file(&staged_mp3);
+                            Err(format!("Could not run ffmpeg for MP3 export: {e}"))
+                        }
+                    }
+                };
+                let encode_mp3 = |tmp_wav: &std::path::Path,
+                                  stage_dir: &std::path::Path,
+                                  out_mp3: &std::path::Path|
+                 -> Result<(), String> {
+                    if let Err(e) = nada_core::export::ensure_safe_export_target_with_extra(
+                        &session,
+                        out_mp3,
+                        &extra_protected,
+                    ) {
+                        let _ = fs::remove_file(tmp_wav);
+                        return Err(e);
+                    }
+                    if let Some(parent) = out_mp3.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("{}: {e}", parent.display()))?;
+                    }
+                    let staged_mp3 = encode_mp3_staged(tmp_wav, stage_dir)?;
+                    if let Err(e) = nada_core::export::ensure_safe_export_target_with_extra(
+                        &session,
+                        out_mp3,
+                        &extra_protected,
+                    ) {
+                        let _ = fs::remove_file(&staged_mp3);
+                        return Err(e);
+                    }
+                    if let Err(e) = fs::rename(&staged_mp3, out_mp3) {
+                        let _ = fs::remove_file(&staged_mp3);
+                        return Err(format!("{}: {e}", out_mp3.display()));
+                    }
+                    Ok(())
+                };
                 let mut progress = |p: f32| {
-                    let _ = send.send(ExportReply::Progress(p));
+                    let scaled = if is_mp3 { p * 0.9 } else { p };
+                    let _ = send.send(ExportReply::Progress(scaled));
                     ctx.request_repaint();
                 };
                 let path = &settings.path;
                 if settings.scope == dialogs::ExportScope::Stems {
-                    let stems =
-                        nada_core::export_all_stems(&session, path, &options, Some(&mut progress))?;
+                    let (out_dir, reserved_fresh) = match &settings.unnamed_default {
+                        Some((def_dir, def_name)) => (
+                            nada_core::export::create_unique_export_dir(
+                                &session,
+                                def_dir,
+                                def_name,
+                                &extra_protected,
+                            )?,
+                            true,
+                        ),
+                        None => (path.clone(), false),
+                    };
+                    if is_mp3 {
+                        let tmp_dir = match nada_core::export::create_exclusive_staging_dir(
+                            &out_dir,
+                            "nada-mp3-stems-tmp",
+                        ) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                if reserved_fresh {
+                                    let _ = fs::remove_dir(&out_dir);
+                                }
+                                return Err(e);
+                            }
+                        };
+                        let encode_res = (|| -> Result<usize, String> {
+                            let stems = nada_core::export::export_all_stems_with_extra(
+                                &session,
+                                &tmp_dir,
+                                &options,
+                                Some(&mut progress),
+                                &extra_protected,
+                            )?;
+                            for (idx, stem) in stems.iter().enumerate() {
+                                let stem_name = stem
+                                    .path
+                                    .file_stem()
+                                    .ok_or_else(|| "invalid stem filename".to_string())?;
+                                let mp3_path = out_dir.join(stem_name).with_extension("mp3");
+                                encode_mp3(&stem.path, &tmp_dir, &mp3_path)?;
+                                let _ = send.send(ExportReply::Progress(
+                                    0.9 + 0.1 * ((idx + 1) as f32 / stems.len().max(1) as f32),
+                                ));
+                                ctx.request_repaint();
+                            }
+                            Ok(stems.len())
+                        })();
+                        let _ = fs::remove_dir_all(&tmp_dir);
+                        let count = match encode_res {
+                            Ok(c) => c,
+                            Err(e) => {
+                                if reserved_fresh {
+                                    let _ = fs::remove_dir(&out_dir);
+                                }
+                                return Err(e);
+                            }
+                        };
+                        Ok(format!(
+                            "Exported {count} MP3 stems (320 kbps) · {}",
+                            out_dir.display()
+                        ))
+                    } else {
+                        let stems = match nada_core::export::export_all_stems_with_extra(
+                            &session,
+                            &out_dir,
+                            &options,
+                            Some(&mut progress),
+                            &extra_protected,
+                        ) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                if reserved_fresh {
+                                    let _ = fs::remove_dir(&out_dir);
+                                }
+                                return Err(e);
+                            }
+                        };
+                        Ok(format!(
+                            "Exported {} stems · {}",
+                            stems.len(),
+                            out_dir.display()
+                        ))
+                    }
+                } else if is_mp3 {
+                    let parent = settings
+                        .unnamed_default
+                        .as_ref()
+                        .map(|(d, _)| d.as_path())
+                        .or_else(|| path.parent().filter(|p| !p.as_os_str().is_empty()))
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let stage_dir =
+                        nada_core::export::create_exclusive_staging_dir(parent, "nada-mp3-tmp")?;
+                    let tmp_wav = stage_dir.join("render.wav");
+                    let mp3_res =
+                        (|| -> Result<(std::path::PathBuf, nada_core::ExportResult), String> {
+                            let done = nada_core::export::export_wav_with_extra(
+                                &session,
+                                &tmp_wav,
+                                &options,
+                                Some(&mut progress),
+                                &extra_protected,
+                            )?;
+                            if let Some((def_dir, def_name)) = &settings.unnamed_default {
+                                let staged_mp3 = encode_mp3_staged(&tmp_wav, &stage_dir)?;
+                                let final_p = nada_core::export::publish_unique_export_file(
+                                    &session,
+                                    &staged_mp3,
+                                    def_dir,
+                                    def_name,
+                                    &extra_protected,
+                                )?;
+                                Ok((final_p, done))
+                            } else {
+                                encode_mp3(&tmp_wav, &stage_dir, path)?;
+                                Ok((path.clone(), done))
+                            }
+                        })();
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    let (final_p, done) = mp3_res?;
+                    let _ = send.send(ExportReply::Progress(1.0));
+                    ctx.request_repaint();
                     Ok(format!(
-                        "Exported {} stems · {}",
-                        stems.len(),
-                        path.display()
+                        "Exported {} (320 kbps MP3) · peak {:.1} dBFS",
+                        final_p.file_name().unwrap_or_default().to_string_lossy(),
+                        done.peak_dbfs
+                    ))
+                } else if let Some((def_dir, def_name)) = &settings.unnamed_default {
+                    let stage_dir =
+                        nada_core::export::create_exclusive_staging_dir(def_dir, "nada-wav-tmp")?;
+                    let staged_wav = stage_dir.join("render.wav");
+                    let wav_res =
+                        (|| -> Result<(std::path::PathBuf, nada_core::ExportResult), String> {
+                            let done = nada_core::export::export_wav_with_extra(
+                                &session,
+                                &staged_wav,
+                                &options,
+                                Some(&mut progress),
+                                &extra_protected,
+                            )?;
+                            let final_p = nada_core::export::publish_unique_export_file(
+                                &session,
+                                &staged_wav,
+                                def_dir,
+                                def_name,
+                                &extra_protected,
+                            )?;
+                            Ok((final_p, done))
+                        })();
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    let (final_p, done) = wav_res?;
+                    Ok(format!(
+                        "Exported {} · peak {:.1} dBFS",
+                        final_p.file_name().unwrap_or_default().to_string_lossy(),
+                        done.peak_dbfs
                     ))
                 } else {
-                    let done =
-                        nada_core::export_wav(&session, path, &options, Some(&mut progress))?;
+                    let done = nada_core::export::export_wav_with_extra(
+                        &session,
+                        path,
+                        &options,
+                        Some(&mut progress),
+                        &extra_protected,
+                    )?;
                     Ok(format!(
                         "Exported {} · peak {:.1} dBFS",
                         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -1932,12 +2399,17 @@ impl Studio {
                     self.start_export(ctx, settings);
                 }
                 dialogs::ExportDialogAction::Cancel => {
+                    self.pending_exports_after_master
+                        .retain(|(_, _, dlg)| !*dlg);
                     if self.export_job.is_some() {
                         self.notice("The export finishes in the background");
                     }
                 }
                 dialogs::ExportDialogAction::None => {
-                    if !(ctx.input(|i| i.key_pressed(Key::Escape)) && state.progress.is_none()) {
+                    if ctx.input(|i| i.key_pressed(Key::Escape)) && state.progress.is_none() {
+                        self.pending_exports_after_master
+                            .retain(|(_, _, dlg)| !*dlg);
+                    } else {
                         self.export = Some(state);
                     }
                 }

@@ -376,7 +376,7 @@ impl TimbreDna {
                     }
                 }
                 dna.brightness = (dna.brightness * 1.25).min(1.0);
-                dna
+                dna.finish(REFERENCE_HZ)
             }
             Archetype::BansuriFlute => {
                 let mut dna = super::distilled_dna::BANSURI_FLUTE.unpack();
@@ -394,7 +394,7 @@ impl TimbreDna {
                     }
                 }
                 dna.brightness = dna.brightness.max(0.22);
-                dna
+                dna.finish(REFERENCE_HZ)
             }
             Archetype::LoversPad => {
                 let mut dna = super::distilled_dna::LOVERS_PAD.unpack();
@@ -409,7 +409,7 @@ impl TimbreDna {
                     }
                 }
                 dna.brightness = (dna.brightness * 0.5).clamp(0.05, 1.0);
-                dna
+                dna.finish(REFERENCE_HZ)
             }
             Archetype::ImagineSaw => super::distilled_dna::IMAGINE_SAW.unpack(),
             Archetype::SadnessPiano => super::distilled_dna::SADNESS_PIANO.unpack(),
@@ -1288,6 +1288,14 @@ impl Voice {
             }
         }
 
+        let glide = if tick.glide_s > 0.0 {
+            self.glide_from * f64::from((1.0 - seconds / tick.glide_s).max(0.0))
+        } else {
+            0.0
+        };
+        let hz = 440.0 * 2f64.powf((self.note + glide + tick.bend - 69.0) / 12.0);
+        let turn = (hz / f64::from(RATE)) as f32;
+
         // The grafted attack owns the start of the note and hands over to the morph.
         let early = (seconds / tick.graft_s).clamp(0.0, 1.0);
         let graft = tick.graft * (1.0 - early * early * (3.0 - 2.0 * early));
@@ -1306,14 +1314,6 @@ impl Voice {
             let amp = gain * (noise * tick.breath + strike * burst);
             *power += amp * amp;
         }
-
-        let glide = if tick.glide_s > 0.0 {
-            self.glide_from * f64::from((1.0 - seconds / tick.glide_s).max(0.0))
-        } else {
-            0.0
-        };
-        let hz = 440.0 * 2f64.powf((self.note + glide + tick.bend - 69.0) / 12.0);
-        let turn = (hz / f64::from(RATE)) as f32;
 
         if tick.mutate > 0.0 {
             // Now and then one partial is sent somewhere new. All of them follow slowly.

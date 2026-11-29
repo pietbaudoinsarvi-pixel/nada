@@ -13,6 +13,7 @@ pub mod measure;
 pub mod neural_latent;
 pub mod project;
 pub mod rigs;
+pub mod songkits;
 pub mod spectral;
 
 pub use audio::{Assets, Frame, Peaks, Waveform};
@@ -88,6 +89,10 @@ impl Session {
 
     pub fn assets(&self) -> &Assets {
         &self.assets
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Prepare an edit in memory. Shared audio and fitted regions survive each drag.

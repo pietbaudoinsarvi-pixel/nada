@@ -1,0 +1,578 @@
+tempo_bpm = 116.0
+time_signature = [
+    4,
+    4,
+]
+key = "Bb minor"
+alive = 0.34
+field_gravity = 0.5
+order = [
+    "adagio_strings",
+    "ghostkeeper_felt",
+    "infected_acid",
+    "emo_climax_wall",
+    "neural_perc",
+    "swarm_kala",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.16
+
+[[tide]]
+beat = 64.0
+value = 0.48
+
+[[tide]]
+beat = 128.0
+value = 0.82
+
+[[tide]]
+beat = 168.0
+value = 0.94
+
+[[tide]]
+beat = 208.0
+value = 0.24
+
+[[tide]]
+beat = 248.0
+value = 0.1
+
+[[links]]
+from = "adagio_strings"
+to = "infected_acid"
+sound_warp = 0.38
+cadence_warp = 0.3
+
+[[links]]
+from = "neural_perc"
+to = "swarm_kala"
+sound_warp = 0.52
+cadence_warp = 0.48
+bidirectional = true
+
+[sounds]
+
+[tracks.adagio_strings]
+gain_db = -6.8
+pan = 0.0
+mute = false
+solo = false
+chaos = 0.26
+tide_follow = 0.48
+field_x = 0.5
+field_y = 0.38
+field_orbit = 0.12
+
+[tracks.adagio_strings.instrument]
+kind = "chimera"
+corners = [
+    "bowed_glass",
+    "electric_bow",
+    "throat_choir",
+    "sadness_piano",
+]
+
+[tracks.adagio_strings.instrument.params]
+attack_ms = 680.0
+glide_ms = 140.0
+morph_x = 0.36
+morph_y = 0.28
+orbit_depth = 0.16
+orbit_rate_hz = 0.08
+orbit_shape = "drift"
+release_ms = 1600.0
+
+[[tracks.adagio_strings.fx]]
+name = "symphony_hall"
+kind = "reverb"
+
+[tracks.adagio_strings.fx.params]
+damping = 0.4
+mix = 0.44
+size = 0.88
+
+[tracks.adagio_strings.sends]
+
+[[tracks.adagio_strings.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 252.0
+notes = """
+0.00   Bb2      15.80  0.64
+0.00   F3+2c    15.80  0.60
+0.00   Db4-14c  15.80  0.62
+0.00   Bb4      7.80   0.70
+8.00   C5       7.80   0.76
+16.00  Ab2      15.80  0.66
+16.00  Eb3+2c   15.80  0.62
+16.00  C4-14c   15.80  0.64
+16.00  Db5-14c  7.80   0.80
+24.00  C5       7.80   0.74
+"""
+loop_beats = 32.0
+
+[tracks.adagio_strings.automation]
+gain_db = [
+    [
+    0.0,
+    -13.5,
+],
+    [
+    48.0,
+    -7.2,
+],
+    [
+    96.0,
+    -5.8,
+],
+    [
+    160.0,
+    -4.6,
+],
+    [
+    208.0,
+    -7.5,
+],
+    [
+    248.0,
+    -16.0,
+],
+]
+"instrument.morph_x" = [
+    [
+    0.0,
+    0.22,
+],
+    [
+    96.0,
+    0.68,
+],
+    [
+    160.0,
+    0.84,
+],
+    [
+    224.0,
+    0.28,
+],
+]
+
+[tracks.emo_climax_wall]
+gain_db = -8.2
+pan = -0.2
+mute = false
+solo = false
+chaos = 0.16
+field_x = 0.78
+field_y = 0.54
+
+[tracks.emo_climax_wall.instrument]
+kind = "guitar"
+
+[tracks.emo_climax_wall.instrument.params]
+body_res = 0.54
+cutoff_hz = 10400.0
+damping = 0.22
+decay_ms = 2900.0
+grit = 0.24
+pick_pos = 0.22
+ring = 0.58
+stereo_width = 0.48
+style = "midwest_emo"
+twang = 0.6
+voicing = "overtone_wall"
+
+[[tracks.emo_climax_wall.fx]]
+name = "wall_amp"
+kind = "neural_amp"
+model_a = "high_gain_wavenet"
+model_b = "tweed_grit"
+
+[tracks.emo_climax_wall.fx.params]
+cabinet = "vintage_4x12"
+input_db = 6.8
+mix = 0.94
+morph = 0.34
+output_db = -4.0
+route = "parallel"
+sag = 0.48
+tone = 0.16
+
+[[tracks.emo_climax_wall.fx]]
+name = "climax_hall"
+kind = "reverb"
+
+[tracks.emo_climax_wall.fx.params]
+damping = 0.34
+mix = 0.28
+size = 0.76
+
+[tracks.emo_climax_wall.sends]
+
+[[tracks.emo_climax_wall.clips]]
+kind = "notes"
+start_beats = 144.0
+length_beats = 64.0
+notes = """
+0.00  Bb2  3.80  0.90
+0.00  F3   3.80  0.84
+0.00  Db4  3.80  0.82
+4.00  Gb2  3.80  0.90
+4.00  Db3  3.80  0.84
+4.00  Bb3  3.80  0.82
+8.00  Ab2  3.80  0.90
+8.00  Eb3  3.80  0.84
+8.00  C4   3.80  0.82
+12.00 F2   3.80  0.92
+12.00 C3   3.80  0.86
+12.00 A3   3.80  0.82
+"""
+loop_beats = 16.0
+
+[tracks.emo_climax_wall.automation]
+
+[tracks.ghostkeeper_felt]
+gain_db = -8.6
+pan = -0.24
+mute = false
+solo = false
+chaos = 0.16
+field_x = 0.34
+field_y = 0.44
+
+[tracks.ghostkeeper_felt.instrument]
+kind = "chimera"
+corners = [
+    "sadness_piano",
+    "ice_marimba",
+    "bowed_glass",
+    "lovers_pad",
+]
+
+[tracks.ghostkeeper_felt.instrument.params]
+attack_ms = 8.0
+glide_ms = 12.0
+morph_x = 0.24
+morph_y = 0.18
+release_ms = 420.0
+
+[[tracks.ghostkeeper_felt.fx]]
+name = "moss_delay"
+kind = "delay"
+
+[tracks.ghostkeeper_felt.fx.params]
+feedback = 0.32
+feedback_cutoff_hz = 3200.0
+mix = 0.26
+time_beats = 0.75
+
+[tracks.ghostkeeper_felt.sends]
+
+[[tracks.ghostkeeper_felt.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 192.0
+notes = """
+0.00  Bb3  0.70  0.74
+0.75  F4   0.65  0.68
+1.50  Db4  0.75  0.72
+2.50  C4   0.65  0.66
+3.00  Bb3  0.70  0.70
+4.00  Ab3  0.70  0.74
+4.75  Eb4  0.65  0.68
+5.50  C4   0.75  0.72
+6.50  Db4  0.65  0.70
+7.00  F4   0.70  0.74
+"""
+loop_beats = 8.0
+
+[tracks.ghostkeeper_felt.automation]
+
+[tracks.infected_acid]
+gain_db = -9.2
+pan = 0.24
+mute = false
+solo = false
+chaos = 0.28
+tide_follow = 0.62
+field_x = 0.68
+field_y = 0.36
+
+[tracks.infected_acid.instrument]
+kind = "synth"
+
+[tracks.infected_acid.instrument.params]
+attack_ms = 4.0
+cutoff_hz = 1100.0
+filter_decay_ms = 140.0
+filter_env_octaves = 2.8
+release_ms = 110.0
+resonance = 4.6
+wave_a = "saw"
+wave_b = "pulse"
+
+[[tracks.infected_acid.fx]]
+name = "acid_drive"
+kind = "neural_amp"
+model_a = "broken_silicon"
+model_b = "high_gain_wavenet"
+
+[tracks.infected_acid.fx.params]
+cabinet = "glass_resonator"
+input_db = 4.6
+mix = 0.72
+morph = 0.56
+output_db = -3.4
+route = "parallel"
+sag = 0.28
+tone = 0.24
+
+[tracks.infected_acid.sends]
+
+[[tracks.infected_acid.clips]]
+kind = "notes"
+start_beats = 96.0
+length_beats = 112.0
+notes = """
+0.00  Bb2  0.20  0.88
+0.25  Bb2  0.18  0.64
+0.50  B2   0.20  0.84
+0.75  Bb2  0.18  0.68
+1.00  F3   0.22  0.90
+1.25  Db3  0.18  0.70
+1.50  Bb2  0.20  0.82
+1.75  Ab2  0.18  0.66
+2.00  Bb2  0.22  0.88
+2.50  Db3  0.20  0.84
+2.75  F3   0.18  0.78
+3.00  Gb3  0.22  0.92
+3.50  F3   0.20  0.84
+3.75  Db3  0.18  0.74
+"""
+loop_beats = 4.0
+
+[tracks.infected_acid.automation]
+gain_db = [
+    [
+    96.0,
+    -13.0,
+],
+    [
+    128.0,
+    -8.8,
+],
+    [
+    168.0,
+    -7.8,
+],
+    [
+    204.0,
+    -16.0,
+],
+]
+"instrument.cutoff_hz" = [
+    [
+    96.0,
+    750.0,
+],
+    [
+    128.0,
+    2600.0,
+],
+    [
+    160.0,
+    5400.0,
+],
+    [
+    192.0,
+    1400.0,
+],
+    [
+    208.0,
+    620.0,
+],
+]
+
+[tracks.neural_perc]
+gain_db = -6.6
+pan = 0.0
+mute = false
+solo = false
+chaos = 0.22
+field_x = 0.22
+field_y = 0.78
+fx = []
+
+[tracks.neural_perc.instrument]
+kind = "kit"
+
+[tracks.neural_perc.instrument.params]
+neural_morph = 0.62
+punch = 0.78
+room = 0.36
+style = "psy_shpongle"
+
+[tracks.neural_perc.sends]
+
+[[tracks.neural_perc.clips]]
+kind = "notes"
+start_beats = 64.0
+length_beats = 144.0
+notes = """
+0.00  36  0.26  0.92
+0.50  68  0.24  0.62
+1.00  36  0.26  0.86
+1.00  58  0.34  0.78
+1.50  60  0.20  0.66
+2.00  36  0.26  0.92
+2.00  38  0.26  0.84
+2.50  53  0.20  0.58
+3.00  36  0.26  0.88
+3.50  69  0.28  0.66
+4.00  36  0.26  0.94
+4.50  63  0.22  0.70
+5.00  36  0.26  0.86
+5.00  71  0.34  0.80
+5.50  64  0.22  0.72
+6.00  36  0.26  0.92
+6.00  38  0.28  0.86
+6.50  70  0.30  0.64
+7.00  55  0.24  0.60
+7.50  72  0.26  0.70
+"""
+loop_beats = 8.0
+
+[[tracks.neural_perc.clips]]
+kind = "notes"
+start_beats = 208.0
+length_beats = 32.0
+notes = """
+0.00  73  6.00  0.86
+16.00 73  6.00  0.72
+"""
+
+[tracks.neural_perc.automation]
+"instrument.neural_morph" = [
+    [
+    64.0,
+    0.34,
+],
+    [
+    128.0,
+    0.76,
+],
+    [
+    176.0,
+    0.92,
+],
+    [
+    208.0,
+    0.45,
+],
+]
+
+[tracks.swarm_kala]
+gain_db = -9.2
+pan = 0.18
+mute = false
+solo = false
+chaos = 0.28
+field_x = 0.28
+field_y = 0.74
+fx = []
+
+[tracks.swarm_kala.instrument]
+kind = "kala"
+
+[tracks.swarm_kala.instrument.params]
+alive = 0.62
+body = 0.64
+cohesion = 0.54
+decay_ms = 820.0
+law = "mycelium"
+matter = "obsidian"
+sub_weight = 0.44
+tension = 0.6
+
+[tracks.swarm_kala.sends]
+
+[[tracks.swarm_kala.clips]]
+kind = "notes"
+start_beats = 80.0
+length_beats = 128.0
+notes = """
+0.50  Bb2  0.40  0.72
+2.00  F3   0.35  0.66
+3.50  Db3  0.40  0.70
+5.00  Ab2  0.38  0.68
+6.50  C3   0.35  0.64
+"""
+loop_beats = 8.0
+
+[tracks.swarm_kala.automation]
+
+[returns]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 0.75
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = -1.18
+low_shelf_hz = 110.0
+mid_db = 0.17
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 9.09
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -10.55
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.3
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

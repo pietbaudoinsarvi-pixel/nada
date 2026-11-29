@@ -94,6 +94,9 @@ pub struct StillnessState {
     hold: f32,
     /// Where and when the last stone fell, so a dragging hand leaves a smooth trail.
     stone: crate::pool::StoneTrail,
+    /// Smoothed 12-neuron Field Attractor Structure↔Chaos tension and Osho pause depth (0..1).
+    chaos_pull: f32,
+    pause_depth: f32,
 }
 
 impl Default for StillnessState {
@@ -110,11 +113,34 @@ impl Default for StillnessState {
             at: [0.5; 2],
             hold: 0.,
             stone: crate::pool::StoneTrail::default(),
+            chaos_pull: 0.,
+            pause_depth: 0.,
         }
     }
 }
 
 impl StillnessState {
+    /// Gently absorb the 12-neuron Field Attractor telemetry so the Shesha wave breathes with it.
+    pub fn feed_attractor(&mut self, chaos_pull: f32, pause_depth: f32, dt: f32) {
+        let dt = if dt.is_finite() {
+            dt.clamp(0., 0.25)
+        } else {
+            0.
+        };
+        let c = if chaos_pull.is_finite() {
+            chaos_pull.clamp(0., 1.)
+        } else {
+            0.
+        };
+        let p = if pause_depth.is_finite() {
+            pause_depth.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.chaos_pull = toward(self.chaos_pull, c, dt, 0.35);
+        self.pause_depth = toward(self.pause_depth, p, dt, 0.45);
+    }
+
     /// Take in the newest master levels and move time on by `dt` seconds.
     pub fn feed(&mut self, peak: [f32; 2], rms: [f32; 2], dt: f32) {
         let dt = if dt.is_finite() {
@@ -368,14 +394,17 @@ fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState) {
     let span = rect.width().min(rect.height());
     let energy = (state.energy[0] + state.energy[1]) / 2.;
     let breath = 0.5 + 0.5 * (TAU * state.turn(7.)).sin();
-    // The rings open sideways as the two ears drift apart.
-    let spread = vec2(1. + 0.5 * state.width, 1.);
+    let chaos = state.chaos_pull;
+    let stillness_breath = state.pause_depth;
+    // The rings open sideways as the two ears drift apart and widen serenely during Osho pauses.
+    let spread = vec2(1. + 0.5 * state.width + 0.14 * stillness_breath, 1.);
 
-    if energy > 0. {
+    if energy > 0. || stillness_breath > 0.05 {
+        let halo_a = (energy * (0.10 + 0.03 * breath) + stillness_breath * 0.04).min(0.18);
         painter.add(halo(
             center,
-            spread * span * (0.26 + 0.1 * energy),
-            MOLTEN.gamma_multiply(energy * (0.10 + 0.03 * breath)),
+            spread * span * (0.26 + 0.1 * energy + 0.06 * stillness_breath),
+            MOLTEN.gamma_multiply(halo_a),
         ));
     }
     for ring in 0..RINGS {
@@ -390,6 +419,7 @@ fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState) {
     }
 
     // The newest energy lives at the centre and travels outward: left ear left, right ear right.
+    // When the 12-neuron Echo-State Attractor wakes chaos, a subtle 3rd harmonic ripple enters.
     let (flow, drift) = (state.turn(9.), state.turn(14.));
     let serpent = |lag: f32, scale: f32| -> Vec<Pos2> {
         const POINTS: usize = 180;
@@ -400,7 +430,8 @@ fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState) {
                 let heard = state.remembered(u.abs() * (RIBBON - 1) as f32, pan);
                 let swell = (1. - u * u).powf(1.5) * (0.05 + 0.95 * heard);
                 let wave = 0.7 * (TAU * (1.3 * u - flow) + lag).sin()
-                    + 0.3 * (TAU * (2.9 * u + drift) - lag).sin();
+                    + 0.3 * (TAU * (2.9 * u + drift) - lag).sin()
+                    + 0.22 * chaos * (TAU * (5.1 * u - flow * 1.7) + lag * 1.4).sin();
                 center + vec2(u * rect.width() * 0.42, scale * swell * wave * span * 0.11)
             })
             .collect()
@@ -551,6 +582,12 @@ impl Studio {
                 law: knob(device, "law") as u8,
             });
         let title = crate::title(&doc);
+        let dt = ctx.input(|i| i.stable_dt);
+        self.stillness_state.feed_attractor(
+            self.position.field.chaos_pull,
+            self.position.field.pause_depth,
+            dt,
+        );
         let scene = StillnessScene {
             title: &title,
             seconds: self.position.beat * 60. / doc.project.tempo_bpm,

@@ -614,3 +614,11 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 **Wat doen we met de 5 echte gebruikersbugs die Astra 6.2 net in ronde 23 vond?**
 
 > (Recommended) Laat Sol 6.2 die 5 echte gebruikersbugs eerst snel fixen (o.a. alien_sparks nootlengte, RAVE stereo-writer, 2 slider-randgevallen) en start tegelijk de 5-modellen estafette
+
+### 124
+
+> haha ik geloof het wel bouw maar ik laat de agent (laten we hem agent nada noemen) me wel informeren. Misschien is het handig ook een info schermpje aan en uit te kunnen zetten wat over alle knopjes info geeft als je je muis erop houd dat heeft ableton ook. MAar je kan ook gewoon agent nada ff vragen natuurlijk die moet alles weten over het programma
+
+### 125
+
+> en commit maar idd

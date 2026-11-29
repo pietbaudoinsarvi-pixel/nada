@@ -750,7 +750,11 @@ key = "F minor"
         let default_proj = Project::default();
         assert!(!default_proj.has_tide_or_warp());
         assert_eq!(default_proj.tide_at_beat(12.0), 0.5);
-        assert!(default_proj.track_chaos_at(&Track::default(), 12.0).is_none());
+        assert!(
+            default_proj
+                .track_chaos_at(&Track::default(), 12.0)
+                .is_none()
+        );
     }
     #[test]
     fn aggregates_types_names_knob_ranges_and_multiple_note_errors() {

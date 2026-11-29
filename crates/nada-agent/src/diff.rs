@@ -15,10 +15,23 @@ pub struct ProjectDiff {
 }
 
 fn values_equal(a: &TomlValue, b: &TomlValue) -> bool {
+    let int_eq_float = |i: i64, f: f64| -> bool {
+        f.is_finite()
+            && f.fract() == 0.0
+            && f >= (i64::MIN as f64)
+            && f < 9_223_372_036_854_775_808.0
+            && (f as i64) == i
+            && (i as f64) == f
+    };
     match (a, b) {
         (TomlValue::String(x), TomlValue::String(y)) => x.value() == y.value(),
         (TomlValue::Integer(x), TomlValue::Integer(y)) => x.value() == y.value(),
-        (TomlValue::Float(x), TomlValue::Float(y)) => x.value().to_bits() == y.value().to_bits(),
+        (TomlValue::Float(x), TomlValue::Float(y)) => {
+            let (fx, fy) = (*x.value(), *y.value());
+            (fx == 0.0 && fy == 0.0) || fx.to_bits() == fy.to_bits()
+        }
+        (TomlValue::Integer(x), TomlValue::Float(y)) => int_eq_float(*x.value(), *y.value()),
+        (TomlValue::Float(x), TomlValue::Integer(y)) => int_eq_float(*y.value(), *x.value()),
         (TomlValue::Boolean(x), TomlValue::Boolean(y)) => x.value() == y.value(),
         (TomlValue::Datetime(x), TomlValue::Datetime(y)) => x.value() == y.value(),
         (TomlValue::Array(x), TomlValue::Array(y)) => {
@@ -271,10 +284,60 @@ impl ProjectDiff {
 /// touched the same value; tables and inline tables merge key by key, so different
 /// tracks or knobs never clash.
 pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    merge_with_policy(base, ours, theirs, false)
+}
+
+/// Apply a chronologically newer draft (`ours`) on top of an immediately preceding
+/// preview (`theirs`) that was just kept in the same turn: disjoint edits in `theirs`
+/// stay intact while `ours` wins when both modified the same leaf setting from `base`.
+pub(crate) fn merge_sequential(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    merge_with_policy(base, ours, theirs, true)
+}
+
+fn doc_tempo(doc: &DocumentMut) -> Option<f64> {
+    doc.get("tempo_bpm")
+        .and_then(|i| i.as_float().or_else(|| i.as_integer().map(|v| v as f64)))
+        .filter(|v| v.is_finite())
+}
+
+fn effective_merged_tempo(
+    base: &DocumentMut,
+    ours: &DocumentMut,
+    theirs: &DocumentMut,
+    prefer_ours_on_conflict: bool,
+) -> f64 {
+    let b = doc_tempo(base).unwrap_or(120.0);
+    let m = doc_tempo(ours).unwrap_or(120.0);
+    let t = doc_tempo(theirs).unwrap_or(120.0);
+    let chosen = if m.to_bits() == b.to_bits() {
+        t
+    } else if t.to_bits() == b.to_bits() || prefer_ours_on_conflict {
+        m
+    } else {
+        t
+    };
+    chosen.clamp(1.0, 999.0)
+}
+
+fn merge_with_policy(
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    prefer_ours_on_conflict: bool,
+) -> Option<String> {
     let base: DocumentMut = base.parse().ok()?;
     let ours: DocumentMut = ours.parse().ok()?;
     let mut merged: DocumentMut = theirs.parse().ok()?;
-    merge_table(base.as_table(), ours.as_table(), merged.as_table_mut())?;
+    let tempo_bpm = effective_merged_tempo(&base, &ours, &merged, prefer_ours_on_conflict);
+    merge_table(
+        base.as_table(),
+        ours.as_table(),
+        merged.as_table_mut(),
+        prefer_ours_on_conflict,
+        true,
+        tempo_bpm,
+    )?;
+    reconcile_merged_root(&mut merged, &ours, prefer_ours_on_conflict)?;
     Some(merged.to_string())
 }
 
@@ -287,57 +350,1023 @@ fn as_owned_table(item: Option<&Item>) -> Option<Table> {
     }
 }
 
-fn merge_inline_table(
-    base: &InlineTable,
-    ours: &InlineTable,
-    theirs: &mut InlineTable,
-) -> Option<()> {
-    let same = |a: Option<&TomlValue>, b: Option<&TomlValue>| match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => values_equal(x, y),
-        _ => false,
+fn as_string_vec(item: Option<&Item>) -> Option<Vec<String>> {
+    match item {
+        None => Some(Vec::new()),
+        Some(item) => string_list(Some(item)),
+    }
+}
+
+enum ListAttempt {
+    NotApplicable,
+    Merged(Item),
+    Conflict,
+}
+
+/// Insert elements of `donor` that belong to `to_insert` into `out`, preserving relative position
+/// before the next surviving anchor in `out` (or appending at the tail when placed after all anchors).
+fn insert_with_anchors<K: Ord + Clone>(out: &mut Vec<K>, donor: &[K], to_insert: &BTreeSet<K>) {
+    for (idx, k) in donor.iter().enumerate() {
+        if !to_insert.contains(k) || out.contains(k) {
+            continue;
+        }
+        if let Some(pos) = donor[idx + 1..]
+            .iter()
+            .find_map(|after| out.iter().position(|existing| existing == after))
+        {
+            out.insert(pos, k.clone());
+        } else {
+            out.push(k.clone());
+        }
+    }
+}
+
+/// Three-way order-preserving merge of unique key sequences (`order`, `return_order`, `fx`, `links`).
+fn merge_ordered_keys<K: Ord + Clone>(
+    old_v: &[K],
+    mine_v: &[K],
+    other_v: &[K],
+    prefer_ours_on_conflict: bool,
+) -> Option<Vec<K>> {
+    let old_set: BTreeSet<K> = old_v.iter().cloned().collect();
+    let mine_set: BTreeSet<K> = mine_v.iter().cloned().collect();
+    let other_set: BTreeSet<K> = other_v.iter().cloned().collect();
+
+    let common_in = |list: &[K]| -> Vec<K> {
+        list.iter()
+            .filter(|k| old_set.contains(k) && mine_set.contains(k) && other_set.contains(k))
+            .cloned()
+            .collect()
     };
-    let keys: BTreeSet<String> = base
-        .iter()
-        .chain(ours.iter())
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in keys {
-        let (old, mine) = (base.get(&key), ours.get(&key));
-        let other = theirs.get(&key);
-        if same(old, mine) || same(mine, other) {
-            continue;
+    let old_c = common_in(old_v);
+    let mine_c = common_in(mine_v);
+    let other_c = common_in(other_v);
+    let mine_reordered = mine_c != old_c;
+    let other_reordered = other_c != old_c;
+
+    if mine_reordered && other_reordered && mine_c != other_c && !prefer_ours_on_conflict {
+        return None;
+    }
+
+    if mine_reordered && (!other_reordered || prefer_ours_on_conflict) {
+        let removed_by_other: BTreeSet<K> = old_v
+            .iter()
+            .filter(|k| !other_set.contains(*k))
+            .cloned()
+            .collect();
+        let mut out: Vec<K> = mine_v
+            .iter()
+            .filter(|k| !removed_by_other.contains(*k))
+            .cloned()
+            .collect();
+        let added_by_other: BTreeSet<K> = other_v
+            .iter()
+            .filter(|k| !old_set.contains(*k))
+            .cloned()
+            .collect();
+        insert_with_anchors(&mut out, other_v, &added_by_other);
+        Some(out)
+    } else {
+        let removed_by_mine: BTreeSet<K> = old_v
+            .iter()
+            .filter(|k| !mine_set.contains(*k))
+            .cloned()
+            .collect();
+        let mut out: Vec<K> = other_v
+            .iter()
+            .filter(|k| !removed_by_mine.contains(*k))
+            .cloned()
+            .collect();
+        let added_by_mine: BTreeSet<K> = mine_v
+            .iter()
+            .filter(|k| !old_set.contains(*k))
+            .cloned()
+            .collect();
+        insert_with_anchors(&mut out, mine_v, &added_by_mine);
+        Some(out)
+    }
+}
+
+fn merge_string_list(
+    old: Option<&Item>,
+    mine: &Item,
+    other: Option<&Item>,
+    prefer_ours_on_conflict: bool,
+) -> ListAttempt {
+    let (Some(old_v), Some(mine_v), Some(other_v)) = (
+        as_string_vec(old),
+        string_list(Some(mine)),
+        as_string_vec(other),
+    ) else {
+        return ListAttempt::NotApplicable;
+    };
+    let Some(merged_strs) = merge_ordered_keys(&old_v, &mine_v, &other_v, prefer_ours_on_conflict)
+    else {
+        return ListAttempt::Conflict;
+    };
+    let mut arr = toml_edit::Array::new();
+    for s in merged_strs {
+        arr.push(s);
+    }
+    ListAttempt::Merged(Item::Value(TomlValue::Array(arr)))
+}
+
+fn is_nonempty_table_array(item: Option<&Item>) -> bool {
+    match item {
+        Some(Item::ArrayOfTables(_)) => true,
+        Some(Item::Value(TomlValue::Array(arr))) => {
+            !arr.is_empty() && arr.iter().all(|v| v.as_inline_table().is_some())
         }
-        if same(old, other) {
-            match (mine, theirs.get_mut(&key)) {
-                (Some(val), Some(slot)) => *slot = val.clone(),
-                (Some(val), None) => {
-                    theirs.insert_formatted(ours.key(&key)?, val.clone());
+        _ => false,
+    }
+}
+
+pub(crate) fn as_table_list(item: Option<&Item>) -> Option<Vec<Table>> {
+    match item {
+        None => Some(Vec::new()),
+        Some(Item::ArrayOfTables(aot)) => Some(aot.iter().cloned().collect()),
+        Some(Item::Value(TomlValue::Array(arr)))
+            if arr.iter().all(|v| v.as_inline_table().is_some()) =>
+        {
+            Some(
+                arr.iter()
+                    .filter_map(|v| v.as_inline_table().map(|it| it.clone().into_table()))
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn table_to_inline(table: &Table) -> InlineTable {
+    let mut out = InlineTable::new();
+    for (k, item) in table.iter() {
+        match item {
+            Item::Value(v) => {
+                out.insert(k, v.clone());
+            }
+            Item::Table(sub) => {
+                out.insert(k, TomlValue::InlineTable(table_to_inline(sub)));
+            }
+            Item::ArrayOfTables(aot) => {
+                let mut arr = toml_edit::Array::new();
+                for t in aot.iter() {
+                    arr.push(TomlValue::InlineTable(table_to_inline(t)));
                 }
-                (None, _) => {
-                    theirs.remove(&key);
+                out.insert(k, TomlValue::Array(arr));
+            }
+            Item::None => {}
+        }
+    }
+    out
+}
+
+fn clear_table_positions(table: &mut Table) {
+    table.set_position(None);
+    for (_, item) in table.iter_mut() {
+        clear_item_positions(item);
+    }
+}
+
+fn clear_item_positions(item: &mut Item) {
+    match item {
+        Item::Table(sub) => clear_table_positions(sub),
+        Item::ArrayOfTables(aot) => {
+            for sub in aot.iter_mut() {
+                clear_table_positions(sub);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fresh_item(item: &Item) -> Item {
+    let mut cloned = item.clone();
+    clear_item_positions(&mut cloned);
+    cloned
+}
+
+pub(crate) fn tables_to_item(tables: Vec<Table>, prefer_inline: bool) -> Item {
+    if prefer_inline {
+        let mut arr = toml_edit::Array::new();
+        for t in &tables {
+            arr.push(TomlValue::InlineTable(table_to_inline(t)));
+        }
+        Item::Value(TomlValue::Array(arr))
+    } else {
+        let mut aot = toml_edit::ArrayOfTables::new();
+        for mut t in tables {
+            clear_table_positions(&mut t);
+            aot.push(t);
+        }
+        Item::ArrayOfTables(aot)
+    }
+}
+
+pub(crate) fn table_eq(a: &Table, b: &Table) -> bool {
+    items_equal(&Item::Table(a.clone()), &Item::Table(b.clone()))
+}
+
+fn merge_keyed_tables<K: Ord + Clone>(
+    old_list: &[Table],
+    mine_list: &[Table],
+    other_list: &[Table],
+    key_fn: impl Fn(&Table) -> Option<K>,
+    prefer_ours_on_conflict: bool,
+    tempo_bpm: f64,
+) -> Option<Vec<Table>> {
+    let build = |list: &[Table]| -> Option<(Vec<K>, BTreeMap<K, Table>)> {
+        let mut order = Vec::with_capacity(list.len());
+        let mut map = BTreeMap::new();
+        for t in list {
+            let k = key_fn(t)?;
+            if map.insert(k.clone(), t.clone()).is_some() {
+                return None;
+            }
+            order.push(k);
+        }
+        Some((order, map))
+    };
+    let (old_order, old_map) = build(old_list)?;
+    let (mine_order, mine_map) = build(mine_list)?;
+    let (other_order, other_map) = build(other_list)?;
+
+    // Build merged sequence order via 3-way anchor-aware ordering, while keeping any key that
+    // `ours` modified over a `theirs` deletion when `prefer_ours_on_conflict` is active.
+    let mut keys_in_order = merge_ordered_keys(
+        &old_order,
+        &mine_order,
+        &other_order,
+        prefer_ours_on_conflict,
+    )?;
+    if prefer_ours_on_conflict {
+        let resurrected: BTreeSet<K> = mine_order
+            .iter()
+            .filter(|k| {
+                !other_map.contains_key(*k)
+                    && old_map.get(*k).is_some_and(|o| !table_eq(o, &mine_map[*k]))
+            })
+            .cloned()
+            .collect();
+        if !resurrected.is_empty() {
+            insert_with_anchors(&mut keys_in_order, &mine_order, &resurrected);
+        }
+    } else {
+        // Check for delete-vs-modify conflicts on keys omitted by `merge_ordered_keys`.
+        for (k, old_t) in &old_map {
+            match (mine_map.get(k), other_map.get(k)) {
+                (None, Some(th)) if !table_eq(old_t, th) => return None,
+                (Some(mi), None) if !table_eq(old_t, mi) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for k in keys_in_order {
+        let (old_t, mine_t, other_t) = (old_map.get(&k), mine_map.get(&k), other_map.get(&k));
+        match (old_t, mine_t, other_t) {
+            (Some(o), None, Some(th)) => {
+                if table_eq(o, th) || prefer_ours_on_conflict {
+                    continue;
+                }
+                return None;
+            }
+            (Some(o), Some(mi), None) => {
+                if table_eq(o, mi) {
+                    continue;
+                }
+                if prefer_ours_on_conflict {
+                    out.push(mi.clone());
+                    continue;
+                }
+                return None;
+            }
+            (_, None, None) => {}
+            (None, Some(mi), None) => out.push(mi.clone()),
+            (None, None, Some(th)) => out.push(th.clone()),
+            (_, Some(mi), Some(th)) => {
+                if table_eq(mi, th) {
+                    out.push(th.clone());
+                } else {
+                    let base_t = old_t.cloned().unwrap_or_default();
+                    let mut merged_t = th.clone();
+                    merge_table(
+                        &base_t,
+                        mi,
+                        &mut merged_t,
+                        prefer_ours_on_conflict,
+                        false,
+                        tempo_bpm,
+                    )?;
+                    out.push(merged_t);
                 }
             }
-            continue;
         }
-        match (
-            old.and_then(TomlValue::as_inline_table),
-            mine.and_then(TomlValue::as_inline_table),
-            theirs
-                .get_mut(&key)
-                .and_then(TomlValue::as_inline_table_mut),
+    }
+    Some(out)
+}
+
+fn table_num(t: &Table, key: &str) -> Option<f64> {
+    t.get(key)
+        .and_then(|i| i.as_float().or_else(|| i.as_integer().map(|v| v as f64)))
+}
+
+fn merge_table_list(
+    key: &str,
+    old: Option<&Item>,
+    mine: Option<&Item>,
+    other: Option<&Item>,
+    prefer_ours_on_conflict: bool,
+    tempo_bpm: f64,
+) -> ListAttempt {
+    if !is_nonempty_table_array(old)
+        && !is_nonempty_table_array(mine)
+        && !is_nonempty_table_array(other)
+    {
+        return ListAttempt::NotApplicable;
+    }
+    let (Some(old_list), Some(mine_list), Some(other_list)) = (
+        as_table_list(old),
+        as_table_list(mine),
+        as_table_list(other),
+    ) else {
+        return ListAttempt::NotApplicable;
+    };
+    let prefer_inline = matches!(other, Some(Item::Value(TomlValue::Array(_))))
+        || (other.is_none() && matches!(mine, Some(Item::Value(TomlValue::Array(_)))));
+
+    // 1. Named effect chains (`fx`): merge by unique `"name"`.
+    let all_named = (!mine_list.is_empty() || !other_list.is_empty())
+        && old_list
+            .iter()
+            .chain(mine_list.iter())
+            .chain(other_list.iter())
+            .all(|t| t.get("name").and_then(Item::as_str).is_some());
+    if all_named {
+        return match merge_keyed_tables(
+            &old_list,
+            &mine_list,
+            &other_list,
+            |t| t.get("name").and_then(Item::as_str).map(str::to_owned),
+            prefer_ours_on_conflict,
+            tempo_bpm,
         ) {
-            (Some(old), Some(mine), Some(other)) => merge_inline_table(old, mine, other)?,
-            (None, Some(mine), Some(other)) => {
-                merge_inline_table(&InlineTable::new(), mine, other)?
+            Some(merged) => ListAttempt::Merged(tables_to_item(merged, prefer_inline)),
+            None => ListAttempt::Conflict,
+        };
+    }
+
+    // 2. Field warp links (`links`): merge by `(from, to)`.
+    if key == "links" {
+        return match merge_keyed_tables(
+            &old_list,
+            &mine_list,
+            &other_list,
+            |t| {
+                Some((
+                    t.get("from")?.as_str()?.to_owned(),
+                    t.get("to")?.as_str()?.to_owned(),
+                ))
+            },
+            prefer_ours_on_conflict,
+            tempo_bpm,
+        ) {
+            Some(merged) => ListAttempt::Merged(tables_to_item(merged, prefer_inline)),
+            None => ListAttempt::Conflict,
+        };
+    }
+
+    // 3. Global Tide curve (`tide`): merge by lossless `f64::to_bits` (`+0.0` canonicalized),
+    // sort ascending, reject strict frame collisions, and preserve both points on sequential
+    // merges via 1-frame nudge in `reconcile_merged_root`.
+    if key == "tide" {
+        let exact_beat_bits = |t: &Table| -> Option<u64> {
+            let b = table_num(t, "beat")?;
+            let f = b * (60.0 * 48_000.0 / tempo_bpm);
+            if !b.is_finite() || b < 0.0 || f >= (1u64 << 53) as f64 {
+                return None;
             }
-            _ => return None,
+            let canon = if b == 0.0 { 0.0 } else { b };
+            Some(canon.to_bits())
+        };
+        let frame_of = |t: &Table| -> Option<u64> {
+            let b = table_num(t, "beat")?;
+            let f = b * (60.0 * 48_000.0 / tempo_bpm);
+            (b.is_finite() && b >= 0.0 && f < (1u64 << 53) as f64).then(|| f.round() as u64)
+        };
+        return match merge_keyed_tables(
+            &old_list,
+            &mine_list,
+            &other_list,
+            exact_beat_bits,
+            prefer_ours_on_conflict,
+            tempo_bpm,
+        ) {
+            Some(mut merged) => {
+                merged.sort_by(|a, b| {
+                    let ba = table_num(a, "beat").unwrap_or(0.0);
+                    let bb = table_num(b, "beat").unwrap_or(0.0);
+                    ba.total_cmp(&bb)
+                });
+                if !prefer_ours_on_conflict {
+                    for pair in merged.windows(2) {
+                        let (Some(fa), Some(fb)) = (frame_of(&pair[0]), frame_of(&pair[1])) else {
+                            return ListAttempt::Conflict;
+                        };
+                        if fb <= fa {
+                            return ListAttempt::Conflict;
+                        }
+                    }
+                }
+                ListAttempt::Merged(tables_to_item(merged, prefer_inline))
+            }
+            None => ListAttempt::Conflict,
+        };
+    }
+
+    // 4. General multiset + per-clip field-level 3-way merge (`clips`, etc.).
+    let multiset_diff = |base: &[Table], side: &[Table]| -> (Vec<Table>, Vec<Table>) {
+        let mut used = vec![false; side.len()];
+        let mut removed = Vec::new();
+        for b in base {
+            if let Some(idx) = side
+                .iter()
+                .enumerate()
+                .position(|(i, s)| !used[i] && table_eq(b, s))
+            {
+                used[idx] = true;
+            } else {
+                removed.push(b.clone());
+            }
+        }
+        let added = side
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !used[*i])
+            .map(|(_, s)| s.clone())
+            .collect();
+        (removed, added)
+    };
+
+    let (removed_by_mine, added_by_mine) = multiset_diff(&old_list, &mine_list);
+    let (removed_by_other, added_by_other) = multiset_diff(&old_list, &other_list);
+
+    let clip_slot_same = |a: &Table, b: &Table| -> bool {
+        match (
+            a.get("kind").and_then(Item::as_str),
+            b.get("kind").and_then(Item::as_str),
+            table_num(a, "start_beats"),
+            table_num(b, "start_beats"),
+        ) {
+            (Some(ka), Some(kb), Some(sa), Some(sb)) => ka == kb && (sa - sb).abs() < 1e-6,
+            _ => false,
+        }
+    };
+    let clip_content_loose = |a: &Table, b: &Table| -> bool {
+        let Some(ka) = a.get("kind").and_then(Item::as_str) else {
+            return false;
+        };
+        if b.get("kind").and_then(Item::as_str) != Some(ka) {
+            return false;
+        }
+        match ka {
+            "notes" => match (
+                a.get("notes").and_then(Item::as_str),
+                b.get("notes").and_then(Item::as_str),
+            ) {
+                (Some(na), Some(nb)) => !na.trim().is_empty() && na.trim() == nb.trim(),
+                _ => false,
+            },
+            "audio" => match (
+                a.get("sound").and_then(Item::as_str),
+                b.get("sound").and_then(Item::as_str),
+            ) {
+                (Some(sa), Some(sb)) => {
+                    !sa.is_empty()
+                        && sa == sb
+                        && (table_num(a, "offset_s").unwrap_or(0.0)
+                            - table_num(b, "offset_s").unwrap_or(0.0))
+                        .abs()
+                            < 1e-6
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    };
+    let clip_body_same = |a: &Table, b: &Table| -> bool {
+        if !clip_content_loose(a, b) {
+            return false;
+        }
+        let len_same = match (table_num(a, "length_beats"), table_num(b, "length_beats")) {
+            (Some(la), Some(lb)) => (la - lb).abs() < 1e-6,
+            _ => false,
+        };
+        if !len_same {
+            return false;
+        }
+        match a.get("kind").and_then(Item::as_str) {
+            Some("notes") => {
+                let la = table_num(a, "loop_beats");
+                let lb = table_num(b, "loop_beats");
+                match (la, lb) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+                    _ => false,
+                }
+            }
+            Some("audio") => {
+                let bool_field =
+                    |t: &Table, k: &str| t.get(k).and_then(Item::as_bool).unwrap_or(false);
+                bool_field(a, "loop_on") == bool_field(b, "loop_on")
+                    && bool_field(a, "reverse") == bool_field(b, "reverse")
+                    && bool_field(a, "tempo_fit") == bool_field(b, "tempo_fit")
+                    && (table_num(a, "transpose_semitones").unwrap_or(0.0)
+                        - table_num(b, "transpose_semitones").unwrap_or(0.0))
+                    .abs()
+                        < 1e-6
+            }
+            _ => false,
+        }
+    };
+    let clip_kind_same = |a: &Table, b: &Table| -> bool {
+        matches!(
+            (
+                a.get("kind").and_then(Item::as_str),
+                b.get("kind").and_then(Item::as_str)
+            ),
+            (Some(ka), Some(kb)) if ka == kb
+        )
+    };
+
+    let pair_edits = |removed: &[Table], added: &[Table]| -> Vec<Option<usize>> {
+        let mut r_pair = vec![None; removed.len()];
+        let mut a_used = vec![false; added.len()];
+        // Pass 0: exact same slot AND full body (including `length_beats`) for in-place gain/fade edits.
+        // Pass 1: same full body at a new beat (moved/swapped clips — distinguishes 1-beat vs 2-beat clips
+        //         sharing the same sample BEFORE bare same-slot!).
+        // Pass 2: same loose content (e.g. moved clip whose `length_beats` was also resized).
+        // Pass 3: same slot with edited notes/sound.
+        // Pass 4: single remaining unmatched clip of the same kind.
+        for pass in 0..5 {
+            for ri in 0..removed.len() {
+                if r_pair[ri].is_some() {
+                    continue;
+                }
+                let pred = |x: &Table, y: &Table| match pass {
+                    0 => clip_slot_same(x, y) && clip_body_same(x, y),
+                    1 => clip_body_same(x, y),
+                    2 => clip_content_loose(x, y),
+                    3 => clip_slot_same(x, y),
+                    _ => clip_kind_same(x, y),
+                };
+                if pass == 4 {
+                    let rem_left = r_pair.iter().filter(|p| p.is_none()).count();
+                    let add_left = a_used.iter().filter(|u| !**u).count();
+                    if rem_left != 1 || add_left != 1 {
+                        break;
+                    }
+                }
+                let r_matches = (0..removed.len())
+                    .filter(|&rj| r_pair[rj].is_none() && pred(&removed[rj], &removed[ri]))
+                    .count();
+                if r_matches != 1 {
+                    continue;
+                }
+                let a_cands: Vec<usize> = (0..added.len())
+                    .filter(|&ai| !a_used[ai] && pred(&added[ai], &removed[ri]))
+                    .collect();
+                if a_cands.len() == 1 {
+                    let ai = a_cands[0];
+                    r_pair[ri] = Some(ai);
+                    a_used[ai] = true;
+                }
+            }
+        }
+        r_pair
+    };
+
+    let mine_pairs = pair_edits(&removed_by_mine, &added_by_mine);
+    let other_pairs = pair_edits(&removed_by_other, &added_by_other);
+    let mut mine_add_used = vec![false; added_by_mine.len()];
+    let mut other_add_used = vec![false; added_by_other.len()];
+    let mut other_rem_matched = vec![false; removed_by_other.len()];
+    let mut result = other_list;
+
+    for (ri, r) in removed_by_mine.iter().enumerate() {
+        let m_edit = mine_pairs[ri].map(|ai| {
+            mine_add_used[ai] = true;
+            &added_by_mine[ai]
+        });
+        let ro_idx = removed_by_other
+            .iter()
+            .enumerate()
+            .position(|(j, ro)| !other_rem_matched[j] && table_eq(ro, r));
+
+        if ro_idx.is_none() {
+            // `other` left `r` untouched in `result`.
+            if let Some(pos) = result.iter().position(|x| table_eq(x, r)) {
+                match m_edit {
+                    Some(mine_mod) => result[pos] = mine_mod.clone(),
+                    None => {
+                        result.remove(pos);
+                    }
+                }
+            } else if let Some(mine_mod) = m_edit {
+                result.push(mine_mod.clone());
+            }
+            continue;
+        }
+
+        let ro_i = ro_idx.unwrap();
+        other_rem_matched[ro_i] = true;
+        let o_edit = other_pairs[ro_i].map(|oi| {
+            other_add_used[oi] = true;
+            &added_by_other[oi]
+        });
+
+        match (m_edit, o_edit) {
+            (Some(mine_mod), Some(other_mod)) => {
+                let mut merged_clip = other_mod.clone();
+                let Some(()) = merge_table(
+                    r,
+                    mine_mod,
+                    &mut merged_clip,
+                    prefer_ours_on_conflict,
+                    false,
+                    tempo_bpm,
+                ) else {
+                    return ListAttempt::Conflict;
+                };
+                if let Some(rpos) = result.iter().position(|x| table_eq(x, other_mod)) {
+                    result[rpos] = merged_clip;
+                } else {
+                    result.push(merged_clip);
+                }
+            }
+            (None, Some(other_mod)) => {
+                // `mine` deleted `r`, `other` modified `r`.
+                if !prefer_ours_on_conflict {
+                    return ListAttempt::Conflict;
+                }
+                if let Some(rpos) = result.iter().position(|x| table_eq(x, other_mod)) {
+                    result.remove(rpos);
+                }
+            }
+            (Some(mine_mod), None) => {
+                // `mine` modified `r`, `other` deleted `r`.
+                if !prefer_ours_on_conflict {
+                    return ListAttempt::Conflict;
+                }
+                result.push(mine_mod.clone());
+            }
+            (None, None) => {
+                // Both deleted `r`; in strict mode guard against ambiguous un-paired edits.
+                if !prefer_ours_on_conflict {
+                    let any_unpaired_mine =
+                        (0..added_by_mine.len()).any(|ai| !mine_pairs.contains(&Some(ai)));
+                    let any_unpaired_other =
+                        (0..added_by_other.len()).any(|oi| !other_pairs.contains(&Some(oi)));
+                    if any_unpaired_mine && any_unpaired_other {
+                        return ListAttempt::Conflict;
+                    }
+                }
+            }
+        }
+    }
+
+    for (ai, a) in added_by_mine.iter().enumerate() {
+        if mine_add_used[ai] {
+            continue;
+        }
+        if let Some(oi) = (0..added_by_other.len())
+            .find(|&oi| !other_add_used[oi] && table_eq(&added_by_other[oi], a))
+        {
+            other_add_used[oi] = true;
+            continue;
+        }
+        result.push(a.clone());
+    }
+
+    ListAttempt::Merged(tables_to_item(result, prefer_inline))
+}
+
+fn prune_channel_automation(
+    chan_tbl: &mut dyn toml_edit::TableLike,
+    has_instrument: bool,
+    drum_pads: Option<&BTreeSet<String>>,
+    fx_names: &BTreeSet<String>,
+    send_names: &BTreeSet<String>,
+) {
+    let Some(auto_item) = chan_tbl.get_mut("automation") else {
+        return;
+    };
+    let Some(auto_tbl) = auto_item.as_table_like_mut() else {
+        return;
+    };
+    let stale: Vec<String> = auto_tbl
+        .iter()
+        .filter(|(addr, _)| {
+            let parts: Vec<&str> = addr.split('.').collect();
+            match parts.as_slice() {
+                ["instrument", _] => !has_instrument,
+                ["instrument", "pads", pad, _] => drum_pads.is_none_or(|pads| !pads.contains(*pad)),
+                ["fx", name, _] => !fx_names.contains(*name),
+                ["sends", name, "gain_db"] => !send_names.contains(*name),
+                _ => false,
+            }
+        })
+        .map(|(k, _)| k.to_owned())
+        .collect();
+    for k in stale {
+        auto_tbl.remove(&k);
+    }
+}
+
+fn channel_fx_names(chan_tbl: &dyn toml_edit::TableLike) -> BTreeSet<String> {
+    chan_tbl
+        .get("fx")
+        .and_then(|fx| as_table_list(Some(fx)))
+        .map(|list| {
+            list.into_iter()
+                .filter_map(|t| t.get("name").and_then(Item::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reconcile_merged_root(
+    merged: &mut DocumentMut,
+    ours: &DocumentMut,
+    prefer_ours_on_conflict: bool,
+) -> Option<()> {
+    let track_names: Vec<String> = merged
+        .get("tracks")
+        .and_then(Item::as_table_like)
+        .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
+        .unwrap_or_default();
+    let track_set: BTreeSet<&str> = track_names.iter().map(String::as_str).collect();
+
+    if !track_names.is_empty() || merged.contains_key("order") {
+        let cur_order = string_list(merged.get("order")).unwrap_or_default();
+        let ours_order = string_list(ours.get("order")).unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let mut fixed_order = Vec::new();
+        for name in &cur_order {
+            if track_set.contains(name.as_str()) && seen.insert(name.clone()) {
+                fixed_order.push(name.clone());
+            }
+        }
+        let missing_in_ours: BTreeSet<String> = ours_order
+            .iter()
+            .filter(|n| track_set.contains(n.as_str()) && !seen.contains(*n))
+            .cloned()
+            .collect();
+        if !missing_in_ours.is_empty() {
+            insert_with_anchors(&mut fixed_order, &ours_order, &missing_in_ours);
+            seen.extend(missing_in_ours);
+        }
+        for name in &track_names {
+            if seen.insert(name.clone()) {
+                fixed_order.push(name.clone());
+            }
+        }
+        if fixed_order != cur_order || (!track_names.is_empty() && !merged.contains_key("order")) {
+            let mut arr = toml_edit::Array::new();
+            for s in fixed_order {
+                arr.push(s);
+            }
+            merged["order"] = Item::Value(TomlValue::Array(arr));
+        }
+    }
+
+    let return_names: Vec<String> = merged
+        .get("returns")
+        .and_then(Item::as_table_like)
+        .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
+        .unwrap_or_default();
+    let return_set: BTreeSet<&str> = return_names.iter().map(String::as_str).collect();
+
+    if let Some(cur_ret_order) = string_list(merged.get("return_order"))
+        && !cur_ret_order.is_empty()
+    {
+        if return_names.is_empty() {
+            merged.remove("return_order");
+        } else {
+            let ours_ret = string_list(ours.get("return_order")).unwrap_or_default();
+            let mut seen = BTreeSet::new();
+            let mut fixed_ret = Vec::new();
+            for name in &cur_ret_order {
+                if return_set.contains(name.as_str()) && seen.insert(name.clone()) {
+                    fixed_ret.push(name.clone());
+                }
+            }
+            let missing_in_ours: BTreeSet<String> = ours_ret
+                .iter()
+                .filter(|n| return_set.contains(n.as_str()) && !seen.contains(*n))
+                .cloned()
+                .collect();
+            if !missing_in_ours.is_empty() {
+                insert_with_anchors(&mut fixed_ret, &ours_ret, &missing_in_ours);
+                seen.extend(missing_in_ours);
+            }
+            for name in &return_names {
+                if seen.insert(name.clone()) {
+                    fixed_ret.push(name.clone());
+                }
+            }
+            if fixed_ret != cur_ret_order {
+                let mut arr = toml_edit::Array::new();
+                for s in fixed_ret {
+                    arr.push(s);
+                }
+                merged["return_order"] = Item::Value(TomlValue::Array(arr));
+            }
+        }
+    }
+
+    if prefer_ours_on_conflict {
+        if let Some(links_item) = merged.get("links").cloned()
+            && let Some(links) = as_table_list(Some(&links_item))
+        {
+            let prefer_inline = matches!(links_item, Item::Value(TomlValue::Array(_)));
+            let valid_links: Vec<Table> = links
+                .into_iter()
+                .filter(|t| {
+                    let from = t.get("from").and_then(Item::as_str).unwrap_or("");
+                    let to = t.get("to").and_then(Item::as_str).unwrap_or("");
+                    !from.is_empty()
+                        && from != to
+                        && track_set.contains(from)
+                        && track_set.contains(to)
+                })
+                .collect();
+            if valid_links.is_empty() {
+                merged.remove("links");
+            } else {
+                merged["links"] = tables_to_item(valid_links, prefer_inline);
+            }
+        }
+
+        let reconcile_channel_tbl = |tr_tbl: &mut Table, is_track: bool| {
+            if is_track
+                && let Some(sends_item) = tr_tbl.get_mut("sends")
+                && let Some(sends_tbl) = sends_item.as_table_like_mut()
+            {
+                let stale: Vec<String> = sends_tbl
+                    .iter()
+                    .filter(|(k, _)| !return_set.contains(*k))
+                    .map(|(k, _)| k.to_owned())
+                    .collect();
+                for k in stale {
+                    sends_tbl.remove(&k);
+                }
+            }
+            // Tracks, returns, AND master can all carry compressor/symbiosis sidechains!
+            if let Some(fx_item) = tr_tbl.get("fx").cloned()
+                && let Some(mut fx_list) = as_table_list(Some(&fx_item))
+            {
+                let prefer_inline = matches!(fx_item, Item::Value(TomlValue::Array(_)));
+                let mut changed = false;
+                for fx in &mut fx_list {
+                    if let Some(sc) = fx.get("sidechain").and_then(Item::as_str)
+                        && !track_set.contains(sc)
+                    {
+                        fx.remove("sidechain");
+                        changed = true;
+                    }
+                }
+                if changed && let Some(slot) = tr_tbl.get_mut("fx") {
+                    *slot = tables_to_item(fx_list, prefer_inline);
+                }
+            }
+            let has_inst = is_track
+                && tr_tbl
+                    .get("instrument")
+                    .and_then(Item::as_table_like)
+                    .is_some();
+            let drum_pads = is_track
+                .then(|| {
+                    tr_tbl
+                        .get("instrument")
+                        .and_then(Item::as_table_like)
+                        .filter(|inst| inst.get("kind").and_then(Item::as_str) == Some("drums"))
+                        .map(|inst| {
+                            inst.get("pads")
+                                .and_then(Item::as_table_like)
+                                .map(|p| p.iter().map(|(k, _)| k.to_owned()).collect())
+                                .unwrap_or_default()
+                        })
+                })
+                .flatten();
+            let fx_names = channel_fx_names(tr_tbl);
+            let send_names: BTreeSet<String> = if is_track {
+                tr_tbl
+                    .get("sends")
+                    .and_then(Item::as_table_like)
+                    .map(|s| s.iter().map(|(k, _)| k.to_owned()).collect())
+                    .unwrap_or_default()
+            } else {
+                BTreeSet::new()
+            };
+            prune_channel_automation(tr_tbl, has_inst, drum_pads.as_ref(), &fx_names, &send_names);
+        };
+        let reconcile_channel_item = |item: &mut Item, is_track: bool| match item {
+            Item::Table(tbl) => reconcile_channel_tbl(tbl, is_track),
+            Item::Value(TomlValue::InlineTable(inline)) => {
+                let mut promoted = inline.clone().into_table();
+                reconcile_channel_tbl(&mut promoted, is_track);
+                *inline = table_to_inline(&promoted);
+            }
+            _ => {}
+        };
+        let reconcile_group = |root: &mut DocumentMut, section: &str, is_track: bool| {
+            let Some(sec_item) = root.get_mut(section) else {
+                return;
+            };
+            match sec_item {
+                Item::Table(tbl) => {
+                    for (_, ch_item) in tbl.iter_mut() {
+                        reconcile_channel_item(ch_item, is_track);
+                    }
+                }
+                Item::Value(TomlValue::InlineTable(inline)) => {
+                    let mut promoted = inline.clone().into_table();
+                    for (_, ch_item) in promoted.iter_mut() {
+                        reconcile_channel_item(ch_item, is_track);
+                    }
+                    *inline = table_to_inline(&promoted);
+                }
+                _ => {}
+            }
+        };
+
+        reconcile_group(merged, "tracks", true);
+        reconcile_group(merged, "returns", false);
+        if let Some(master_item) = merged.get_mut("master") {
+            reconcile_channel_item(master_item, false);
+        }
+    }
+
+    if let Some(tide_item) = merged.get("tide").cloned()
+        && let Some(tide_list) = as_table_list(Some(&tide_item))
+    {
+        let prefer_inline = matches!(tide_item, Item::Value(TomlValue::Array(_)));
+        let tempo = doc_tempo(merged).unwrap_or(120.0).clamp(1.0, 999.0);
+        let frames_per_beat = 60.0 * 48_000.0 / tempo;
+        let frame_at = |beat: f64| (beat * frames_per_beat).round() as u64;
+        if !prefer_ours_on_conflict {
+            let mut prev_frame: Option<u64> = None;
+            for pt in &tide_list {
+                let b = table_num(pt, "beat").filter(|b| b.is_finite() && *b >= 0.0)?;
+                if b * frames_per_beat >= (1u64 << 53) as f64 {
+                    return None;
+                }
+                let f = frame_at(b);
+                if prev_frame.is_some_and(|pf| f <= pf) {
+                    return None;
+                }
+                prev_frame = Some(f);
+            }
+        } else {
+            let mut adjusted: Vec<Table> = Vec::with_capacity(tide_list.len());
+            for mut pt in tide_list {
+                let Some(mut b) = table_num(&pt, "beat").filter(|b| b.is_finite() && *b >= 0.0)
+                else {
+                    continue;
+                };
+                if let Some(prev) = adjusted.last()
+                    && let Some(pb) = table_num(prev, "beat")
+                    && frame_at(b) <= frame_at(pb)
+                {
+                    let next_frame = frame_at(pb).saturating_add(1);
+                    if (next_frame as f64) >= (1u64 << 53) as f64 {
+                        continue;
+                    }
+                    b = (next_frame as f64) / frames_per_beat;
+                    pt["beat"] = toml_edit::value(b);
+                }
+                adjusted.push(pt);
+            }
+            if adjusted.is_empty() {
+                merged.remove("tide");
+            } else {
+                merged["tide"] = tables_to_item(adjusted, prefer_inline);
+            }
         }
     }
     Some(())
 }
 
-fn merge_table(base: &Table, ours: &Table, theirs: &mut Table) -> Option<()> {
+fn merge_table(
+    base: &Table,
+    ours: &Table,
+    theirs: &mut Table,
+    prefer_ours_on_conflict: bool,
+    is_root: bool,
+    tempo_bpm: f64,
+) -> Option<()> {
     let keys: BTreeSet<String> = base
         .iter()
         .chain(ours.iter())
@@ -352,9 +1381,9 @@ fn merge_table(base: &Table, ours: &Table, theirs: &mut Table) -> Option<()> {
         if same_item(old, other) {
             match (mine, theirs.get_mut(&key)) {
                 // Replace the value in place so the key keeps its formatting.
-                (Some(item), Some(slot)) => *slot = item.clone(),
+                (Some(item), Some(slot)) => *slot = fresh_item(item),
                 (Some(item), None) => {
-                    theirs.insert_formatted(ours.key(&key)?, item.clone());
+                    theirs.insert_formatted(ours.key(&key)?, fresh_item(item));
                 }
                 (None, _) => {
                     theirs.remove(&key);
@@ -362,22 +1391,80 @@ fn merge_table(base: &Table, ours: &Table, theirs: &mut Table) -> Option<()> {
             }
             continue;
         }
-        // Keep inline tables inline when both sides edited keys inside the same inline table.
+        // Merge root `order` / `return_order` element-by-element so adding/removing/inserting tracks
+        // on both sides preserves relative placement and honours deletions cleanly.
+        if is_root
+            && matches!(key.as_str(), "order" | "return_order")
+            && let Some(mine_item) = mine
+        {
+            match merge_string_list(old, mine_item, other, prefer_ours_on_conflict) {
+                ListAttempt::Merged(merged_arr) => {
+                    match theirs.get_mut(&key) {
+                        Some(slot) => *slot = merged_arr,
+                        None => {
+                            theirs.insert_formatted(ours.key(&key)?, merged_arr);
+                        }
+                    }
+                    continue;
+                }
+                ListAttempt::Conflict => return None,
+                ListAttempt::NotApplicable => {}
+            }
+        }
+        // Merge arrays of tables / inline-table lists (`clips`, `fx`, `links`, `tide`) element-by-element.
+        match merge_table_list(&key, old, mine, other, prefer_ours_on_conflict, tempo_bpm) {
+            ListAttempt::Merged(merged_list) => {
+                let empty = match &merged_list {
+                    Item::ArrayOfTables(aot) => aot.is_empty(),
+                    Item::Value(TomlValue::Array(arr)) => arr.is_empty(),
+                    _ => false,
+                };
+                if empty && mine.is_none() {
+                    theirs.remove(&key);
+                } else {
+                    match theirs.get_mut(&key) {
+                        Some(slot) => *slot = merged_list,
+                        None => {
+                            if let Some(k) = ours.key(&key) {
+                                theirs.insert_formatted(k, merged_list);
+                            } else {
+                                theirs.insert(&key, merged_list);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            ListAttempt::Conflict => return None,
+            ListAttempt::NotApplicable => {}
+        }
+        // Keep inline tables inline when both sides edited keys inside the same inline table,
+        // routing through the full `merge_table` so nested `clips` / `fx` arrays merge properly too!
         if let (
             Some(TomlValue::InlineTable(mine_inline)),
             Some(Item::Value(TomlValue::InlineTable(other_inline))),
         ) = (mine.and_then(Item::as_value), theirs.get_mut(&key))
         {
-            match old {
-                None => {
-                    merge_inline_table(&InlineTable::new(), mine_inline, other_inline)?;
-                    continue;
-                }
+            let old_opt = match old {
+                None => Some(Table::new()),
                 Some(Item::Value(TomlValue::InlineTable(old_inline))) => {
-                    merge_inline_table(old_inline, mine_inline, other_inline)?;
-                    continue;
+                    Some(old_inline.clone().into_table())
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(old_t) = old_opt {
+                let mine_t = mine_inline.clone().into_table();
+                let mut promoted = other_inline.clone().into_table();
+                merge_table(
+                    &old_t,
+                    &mine_t,
+                    &mut promoted,
+                    prefer_ours_on_conflict,
+                    false,
+                    tempo_bpm,
+                )?;
+                *other_inline = table_to_inline(&promoted);
+                continue;
             }
         }
         // Merge standard tables (and mixed inline/standard tables) key by key,
@@ -386,16 +1473,56 @@ fn merge_table(base: &Table, ours: &Table, theirs: &mut Table) -> Option<()> {
             as_owned_table(old),
             mine.and_then(|m| as_owned_table(Some(m))),
         ) else {
+            if prefer_ours_on_conflict {
+                match (mine, theirs.get_mut(&key)) {
+                    (Some(item), Some(slot)) => *slot = fresh_item(item),
+                    (Some(item), None) => {
+                        theirs.insert_formatted(ours.key(&key)?, fresh_item(item));
+                    }
+                    (None, _) => {
+                        theirs.remove(&key);
+                    }
+                }
+                continue;
+            }
             return None;
         };
-        let other_slot = theirs.get_mut(&key)?;
+        let Some(other_slot) = theirs.get_mut(&key) else {
+            if prefer_ours_on_conflict {
+                if let Some(item) = mine {
+                    theirs.insert_formatted(ours.key(&key)?, fresh_item(item));
+                }
+                continue;
+            }
+            return None;
+        };
         if let Some(inline) = other_slot.as_inline_table() {
             let mut promoted = inline.clone().into_table();
-            merge_table(&old_t, &mine_t, &mut promoted)?;
+            clear_table_positions(&mut promoted);
+            merge_table(
+                &old_t,
+                &mine_t,
+                &mut promoted,
+                prefer_ours_on_conflict,
+                false,
+                tempo_bpm,
+            )?;
             *other_slot = Item::Table(promoted);
+        } else if let Some(other_t) = other_slot.as_table_mut() {
+            merge_table(
+                &old_t,
+                &mine_t,
+                other_t,
+                prefer_ours_on_conflict,
+                false,
+                tempo_bpm,
+            )?;
+        } else if prefer_ours_on_conflict {
+            if let Some(item) = mine {
+                *other_slot = fresh_item(item);
+            }
         } else {
-            let other_t = other_slot.as_table_mut()?;
-            merge_table(&old_t, &mine_t, other_t)?;
+            return None;
         }
     }
     Some(())

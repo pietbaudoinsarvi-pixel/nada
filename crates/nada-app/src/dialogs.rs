@@ -35,6 +35,7 @@ enum Pick {
     OpenWav,
     OpenImage,
     SaveWav,
+    SaveMp3,
 }
 
 /// A native chooser open on its own thread, so the studio keeps drawing.
@@ -87,6 +88,15 @@ pub fn save_wav_file(
     suggested: Option<&Path>,
 ) -> Result<FileDialogJob, String> {
     open(ctx, Pick::SaveWav, title, suggested)
+}
+
+/// Ask where to save an MP3 file. `suggested` is the whole proposed path; the answer ends in `.mp3`.
+pub fn save_mp3_file(
+    ctx: &egui::Context,
+    title: &str,
+    suggested: Option<&Path>,
+) -> Result<FileDialogJob, String> {
+    open(ctx, Pick::SaveMp3, title, suggested)
 }
 
 fn open(
@@ -145,6 +155,10 @@ fn run(
                     let mut name = path.into_os_string();
                     name.push(".wav");
                     PathBuf::from(name)
+                } else if pick == Pick::SaveMp3 && !is_mp3(&path) {
+                    let mut name = path.into_os_string();
+                    name.push(".mp3");
+                    PathBuf::from(name)
                 } else {
                     path
                 }
@@ -158,6 +172,11 @@ fn run(
 fn is_wav(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+}
+
+fn is_mp3(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
 }
 
 /// The path a chooser printed, without its line ending.
@@ -184,7 +203,7 @@ fn chosen(stdout: &[u8]) -> Option<PathBuf> {
 fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> Command {
     // For a save, `start` is the proposed file: split it into its folder and its name.
     let (folder, name) = match (pick, start) {
-        (Pick::SaveWav, Some(path)) => (
+        (Pick::SaveWav | Pick::SaveMp3, Some(path)) => (
             path.parent().filter(|dir| !dir.as_os_str().is_empty()),
             path.file_name(),
         ),
@@ -206,11 +225,14 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                 Pick::SaveWav => command
                     .arg("--save")
                     .arg("--file-filter=WAV audio | *.wav *.WAV"),
+                Pick::SaveMp3 => command
+                    .arg("--save")
+                    .arg("--file-filter=MP3 audio | *.mp3 *.MP3"),
             };
             if let Some(start) = start {
                 let mut place = OsString::from("--filename=");
                 place.push(start);
-                if pick != Pick::SaveWav {
+                if !matches!(pick, Pick::SaveWav | Pick::SaveMp3) {
                     place.push("/");
                 }
                 command.arg(place);
@@ -222,7 +244,7 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
             command.arg("--title").arg(title).arg(match pick {
                 Pick::Folder => "--getexistingdirectory",
                 Pick::OpenWav | Pick::OpenImage => "--getopenfilename",
-                Pick::SaveWav => "--getsavefilename",
+                Pick::SaveWav | Pick::SaveMp3 => "--getsavefilename",
             });
             command.arg(start.unwrap_or(Path::new(".")));
             match pick {
@@ -232,6 +254,9 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                 }
                 Pick::OpenWav | Pick::SaveWav => {
                     command.arg("WAV audio (*.wav *.WAV)");
+                }
+                Pick::SaveMp3 => {
+                    command.arg("MP3 audio (*.mp3 *.MP3)");
                 }
             }
             command
@@ -251,10 +276,15 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                     "choose file with prompt (item 1 of argv) of type {\"png\", \"jpg\", \"jpeg\"}"
                         .into()
                 }
-                Pick::SaveWav => {
+                Pick::SaveWav | Pick::SaveMp3 => {
                     "choose file name with prompt (item 1 of argv) default name (item 3 of argv)"
                         .into()
                 }
+            };
+            let default_name = if pick == Pick::SaveMp3 {
+                "mix.mp3"
+            } else {
+                "mix.wav"
             };
             let mut command = Command::new("osascript");
             command
@@ -264,7 +294,7 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                 ))
                 .arg(title)
                 .arg(folder.unwrap_or(Path::new("")))
-                .arg(name.unwrap_or("mix.wav".as_ref()));
+                .arg(name.unwrap_or(default_name.as_ref()));
             command
         }
         Chooser::PowerShell => {
@@ -294,6 +324,15 @@ fn command(chooser: Chooser, pick: Pick, title: &str, start: Option<&Path>) -> C
                      $d.Title = $env:NADA_DIALOG_TITLE; \
                      $d.Filter = 'WAV audio (*.wav)|*.wav'; \
                      $d.DefaultExt = 'wav'; \
+                     if ($env:NADA_DIALOG_FOLDER) { $d.InitialDirectory = $env:NADA_DIALOG_FOLDER }; \
+                     if ($env:NADA_DIALOG_NAME) { $d.FileName = $env:NADA_DIALOG_NAME }; \
+                     if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) } else { exit 1 }"
+                }
+                Pick::SaveMp3 => {
+                    "$d = New-Object System.Windows.Forms.SaveFileDialog; \
+                     $d.Title = $env:NADA_DIALOG_TITLE; \
+                     $d.Filter = 'MP3 audio (*.mp3)|*.mp3'; \
+                     $d.DefaultExt = 'mp3'; \
                      if ($env:NADA_DIALOG_FOLDER) { $d.InitialDirectory = $env:NADA_DIALOG_FOLDER }; \
                      if ($env:NADA_DIALOG_NAME) { $d.FileName = $env:NADA_DIALOG_NAME }; \
                      if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) } else { exit 1 }"
@@ -334,6 +373,7 @@ pub enum ExportFormat {
     Float32,
     Pcm24,
     Pcm16,
+    Mp3,
 }
 
 /// What the person asked for when they pressed Export.
@@ -341,6 +381,9 @@ pub enum ExportFormat {
 pub struct ExportSettings {
     /// A WAV file, or a folder when the scope is stems.
     pub path: PathBuf,
+    /// Set when no explicit `export_path` was chosen so publish-time atomic unique naming
+    /// (`mix-24bit.wav`, `mix-24bit-2.wav`, …) never overwrites a file created while AI Master ran.
+    pub unnamed_default: Option<(PathBuf, String)>,
     pub scope: ExportScope,
     pub format: ExportFormat,
     pub sample_rate: u32,
@@ -348,6 +391,16 @@ pub struct ExportSettings {
     pub tail_seconds: Option<f32>,
     /// True-peak ceiling in dBTP to normalise to; `None` leaves the level alone.
     pub normalize_dbtp: Option<f32>,
+}
+
+fn default_export_name(scope: ExportScope, format: ExportFormat) -> &'static str {
+    if scope == ExportScope::Stems {
+        "mix"
+    } else if format == ExportFormat::Mp3 {
+        "mix.mp3"
+    } else {
+        "mix.wav"
+    }
 }
 
 pub struct ExportDialogState {
@@ -361,13 +414,19 @@ pub struct ExportDialogState {
     /// Set this from 0 to 1 while the export renders; the dialog then shows the bar and locks.
     pub progress: Option<f32>,
     pub error: Option<String>,
+    project_dir: PathBuf,
+    default_name: &'static str,
+    default_target: PathBuf,
+    custom_path: bool,
     browse: Option<FileDialogJob>,
 }
 
 impl ExportDialogState {
     pub fn new(project_dir: &Path) -> Self {
+        let default_name = default_export_name(ExportScope::FullPiece, ExportFormat::Float32);
+        let default_target = nada_core::export::unique_export_path(project_dir, default_name);
         Self {
-            path: project_dir.join("mix.wav").display().to_string(),
+            path: default_target.display().to_string(),
             scope: ExportScope::FullPiece,
             format: ExportFormat::Float32,
             sample_rate: 48_000,
@@ -376,13 +435,46 @@ impl ExportDialogState {
             normalize_dbtp: None,
             progress: None,
             error: None,
+            project_dir: project_dir.to_path_buf(),
+            default_name,
+            default_target,
+            custom_path: false,
             browse: None,
         }
     }
 
+    fn is_untouched_default(&self) -> bool {
+        !self.custom_path
+            && Path::new(self.path.trim()) == self.default_target
+            && self.default_name == default_export_name(self.scope, self.format)
+    }
+
+    fn sync_default_or_retarget(&mut self, prev_scope: ExportScope, prev_format: ExportFormat) {
+        if !self.custom_path
+            && Path::new(self.path.trim()) == self.default_target
+            && self.default_name == default_export_name(prev_scope, prev_format)
+        {
+            self.default_name = default_export_name(self.scope, self.format);
+            self.default_target =
+                nada_core::export::unique_export_path(&self.project_dir, self.default_name);
+            self.path = self.default_target.display().to_string();
+        } else {
+            self.path = retarget_for_format(
+                &self.path,
+                self.scope == ExportScope::Stems,
+                self.format == ExportFormat::Mp3,
+            );
+        }
+    }
+
     pub fn settings(&self) -> ExportSettings {
+        let path = PathBuf::from(self.path.trim());
+        let unnamed_default = self
+            .is_untouched_default()
+            .then(|| (self.project_dir.clone(), self.default_name.to_owned()));
         ExportSettings {
-            path: PathBuf::from(self.path.trim()),
+            path,
+            unnamed_default,
             scope: self.scope,
             format: self.format,
             sample_rate: self.sample_rate,
@@ -400,21 +492,44 @@ pub enum ExportDialogAction {
     Cancel,
 }
 
-/// A mix is a file and stems are a folder: `…/mix.wav` and `…/mix` name each other.
+/// A mix is a file and stems are a folder: `…/mix.wav`, `…/mix.mp3`, and `…/mix` name each other.
+#[cfg(test)]
 fn retarget(path: &str, stems: bool) -> String {
+    retarget_for_format(path, stems, false)
+}
+
+fn retarget_for_format(path: &str, stems: bool, mp3: bool) -> String {
     let path = path.trim();
-    if stems && is_wav(Path::new(path)) {
-        Path::new(path).with_extension("").display().to_string()
-    } else if !stems && !path.is_empty() && !is_wav(Path::new(path)) {
-        format!("{}.wav", path.trim_end_matches(['/', '\\']))
-    } else {
+    if path.is_empty() {
+        return String::new();
+    }
+    let p = Path::new(path);
+    if stems {
+        if is_wav(p) || is_mp3(p) {
+            p.with_extension("").display().to_string()
+        } else {
+            path.to_owned()
+        }
+    } else if mp3 {
+        if is_mp3(p) {
+            path.to_owned()
+        } else if is_wav(p) {
+            p.with_extension("mp3").display().to_string()
+        } else {
+            format!("{}.mp3", path.trim_end_matches(['/', '\\']))
+        }
+    } else if is_wav(p) {
         path.to_owned()
+    } else if is_mp3(p) {
+        p.with_extension("wav").display().to_string()
+    } else {
+        format!("{}.wav", path.trim_end_matches(['/', '\\']))
     }
 }
 
 fn choices<T: Copy + PartialEq>(ui: &mut Ui, name: &str, value: &mut T, options: &[(T, &str)]) {
     ui.label(label(name));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (option, text) in options {
             if action(ui, text, value == option).clicked() {
                 *value = *option;
@@ -434,6 +549,7 @@ pub fn draw_export_dialog(
         state.browse = None;
         if let Some(path) = choice {
             state.path = path.display().to_string();
+            state.custom_path = true;
         }
     }
     if state.scope == ExportScope::Range && !range_available {
@@ -455,17 +571,23 @@ pub fn draw_export_dialog(
                     .spacing(vec2(14., 9.))
                     .show(ui, |ui| {
                         let stems = state.scope == ExportScope::Stems;
+                        let mp3 = state.format == ExportFormat::Mp3;
                         ui.label(label("TO"));
                         ui.horizontal(|ui| {
-                            ui.add(
+                            let to_edit = ui.add(
                                 TextEdit::singleline(&mut state.path)
                                     .desired_width(330.)
                                     .hint_text(if stems {
                                         "Folder for the stems"
+                                    } else if mp3 {
+                                        "Path to MP3"
                                     } else {
                                         "Path to WAV"
                                     }),
                             );
+                            if to_edit.changed() {
+                                state.custom_path = true;
+                            }
                             let browse = ui.add_enabled(
                                 state.browse.is_none(),
                                 egui::Button::new(strong("Browse…", 12.)),
@@ -475,6 +597,8 @@ pub fn draw_export_dialog(
                                 let at = (!at.as_os_str().is_empty()).then_some(at.as_path());
                                 let job = if stems {
                                     pick_folder(ui.ctx(), "Folder for the stems", at)
+                                } else if mp3 {
+                                    save_mp3_file(ui.ctx(), "Export MP3", at)
                                 } else {
                                     save_wav_file(ui.ctx(), "Export mix", at)
                                 };
@@ -490,6 +614,7 @@ pub fn draw_export_dialog(
 
                         ui.label(label("SCOPE"));
                         ui.horizontal(|ui| {
+                            let prev_scope = state.scope;
                             let mut scope = state.scope;
                             for (option, text, enabled) in [
                                 (ExportScope::FullPiece, "Full piece", true),
@@ -506,29 +631,37 @@ pub fn draw_export_dialog(
                                     }
                                 });
                             }
-                            if scope != state.scope {
+                            if scope != prev_scope {
                                 state.scope = scope;
-                                state.path = retarget(&state.path, scope == ExportScope::Stems);
+                                state.sync_default_or_retarget(prev_scope, state.format);
                             }
                         });
                         ui.end_row();
 
+                        let prev_format = state.format;
                         choices(
                             ui,
                             "FORMAT",
                             &mut state.format,
                             &[
                                 (ExportFormat::Float32, "32-bit float WAV"),
-                                (ExportFormat::Pcm24, "24-bit PCM (dithered)"),
-                                (ExportFormat::Pcm16, "16-bit PCM (dithered)"),
+                                (ExportFormat::Pcm24, "24-bit PCM"),
+                                (ExportFormat::Pcm16, "16-bit PCM"),
+                                (ExportFormat::Mp3, "320 kbps MP3"),
                             ],
                         );
-                        choices(
-                            ui,
-                            "SAMPLE RATE",
-                            &mut state.sample_rate,
-                            &[(48_000, "48 kHz"), (44_100, "44.1 kHz"), (96_000, "96 kHz")],
-                        );
+                        if state.format != prev_format {
+                            state.sync_default_or_retarget(state.scope, prev_format);
+                        }
+                        if state.format == ExportFormat::Mp3 && state.sample_rate > 48_000 {
+                            state.sample_rate = 48_000;
+                        }
+                        let rate_choices: &[(u32, &str)] = if state.format == ExportFormat::Mp3 {
+                            &[(48_000, "48 kHz"), (44_100, "44.1 kHz")]
+                        } else {
+                            &[(48_000, "48 kHz"), (44_100, "44.1 kHz"), (96_000, "96 kHz")]
+                        };
+                        choices(ui, "SAMPLE RATE", &mut state.sample_rate, rate_choices);
                         ui.label(label("TAIL"));
                         ui.horizontal(|ui| {
                             for (fixed, text) in
@@ -1246,7 +1379,13 @@ mod tests {
         let bare = arguments(&command(Chooser::Osascript, Pick::Folder, "Open", None));
         assert!(bare[1].contains("choose folder") && !bare[1].contains("default location"));
 
-        for pick in [Pick::Folder, Pick::OpenWav, Pick::OpenImage, Pick::SaveWav] {
+        for pick in [
+            Pick::Folder,
+            Pick::OpenWav,
+            Pick::OpenImage,
+            Pick::SaveWav,
+            Pick::SaveMp3,
+        ] {
             let windows = command(Chooser::PowerShell, pick, HOSTILE, Some(suggested));
             let args = arguments(&windows);
             assert_eq!(windows.get_program(), "powershell");
@@ -1256,7 +1395,7 @@ mod tests {
             assert!(args[3].contains(match pick {
                 Pick::Folder => "FolderBrowserDialog",
                 Pick::OpenWav | Pick::OpenImage => "OpenFileDialog",
-                Pick::SaveWav => "SaveFileDialog",
+                Pick::SaveWav | Pick::SaveMp3 => "SaveFileDialog",
             }));
             let title = windows
                 .get_envs()
@@ -1396,15 +1535,34 @@ mod tests {
         );
         assert_eq!(retarget("/music/stems", true), "/music/stems");
         assert_eq!(retarget("  ", false), "");
+        // Toggling between WAV and 320 kbps MP3 switches extensions cleanly.
+        assert_eq!(
+            retarget_for_format("/music/song/mix.wav", false, true),
+            "/music/song/mix.mp3"
+        );
+        assert_eq!(
+            retarget_for_format("/music/song/mix.mp3", false, false),
+            "/music/song/mix.wav"
+        );
+        assert_eq!(
+            retarget_for_format("/music/song/mix.mp3", true, true),
+            "/music/song/mix"
+        );
+        assert_eq!(
+            retarget_for_format("/music/song/mix", false, true),
+            "/music/song/mix.mp3"
+        );
     }
 
     #[test]
     fn export_settings_say_what_was_chosen() {
-        let mut state = ExportDialogState::new(Path::new("/music/song"));
+        let scratch = Scratch::new();
+        let mut state = ExportDialogState::new(&scratch.0);
         assert_eq!(
             state.settings(),
             ExportSettings {
-                path: Path::new("/music/song").join("mix.wav"),
+                path: scratch.0.join("mix.wav"),
+                unnamed_default: Some((scratch.0.clone(), "mix.wav".into())),
                 scope: ExportScope::FullPiece,
                 format: ExportFormat::Float32,
                 sample_rate: 48_000,
@@ -1412,6 +1570,17 @@ mod tests {
                 normalize_dbtp: None,
             }
         );
+        // If `mix.wav` already exists when reopening Export, the untouched default advances to
+        // `mix-2.wav` and keeps `unnamed_default` set so it never overwrites `mix.wav`.
+        fs::write(scratch.0.join("mix.wav"), b"first-mix").unwrap();
+        let second = ExportDialogState::new(&scratch.0);
+        let second_settings = second.settings();
+        assert_eq!(second_settings.path, scratch.0.join("mix-2.wav"));
+        assert_eq!(
+            second_settings.unnamed_default,
+            Some((scratch.0.clone(), "mix.wav".into()))
+        );
+
         state.fixed_tail = true;
         state.tail_seconds = 3.5;
         state.normalize_dbtp = Some(-1.);
@@ -1419,6 +1588,7 @@ mod tests {
         state.path = "  /out/a.wav ".into();
         let settings = state.settings();
         assert_eq!(settings.path, Path::new("/out/a.wav"));
+        assert_eq!(settings.unnamed_default, None);
         assert_eq!(settings.tail_seconds, Some(3.5));
         assert_eq!(settings.normalize_dbtp, Some(-1.));
     }

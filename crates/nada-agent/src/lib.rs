@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Nada's transactional, blocking assistant. The caller owns the conversation.
 mod diff;
 mod messages;
@@ -13,6 +14,7 @@ pub use providers::{AssistantProvider, available_models};
 use messages::Messages;
 use nada_gen::{GeneratedSound, GenerationRequest};
 use project::Draft;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -77,6 +79,100 @@ impl Default for Usage {
     }
 }
 
+/// A live DAW interface, transport, mode, workflow, mastering, or export action requested by the
+/// assistant via the `control_studio` tool. Executed by the host app right alongside any project
+/// edit and conversational reply.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StudioAction {
+    /// Switch between `"guide"` (AI-guided single-focus workflow) and `"studio"` (full DAW).
+    pub mode: Option<String>,
+    /// Switch the Studio main view: `"arrangement"`, `"field"`, or `"mixer"`.
+    pub view: Option<String>,
+    /// Switch the Studio bottom editor tab: `"devices"`, `"notes"`, `"conversation"`, or `"paint"`.
+    pub editor: Option<String>,
+    /// Select a track by name (or `"master"`, or `"return:<name>"`).
+    pub select_track: Option<String>,
+    /// Focus a step or tool in Guide mode (`"spark"`, `"arrangement"`, `"voice"`, `"field"`,
+    /// `"master"`, `"warp"`, `"cadence"`, `"next"`, `"prev"`, `"blueprint"`, or any effect/instrument).
+    pub guide_focus: Option<String>,
+    /// Set Guide mentor level: `"verkenner"`, `"bouwer"`, or `"alchemist"`.
+    pub mentor_level: Option<String>,
+    /// Enter or leave full-screen Stillness listening mode.
+    pub stillness: Option<bool>,
+    /// Show or hide the Sounds library drawer in Studio mode.
+    pub sounds_panel: Option<bool>,
+    /// Show or hide the Structure ↔ Chaos Tide curve on the timeline.
+    pub show_tide: Option<bool>,
+    /// Playback transport command: `"play"`, `"stop"`, or `"toggle"`.
+    pub transport: Option<String>,
+    /// Move the playhead to an absolute quarter-note beat position.
+    pub seek_beat: Option<f64>,
+    /// Enable or disable loop playback.
+    pub loop_enabled: Option<bool>,
+    /// Loop start beat (quarter notes).
+    pub loop_start_beat: Option<f64>,
+    /// Loop end beat (quarter notes).
+    pub loop_end_beat: Option<f64>,
+    /// Change assistant boldness: `"subtle"`, `"bold"`, or `"strange"`.
+    pub boldness: Option<String>,
+    /// Launch AI Master analysis & preview: `"streaming"`, `"club"`, `"vinyl"`, or `"cinema"`.
+    pub ai_master: Option<String>,
+    /// Open export dialog (`"dialog"`) or run immediate export (`"wav_32"`, `"wav_24"`, `"wav_16"`, `"mp3"`, `"stems"`).
+    pub export: Option<String>,
+    /// Export range when exporting audio: `"full"` or `"loop"`.
+    pub export_range: Option<String>,
+    /// Optional export filename or path override (relative to project folder or absolute).
+    pub export_path: Option<String>,
+    /// Build a complete 48-bar multi-section arc with living volume + filter automation.
+    pub whole_song_arc: Option<bool>,
+    /// Undo or redo the last project step.
+    pub undo: Option<bool>,
+    pub redo: Option<bool>,
+    /// Open the Settings / API keys / Audio dialog.
+    pub open_settings: Option<bool>,
+    /// Start a fresh blank project.
+    pub new_project: Option<bool>,
+    /// Switch between Pulse mode (`true`: BPM/bars/grid) and Free time (`false`: continuous seconds).
+    pub pulse_mode: Option<bool>,
+    /// Enable or disable grid snapping in Pulse mode.
+    pub snap: Option<bool>,
+    /// Enable or disable the playback metronome click.
+    pub metronome: Option<bool>,
+    /// Enable or disable timeline follow-playhead mode.
+    pub follow: Option<bool>,
+    /// Enable or disable the timeline draw tool.
+    pub draw_tool: Option<bool>,
+    /// Arm a track by name for recording (or `""` to disarm).
+    pub arm_track: Option<String>,
+    /// Start or stop recording: `"notes"`, `"audio"`, `"sketch"`, or `"stop"`.
+    pub record: Option<String>,
+    /// Enable or disable live input monitoring.
+    pub monitoring: Option<bool>,
+    /// Capture the last 4 seconds of sounding audio (Shesha Remainder) into a project sound.
+    pub capture_remainder: Option<bool>,
+    /// Start a tailored Guide Song Blueprint from a creative vision string.
+    pub start_blueprint: Option<String>,
+    /// Clear the conversation history (keeps the musical piece intact).
+    pub clear_chat: Option<bool>,
+    /// Act on the currently open Before/After preview: `"keep"`, `"discard"`, `"before"`, or `"after"`.
+    pub preview_decision: Option<String>,
+    /// Loop and seek to a named section in `[sections.*]`.
+    pub loop_section: Option<String>,
+    /// Trigger one-click Field Auto-Weave (STFT Sound + Cadence warp, gravity, orbits).
+    pub field_auto_weave: Option<bool>,
+    /// Reveal an automation lane on the timeline (`"gain_db"`, `"instrument.cutoff_hz"`, or `"track:param"`).
+    pub show_automation: Option<String>,
+    /// Open the Sound Maker in a specific mode: `"text"`, `"transform"`, `"blend"`, `"sketch"`, or `"variations"`.
+    pub open_sound_maker: Option<String>,
+    /// Open or close the 13-artist Songkits Blender modal (in Studio) or Songkits focus card (in Guide).
+    pub open_songkits: Option<bool>,
+    /// Immediately blend 1..3 Songkits (slugs or fuzzy artist/song names) into the project with auto Field Cross-Warp.
+    pub blend_songkits: Option<Vec<String>>,
+    /// Add a 2-track Field-linked revolutionary percussion ensemble: `"indian_sacred"` or `"neural_swarm"`.
+    pub add_perc_ensemble: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct Outcome {
     pub answer: String,
@@ -85,6 +181,8 @@ pub struct Outcome {
     /// The unkept draft, when the request asked for a preview and the draft changed.
     /// Boxed to keep `Outcome` small for hosts that send it over channels.
     pub pending: Option<Box<PendingChange>>,
+    /// Live DAW actions requested via `control_studio` (mode switches, views, transport, export, etc.).
+    pub studio_actions: Vec<StudioAction>,
 }
 
 /// Per-request controls for hosts that stream into an interactive interface.
@@ -131,6 +229,12 @@ pub struct StudioContext {
     pub playhead_beats: Option<f64>,
     pub free_mode: bool,
     pub armed_track: Option<String>,
+    pub guided_mode: bool,
+    pub view: Option<String>,
+    pub mentor_level: Option<String>,
+    pub guide_step: Option<String>,
+    pub playing: bool,
+    pub stillness: bool,
 }
 
 /// The studio-side controls of `ask_directed`. Kept apart from `AskOptions` so that
@@ -149,6 +253,23 @@ impl Direction {
     fn brief(&self) -> Option<String> {
         let studio = &self.studio;
         let mut lines = Vec::new();
+        if studio.guided_mode {
+            lines.push("Active workspace mode: Guide mode (single-focus AI-directed flow)".into());
+            if let Some(step) = &studio.guide_step {
+                lines.push(format!("Current Guide step: {step}"));
+            }
+            if let Some(lvl) = &studio.mentor_level {
+                lines.push(format!("Mentor level: {lvl}"));
+            }
+        } else if let Some(view) = &studio.view {
+            lines.push(format!("Active workspace mode: Studio mode ({view} view)"));
+        }
+        if studio.stillness {
+            lines.push("Stillness full-screen listening mode is active.".into());
+        }
+        if studio.playing {
+            lines.push("Transport is currently playing.".into());
+        }
         if let Some(track) = &studio.selected_track {
             lines.push(format!("Selected track: {track}"));
         }
@@ -360,6 +481,7 @@ impl Conversation {
         messages.push(json!({"role":"user","content":content}));
         let mut usage = Usage::default();
         let mut rounds = 0;
+        let mut studio_actions = Vec::new();
         let response = (|| {
             loop {
                 let turn = api.turn(&system, &tools, &messages, &mut usage, &mut emit, cancel)?;
@@ -383,6 +505,7 @@ impl Conversation {
                             if block["type"] == "tool_use" {
                                 results.push(tools::run(
                                     &mut draft,
+                                    &mut studio_actions,
                                     block,
                                     error.as_deref(),
                                     label,
@@ -419,14 +542,14 @@ impl Conversation {
                         };
                         messages.push(json!({"role":"assistant","content":turn.content}));
                         self.messages = messages;
-                        return Ok((answer, committed, pending));
+                        return Ok((answer, committed, pending, studio_actions));
                     }
                     _ => return Err(format!("{label} stopped before completing the request.")),
                 }
             }
         })();
         match response {
-            Ok((answer, committed, pending)) => {
+            Ok((answer, committed, pending, studio_actions)) => {
                 emit(Event::Final(answer.clone()).into());
                 emit(Event::Usage(usage).into());
                 Ok(Outcome {
@@ -434,6 +557,7 @@ impl Conversation {
                     committed,
                     usage,
                     pending,
+                    studio_actions,
                 })
             }
             Err(error) => {

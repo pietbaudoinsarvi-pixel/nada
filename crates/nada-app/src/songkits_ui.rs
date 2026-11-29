@@ -1,0 +1,547 @@
+//! `Songkits` — Serene 15-artist / style neural DNA blender UI for both Studio modal & Guide mode.
+//!
+//! Zero unsupported Unicode glyphs (only Lato-verified characters) and dark-surface contrast safe.
+
+use super::*;
+use eframe::egui::{
+    Align, Align2, Color32, Frame, Layout, RichText, ScrollArea, Stroke, Ui, Vec2, vec2,
+};
+use nada_core::songkits::{
+    InfluenceLayers, SongKitBlendOptions, SongKitId, blend_songkits_with_options,
+    blind_alchemy_slots, curated_blends, mutate_project_parallel_universe, profile,
+};
+
+const SONGKIT_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
+const SONGKIT_GOLD: Color32 = Color32::from_rgb(220, 172, 103);
+const SONGKIT_CARD: Color32 = Color32::from_rgb(31, 27, 24);
+
+pub struct SongKitsState {
+    pub slots: Vec<(SongKitId, InfluenceLayers)>,
+    pub auto_field_warp: bool,
+    pub weirdness: f64,
+    pub own_sound_dna: Option<String>,
+    pub osho_threshold: bool,
+    pub alchemy_salt: u64,
+    pub last_message: Option<String>,
+}
+
+impl Default for SongKitsState {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            auto_field_warp: true,
+            weirdness: 0.45,
+            own_sound_dna: None,
+            osho_threshold: true,
+            alchemy_salt: crate::vibes::fresh_salt(),
+            last_message: None,
+        }
+    }
+}
+
+impl Studio {
+    /// Centered modal window for Songkits blending in Studio mode.
+    pub(crate) fn songkits_window(&mut self, ctx: &Context) {
+        if !self.songkits_open {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else {
+            self.songkits_open = false;
+            return;
+        };
+        let rect = ctx.content_rect();
+        // Subtle dark backdrop scrim for spatial focus behind the floating modal.
+        egui::Area::new(egui::Id::unique("songkits_modal_scrim"))
+            .fixed_pos(rect.min)
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(115));
+            });
+        let win_w = (rect.width() - 72.0).clamp(700.0, 980.0);
+        let win_h = (rect.height() - 88.0).clamp(440.0, 650.0);
+        let mut open = true;
+        egui::Window::new("Songkits — Neural Artiest- & Stijl-Blender")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(win_w);
+                ui.set_min_height(win_h);
+                ui.set_max_height(win_h);
+                self.draw_songkits_blender(ui, &doc, win_h - 14.0, true);
+            });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.songkits_open = false;
+        }
+    }
+
+    /// Single-focus Songkits card embedded directly inside Guide mode.
+    pub(crate) fn guide_songkits_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        Frame::new()
+            .fill(SONGKIT_CARD)
+            .stroke(Stroke::new(1.0, LINE))
+            .corner_radius(10.0)
+            .inner_margin(14.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.draw_songkits_blender(ui, doc, 430.0, false);
+            });
+    }
+
+    fn draw_songkits_blender(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        body_h: f32,
+        close_on_blend: bool,
+    ) {
+        let mut blend_now = false;
+        let mut blind_collide = false;
+        let mut mutate_now = false;
+        let mut trigger_sample: Option<(String, String)> = None;
+        let mut remove_slot: Option<usize> = None;
+        let mut toggle_kit: Option<SongKitId> = None;
+        let mut apply_combo: Option<Vec<(SongKitId, InfluenceLayers)>> = None;
+
+        // Drop stale own_sound_dna selection if that sound was removed from the project.
+        if let Some(chosen) = &self.songkits.own_sound_dna
+            && !doc.project.sounds.contains_key(chosen)
+        {
+            self.songkits.own_sound_dna = None;
+        }
+
+        ui.label(small(
+            "Gebruik 1 tot 3 Songkits als basis — Nada voegt per kit een eigen neurale Chimera-textuur, live STFT Cross-Warp & Osho-drempel toe zodat je iets volstrekt nieuws maakt.",
+        ));
+        ui.add_space(6.0);
+
+        let col_h = (body_h - 32.0).max(280.0);
+        ui.columns(2, |cols| {
+            // --- Left column: All 15 Songkits catalog ---
+            cols[0].with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(label("15 SONGKITS (KIES TOT 3)"));
+                ui.add_space(4.0);
+                ScrollArea::vertical()
+                    .id_salt("songkits_catalog_scroll")
+                    .max_height(col_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let full_slots = self.songkits.slots.len() >= 3;
+                        for id in SongKitId::ALL {
+                            let prof = profile(id);
+                            let selected = self.songkits.slots.iter().any(|(k, _)| *k == id);
+                            Frame::new()
+                                .fill(if selected {
+                                    Color32::from_rgb(41, 36, 32)
+                                } else {
+                                    FIELD
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if selected { SONGKIT_CYAN } else { SOFT_LINE },
+                                ))
+                                .corner_radius(8.0)
+                                .inner_margin(9.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        strong(format!("{} — {}", prof.title, prof.artist), 12.6)
+                                            .color(BONE),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {:.0} BPM · {}",
+                                            prof.style_tag, prof.tempo_bpm, prof.key
+                                        ))
+                                        .size(10.8)
+                                        .color(SONGKIT_GOLD),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(small(prof.tagline));
+                                    ui.add_space(5.0);
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if selected {
+                                                if action(ui, "Geselecteerd ×", true).clicked() {
+                                                    toggle_kit = Some(id);
+                                                }
+                                            } else if ui
+                                                .add_enabled(
+                                                    !full_slots,
+                                                    egui::Button::new(
+                                                        strong("+ Voeg toe", 11.5).color(SONGKIT_CYAN),
+                                                    )
+                                                    .fill(RAISED)
+                                                    .stroke(Stroke::new(1.0, LINE)),
+                                                )
+                                                .clicked()
+                                            {
+                                                toggle_kit = Some(id);
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+                    });
+            });
+
+            // --- Right column: Curated combos, Active slots + 6 layer toggles, Blend, Arya/Lyria ---
+            cols[1].with_layout(Layout::top_down(Align::Min), |ui| {
+                ScrollArea::vertical()
+                    .id_salt("songkits_mixer_scroll")
+                    .max_height(col_h + 22.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 7.0;
+                        ui.label(label("CURATED MULTI-KIT COMBOS (1 KLIK)"));
+                        for combo in curated_blends() {
+                            Frame::new()
+                                .fill(FIELD)
+                                .stroke(Stroke::new(1.0, SOFT_LINE))
+                                .corner_radius(7.0)
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(strong(combo.title, 12.0).color(SONGKIT_GOLD));
+                                    ui.label(RichText::new(combo.subtitle).size(11.0).color(MUTED));
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.small_button("Laad combo →").clicked() {
+                                                apply_combo = Some(combo.slots.to_vec());
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.label(label(format!(
+                            "ACTIEVE MENG-SLOTS ({}/3)",
+                            self.songkits.slots.len()
+                        )));
+
+                        if self.songkits.slots.is_empty() {
+                            ui.label(small(
+                                "Kies links 1 tot 3 Songkits of klik op een Curated Combo hierboven.",
+                            ));
+                        } else {
+                            for (idx, (kit_id, layers)) in
+                                self.songkits.slots.iter_mut().enumerate()
+                            {
+                                let prof = profile(*kit_id);
+                                Frame::new()
+                                    .fill(Color32::from_rgb(38, 33, 29))
+                                    .stroke(Stroke::new(1.0, LINE))
+                                    .corner_radius(8.0)
+                                    .inner_margin(9.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                strong(
+                                                    format!(
+                                                        "{}. {} — {}",
+                                                        idx + 1,
+                                                        prof.title,
+                                                        prof.artist
+                                                    ),
+                                                    12.2,
+                                                )
+                                                .color(BONE),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui.small_button("×").clicked() {
+                                                        remove_slot = Some(idx);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.label(
+                                            RichText::new(prof.neural_craft)
+                                                .size(10.6)
+                                                .color(MUTED),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                            for (lbl, flag) in [
+                                                ("Key/BPM", &mut layers.key_tempo),
+                                                ("Lead/Neural", &mut layers.lead_neural),
+                                                ("Harmony", &mut layers.harmony),
+                                                ("Rhythm", &mut layers.rhythm),
+                                                ("Vocal DNA", &mut layers.vocal_dna),
+                                                ("Hooks/FX", &mut layers.hooks_fx),
+                                            ] {
+                                                if action(ui, lbl, *flag).clicked() {
+                                                    *flag = !*flag;
+                                                }
+                                            }
+                                        });
+                                    });
+                            }
+                        }
+
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut self.songkits.auto_field_warp,
+                            "Neural Alchemy, Texturen & Osho-drempel (Field Cross-Warp)",
+                        );
+                        if self.songkits.auto_field_warp {
+                            self.songkits.osho_threshold = true;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Weirdness")
+                                        .size(11.5)
+                                        .color(SONGKIT_CYAN),
+                                );
+                                ui.spacing_mut().slider_width = 140.0;
+                                ui.add(
+                                    egui::Slider::new(&mut self.songkits.weirdness, 0.0..=1.0)
+                                        .custom_formatter(|v, _| {
+                                            let pct = (v * 100.0).round() as u32;
+                                            if pct <= 15 {
+                                                format!("{pct}% (trouw)")
+                                            } else if pct >= 75 {
+                                                format!("{pct}% (ander heelal)")
+                                            } else {
+                                                format!("{pct}%")
+                                            }
+                                        }),
+                                );
+                            });
+                            if !doc.project.sounds.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Eigen klank-DNA (4e hoek):")
+                                            .size(11.0)
+                                            .color(MUTED),
+                                    );
+                                    if action(ui, "Uit", self.songkits.own_sound_dna.is_none())
+                                        .clicked()
+                                    {
+                                        self.songkits.own_sound_dna = None;
+                                    }
+                                    for sound_name in doc.project.sounds.keys().take(4) {
+                                        let active = self.songkits.own_sound_dna.as_deref()
+                                            == Some(sound_name.as_str());
+                                        if action(ui, sound_name, active).clicked() {
+                                            self.songkits.own_sound_dna = Some(sound_name.clone());
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        let can_blend = !self.songkits.slots.is_empty()
+                            && self.songkits.slots.iter().any(|(_, l)| l.any());
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    can_blend,
+                                    egui::Button::new(strong("Meng in Project →", 13.0).color(INK))
+                                        .fill(SAFFRON)
+                                        .min_size(vec2(150.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                blend_now = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        strong("Bots 2 Werelden", 11.8).color(SONGKIT_CYAN),
+                                    )
+                                    .fill(RAISED)
+                                    .stroke(Stroke::new(1.0, LINE)),
+                                )
+                                .on_hover_text(
+                                    "Blind Alchemy: botst twee onwaarschijnlijke Songkits met live STFT Cross-Warp & neurale textuur",
+                                )
+                                .clicked()
+                            {
+                                blind_collide = true;
+                            }
+                            if !doc.project.tracks.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            strong("Mutate", 11.8).color(SONGKIT_GOLD),
+                                        )
+                                        .fill(RAISED)
+                                        .stroke(Stroke::new(1.0, LINE)),
+                                    )
+                                    .on_hover_text(
+                                        "Parallel Universum (1 undo-stap): kruisbestuift Chimera-hoeken, Kala, neural_morph & Field-links zonder noten te wissen",
+                                    )
+                                    .clicked()
+                            {
+                                mutate_now = true;
+                            }
+                            if !self.songkits.slots.is_empty()
+                                && ui.button("Wis").clicked()
+                            {
+                                self.songkits.slots.clear();
+                            }
+                        });
+
+                        if let Some(msg) = &self.songkits.last_message {
+                            ui.label(RichText::new(format!("● {msg}")).size(11.2).color(SONGKIT_CYAN));
+                        }
+
+                        // --- Arya / Lyria Curated Sample Recipes ---
+                        if !self.songkits.slots.is_empty() {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.label(label("ARYA / LYRIA SAMPLE RECEPTEN"));
+                            for (kit_id, _) in &self.songkits.slots {
+                                let prof = profile(*kit_id);
+                                for (pi, &prompt) in prof.arya_lyria_prompts.iter().enumerate() {
+                                    Frame::new()
+                                        .fill(FIELD)
+                                        .stroke(Stroke::new(1.0, SOFT_LINE))
+                                        .corner_radius(6.0)
+                                        .inner_margin(7.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · {}",
+                                                    prof.artist, prompt
+                                                ))
+                                                .size(11.0)
+                                                .color(MUTED),
+                                            );
+                                            ui.add_space(3.0);
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button("Maak Sample (Arya/Lyria)")
+                                                        .clicked()
+                                                    {
+                                                        let sample_name = format!(
+                                                            "{}-{}",
+                                                            prof.id.slug(),
+                                                            pi + 1
+                                                        );
+                                                        trigger_sample =
+                                                            Some((sample_name, prompt.to_owned()));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                }
+                            }
+                        }
+                    });
+            });
+        });
+
+        // Apply deferred mutations cleanly outside column borrows
+        if let Some(combo) = apply_combo {
+            self.songkits.slots = combo;
+        }
+        if let Some(idx) = remove_slot
+            && idx < self.songkits.slots.len()
+        {
+            self.songkits.slots.remove(idx);
+        }
+        if let Some(id) = toggle_kit {
+            if let Some(pos) = self.songkits.slots.iter().position(|(k, _)| *k == id) {
+                self.songkits.slots.remove(pos);
+            } else if self.songkits.slots.len() < 3 {
+                let default_layers = match self.songkits.slots.len() {
+                    0 => InfluenceLayers::ALL,
+                    1 => InfluenceLayers::LEAD_AND_VOCAL,
+                    _ => InfluenceLayers::RHYTHM_AND_FX,
+                };
+                self.songkits.slots.push((id, default_layers));
+            }
+        }
+        if blind_collide {
+            self.songkits.alchemy_salt = self
+                .songkits
+                .alchemy_salt
+                .wrapping_add(0x9E37_79B9_7F4A_7C15);
+            self.songkits.slots = blind_alchemy_slots(self.songkits.alchemy_salt);
+            self.songkits.auto_field_warp = true;
+            self.songkits.osho_threshold = true;
+            if self.songkits.weirdness < 0.55 {
+                self.songkits.weirdness = 0.65;
+            }
+            blend_now = true;
+        }
+        if mutate_now && !doc.project.tracks.is_empty() {
+            self.stop_guide_audition();
+            self.songkits.alchemy_salt = self
+                .songkits
+                .alchemy_salt
+                .wrapping_add(0xD1B5_4A32_D192_ED03);
+            let mut project = doc.project.clone();
+            let msg = mutate_project_parallel_universe(&mut project, self.songkits.alchemy_salt);
+            self.edit(doc, project);
+            self.songkits.last_message = Some(msg.clone());
+            self.notice(msg.clone());
+            if self.guided_mode {
+                self.guide.last_applied = Some(msg);
+            }
+        }
+        if blend_now && !self.songkits.slots.is_empty() {
+            self.stop_guide_audition();
+            let mut project = doc.project.clone();
+            let options = SongKitBlendOptions {
+                auto_field_warp: self.songkits.auto_field_warp,
+                weirdness: self.songkits.weirdness,
+                own_sound_dna: self.songkits.own_sound_dna.clone(),
+                osho_threshold: self.songkits.osho_threshold && self.songkits.auto_field_warp,
+            };
+            let report = blend_songkits_with_options(&mut project, &self.songkits.slots, &options);
+            if let Some(first) = report.tracks_added.first() {
+                self.select(Channel::Track(first.clone()), None);
+            }
+            self.edit(doc, project);
+            let msg = if report.tracks_added.is_empty() {
+                format!(
+                    "Tempo & toonsoort overgenomen: {:.0} BPM · {}",
+                    report.tempo_bpm, report.key
+                )
+            } else {
+                format!(
+                    "Songkits gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
+                    report.tracks_added.len(),
+                    report.tracks_added.join(", "),
+                    report.links_added,
+                    report.tempo_bpm,
+                    report.key
+                )
+            };
+            self.songkits.last_message = Some(msg.clone());
+            self.notice(msg.clone());
+            if self.guided_mode {
+                self.guide.last_applied = Some(msg);
+            }
+            if close_on_blend {
+                self.songkits_open = false;
+            }
+        }
+        if let Some((sample_name, prompt)) = trigger_sample {
+            self.stop_guide_audition();
+            self.guided_mode = false;
+            self.songkits_open = false;
+            self.sounds_open = true;
+            self.sound.composer = true;
+            self.sound.mode = crate::panels::Mode::Text;
+            self.sound.name = sample_name;
+            self.sound.prompt = prompt;
+            self.notice("Arya / Lyria sample-prompt klaargezet in Sounds → klik 'Make takes'");
+        }
+    }
+}

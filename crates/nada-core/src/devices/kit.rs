@@ -1,26 +1,38 @@
-//! Built-in multi-world drum & ethnic percussion kit for Nada Shesha.
+//! Built-in multi-world, Indian sacred, and neural-organic percussion engine for Nada Shesha.
 //!
-//! Works immediately out of the box (no external WAV pads required) across three styles:
-//! - `midwest_emo`: warm acoustic indie/emo maple kit (kick, wire snare, hats, toms, ride/crash)
-//! - `imagine_lovers`: punchy progressive trance / Nordic synth-pop kit (4-on-the-floor kick, clap-snare, 16th hats)
-//! - `naruto_taiko`: thunderous O-Daiko, tight Shime-Daiko, Hyoshigi wood clacks + acoustic backing
+//! Six deeply layered drum & percussion worlds (zero external WAVs required, and pairs
+//! seamlessly with `kala`, `drums` samples, and Lyria-generated percussion layers):
+//! - `midwest_emo`: warm acoustic indie/emo maple kit
+//! - `imagine_lovers`: punchy progressive trance / Nordic synth-pop kit
+//! - `naruto_taiko`: thunderous O-Daiko, Shime-Daiko, Hyoshigi wood clacks
+//! - `indian_sacred`: Tabla Bayan (authentic heel-pressure pitch glide), Tabla Dayan (Syahi
+//!   harmonic-locked 1:2:3:4:5 partials), Mridangam, Ghatam clay pot, Dhol, Kanjira, Ghungroo/Manjira
+//! - `neural_ritual`: radically transforming 3-layer organic-neural percussion where a living
+//!   6-neuron continuous-time reservoir evolves membrane resonance, saturation & timbre across hits
+//! - `psy_shpongle`: psychedelic world-fusion kit fusing psy-kick, Bayan bends, water-drop glides,
+//!   obsidian FM snaps & temple bells
 //!
-//! Standard GM MIDI drum pitches plus dedicated ethnic slots (50 = Deep O-Daiko,
-//! 52 = High Shime-Daiko, 56 = Hyoshigi wood clacks) available in every style.
+//! Standard Western GM MIDI pitches (35..57: kick, rim, snare, clap, brush snare, hats, toms,
+//! crashes, ride, ride bell, tambourine, splash, cowbell, shaker; 50/52/56 map to O-Daiko /
+//! Shime-Daiko / Hyoshigi in `naruto_taiko`) plus always-available pitches in EVERY style:
+//! 58/59 Tabla Bayan (Ge), 60/61 Tabla Dayan (Na/Tin), 62 Tabla Dayan (Tun), 63 Ghatam,
+//! 64 Mridangam, 65 Dhol, 66 Kanjira, 67 Ghungroo, 68..73 alien shots, and 74..76 Taiko/Hyoshigi.
 
-use super::Svf;
 use crate::Frame;
-use crate::dsp::zap;
+use crate::dsp::{AdAaTanh, SvfMono, zap};
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
-const VOICES: usize = 16;
+const VOICES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KitStyle {
     MidwestEmo,
     ImagineLovers,
     NarutoTaiko,
+    IndianSacred,
+    NeuralRitual,
+    PsyShpongle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +43,7 @@ pub struct KitParams {
     pub snare_wire: f32,
     pub room: f32,
     pub taiko_depth: f32,
+    pub neural_morph: f32,
     pub gain_db: f32,
 }
 
@@ -38,39 +51,206 @@ pub struct KitParams {
 enum Piece {
     Kick,
     Snare,
+    BrushSnare,
     Rim,
     Clap,
     ClosedHat,
+    PedalHat,
     OpenHat,
     TomLow,
     TomMid,
     TomHigh,
     Crash,
+    Splash,
     Ride,
+    RideBell,
+    Tambourine,
+    Cowbell,
+    Shaker,
     TaikoDeep,
     TaikoHigh,
     Hyoshigi,
+    // Dedicated Indian sacred & organic-neural percussion pieces
+    TablaBayan,
+    TablaDayanNa,
+    TablaDayanTun,
+    Ghatam,
+    Mridangam,
+    Dhol,
+    Kanjira,
+    Ghungroo,
+    // Brand-new "Sounds from another universe" never-existed alien percussion shots (MIDI 68..73)!
+    LiquidMercuryDrop,
+    GlassImplosion,
+    NeuralCymbalFold,
+    SubQuakePulse,
+    QuantumRimFracture,
+    BreathGongHalo,
 }
 
-fn map_piece(pitch: u8) -> Piece {
+fn map_piece(pitch: u8, style: KitStyle) -> Piece {
+    // Dedicated ethnic / Indian / never-existed alien shots ALWAYS available in every kit style!
+    // Standard Western GM 50 (High Tom) & 52 (Chinese Crash) stay Western except in NarutoTaiko.
+    match pitch {
+        50 if style == KitStyle::NarutoTaiko => return Piece::TaikoDeep,
+        52 if style == KitStyle::NarutoTaiko => return Piece::TaikoHigh,
+        56 if style == KitStyle::NarutoTaiko => return Piece::Hyoshigi,
+        58 | 59 => return Piece::TablaBayan,
+        60 | 61 => return Piece::TablaDayanNa,
+        62 => return Piece::TablaDayanTun,
+        63 => return Piece::Ghatam,
+        64 => return Piece::Mridangam,
+        65 => return Piece::Dhol,
+        66 => return Piece::Kanjira,
+        67 => return Piece::Ghungroo,
+        68 => return Piece::LiquidMercuryDrop,
+        69 => return Piece::GlassImplosion,
+        70 => return Piece::NeuralCymbalFold,
+        71 => return Piece::SubQuakePulse,
+        72 => return Piece::QuantumRimFracture,
+        73 => return Piece::BreathGongHalo,
+        74 => return Piece::TaikoDeep,
+        75 => return Piece::TaikoHigh,
+        76 => return Piece::Hyoshigi,
+        _ => {}
+    }
+    // Standard Western percussion available cleanly in every Western/Neural kit, while IndianSacred
+    // maps GM 35..51 onto Indian drums and keeps 53..57 Western/studio accessible!
+    if style == KitStyle::IndianSacred {
+        return match pitch {
+            35 | 36 => Piece::TablaBayan,
+            37 => Piece::Ghatam,
+            38 | 40 => Piece::TablaDayanNa,
+            39 => Piece::Kanjira,
+            41 | 43 => Piece::Dhol,
+            42 | 44 => Piece::Ghungroo,
+            45 | 47 => Piece::Mridangam,
+            46 => Piece::Ghungroo,
+            48 => Piece::TablaDayanTun,
+            49 => Piece::Ghungroo,
+            51 => Piece::TablaDayanTun,
+            53 => Piece::RideBell,
+            54 => Piece::Tambourine,
+            55 => Piece::Splash,
+            56 => Piece::Cowbell,
+            57 => Piece::Shaker,
+            _ if pitch < 40 => Piece::TablaBayan,
+            _ => Piece::TablaDayanNa,
+        };
+    }
+    if style == KitStyle::PsyShpongle {
+        return match pitch {
+            35 | 36 => Piece::Kick,
+            37 => Piece::Ghatam,
+            38 => Piece::TablaDayanNa,
+            39 => Piece::Clap,
+            40 => Piece::BrushSnare,
+            41 | 43 => Piece::TablaBayan,
+            42 => Piece::ClosedHat,
+            44 => Piece::PedalHat,
+            45 | 47 => Piece::Mridangam,
+            46 => Piece::OpenHat,
+            48 => Piece::TablaDayanTun,
+            49 => Piece::Ghungroo,
+            51 => Piece::Kanjira,
+            53 => Piece::RideBell,
+            54 => Piece::Tambourine,
+            55 => Piece::Splash,
+            56 => Piece::Cowbell,
+            57 => Piece::Shaker,
+            _ if pitch < 40 => Piece::Kick,
+            _ => Piece::TablaDayanNa,
+        };
+    }
     match pitch {
         35 | 36 => Piece::Kick,
         37 => Piece::Rim,
-        38 | 40 => Piece::Snare,
+        38 => Piece::Snare,
         39 => Piece::Clap,
-        42 | 44 => Piece::ClosedHat,
+        40 => Piece::BrushSnare,
+        42 => Piece::ClosedHat,
+        44 => Piece::PedalHat,
         46 => Piece::OpenHat,
         41 | 43 => Piece::TomLow,
         45 | 47 => Piece::TomMid,
-        48 => Piece::TomHigh,
-        49 | 55 | 57 => Piece::Crash,
-        51 | 53 | 59 => Piece::Ride,
-        50 => Piece::TaikoDeep,
-        52 | 54 => Piece::TaikoHigh,
-        56 => Piece::Hyoshigi,
+        48 | 50 => Piece::TomHigh,
+        49 | 52 => Piece::Crash,
+        51 | 59 => Piece::Ride,
+        53 => Piece::RideBell,
+        54 => Piece::Tambourine,
+        55 => Piece::Splash,
+        56 => Piece::Cowbell,
+        57 => Piece::Shaker,
         _ if pitch < 40 => Piece::Kick,
         _ if pitch < 48 => Piece::Snare,
         _ => Piece::Ride,
+    }
+}
+
+/// Living 6-neuron continuous-time Echo-State reservoir that remembers hit density, velocity,
+/// and rhythmic tension so percussion organically transforms over 8–32 bars without repeating flatly.
+struct NeuralPercReservoir {
+    state: [f32; 6],
+    hit_count: u32,
+}
+
+impl NeuralPercReservoir {
+    fn new() -> Self {
+        Self {
+            state: [0.12, -0.08, 0.05, -0.14, 0.09, -0.04],
+            hit_count: 0,
+        }
+    }
+
+    /// Excite the reservoir on every drum hit and return organic modulation tuple:
+    /// `(pitch_micro_ratio, brightness_shift, harmonic_fold_drive, tail_bloom)`
+    fn excite(&mut self, piece_id: usize, velocity: f32, morph: f32) -> (f32, f32, f32, f32) {
+        self.hit_count = self.hit_count.wrapping_add(1);
+        let vel = if velocity.is_finite() {
+            velocity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let m = if morph.is_finite() {
+            morph.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if m <= 0.001 {
+            return (1.0, 0.0, 0.0, 1.0);
+        }
+        // Skew-symmetric + coupled recurrent weights -> bounded chaotic evolution!
+        const W: [[f32; 6]; 6] = [
+            [0.35, -0.58, 0.22, 0.14, -0.26, 0.18],
+            [0.56, 0.32, -0.45, 0.20, 0.15, -0.24],
+            [-0.24, 0.48, 0.30, -0.52, 0.19, 0.12],
+            [-0.16, -0.22, 0.50, 0.34, -0.44, 0.21],
+            [0.28, -0.14, -0.18, 0.46, 0.32, -0.48],
+            [-0.19, 0.26, -0.14, -0.20, 0.52, 0.30],
+        ];
+        let mut next = [0.0f32; 6];
+        let phase_inject = (self.hit_count as f32 * 0.37 + piece_id as f32 * 0.71).sin();
+        for (i, slot) in next.iter_mut().enumerate() {
+            let mut acc = 0.0f32;
+            for (j, &s) in self.state.iter().enumerate() {
+                acc += W[i][j] * s;
+            }
+            let inp = if i == piece_id % 6 {
+                vel * 0.95
+            } else {
+                phase_inject * vel * 0.32
+            };
+            let v = (0.42 * self.state[i] + 0.58 * (acc + inp)).tanh();
+            *slot = if v.is_finite() { v } else { 0.0 };
+        }
+        self.state = next;
+
+        let pitch_ratio = 2.0_f32.powf((self.state[0] * 0.28 * m) / 12.0); // subtle ±28c organic life
+        let bright_shift = self.state[1] * 0.45 * m;
+        let neural_drive =
+            ((self.state[2].abs() * 0.65 + self.state[3].max(0.0) * 0.45) * m).clamp(0.0, 1.0);
+        let tail_bloom = (1.0 + self.state[4] * 0.32 * m).clamp(0.68, 1.42);
+        (pitch_ratio, bright_shift, neural_drive, tail_bloom)
     }
 }
 
@@ -81,12 +261,19 @@ struct HitVoice {
     duration_s: f32,
     velocity: f32,
     pan: f32,
+    pitch_mod: f32,
+    bright_mod: f32,
+    neural_drive: f32,
+    tail_bloom: f32,
     phase: f32,
     phase2: f32,
+    phase3: f32,
     metal_phases: [f32; 6],
     rng: u32,
-    svf1: Svf,
-    svf2: Svf,
+    svf1: SvfMono,
+    svf2: SvfMono,
+    shaper: AdAaTanh,
+    morph_shaper: AdAaTanh,
 }
 
 impl HitVoice {
@@ -98,12 +285,19 @@ impl HitVoice {
             duration_s: 0.5,
             velocity: 0.0,
             pan: 0.0,
+            pitch_mod: 1.0,
+            bright_mod: 0.0,
+            neural_drive: 0.0,
+            tail_bloom: 1.0,
             phase: 0.0,
             phase2: 0.0,
+            phase3: 0.0,
             metal_phases: [0.0; 6],
             rng: seed.max(1),
-            svf1: Svf::default(),
-            svf2: Svf::default(),
+            svf1: SvfMono::default(),
+            svf2: SvfMono::default(),
+            shaper: AdAaTanh::default(),
+            morph_shaper: AdAaTanh::default(),
         }
     }
 
@@ -115,48 +309,100 @@ impl HitVoice {
         2.0 * (self.rng as f32 / u32::MAX as f32) - 1.0
     }
 
-    fn trigger(&mut self, piece: Piece, velocity: f32, style: KitStyle) {
+    fn trigger(
+        &mut self,
+        piece: Piece,
+        velocity: f32,
+        style: KitStyle,
+        neural: (f32, f32, f32, f32),
+    ) {
         self.active = true;
         self.piece = piece;
         self.age_s = 0.0;
         self.velocity = velocity.clamp(0.04, 1.0);
+        self.pitch_mod = neural.0;
+        self.bright_mod = neural.1;
+        self.neural_drive = neural.2;
+        self.tail_bloom = neural.3;
         self.phase = 0.0;
         self.phase2 = 0.0;
+        self.phase3 = 0.0;
         self.metal_phases = [0.0; 6];
         self.svf1.reset();
         self.svf2.reset();
+        self.shaper.reset();
+        self.morph_shaper.reset();
         self.pan = match piece {
-            Piece::Kick | Piece::TaikoDeep => 0.0,
-            Piece::Snare | Piece::Clap => 0.04,
-            Piece::Rim => -0.18,
-            Piece::ClosedHat | Piece::OpenHat => -0.28,
+            Piece::Kick | Piece::TaikoDeep | Piece::Dhol | Piece::SubQuakePulse => 0.0,
+            Piece::Snare | Piece::BrushSnare | Piece::Clap => 0.04,
+            Piece::TablaBayan => -0.14,
+            Piece::TablaDayanNa => 0.22,
+            Piece::TablaDayanTun => 0.28,
+            Piece::Ghatam => -0.32,
+            Piece::Mridangam => 0.16,
+            Piece::Kanjira => -0.36,
+            Piece::Ghungroo | Piece::Tambourine => 0.34,
+            Piece::Rim | Piece::Cowbell => -0.18,
+            Piece::ClosedHat | Piece::PedalHat | Piece::OpenHat | Piece::Shaker => -0.26,
             Piece::TomHigh => -0.24,
             Piece::TomMid => 0.14,
-            Piece::TomLow => 0.36,
-            Piece::Crash => -0.42,
-            Piece::Ride => 0.38,
+            Piece::TomLow => 0.34,
+            Piece::Crash | Piece::Splash => -0.40,
+            Piece::Ride | Piece::RideBell => 0.36,
             Piece::TaikoHigh => -0.22,
             Piece::Hyoshigi => 0.28,
+            Piece::LiquidMercuryDrop => 0.30,
+            Piece::GlassImplosion => -0.28,
+            Piece::NeuralCymbalFold => 0.44,
+            Piece::QuantumRimFracture => -0.34,
+            Piece::BreathGongHalo => 0.18,
         };
-        self.duration_s = match piece {
+        let base_dur = match piece {
             Piece::Kick => match style {
-                KitStyle::ImagineLovers => 0.36,
-                KitStyle::MidwestEmo => 0.32,
+                KitStyle::ImagineLovers | KitStyle::PsyShpongle => 0.36,
+                KitStyle::MidwestEmo | KitStyle::NeuralRitual => 0.34,
                 KitStyle::NarutoTaiko => 0.65,
+                KitStyle::IndianSacred => 0.50,
             },
-            Piece::Snare => 0.34,
+            Piece::Snare => 0.36,
+            Piece::BrushSnare => 0.26,
             Piece::Rim => 0.14,
             Piece::Clap => 0.28,
             Piece::ClosedHat => 0.09,
-            Piece::OpenHat => 0.42,
-            Piece::TomLow => 0.55,
+            Piece::PedalHat => 0.075,
+            Piece::OpenHat => 0.44,
+            Piece::TomLow => 0.56,
             Piece::TomMid => 0.44,
-            Piece::TomHigh => 0.35,
-            Piece::Crash => 1.8,
-            Piece::Ride => 1.1,
-            Piece::TaikoDeep => 1.35,
+            Piece::TomHigh => 0.36,
+            Piece::Crash => 1.85,
+            Piece::Splash => 0.55,
+            Piece::Ride => 1.15,
+            Piece::RideBell => 0.78,
+            Piece::Tambourine => 0.32,
+            Piece::Cowbell => 0.28,
+            Piece::Shaker => 0.11,
+            Piece::TaikoDeep => 1.38,
             Piece::TaikoHigh => 0.48,
             Piece::Hyoshigi => 0.22,
+            Piece::TablaBayan => 0.68,
+            Piece::TablaDayanNa => 0.44,
+            Piece::TablaDayanTun => 0.62,
+            Piece::Ghatam => 0.42,
+            Piece::Mridangam => 0.52,
+            Piece::Dhol => 0.72,
+            Piece::Kanjira => 0.34,
+            Piece::Ghungroo => 0.48,
+            Piece::LiquidMercuryDrop => 0.58,
+            Piece::GlassImplosion => 0.42,
+            Piece::NeuralCymbalFold => 1.15,
+            Piece::SubQuakePulse => 0.85,
+            Piece::QuantumRimFracture => 0.36,
+            Piece::BreathGongHalo => 1.65,
+        };
+        self.duration_s = if self.tail_bloom.is_finite() {
+            (base_dur * self.tail_bloom).clamp(0.07, 2.4)
+        } else {
+            base_dur.clamp(0.07, 2.4)
         };
     }
 
@@ -167,48 +413,56 @@ impl HitVoice {
         }
         let t = self.age_s;
         self.age_s += 1.0 / RATE;
-        if t >= self.duration_s {
+        if !t.is_finite() || !self.duration_s.is_finite() || t >= self.duration_s {
             self.active = false;
             return [0.0; 2];
         }
 
-        let tone_mul = 2.0_f32.powf(p.tone * 0.45);
+        let tone_mul = 2.0_f32.powf((p.tone + self.bright_mod * 0.45) * 0.45) * self.pitch_mod;
+        let vel_bright = 0.62 + 0.58 * self.velocity.powf(0.75);
         let n = self.noise();
-        let sig = match self.piece {
+
+        let mut sig = match self.piece {
             Piece::Kick => {
                 let (f_start, f_end, sweep_ms, decay_s, click_amt) = match p.style {
-                    KitStyle::MidwestEmo => (175.0, 52.0, 0.022, 0.18, 0.26),
-                    KitStyle::ImagineLovers => (240.0, 46.0, 0.018, 0.22, 0.38),
-                    KitStyle::NarutoTaiko => (140.0, 44.0, 0.032, 0.42, 0.22),
+                    KitStyle::MidwestEmo => (178.0, 52.0, 0.022, 0.18, 0.26),
+                    KitStyle::ImagineLovers => (242.0, 46.0, 0.017, 0.22, 0.38),
+                    KitStyle::PsyShpongle => (310.0, 48.0, 0.013, 0.19, 0.44),
+                    KitStyle::NarutoTaiko => (142.0, 44.0, 0.032, 0.42, 0.22),
+                    KitStyle::NeuralRitual | KitStyle::IndianSacred => {
+                        (195.0, 49.0, 0.024, 0.26, 0.30)
+                    }
                 };
                 let hz = (f_end + (f_start - f_end) * (-t / sweep_ms).exp()) * tone_mul.sqrt();
                 self.phase = (self.phase + hz / RATE).fract();
-                let body = (TAU * self.phase).sin() * (-t / decay_s).exp();
-                let beater = self.svf1.filter([n, n], 2800.0 * f64::from(tone_mul), 1.4, 2)[0]
-                    * (-t / 0.0045).exp()
-                    * click_amt
-                    * (0.4 + p.punch);
-                ((body * (1.1 + 0.55 * p.punch) + beater) * 1.15).tanh() * 0.92
+                let body = (TAU * self.phase).sin() * (-t / (decay_s * self.tail_bloom)).exp();
+                let (_, beater, _) = self.svf1.process(n, 2750.0 * tone_mul * vel_bright, 1.4);
+                let beater = beater * (-t / 0.0045).exp() * click_amt * (0.4 + p.punch);
+                self.shaper
+                    .process((body * (1.12 + 0.52 * p.punch) + beater) * 1.15)
+                    * 0.92
             }
             Piece::Snare => {
                 let (shell_hz, decay_s, wire_decay) = match p.style {
-                    KitStyle::MidwestEmo => (195.0, 0.11, 0.17),
-                    KitStyle::ImagineLovers => (220.0, 0.09, 0.19),
-                    KitStyle::NarutoTaiko => (175.0, 0.14, 0.16),
+                    KitStyle::MidwestEmo => (196.0, 0.11, 0.17),
+                    KitStyle::ImagineLovers => (222.0, 0.09, 0.19),
+                    KitStyle::NarutoTaiko => (176.0, 0.14, 0.16),
+                    KitStyle::NeuralRitual => (208.0, 0.13, 0.21),
+                    _ => (205.0, 0.11, 0.18),
                 };
                 let hz = (shell_hz + 140.0 * (-t / 0.008).exp()) * tone_mul;
                 self.phase = (self.phase + hz / RATE).fract();
                 self.phase2 = (self.phase2 + (hz * 1.58) / RATE).fract();
-                let shell = ((TAU * self.phase).sin() + 0.35 * (TAU * self.phase2).sin())
+                let shell = ((TAU * self.phase).sin() + 0.36 * (TAU * self.phase2).sin())
                     * (-t / decay_s).exp()
                     * 0.58;
-                let wire = self.svf1.filter([n, n], 3400.0 * f64::from(tone_mul), 0.9, 1)[0]
-                    * (-t / wire_decay).exp()
+                let (_, _, wire_hp) = self.svf1.process(n, 3300.0 * tone_mul * vel_bright, 0.9);
+                let wire = wire_hp
+                    * (-t / (wire_decay * self.tail_bloom)).exp()
                     * (0.45 + 0.65 * p.snare_wire);
-                let crack = self.svf2.filter([n, n], 1900.0, 1.6, 2)[0]
-                    * (-t / 0.006).exp()
-                    * (0.45 + 0.5 * p.punch);
-                ((shell + wire + crack) * 1.2).tanh() * 0.78
+                let (_, crack, _) = self.svf2.process(n, 1900.0 * vel_bright, 1.6);
+                let crack = crack * (-t / 0.006).exp() * (0.45 + 0.5 * p.punch);
+                self.shaper.process((shell + wire + crack) * 1.2) * 0.78
             }
             Piece::Rim => {
                 let hz = 420.0 * tone_mul;
@@ -216,11 +470,10 @@ impl HitVoice {
                 self.phase2 = (self.phase2 + (hz * 2.38) / RATE).fract();
                 let wood = ((TAU * self.phase).sin() + 0.6 * (TAU * self.phase2).sin())
                     * (-t / 0.025).exp();
-                let tick = self.svf1.filter([n, n], 3200.0, 2.2, 2)[0] * (-t / 0.004).exp();
-                (wood * 0.65 + tick * 0.55) * 0.75
+                let (_, tick, _) = self.svf1.process(n, 3200.0 * vel_bright, 2.2);
+                (wood * 0.65 + tick * (-t / 0.004).exp() * 0.55) * 0.75
             }
             Piece::Clap => {
-                // Classic triple micro-burst handclap + airy tail (Lovers / Imagine).
                 let burst = if t < 0.011 {
                     (-t / 0.004).exp()
                 } else if t < 0.022 {
@@ -228,11 +481,11 @@ impl HitVoice {
                 } else if t < 0.033 {
                     (-(t - 0.022) / 0.005).exp()
                 } else {
-                    (-(t - 0.033) / 0.095).exp() * 0.85
+                    (-(t - 0.033) / (0.095 * self.tail_bloom)).exp() * 0.85
                 };
-                let band = self.svf1.filter([n, n], 1450.0 * f64::from(tone_mul), 1.3, 2)[0];
-                let air = self.svf2.filter([n, n], 4600.0, 0.8, 1)[0] * 0.45 * p.snare_wire;
-                (band * 1.35 + air) * burst * 0.68
+                let (_, band, _) = self.svf1.process(n, 1450.0 * tone_mul, 1.3);
+                let (_, _, air) = self.svf2.process(n, 4600.0, 0.8);
+                (band * 1.35 + air * 0.45 * p.snare_wire) * burst * 0.68
             }
             Piece::ClosedHat | Piece::OpenHat => {
                 let ratios = [205.3_f32, 304.4, 369.6, 522.7, 540.0, 800.0];
@@ -241,16 +494,15 @@ impl HitVoice {
                     *ph = (*ph + (f * tone_mul * 1.8) / RATE).fract();
                     metal += if *ph < 0.5 { 1.0 } else { -1.0 };
                 }
-                metal *= 0.16;
-                let mix = metal * 0.55 + n * 0.45;
-                let hp = self.svf1.filter([mix, mix], 7400.0 * f64::from(tone_mul), 0.9, 1)[0];
+                let mix = metal * 0.09 + n * 0.45;
+                let (_, _, hp) = self.svf1.process(mix, 7200.0 * tone_mul * vel_bright, 0.9);
                 let decay = if self.piece == Piece::ClosedHat {
                     match p.style {
-                        KitStyle::ImagineLovers => 0.026,
+                        KitStyle::ImagineLovers | KitStyle::PsyShpongle => 0.026,
                         _ => 0.036,
                     }
                 } else {
-                    0.22
+                    0.22 * self.tail_bloom
                 };
                 hp * (-t / decay).exp() * 0.52
             }
@@ -262,9 +514,11 @@ impl HitVoice {
                 };
                 let hz = (base + base * 0.65 * (-t / 0.022).exp()) * tone_mul;
                 self.phase = (self.phase + hz / RATE).fract();
-                let skin = (TAU * self.phase).sin() * (-t / dec).exp();
-                let stick = self.svf1.filter([n, n], 1800.0, 1.5, 2)[0] * (-t / 0.005).exp() * 0.35;
-                (skin * 0.95 + stick).tanh() * 0.78
+                let skin = (TAU * self.phase).sin() * (-t / (dec * self.tail_bloom)).exp();
+                let (_, stick, _) = self.svf1.process(n, 1800.0 * vel_bright, 1.5);
+                self.shaper
+                    .process(skin * 0.95 + stick * (-t / 0.005).exp() * 0.35)
+                    * 0.78
             }
             Piece::Crash | Piece::Ride => {
                 let ratios = [263.0_f32, 389.0, 511.0, 743.0, 919.0, 1187.0];
@@ -279,71 +533,369 @@ impl HitVoice {
                 } else {
                     (6200.0, 0.42, 4100.0)
                 };
-                let wash = self.svf1.filter([src, src], cut * f64::from(tone_mul), 0.75, 1)[0];
-                let ping = self.svf2.filter([src, src], ping_hz * f64::from(tone_mul), 4.5, 2)[0]
-                    * (-t / 0.08).exp()
-                    * 0.45;
-                (wash * (-t / dec).exp() + ping) * 0.46
+                let (_, _, wash) = self.svf1.process(src, cut * tone_mul, 0.75);
+                let (_, ping, _) = self.svf2.process(src, ping_hz * tone_mul, 4.5);
+                (wash * (-t / (dec * self.tail_bloom)).exp() + ping * (-t / 0.08).exp() * 0.45)
+                    * 0.46
             }
             Piece::TaikoDeep => {
-                // Massive Naruto O-Daiko: thunderous low pitch drop + wooden rim crack + skin bloom.
                 let depth_mul = 0.78 + 0.45 * p.taiko_depth;
                 let f_end = 48.0 * (1.12 - 0.25 * p.taiko_depth) * tone_mul.sqrt();
                 let hz = f_end + 85.0 * (-t / 0.036).exp();
                 self.phase = (self.phase + hz / RATE).fract();
                 self.phase2 = (self.phase2 + (hz * 1.59) / RATE).fract();
+                self.phase3 = (self.phase3 + (hz * 0.5) / RATE).fract();
                 let boom = ((TAU * self.phase).sin() + 0.32 * (TAU * self.phase2).sin())
-                    * (-t / (0.48 * depth_mul)).exp();
-                let sub = (TAU * self.phase * 0.5).sin() * (-t / 0.62).exp() * 0.45 * p.taiko_depth;
-                let rim = self.svf1.filter([n, n], 1250.0, 1.8, 2)[0]
-                    * (-t / 0.011).exp()
-                    * (0.45 + 0.55 * p.punch);
-                ((boom * 1.15 + sub + rim) * 1.1).tanh() * 0.95
+                    * (-t / (0.48 * depth_mul * self.tail_bloom)).exp();
+                let sub = (TAU * self.phase3).sin() * (-t / 0.62).exp() * 0.45 * p.taiko_depth;
+                let (_, rim, _) = self.svf1.process(n, 1250.0, 1.8);
+                self.shaper.process(
+                    (boom * 1.15 + sub + rim * (-t / 0.011).exp() * (0.45 + 0.55 * p.punch)) * 1.1,
+                ) * 0.94
             }
             Piece::TaikoHigh => {
-                // Tight, barking Shime-Daiko (Naruto battle drive!).
                 let hz = (188.0 + 130.0 * (-t / 0.014).exp()) * tone_mul;
                 self.phase = (self.phase + hz / RATE).fract();
                 self.phase2 = (self.phase2 + (hz * 1.67) / RATE).fract();
                 let skin = ((TAU * self.phase).sin() + 0.42 * (TAU * self.phase2).sin())
                     * (-t / 0.15).exp();
-                let bachi = self.svf1.filter([n, n], 2600.0, 1.8, 2)[0] * (-t / 0.007).exp() * 0.62;
-                ((skin + bachi) * 1.25).tanh() * 0.82
+                let (_, bachi, _) = self.svf1.process(n, 2600.0, 1.8);
+                self.shaper
+                    .process((skin + bachi * (-t / 0.007).exp() * 0.62) * 1.25)
+                    * 0.82
             }
             Piece::Hyoshigi => {
-                // Crisp Japanese kabuki wooden clacks (marks Naruto threshold snaps!).
                 let hz = 1620.0 * tone_mul;
                 self.phase = (self.phase + hz / RATE).fract();
                 self.phase2 = (self.phase2 + (hz * 1.37) / RATE).fract();
                 let clack = ((TAU * self.phase).sin() + 0.72 * (TAU * self.phase2).sin())
                     * (-t / 0.045).exp();
-                let snap = self.svf1.filter([n, n], 3600.0, 2.4, 2)[0] * (-t / 0.005).exp() * 0.55;
-                (clack * 0.7 + snap) * 0.78
+                let (_, snap, _) = self.svf1.process(n, 3600.0, 2.4);
+                (clack * 0.7 + snap * (-t / 0.005).exp() * 0.55) * 0.78
+            }
+            // --- AUTHENTIC INDIAN SACRED & ORGANIC PERCUSSION PHYSICS ---
+            Piece::TablaBayan => {
+                // Copper bass tabla (Ge/Ga): unmistakable upward wrist/heel-pressure vocal glide!
+                // Starts around 82 Hz, rises smoothly +4..+7 semitones (up to ~135 Hz) over 95 ms,
+                // then relaxes gracefully like a breathing human voice.
+                let base_hz = (84.0 * (1.06 - 0.18 * p.taiko_depth)) * tone_mul.sqrt();
+                let bend_up = (1.0 - (-t / 0.055).exp()) * (-t / 0.24).exp();
+                let heel_pressure = (0.38 + 0.48 * self.velocity) * (0.7 + 0.45 * p.punch);
+                let hz = base_hz * (1.0 + heel_pressure * bend_up);
+                self.phase = (self.phase + hz / RATE).fract();
+                self.phase2 = (self.phase2 + (hz * 1.98) / RATE).fract();
+                let membrane = (TAU * self.phase).sin() * (-t / (0.30 * self.tail_bloom)).exp()
+                    + 0.34 * (TAU * self.phase2).sin() * (-t / 0.14).exp();
+                let (_, palm, _) = self.svf1.process(n, 680.0 * vel_bright, 1.5);
+                let slap = palm * (-t / 0.009).exp() * 0.38;
+                self.shaper.process((membrane * 1.15 + slap) * 1.05) * 0.92
+            }
+            Piece::TablaDayanNa | Piece::TablaDayanTun => {
+                // Treble wood tabla with black Syahi iron-paste loading:
+                // Locks the circular membrane into true HARMONIC ratios 1 : 2 : 3 : 4 : 5!
+                let is_tun = self.piece == Piece::TablaDayanTun;
+                let base_hz = (if is_tun { 261.63 } else { 311.13 }) * tone_mul;
+                let hz = base_hz * (1.0 + 0.035 * (-t / 0.012).exp());
+                self.phase = (self.phase + hz / RATE).fract();
+                let w = TAU * self.phase;
+                let (a1, a2, a3, a4, a5, d1, d2) = if is_tun {
+                    (1.0, 0.56, 0.26, 0.14, 0.06, 0.34, 0.20)
+                } else {
+                    // Crisp Na/Tin ring: strong 2nd & 3rd syahi harmonics!
+                    (0.65, 1.0, 0.48, 0.24, 0.11, 0.22, 0.16)
+                };
+                let syahi = a1 * w.sin() * (-t / (d1 * self.tail_bloom)).exp()
+                    + a2 * (2.0 * w).sin() * (-t / (d2 * self.tail_bloom)).exp()
+                    + a3 * (3.0 * w).sin() * (-t / 0.11).exp()
+                    + a4 * (4.0 * w).sin() * (-t / 0.075).exp()
+                    + a5 * (5.0 * w).sin() * (-t / 0.045).exp();
+                let (_, finger, _) = self.svf1.process(n, 3800.0 * vel_bright, 2.0);
+                let tap = finger * (-t / 0.0045).exp() * (0.28 + 0.32 * p.punch);
+                self.shaper.process((syahi * 0.58 + tap) * 1.08) * 0.84
+            }
+            Piece::Ghatam => {
+                // South Indian baked clay pot (Helmholtz cavity resonance + belly-opening pitch glide!)
+                let cavity_hz =
+                    (145.0 + 95.0 * (1.0 - (-t / 0.045).exp()) * (-t / 0.18).exp()) * tone_mul;
+                let clay_ring_hz = 780.0 * tone_mul;
+                self.phase = (self.phase + cavity_hz / RATE).fract();
+                self.phase2 = (self.phase2 + clay_ring_hz / RATE).fract();
+                self.phase3 = (self.phase3 + (clay_ring_hz * 1.46) / RATE).fract();
+                let helmholtz = (TAU * self.phase).sin() * (-t / (0.18 * self.tail_bloom)).exp();
+                let clay = ((TAU * self.phase2).sin() * 0.45 + (TAU * self.phase3).sin() * 0.28)
+                    * (-t / 0.055).exp();
+                let (_, knock, _) = self.svf1.process(n, 2100.0 * vel_bright, 2.8);
+                (helmholtz * 0.78 + clay * 0.48 + knock * (-t / 0.004).exp() * 0.42) * 0.84
+            }
+            Piece::Mridangam => {
+                // Carnatic double-headed jackfruit-wood barrel drum (rich Thom bass + crisp Nam ring)
+                let bass_hz = (116.0 + 48.0 * (-t / 0.018).exp()) * tone_mul;
+                let top_hz = 294.0 * tone_mul;
+                self.phase = (self.phase + bass_hz / RATE).fract();
+                self.phase2 = (self.phase2 + top_hz / RATE).fract();
+                let thom = ((TAU * self.phase).sin() + 0.35 * (TAU * 2.0 * self.phase).sin())
+                    * (-t / (0.24 * self.tail_bloom)).exp();
+                let nam = ((TAU * self.phase2).sin() + 0.55 * (TAU * 2.0 * self.phase2).sin())
+                    * (-t / 0.12).exp();
+                let (_, slap, _) = self.svf1.process(n, 2400.0 * vel_bright, 1.8);
+                self.shaper
+                    .process((thom * 0.85 + nam * 0.52 + slap * (-t / 0.006).exp() * 0.48) * 1.1)
+                    * 0.84
+            }
+            Piece::Dhol => {
+                // Booming folk double-skin Dhol (massive Dagga bass + crisp bamboo Chati crack!)
+                let bass_hz = (68.0 + 92.0 * (-t / 0.025).exp()) * tone_mul.sqrt();
+                let chati_hz = 248.0 * tone_mul;
+                self.phase = (self.phase + bass_hz / RATE).fract();
+                self.phase2 = (self.phase2 + chati_hz / RATE).fract();
+                self.phase3 = (self.phase3 + (chati_hz * 1.62) / RATE).fract();
+                let dagga = (TAU * self.phase).sin() * (-t / (0.34 * self.tail_bloom)).exp();
+                let chati = ((TAU * self.phase2).sin() + 0.45 * (TAU * self.phase3).sin())
+                    * (-t / 0.11).exp();
+                let (_, stick, _) = self.svf1.process(n, 2950.0, 1.6);
+                self.shaper.process(
+                    (dagga * 1.1 + chati * 0.55 + stick * (-t / 0.008).exp() * 0.55) * 1.15,
+                ) * 0.90
+            }
+            Piece::Kanjira => {
+                // South Indian lizard-skin frame drum + shimmering metallic jingle burst
+                let skin_hz = (158.0 + 75.0 * (-t / 0.022).exp()) * tone_mul;
+                self.phase = (self.phase + skin_hz / RATE).fract();
+                let skin = (TAU * self.phase).sin() * (-t / 0.12).exp();
+                let ratios = [1840.0_f32, 2610.0, 3490.0, 4820.0, 6190.0, 7740.0];
+                let mut jingle = 0.0f32;
+                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
+                    *ph = (*ph + (f * tone_mul) / RATE).fract();
+                    jingle += (TAU * *ph).sin();
+                }
+                let (_, _, jing_hp) = self.svf1.process(jingle * 0.12 + n * 0.25, 4800.0, 1.1);
+                (skin * 0.72 + jing_hp * (-t / (0.14 * self.tail_bloom)).exp() * 0.55) * 0.80
+            }
+            Piece::Ghungroo => {
+                // Shimmering Indian temple brass ankle bells & Manjira hand cymbals
+                let ratios = [2340.0_f32, 3180.0, 4690.0, 5810.0, 7420.0, 9380.0];
+                let mut bells = 0.0f32;
+                for (i, (ph, &f)) in self.metal_phases.iter_mut().zip(&ratios).enumerate() {
+                    *ph = (*ph + (f * tone_mul) / RATE).fract();
+                    let decay = 0.26 / (1.0 + 0.22 * i as f32);
+                    bells += (TAU * *ph).sin() * (-t / (decay * self.tail_bloom)).exp();
+                }
+                let (_, _, shimmer) = self.svf1.process(n, 6400.0, 0.9);
+                (bells * 0.26 + shimmer * (-t / 0.045).exp() * 0.22) * 0.76
+            }
+            // --- STANDARD WESTERN STUDIO PERCUSSION (Brush, Pedal Hat, Ride Bell, Tambourine, Splash, Cowbell, Shaker) ---
+            Piece::BrushSnare => {
+                // Silky jazz/indie wire brush swish + warm muted wood shell
+                let hz = 186.0 * tone_mul;
+                self.phase = (self.phase + hz / RATE).fract();
+                let shell = (TAU * self.phase).sin() * (-t / 0.075).exp() * 0.32;
+                let swish_env = (1.0 - (-t / 0.014).exp()) * (-t / (0.11 * self.tail_bloom)).exp();
+                let (_, swish, _) = self.svf1.process(n, 4800.0 * tone_mul * vel_bright, 0.7);
+                (shell + swish * swish_env * (0.75 + 0.4 * p.snare_wire)) * 0.72
+            }
+            Piece::PedalHat => {
+                // Crisp foot-closed hi-hat chick
+                let (_, _, chick) = self.svf1.process(n, 6800.0 * tone_mul, 1.3);
+                let (_, clink, _) = self.svf2.process(n, 2900.0 * tone_mul, 3.2);
+                (chick * 0.75 + clink * 0.35) * (-t / 0.024).exp() * 0.62
+            }
+            Piece::RideBell => {
+                // Clear studio bronze ride bell ping (classic rock/jazz shimmer)
+                let f1 = 2380.0 * tone_mul;
+                let f2 = 3610.0 * tone_mul;
+                let f3 = 5240.0 * tone_mul;
+                self.phase = (self.phase + f1 / RATE).fract();
+                self.phase2 = (self.phase2 + f2 / RATE).fract();
+                self.phase3 = (self.phase3 + f3 / RATE).fract();
+                let bell = (TAU * self.phase).sin() * (-t / (0.38 * self.tail_bloom)).exp()
+                    + 0.62 * (TAU * self.phase2).sin() * (-t / 0.24).exp()
+                    + 0.35 * (TAU * self.phase3).sin() * (-t / 0.14).exp();
+                let (_, ping, _) = self.svf1.process(n, 4400.0, 2.5);
+                (bell * 0.52 + ping * (-t / 0.006).exp() * 0.32) * 0.74
+            }
+            Piece::Tambourine => {
+                // Bright studio tambourine double-jingle shake
+                let ratios = [3120.0_f32, 4390.0, 5880.0, 7420.0, 8950.0, 10840.0];
+                let mut jingle = 0.0f32;
+                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
+                    *ph = (*ph + (f * tone_mul) / RATE).fract();
+                    jingle += (TAU * *ph).sin();
+                }
+                let env = (-t / 0.025).exp() * 0.55
+                    + (-(t - 0.028).max(0.0) / (0.11 * self.tail_bloom)).exp() * 0.85;
+                let (_, _, air) =
+                    self.svf1
+                        .process(jingle * 0.14 + n * 0.42, 6200.0 * tone_mul, 0.85);
+                air * env * 0.68
+            }
+            Piece::Splash => {
+                // Fast explosive western splash cymbal
+                let ratios = [318.0_f32, 467.0, 619.0, 887.0, 1103.0, 1429.0];
+                let mut metal = 0.0f32;
+                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
+                    *ph = (*ph + (f * tone_mul * 1.75) / RATE).fract();
+                    metal += if *ph < 0.5 { 1.0 } else { -1.0 };
+                }
+                let (_, _, wash) =
+                    self.svf1
+                        .process(metal * 0.10 + n * 0.52, 5400.0 * tone_mul, 0.75);
+                wash * (-t / (0.20 * self.tail_bloom)).exp() * 0.58
+            }
+            Piece::Cowbell => {
+                // Classic metallic twin-oscillator studio/808 cowbell
+                let f1 = 545.0 * tone_mul;
+                let f2 = 815.0 * tone_mul;
+                self.phase = (self.phase + f1 / RATE).fract();
+                self.phase2 = (self.phase2 + f2 / RATE).fract();
+                let sq = (if self.phase < 0.5 { 1.0 } else { -1.0 })
+                    + 0.88 * (if self.phase2 < 0.5 { 1.0 } else { -1.0 });
+                let (_, bp, _) = self.svf1.process(sq * 0.5, 920.0 * tone_mul, 1.9);
+                let env = 0.45 * (-t / 0.018).exp() + 0.55 * (-t / (0.12 * self.tail_bloom)).exp();
+                bp * env * 0.74
+            }
+            Piece::Shaker => {
+                // Crisp tight studio 16th-note shaker / cabasa
+                let env = (1.0 - (-t / 0.012).exp()) * (-t / 0.032).exp();
+                let (_, sh, _) = self.svf1.process(n, 7800.0 * tone_mul * vel_bright, 1.2);
+                sh * env * 0.62
+            }
+            // --- NEVER-EXISTED OTHERWORLDLY PERCUSSION SHOTS ("Sounds from another universe", MIDI 68..73) ---
+            Piece::LiquidMercuryDrop => {
+                // Inverted-gravity liquid metal drop: implodes down then ricochets upward into crystalline chord!
+                let curve = if t < 0.055 {
+                    520.0 - 380.0 * (t / 0.055)
+                } else {
+                    140.0 + 780.0 * (1.0 - (-(t - 0.055) / 0.14).exp())
+                };
+                let hz = curve * tone_mul;
+                self.phase = (self.phase + hz / RATE).fract();
+                self.phase2 = (self.phase2 + (hz * 1.498) / RATE).fract();
+                self.phase3 = (self.phase3 + (hz * 2.245) / RATE).fract();
+                let drop = (TAU * self.phase).sin()
+                    + 0.42 * (TAU * self.phase2).sin() * (t / 0.12).min(1.0)
+                    + 0.25 * (TAU * self.phase3).sin() * (t / 0.18).min(1.0);
+                self.shaper
+                    .process(drop * (-t / (0.24 * self.tail_bloom)).exp() * 1.15)
+                    * 0.76
+            }
+            Piece::GlassImplosion => {
+                // Vacuum reverse-suck collapsing into a sudden razor-clean obsidian crystal snap!
+                let snap_t = 0.085;
+                if t < snap_t {
+                    let ramp = (t / snap_t).powi(3);
+                    let (_, air, _) = self.svf1.process(n, 1600.0 + 5200.0 * ramp, 2.2);
+                    air * ramp * 0.58
+                } else {
+                    let dt = t - snap_t;
+                    let hz = 1940.0 * tone_mul;
+                    self.phase = (self.phase + hz / RATE).fract();
+                    self.phase2 = (self.phase2 + (hz * 1.618) / RATE).fract();
+                    let crystal = ((TAU * self.phase).sin() + 0.72 * (TAU * self.phase2).sin())
+                        * (-dt / (0.14 * self.tail_bloom)).exp();
+                    let (_, crack, _) = self.svf2.process(n, 4600.0, 1.5);
+                    self.shaper
+                        .process((crystal * 0.85 + crack * (-dt / 0.004).exp() * 0.75) * 1.2)
+                        * 0.86
+                }
+            }
+            Piece::NeuralCymbalFold => {
+                // Inharmonic shimmer folded through nonlinear ADAA into a ghostly vocal choir formant!
+                let ratios = [291.0_f32, 419.0, 607.0, 853.0, 1193.0, 1601.0];
+                let mut metal = 0.0f32;
+                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
+                    *ph = (*ph + (f * tone_mul) / RATE).fract();
+                    metal += (TAU * *ph).sin();
+                }
+                let folded = self
+                    .shaper
+                    .process((metal * 0.32 + n * 0.18) * (1.8 + 2.4 * (-t / 0.35).exp()));
+                let f_sweep = 650.0 + 1850.0 * (1.0 - (-t / 0.45).exp());
+                let (_, formant, _) = self.svf1.process(folded, f_sweep * tone_mul, 4.2);
+                let (_, _, air) = self.svf2.process(metal * 0.12 + n * 0.3, 5800.0, 0.8);
+                (formant * 0.78 + air * 0.30) * (-t / (0.48 * self.tail_bloom)).exp() * 0.78
+            }
+            Piece::SubQuakePulse => {
+                // Tectonic 38 Hz sub-seismic pulse + phase-drifting wooden fracture crackles!
+                let hz = (38.0 + 62.0 * (-t / 0.045).exp()) * tone_mul.sqrt();
+                self.phase = (self.phase + hz / RATE).fract();
+                let tremor = 1.0 + 0.25 * (TAU * 11.5 * t).sin() * (-t / 0.35).exp();
+                let sub = (TAU * self.phase).sin() * tremor * (-t / (0.44 * self.tail_bloom)).exp();
+                let crackle_gate = if (t * 43.0).fract() < 0.08 { 1.0 } else { 0.0 };
+                let (_, wood, _) = self.svf1.process(n, 1450.0, 3.0);
+                self.shaper
+                    .process((sub * 1.2 + wood * crackle_gate * (-t / 0.28).exp() * 0.55) * 1.1)
+                    * 0.92
+            }
+            Piece::QuantumRimFracture => {
+                // Accelerating 5-bounce micro-stutter crossing 24 Hz into a brief harmonic shimmer!
+                let period = (0.068 * (-t * 5.2).exp()).max(0.011);
+                let pulse = (-(t % period) / (period * 0.35)).exp();
+                let hz = (480.0 + 640.0 * (t / 0.32).min(1.0)) * tone_mul;
+                self.phase = (self.phase + hz / RATE).fract();
+                self.phase2 = (self.phase2 + (hz * 2.13) / RATE).fract();
+                let body = ((TAU * self.phase).sin() + 0.55 * (TAU * self.phase2).sin()) * pulse;
+                let (_, snap, _) = self.svf1.process(n, 3400.0, 2.0);
+                (body * 0.72 + snap * pulse * 0.38) * (-t / (0.18 * self.tail_bloom)).exp() * 0.80
+            }
+            Piece::BreathGongHalo => {
+                // Organic bamboo breath-jet igniting a suspended singing-bowl / temple-gong overtone ring!
+                let hz = 220.0 * tone_mul;
+                self.phase = (self.phase + hz / RATE).fract();
+                self.phase2 = (self.phase2 + (hz * 2.756) / RATE).fract();
+                self.phase3 = (self.phase3 + (hz * 4.07) / RATE).fract();
+                let bloom = (1.0 - (-t / 0.065).exp()) * (-t / (0.78 * self.tail_bloom)).exp();
+                let bowl = (TAU * self.phase).sin()
+                    + 0.48 * (TAU * self.phase2).sin() * (-t / 0.52).exp()
+                    + 0.26 * (TAU * self.phase3).sin() * (-t / 0.34).exp();
+                let (_, breath, _) = self.svf1.process(n, 1650.0 * tone_mul, 2.1);
+                let jet = breath * (-t / 0.085).exp() * 0.45;
+                (bowl * bloom * 0.62 + jet) * 0.80
             }
         };
 
-        let out = sig * self.velocity;
-        [out * (1.0 - self.pan.max(0.0)), out * (1.0 + self.pan.min(0.0))]
+        // Layer 2: Living Neural-Organic Body Morph (subtle nonlinear warmth + resonant harmonic bloom
+        // modulated by our 6-neuron reservoir so consecutive hits radically breathe & evolve!)
+        let morph_amt = if p.style == KitStyle::NeuralRitual {
+            (0.45 + 0.55 * p.neural_morph).clamp(0.0, 1.0)
+        } else {
+            p.neural_morph.clamp(0.0, 1.0)
+        };
+        if morph_amt > 0.01 && self.neural_drive > 0.01 {
+            let k = 1.0 + 2.4 * morph_amt * self.neural_drive;
+            let sat =
+                self.morph_shaper.process(sig * k) / (1.0 + 0.45 * morph_amt * self.neural_drive);
+            sig = sig * (1.0 - 0.55 * morph_amt) + sat * (0.55 * morph_amt);
+        }
+
+        // Smooth 8 ms linear end-of-voice fade prevents truncation clicks on sub-bass drums & hi-hat chokes!
+        let end_fade = ((self.duration_s - t) / 0.008).clamp(0.0, 1.0);
+        let out = sig * self.velocity * end_fade;
+        [
+            out * (1.0 - self.pan.max(0.0)),
+            out * (1.0 + self.pan.min(0.0)),
+        ]
     }
 }
 
-/// Compact stereo early-reflection room for realistic acoustic glue.
+/// 4-tap prime-length cross-diffused stereo Studio/Temple Early-Reflection Room.
 struct KitRoom {
-    l_buf: Vec<f32>,
-    r_buf: Vec<f32>,
-    l_head: usize,
-    r_head: usize,
-    lp: [f32; 2],
+    taps: [Vec<f32>; 4],
+    heads: [usize; 4],
+    lp: [f32; 4],
 }
 
 impl KitRoom {
     fn new() -> Self {
         Self {
-            l_buf: vec![0.0; 1307],
-            r_buf: vec![0.0; 1789],
-            l_head: 0,
-            r_head: 0,
-            lp: [0.0; 2],
+            // Prime lengths (18.9 ms, 27.2 ms, 37.3 ms, 48.1 ms @ 48 kHz) -> lush non-metallic room
+            taps: [
+                vec![0.0; 907],
+                vec![0.0; 1307],
+                vec![0.0; 1789],
+                vec![0.0; 2311],
+            ],
+            heads: [0; 4],
+            lp: [0.0; 4],
         }
     }
 
@@ -352,24 +904,46 @@ impl KitRoom {
         if amount <= 0.001 {
             return input;
         }
-        let dl = self.l_buf[self.l_head];
-        let dr = self.r_buf[self.r_head];
-        self.lp[0] = zap(self.lp[0] + 0.28 * (dr - self.lp[0]));
-        self.lp[1] = zap(self.lp[1] + 0.28 * (dl - self.lp[1]));
-        let fb = 0.26 + 0.34 * amount;
-        self.l_buf[self.l_head] = zap(input[0] * 0.5 + self.lp[0] * fb);
-        self.r_buf[self.r_head] = zap(input[1] * 0.5 + self.lp[1] * fb);
-        self.l_head = (self.l_head + 1) % self.l_buf.len();
-        self.r_head = (self.r_head + 1) % self.r_buf.len();
-        let wet = amount * 0.36;
-        [input[0] + dl * wet, input[1] + dr * wet]
+        let mut r = [0.0f32; 4];
+        for (i, slot) in r.iter_mut().enumerate() {
+            *slot = self.taps[i][self.heads[i]];
+        }
+        // Hadamard 4x4 orthogonal feedback mixing matrix (unitary, dense, zero metallic ringing!)
+        let a = r[0] + r[1];
+        let b = r[0] - r[1];
+        let c = r[2] + r[3];
+        let d = r[2] - r[3];
+        let mixed = [0.5 * (a + c), 0.5 * (b + d), 0.5 * (a - c), 0.5 * (b - d)];
+        let fb = 0.28 + 0.36 * amount;
+        let in_vec = [
+            input[0] * 0.45,
+            input[1] * 0.45,
+            input[0] * 0.35,
+            -input[1] * 0.35,
+        ];
+        for i in 0..4 {
+            self.lp[i] = zap(self.lp[i] + 0.30 * (mixed[i] - self.lp[i]));
+            self.taps[i][self.heads[i]] = zap(in_vec[i] + self.lp[i] * fb);
+            self.heads[i] += 1;
+            if self.heads[i] == self.taps[i].len() {
+                self.heads[i] = 0;
+            }
+        }
+        let wet = amount * 0.34;
+        [
+            input[0] + (r[0] + 0.65 * r[2]) * wet,
+            input[1] + (r[1] + 0.65 * r[3]) * wet,
+        ]
     }
 }
 
 pub struct KitEngine {
     voices: Vec<HitVoice>,
     room: KitRoom,
+    reservoir: NeuralPercReservoir,
+    bus_glue: [AdAaTanh; 2],
     last_style: KitStyle,
+    last_morph: f32,
 }
 
 impl KitEngine {
@@ -379,15 +953,25 @@ impl KitEngine {
                 .map(|i| HitVoice::new(0xD201_5511_u32.wrapping_add(i as u32 * 4099)))
                 .collect(),
             room: KitRoom::new(),
+            reservoir: NeuralPercReservoir::new(),
+            bus_glue: [AdAaTanh::default(); 2],
             last_style: KitStyle::MidwestEmo,
+            last_morph: 0.25,
         }
     }
 
     pub fn note_on_with_style(&mut self, pitch: u8, velocity: f32, style: KitStyle) {
+        let velocity = if velocity.is_finite() {
+            velocity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if velocity <= 0.0 {
+            return;
+        }
         self.last_style = style;
-        let piece = map_piece(pitch);
-        // Closed hi-hat chokes any ringing open hi-hat cleanly!
-        if piece == Piece::ClosedHat {
+        let piece = map_piece(pitch, style);
+        if matches!(piece, Piece::ClosedHat | Piece::PedalHat) {
             for v in &mut self.voices {
                 if v.active && v.piece == Piece::OpenHat {
                     v.duration_s = (v.age_s + 0.015).min(v.duration_s);
@@ -405,16 +989,20 @@ impl KitEngine {
                     .max_by(|(_, a), (_, b)| a.age_s.total_cmp(&b.age_s))
                     .map_or(0, |(i, _)| i)
             });
-        self.voices[idx].trigger(piece, velocity, style);
+        let eff_morph = if style == KitStyle::NeuralRitual {
+            self.last_morph.max(0.55)
+        } else {
+            self.last_morph
+        };
+        let neural = self.reservoir.excite(piece as usize, velocity, eff_morph);
+        self.voices[idx].trigger(piece, velocity, style, neural);
     }
 
     pub fn note_on(&mut self, pitch: u8, _cents: f32, velocity: f32) {
         self.note_on_with_style(pitch, velocity, self.last_style);
     }
 
-    pub fn note_off(&mut self, _pitch: u8) {
-        // Percussion rings out naturally.
-    }
+    pub fn note_off(&mut self, _pitch: u8) {}
 
     pub fn sounding(&self) -> bool {
         self.voices.iter().any(|v| v.active)
@@ -422,6 +1010,7 @@ impl KitEngine {
 
     pub fn render_frame(&mut self, params: &KitParams) -> Frame {
         self.last_style = params.style;
+        self.last_morph = params.neural_morph;
         let mut sum = [0.0f32; 2];
         for v in &mut self.voices {
             let s = v.render(params);
@@ -430,12 +1019,128 @@ impl KitEngine {
         }
         let wet = self.room.process(sum, params.room);
         let gain = 10.0_f32.powf(params.gain_db / 20.0);
-        [wet[0] * gain, wet[1] * gain]
+        // Parallel studio drum-bus tape/neural glue (zero aliasing via ADAA, warm chest punch!)
+        let drive = 1.15 + 0.65 * params.punch.clamp(0.0, 1.0);
+        let glue_mix = 0.25 + 0.22 * params.punch.clamp(0.0, 1.0);
+        std::array::from_fn(|c| {
+            let x = wet[c] * gain;
+            let sat = self.bus_glue[c].process(x * drive) / (drive * 0.88);
+            zap(x * (1.0 - glue_mix) + sat * glue_mix)
+        })
     }
 }
 
 impl Default for KitEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indian_sacred_and_neural_ritual_kits_evolve_organically_with_finite_audio() {
+        let mut kit = KitEngine::new();
+        let params = KitParams {
+            style: KitStyle::IndianSacred,
+            punch: 0.72,
+            tone: 0.05,
+            snare_wire: 0.5,
+            room: 0.35,
+            taiko_depth: 0.7,
+            neural_morph: 0.68,
+            gain_db: 0.0,
+        };
+        // Trigger Indian (58..67), Western (40,44,53..57) & Alien never-existed shots (68..73)!
+        let mut hit_energies = Vec::new();
+        for &pitch in &[
+            40u8, 44, 53, 54, 55, 56, 57, 58, 60, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+        ] {
+            kit.note_on_with_style(pitch, 0.85, KitStyle::MidwestEmo);
+            let mut sq = 0.0f64;
+            for _ in 0..6400 {
+                let f = kit.render_frame(&params);
+                assert!(f[0].is_finite() && f[1].is_finite());
+                sq += f64::from(f[0]) * f64::from(f[0]) + f64::from(f[1]) * f64::from(f[1]);
+            }
+            let rms = (sq / 12800.0).sqrt();
+            assert!(rms > 0.008, "Percussion piece {pitch} too quiet: {rms}");
+            hit_energies.push(rms);
+        }
+
+        // Verify NeuralRitual reservoir evolves consecutive identical strikes organically!
+        let mut neural_kit = KitEngine::new();
+        let np = KitParams {
+            style: KitStyle::NeuralRitual,
+            neural_morph: 0.85,
+            ..params
+        };
+        let render_hit = |k: &mut KitEngine| -> Vec<f32> {
+            k.note_on_with_style(60, 0.82, KitStyle::NeuralRitual);
+            (0..2400).map(|_| k.render_frame(&np)[0]).collect()
+        };
+        let h1 = render_hit(&mut neural_kit);
+        let h2 = render_hit(&mut neural_kit);
+        let diff: f32 = h1.iter().zip(&h2).map(|(a, b)| (a - b).abs()).sum();
+        assert!(
+            diff > 1.0,
+            "NeuralRitual hits should evolve organically rather than repeating identically (diff={diff})"
+        );
+
+        // Verify Dhol (65) and TaikoDeep (74) render smoothly without phase-wrap spikes
+        for &pitch in &[65u8, 74u8] {
+            let mut k = KitEngine::new();
+            let tp = KitParams {
+                style: KitStyle::IndianSacred,
+                room: 0.0,
+                neural_morph: 0.0,
+                taiko_depth: 1.0,
+                ..params
+            };
+            k.note_on_with_style(pitch, 0.85, KitStyle::IndianSacred);
+            let wave: Vec<f32> = (0..8_000).map(|_| k.render_frame(&tp)[0]).collect();
+            assert!(wave.iter().all(|v| v.is_finite()));
+            // After initial 35 ms stick transient, per-sample delta must stay smooth (no phase-wrap jump!)
+            let max_tail_step = wave[1680..]
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_tail_step < 0.16,
+                "pitch {pitch} had phase-wrap discontinuity in tail: max_step={max_tail_step}"
+            );
+        }
+
+        // Verify extreme neural_morph=1.0 never cross-contaminates ADAA state or stalls drum decay
+        let mut morph_kit = KitEngine::new();
+        let mp = KitParams {
+            style: KitStyle::NeuralRitual,
+            neural_morph: 1.0,
+            room: 0.0,
+            ..params
+        };
+        for &pitch in &[36u8, 41, 45, 48, 38, 58, 36, 58] {
+            while morph_kit.sounding() {
+                let _ = morph_kit.render_frame(&mp);
+            }
+            morph_kit.note_on_with_style(pitch, 0.92, KitStyle::NeuralRitual);
+            let mut early_rms = 0.0f32;
+            let mut late_rms = 0.0f32;
+            for i in 0..24_000 {
+                let s = morph_kit.render_frame(&mp)[0];
+                assert!(s.is_finite());
+                if (200..2200).contains(&i) {
+                    early_rms += s * s;
+                } else if (20_000..22_000).contains(&i) {
+                    late_rms += s * s;
+                }
+            }
+            assert!(
+                late_rms < early_rms * 0.20,
+                "pitch {pitch} at neural_morph=1.0 failed to decay cleanly (late={late_rms:.5} vs early={early_rms:.5})"
+            );
+        }
     }
 }

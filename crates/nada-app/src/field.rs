@@ -18,12 +18,123 @@ const FIELD_GOLD: Color32 = Color32::from_rgb(235, 190, 88);
 const FIELD_BG: Color32 = Color32::from_rgb(13, 15, 21);
 const GRAVITY_RADIUS: f64 = 0.42;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SliderAct {
+    None,
+    Preview(f64),
+    Commit(f64),
+}
+
+/// Live-drag slider helper that holds the in-flight drag value in egui temp storage, previews
+/// audio smoothly while dragging, and guarantees a single undoable commit on mouse release
+/// (or on direct click / keyboard / typed entry).
+pub(crate) fn live_slider(
+    ui: &mut Ui,
+    id: Id,
+    saved: f64,
+    build: impl FnOnce(&mut f64) -> egui::Slider<'_>,
+) -> SliderAct {
+    let held = ui.data(|d| d.get_temp::<f64>(id));
+    let mut val = held.unwrap_or(saved);
+    let resp = ui.add(build(&mut val).clamping(egui::SliderClamping::Edits));
+    if resp.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, val));
+        if resp.changed() {
+            SliderAct::Preview(val)
+        } else {
+            SliderAct::None
+        }
+    } else if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove_temp::<f64>(id));
+        let final_val = if resp.changed() {
+            val
+        } else {
+            held.unwrap_or(val)
+        };
+        if (final_val - saved).abs() > 1e-9 || resp.changed() {
+            SliderAct::Commit(final_val)
+        } else if held.is_some() {
+            SliderAct::Preview(saved)
+        } else {
+            SliderAct::None
+        }
+    } else if resp.changed() {
+        ui.data_mut(|d| d.remove_temp::<f64>(id));
+        SliderAct::Commit(val)
+    } else {
+        if held.is_some() {
+            ui.data_mut(|d| d.remove_temp::<f64>(id));
+        }
+        SliderAct::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warp_bars_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> SliderAct {
+        let mut act = SliderAct::None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    ui.spacing_mut().slider_width = 100.0;
+                    act = live_slider(ui, Id::unique("warp_bars"), 5.0, |v| {
+                        egui::Slider::new(v, 4.0..=32.0).step_by(2.0)
+                    });
+                });
+        });
+        output.textures_delta.clear();
+        act
+    }
+
+    #[test]
+    fn live_slider_leaves_odd_warp_bars_untouched_on_passive_render() {
+        assert_eq!(
+            warp_bars_frame(&egui::Context::default(), vec![]),
+            SliderAct::None
+        );
+    }
+
+    #[test]
+    fn live_slider_commits_the_release_position_after_a_fast_move() {
+        let ctx = egui::Context::default();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = pos2(25.0, 9.0);
+        let end = pos2(99.0, 9.0);
+        warp_bars_frame(&ctx, vec![]);
+        assert!(matches!(
+            warp_bars_frame(&ctx, vec![egui::Event::PointerMoved(start), button(start, true)]),
+            SliderAct::Preview(v) if v < 32.0
+        ));
+        assert_eq!(
+            warp_bars_frame(
+                &ctx,
+                vec![egui::Event::PointerMoved(end), button(end, false)]
+            ),
+            SliderAct::Commit(32.0)
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct FieldState {
     pub link_mode: bool,
     pub selected_link: Option<usize>,
     pub drag_node: Option<String>,
     pub drag_link_from: Option<String>,
+    pub mutate_salt: u64,
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -78,9 +189,9 @@ fn instrument_kind_label(track: &nada_core::project::Track) -> &'static str {
 
 impl Studio {
     pub(crate) fn field_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        // Ensure continuous repainting while transport runs so orbits, pulses and neural meters flow.
-        if self.running || doc.project.has_field_warp() || doc.project.warp > 0.0 {
-            ui.ctx().request_repaint();
+        // Repaint at ~60 FPS only while audio is running or a node/warp thread is being dragged (zero idle CPU burn).
+        if self.running || self.field.drag_link_from.is_some() || self.field.drag_node.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
         let full = ui.available_rect_before_wrap();
         if full.width() < 260.0 || full.height() < 180.0 {
@@ -97,11 +208,8 @@ impl Studio {
 
         // --- Top HUD: Mode, Gravity, Orbit, and Live Neural Attractor telemetry ---
         ui.painter().rect_filled(top_bar, 0.0, PANEL);
-        ui.painter().hline(
-            top_bar.x_range(),
-            top_bar.bottom(),
-            Stroke::new(1.0, LINE),
-        );
+        ui.painter()
+            .hline(top_bar.x_range(), top_bar.bottom(), Stroke::new(1.0, LINE));
         ui.scope_builder(
             UiBuilder::new()
                 .id_salt("field_top_bar")
@@ -221,7 +329,30 @@ impl Studio {
                         }
                         self.field.selected_link = Some(0);
                         self.edit(doc, p);
-                        self.notice(format!("Auto-wove {a} ⇄ {b} with live STFT Sound, Cadence & Orbits"));
+                        self.notice(format!("Auto-wove {a} ↔ {b} with live STFT Sound, Cadence & Orbits"));
+                    }
+
+                    // One-click reversible Parallel Universe mutation (preserves notes & tracks)
+                    if !doc.project.order.is_empty()
+                        && ui
+                            .button(strong("Mutate", 11.5).color(FIELD_CYAN))
+                            .on_hover_text(
+                                "Parallel Universum (1 undo-stap): kruisbestuift Chimera-DNA, Kala, neural_morph & STFT Field-links zonder noten te wissen",
+                            )
+                            .clicked()
+                    {
+                        self.field.mutate_salt = self
+                            .field
+                            .mutate_salt
+                            .wrapping_add(0x9E37_79B9_7F4A_7C15)
+                            ^ crate::vibes::fresh_salt();
+                        let mut p = doc.project.clone();
+                        let note = nada_core::songkits::mutate_project_parallel_universe(
+                            &mut p,
+                            self.field.mutate_salt,
+                        );
+                        self.edit(doc, p);
+                        self.notice(note);
                     }
 
                     // Right side: Live 12-neuron Echo-State Attractor telemetry
@@ -338,6 +469,7 @@ impl Studio {
         // Compute live node positions for every track
         let ft = self.position.field;
         let beat = self.position.beat;
+        let drag_ptr = ui.ctx().pointer_latest_pos();
         let nodes: Vec<(String, (f64, f64), Pos2, f32)> = doc
             .project
             .order
@@ -345,13 +477,19 @@ impl Studio {
             .enumerate()
             .filter_map(|(i, name)| {
                 let track = doc.project.tracks.get(name)?;
-                let norm = doc.project.track_field_pos(
-                    i,
-                    track,
-                    beat,
-                    f64::from(ft.phase_x),
-                    f64::from(ft.phase_y),
-                );
+                let norm = if self.field.drag_node.as_deref() == Some(name.as_str())
+                    && let Some(ptr) = drag_ptr
+                {
+                    from_screen(ptr)
+                } else {
+                    doc.project.track_field_pos(
+                        i,
+                        track,
+                        beat,
+                        f64::from(ft.phase_x),
+                        f64::from(ft.phase_y),
+                    )
+                };
                 let pos = to_screen(norm.0, norm.1);
                 let peak = self
                     .position
@@ -433,7 +571,7 @@ impl Studio {
             let apex = quad_bezier(*a, ctrl, *b, 0.5);
             let tag = format!(
                 "{}S{} · C{}",
-                if link.bidirectional { "⇄ " } else { "" },
+                if link.bidirectional { "↔ " } else { "" },
                 (s * 100.0).round() as u32,
                 (c * 100.0).round() as u32
             );
@@ -442,7 +580,7 @@ impl Studio {
                 Align2::CENTER_BOTTOM,
                 tag,
                 FontId::proportional(10.0),
-                if selected { INK } else { tint },
+                if selected { BONE } else { tint },
             );
         }
 
@@ -518,14 +656,17 @@ impl Studio {
             p.circle_stroke(
                 *pos,
                 radius,
-                Stroke::new(if selected { 2.5 } else { 1.6 }, if selected { INK } else { base_col }),
+                Stroke::new(
+                    if selected { 2.5 } else { 1.6 },
+                    if selected { BONE } else { base_col },
+                ),
             );
             p.text(
                 pos2(pos.x, pos.y - 4.0),
                 Align2::CENTER_CENTER,
                 name,
                 FontId::proportional(11.5),
-                INK,
+                BONE,
             );
             p.text(
                 pos2(pos.x, pos.y + 9.0),
@@ -600,8 +741,9 @@ impl Studio {
                     }
                 } else if let Some(from) = self.field.drag_link_from.take()
                     && let Some(ptr) = r.interact_pointer_pos()
-                    && let Some((target, _, _, _)) =
-                        nodes.iter().find(|n| n.0 != from && n.2.distance(ptr) <= 44.0)
+                    && let Some((target, _, _, _)) = nodes
+                        .iter()
+                        .find(|n| n.0 != from && n.2.distance(ptr) <= 44.0)
                 {
                     pending_link = Some((from, target.clone(), 0.60, 0.35));
                 }
@@ -617,7 +759,10 @@ impl Studio {
                         pending_link = Some((name.clone(), other.clone(), 0.72, 0.15));
                         ui.close();
                     }
-                    if ui.button(format!("Cadence / Pause Warp → {other}")).clicked() {
+                    if ui
+                        .button(format!("Cadence / Pause Warp → {other}"))
+                        .clicked()
+                    {
                         pending_link = Some((name.clone(), other.clone(), 0.20, 0.78));
                         ui.close();
                     }
@@ -703,13 +848,14 @@ impl Studio {
         ui.painter().rect_filled(bot_bar, 0.0, PANEL);
         ui.painter()
             .hline(bot_bar.x_range(), bot_bar.top(), Stroke::new(1.0, LINE));
+        let narrow_bot = bot_bar.width() < 860.0;
         ui.scope_builder(
             UiBuilder::new()
                 .id_salt("field_bot_bar")
                 .max_rect(bot_bar.shrink2(vec2(14.0, 6.0))),
             |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = if narrow_bot { 7.0 } else { 12.0 };
                     if let Some(li) = self.field.selected_link
                         && let Some(link) = doc.project.links.get(li).cloned()
                     {
@@ -718,41 +864,73 @@ impl Studio {
                                 format!(
                                     "{} {} {}",
                                     link.from,
-                                    if link.bidirectional { "⇄" } else { "→" },
+                                    if link.bidirectional { "↔" } else { "→" },
                                     link.to
                                 ),
                                 12.5,
                             )
                             .color(FIELD_GOLD),
                         );
-                        let mut sw = link.sound_warp;
-                        let mut cw = link.cadence_warp;
-                        ui.label(RichText::new("Sound Warp").size(11.5).color(FIELD_GOLD));
-                        ui.spacing_mut().slider_width = 110.0;
-                        let sr = ui.add(
-                            egui::Slider::new(&mut sw, 0.0..=1.0)
-                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        ui.label(
+                            RichText::new(if narrow_bot { "Sound" } else { "Sound Warp" })
+                                .size(11.5)
+                                .color(FIELD_GOLD),
                         );
-                        ui.label(RichText::new("Cadence Warp").size(11.5).color(FIELD_CYAN));
-                        let cr = ui.add(
-                            egui::Slider::new(&mut cw, 0.0..=1.0)
-                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        ui.spacing_mut().slider_width = if narrow_bot { 72.0 } else { 110.0 };
+                        let sw_act = live_slider(
+                            ui,
+                            Id::unique(("field_link_sw", li)),
+                            link.sound_warp,
+                            |v| {
+                                egui::Slider::new(v, 0.0..=1.0).custom_formatter(|x, _| {
+                                    format!("{}%", (x * 100.0).round() as u32)
+                                })
+                            },
                         );
-                        if sr.changed() || cr.changed() {
+                        ui.label(
+                            RichText::new(if narrow_bot { "Cadence" } else { "Cadence Warp" })
+                                .size(11.5)
+                                .color(FIELD_CYAN),
+                        );
+                        let cw_act = live_slider(
+                            ui,
+                            Id::unique(("field_link_cw", li)),
+                            link.cadence_warp,
+                            |v| {
+                                egui::Slider::new(v, 0.0..=1.0).custom_formatter(|x, _| {
+                                    format!("{}%", (x * 100.0).round() as u32)
+                                })
+                            },
+                        );
+                        let apply_link = |val: f64, is_sw: bool| {
                             let mut p = doc.project.clone();
                             if let Some(l) = p.links.get_mut(li) {
-                                l.sound_warp = (sw * 100.0).round() / 100.0;
-                                l.cadence_warp = (cw * 100.0).round() / 100.0;
+                                let r = (val * 100.0).round() / 100.0;
+                                if is_sw {
+                                    l.sound_warp = r;
+                                } else {
+                                    l.cadence_warp = r;
+                                }
                             }
-                            if sr.dragged() || cr.dragged() {
-                                self.preview(doc, || p);
-                            } else {
-                                self.edit(doc, p);
-                            }
+                            p
+                        };
+                        match sw_act {
+                            SliderAct::Preview(v) => self.preview(doc, || apply_link(v, true)),
+                            SliderAct::Commit(v) => self.edit(doc, apply_link(v, true)),
+                            SliderAct::None => {}
                         }
-                        if action(ui, "⇄ Both", link.bidirectional)
-                            .on_hover_text("Fuse timbre & cadence in both directions")
-                            .clicked()
+                        match cw_act {
+                            SliderAct::Preview(v) => self.preview(doc, || apply_link(v, false)),
+                            SliderAct::Commit(v) => self.edit(doc, apply_link(v, false)),
+                            SliderAct::None => {}
+                        }
+                        if action(
+                            ui,
+                            if narrow_bot { "↔" } else { "↔ Both" },
+                            link.bidirectional,
+                        )
+                        .on_hover_text("Fuse timbre & cadence in both directions")
+                        .clicked()
                         {
                             let mut p = doc.project.clone();
                             if let Some(l) = p.links.get_mut(li) {
@@ -761,7 +939,10 @@ impl Studio {
                             self.edit(doc, p);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Delete Link").clicked() {
+                            if ui
+                                .button(if narrow_bot { "Delete" } else { "Delete Link" })
+                                .clicked()
+                            {
                                 let mut p = doc.project.clone();
                                 if li < p.links.len() {
                                     p.links.remove(li);
@@ -774,24 +955,30 @@ impl Studio {
                         && let Some(track) = doc.project.tracks.get(name)
                     {
                         let name = name.clone();
-                        ui.label(strong(&name, 12.5).color(INK));
-                        let mut orb = track.field_orbit;
+                        ui.label(strong(&name, 12.5).color(BONE));
                         ui.label(RichText::new("Orbit").size(11.5).color(FIELD_CYAN));
-                        ui.spacing_mut().slider_width = 100.0;
-                        let or = ui.add(
-                            egui::Slider::new(&mut orb, 0.0..=1.0)
-                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        ui.spacing_mut().slider_width = if narrow_bot { 76.0 } else { 100.0 };
+                        let orb_act = live_slider(
+                            ui,
+                            Id::unique(("field_track_orbit", &name)),
+                            track.field_orbit,
+                            |v| {
+                                egui::Slider::new(v, 0.0..=1.0).custom_formatter(|x, _| {
+                                    format!("{}%", (x * 100.0).round() as u32)
+                                })
+                            },
                         );
-                        if or.changed() {
+                        let apply_orb = |val: f64| {
                             let mut p = doc.project.clone();
                             if let Some(t) = p.tracks.get_mut(&name) {
-                                t.field_orbit = (orb * 100.0).round() / 100.0;
+                                t.field_orbit = (val * 100.0).round() / 100.0;
                             }
-                            if or.dragged() {
-                                self.preview(doc, || p);
-                            } else {
-                                self.edit(doc, p);
-                            }
+                            p
+                        };
+                        match orb_act {
+                            SliderAct::Preview(v) => self.preview(doc, || apply_orb(v)),
+                            SliderAct::Commit(v) => self.edit(doc, apply_orb(v)),
+                            SliderAct::None => {}
                         }
                         ui.menu_button("+ Warp Link →", |ui| {
                             for other in &doc.project.order {
@@ -800,14 +987,24 @@ impl Studio {
                                 }
                                 if ui.button(format!("{name} → {other}")).clicked() {
                                     let mut p = doc.project.clone();
-                                    p.links.push(WarpLink {
-                                        from: name.clone(),
-                                        to: other.clone(),
-                                        sound_warp: 0.60,
-                                        cadence_warp: 0.35,
-                                        bidirectional: false,
-                                    });
-                                    self.field.selected_link = Some(p.links.len() - 1);
+                                    if let Some(idx) = p
+                                        .links
+                                        .iter()
+                                        .position(|l| l.from == name && l.to == *other)
+                                    {
+                                        p.links[idx].sound_warp = 0.60;
+                                        p.links[idx].cadence_warp = 0.35;
+                                        self.field.selected_link = Some(idx);
+                                    } else {
+                                        p.links.push(WarpLink {
+                                            from: name.clone(),
+                                            to: other.clone(),
+                                            sound_warp: 0.60,
+                                            cadence_warp: 0.35,
+                                            bidirectional: false,
+                                        });
+                                        self.field.selected_link = Some(p.links.len() - 1);
+                                    }
                                     self.edit(doc, p);
                                     ui.close();
                                 }

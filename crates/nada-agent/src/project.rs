@@ -17,6 +17,7 @@ pub(crate) struct Draft<'a> {
     original: String,
     session: Option<Session>,
     pub generated: Vec<PathBuf>,
+    pub wrote_full_project: bool,
 }
 
 impl<'a> Draft<'a> {
@@ -29,15 +30,22 @@ impl<'a> Draft<'a> {
             text,
             session: None,
             generated: Vec::new(),
+            wrote_full_project: false,
         })
     }
 
-    pub fn replace(&mut self, text: String) -> Result<()> {
+    fn set_text(&mut self, text: String) -> Result<()> {
         self.session = Some(match &self.session {
             Some(session) => session.refresh(&text)?,
             None => Session::from_text(self.dir, &text)?,
         });
         self.text = text;
+        Ok(())
+    }
+
+    pub fn replace(&mut self, text: String) -> Result<()> {
+        self.set_text(text)?;
+        self.wrote_full_project = true;
         Ok(())
     }
 
@@ -59,7 +67,7 @@ impl<'a> Draft<'a> {
             };
             text.replace_range(start..start + replacement.old.len(), &replacement.new);
         }
-        self.replace(text)
+        self.set_text(text)
     }
 
     pub fn commit(&self) -> Result<bool> {
@@ -91,6 +99,7 @@ impl<'a> Draft<'a> {
             proposed_text: self.text.clone(),
             generated_files: self.generated.clone(),
             diff: ProjectDiff::between(&self.original, &self.text),
+            wrote_full_project: self.wrote_full_project,
         }
     }
 
@@ -342,7 +351,7 @@ impl<'a> Draft<'a> {
             sounds.insert(&name, Item::Table(entry));
             results.push(ProjectSound { name, sound });
         }
-        self.replace(doc.to_string())?;
+        self.set_text(doc.to_string())?;
         Ok(results)
     }
 }
@@ -456,6 +465,8 @@ pub struct PendingChange {
     /// WAVs the draft generated. Already in sounds/, referenced only by the draft.
     pub generated_files: Vec<PathBuf>,
     pub diff: ProjectDiff,
+    /// True when `write_project` replaced the whole document rather than incrementally patching `original_text`.
+    pub wrote_full_project: bool,
 }
 
 impl PendingChange {
@@ -463,21 +474,342 @@ impl PendingChange {
     /// the draft's changes are merged into it section by section; when both changed the
     /// same thing, this fails and leaves everything, generated WAVs included, in place.
     pub fn commit(&self) -> Result<bool> {
+        self.commit_with_base().map(|(changed, _, _)| changed)
+    }
+
+    /// Commit atomically and return `(changed, pre_commit_disk_text, post_commit_disk_text)`
+    /// from the single validated disk read so callers never suffer a TOCTOU gap.
+    pub fn commit_with_base(&self) -> Result<(bool, String, String)> {
         let current = self.current()?;
         if current == self.proposed_text {
-            return Ok(false);
+            return Ok((false, current.clone(), current));
         }
         if current == self.original_text {
             commit_if_current(&self.dir, &self.original_text, &self.proposed_text)?;
-            return Ok(true);
+            return Ok((true, current, self.proposed_text.clone()));
         }
         let merged = crate::diff::merge(&self.original_text, &self.proposed_text, &current)
             .ok_or("project.toml changed during the preview in the same place as the assistant's draft. Keep the draft anyway or discard it.")?;
         if merged == current {
-            return Ok(false);
+            return Ok((false, current.clone(), current));
         }
         commit_if_current(&self.dir, &current, &merged)?;
-        Ok(true)
+        Ok((true, current, merged))
+    }
+
+    /// Rebase this draft onto an exact `committed_text` (returned by [`Self::commit_with_base`]).
+    /// `allow_sequential` is `true` only when no concurrent manual disk edit occurred since `original_text`;
+    /// otherwise strict `merge` is tried so concurrent manual edits on the same field still raise a conflict on Keep.
+    pub fn rebase_onto_text(&mut self, committed_text: &str, allow_sequential: bool) -> Result<()> {
+        if committed_text == self.original_text {
+            return Ok(());
+        }
+        if allow_sequential {
+            let merged_raw = crate::diff::merge_sequential(
+                &self.original_text,
+                &self.proposed_text,
+                committed_text,
+            )
+            .ok_or("project.toml changed in the same place as the assistant's new draft. Keep or discard the earlier change separately.")?;
+            let merged =
+                copy_referenced_old_sounds(Some(&self.dir), &self.original_text, &merged_raw)
+                    .unwrap_or(merged_raw);
+            nada_core::Project::parse(&merged)?;
+            self.diff = crate::ProjectDiff::between(committed_text, &merged);
+            self.original_text = committed_text.to_owned();
+            self.proposed_text = merged;
+            return Ok(());
+        }
+        if let Some(merged) =
+            crate::diff::merge(&self.original_text, &self.proposed_text, committed_text)
+            && nada_core::Project::parse(&merged).is_ok()
+        {
+            self.diff = crate::ProjectDiff::between(committed_text, &merged);
+            self.original_text = committed_text.to_owned();
+            self.proposed_text = merged;
+        }
+        Ok(())
+    }
+
+    /// Project this draft onto a clean blank document (`new_project` in the same turn):
+    /// full `write_project` replacements stay verbatim, whereas incremental `edit_project` /
+    /// `make_sound` patches apply only their delta from `original_text` (carrying along any
+    /// `[sounds]` entries actively referenced by the kept delta) so old tracks never leak in.
+    pub fn project_onto_blank(&self, blank_text: &str) -> Result<String> {
+        let next = if self.wrote_full_project {
+            self.proposed_text.clone()
+        } else {
+            let merged_raw =
+                crate::diff::merge_sequential(&self.original_text, &self.proposed_text, blank_text)
+                    .ok_or("Could not apply draft edits onto the new blank project.")?;
+            let stripped = strip_unchanged_old_clips_on_blank(&self.original_text, &merged_raw)
+                .unwrap_or(merged_raw);
+            copy_referenced_old_sounds(None, &self.original_text, &stripped).unwrap_or(stripped)
+        };
+        nada_core::Project::parse(&next)?;
+        Ok(next)
+    }
+
+    /// Rebase this draft onto a newly loaded document (`new_project`, `undo`, or `redo` in the same turn),
+    /// safely copying any referenced WAVs into `new_dir/sounds/` before unlinking unreferenced scratch WAVs
+    /// in `self.dir` when switching project directories.
+    pub fn rebase_onto_loaded_doc(&mut self, new_dir: &Path, new_text: &str) -> Result<()> {
+        if new_dir != self.dir {
+            let mut next_proposed = self.project_onto_blank(new_text)?;
+            let parsed = nada_core::Project::parse(&next_proposed)?;
+            let old_root = self.dir.canonicalize().ok();
+            let new_root = new_dir
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", new_dir.display()))?;
+            let referenced_by_old_disk =
+                self.referenced_paths(self.current().ok().as_deref(), old_root.as_deref());
+
+            // Phase 1: copy all WAVs referenced by `next_proposed` into `new_dir` first, checking
+            // every directory component BEFORE `create_dir` so symlinks never create external
+            // directories, and disambiguating any filename collision with differing bytes!
+            let mut moved = Vec::new();
+            let mut created_in_new = Vec::new();
+            let mut created_dirs = Vec::new();
+            let mut renamed_sound_files: Vec<(String, String)> = Vec::new();
+            let copy_res = (|| -> Result<()> {
+                for (sound_name, sound) in &parsed.sounds {
+                    let src = self.dir.join(&sound.file);
+                    let canon_src = src
+                        .canonicalize()
+                        .map_err(|e| format!("{}: {e}", src.display()))?;
+                    if let Some(root) = &old_root
+                        && !canon_src.starts_with(root)
+                    {
+                        return Err(format!(
+                            "Sound {:?} resolves outside the original project.",
+                            sound.file
+                        ));
+                    }
+
+                    // Walk intermediate directories component-by-component, refusing symlinks BEFORE creating anything.
+                    let rel_parts: Vec<&str> = sound.file.split('/').collect();
+                    let mut cur_dir = new_dir.to_path_buf();
+                    for comp in &rel_parts[..rel_parts.len().saturating_sub(1)] {
+                        cur_dir.push(comp);
+                        match fs::symlink_metadata(&cur_dir) {
+                            Ok(meta) => {
+                                if meta.file_type().is_symlink() {
+                                    return Err(format!(
+                                        "Refusing to follow destination directory symlink {:?}.",
+                                        cur_dir.display()
+                                    ));
+                                }
+                                let canon_d = cur_dir
+                                    .canonicalize()
+                                    .map_err(|e| format!("{}: {e}", cur_dir.display()))?;
+                                if !canon_d.starts_with(&new_root) {
+                                    return Err(format!(
+                                        "Destination folder {:?} resolves outside the new project.",
+                                        cur_dir.display()
+                                    ));
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                fs::create_dir(&cur_dir)
+                                    .map_err(|e| format!("{}: {e}", cur_dir.display()))?;
+                                created_dirs.push(cur_dir.clone());
+                                let canon_d = cur_dir
+                                    .canonicalize()
+                                    .map_err(|e| format!("{}: {e}", cur_dir.display()))?;
+                                if !canon_d.starts_with(&new_root) {
+                                    return Err(format!(
+                                        "Created folder {:?} resolved outside the new project.",
+                                        cur_dir.display()
+                                    ));
+                                }
+                            }
+                            Err(e) => return Err(format!("{}: {e}", cur_dir.display())),
+                        }
+                    }
+
+                    let leaf_name = *rel_parts.last().unwrap_or(&"sound.wav");
+                    let rel_dir_prefix = if rel_parts.len() > 1 {
+                        format!("{}/", rel_parts[..rel_parts.len() - 1].join("/"))
+                    } else {
+                        String::new()
+                    };
+                    let mut chosen_rel = sound.file.clone();
+                    let mut target = cur_dir.join(leaf_name);
+
+                    if fs::symlink_metadata(&target).is_ok() {
+                        if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+                            return Err(format!(
+                                "Refusing to follow destination symlink for sound {:?}.",
+                                sound.file
+                            ));
+                        }
+                        let canon_existing = target
+                            .canonicalize()
+                            .map_err(|e| format!("{}: {e}", target.display()))?;
+                        if !canon_existing.starts_with(&new_root) {
+                            return Err(format!(
+                                "Destination sound {:?} resolves outside the new project.",
+                                sound.file
+                            ));
+                        }
+                        let same_bytes = fs::read(&canon_src)
+                            .ok()
+                            .zip(fs::read(&canon_existing).ok())
+                            .is_some_and(|(a, b)| a == b);
+                        if same_bytes {
+                            continue;
+                        }
+                        // Unrelated file already exists at `target` in `new_dir`: allocate a fresh
+                        // sibling filename (`take-2.wav`, …) and point `sound.file` to it!
+                        let p_leaf = Path::new(leaf_name);
+                        let stem = p_leaf
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("take");
+                        let ext = p_leaf.extension().and_then(|s| s.to_str()).unwrap_or("wav");
+                        for suffix in 2u64.. {
+                            let cand_leaf = format!("{stem}-{suffix}.{ext}");
+                            let cand_target = cur_dir.join(&cand_leaf);
+                            if fs::symlink_metadata(&cand_target).is_err() {
+                                chosen_rel = format!("{rel_dir_prefix}{cand_leaf}");
+                                target = cand_target;
+                                break;
+                            }
+                        }
+                        renamed_sound_files.push((sound_name.clone(), chosen_rel));
+                    }
+
+                    fs::copy(&canon_src, &target)
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                    created_in_new.push(target.clone());
+                    let canon_target = target
+                        .canonicalize()
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                    if !canon_target.starts_with(&new_root) {
+                        return Err(format!(
+                            "Copied sound {:?} resolved outside the new project.",
+                            sound.file
+                        ));
+                    }
+                    moved.push(target);
+                }
+                Ok(())
+            })();
+
+            if let Err(err) = copy_res {
+                for created in created_in_new {
+                    let _ = fs::remove_file(created);
+                }
+                for dir_created in created_dirs.into_iter().rev() {
+                    let _ = fs::remove_dir(dir_created);
+                }
+                return Err(err);
+            }
+
+            if !renamed_sound_files.is_empty()
+                && let Ok(mut doc) = next_proposed.parse::<DocumentMut>()
+            {
+                if let Some(sounds_item) = doc.get_mut("sounds") {
+                    if let Some(inline) = sounds_item.as_inline_table() {
+                        *sounds_item = Item::Table(inline.clone().into_table());
+                    }
+                    if let Some(sounds_tbl) = sounds_item.as_table_mut() {
+                        for (snd_name, new_rel) in renamed_sound_files {
+                            if let Some(snd_item) = sounds_tbl.get_mut(&snd_name) {
+                                if let Some(inline_s) = snd_item.as_inline_table() {
+                                    *snd_item = Item::Table(inline_s.clone().into_table());
+                                }
+                                if let Some(snd_tbl) = snd_item.as_table_mut() {
+                                    snd_tbl["file"] = value(new_rel);
+                                }
+                            }
+                        }
+                    }
+                }
+                let updated = doc.to_string();
+                nada_core::Project::parse(&updated)?;
+                next_proposed = updated;
+            }
+
+            // Phase 2: now that `new_dir` has every needed audio file, clean up temporary
+            // `generated_files` from `self.dir` ONLY if `self.dir/project.toml` does NOT reference them!
+            for old_file in &self.generated_files {
+                let Ok(canon_old) = old_file.canonicalize() else {
+                    continue;
+                };
+                if let Some(root) = &old_root
+                    && !canon_old.starts_with(root)
+                {
+                    continue;
+                }
+                if referenced_by_old_disk.contains(&canon_old) {
+                    continue;
+                }
+                let _ = fs::remove_file(&canon_old);
+            }
+
+            self.generated_files = moved;
+            self.dir = new_dir.to_path_buf();
+            self.proposed_text = next_proposed;
+            self.diff = crate::ProjectDiff::between(new_text, &self.proposed_text);
+            self.original_text = new_text.to_owned();
+            return Ok(());
+        }
+        self.rebase_onto_text(new_text, true)
+    }
+
+    /// Discard `self` when installing `next` in its place, transferring ownership of any generated
+    /// WAVs still referenced by `next.proposed_text` so `next` never loses its audio files.
+    pub fn discard_transferring(&self, next: &mut Self) {
+        let root = self.dir.canonicalize().ok();
+        let referenced_by_disk =
+            self.referenced_paths(self.current().ok().as_deref(), root.as_deref());
+        let referenced_by_next =
+            self.referenced_paths(Some(next.proposed_text.as_str()), root.as_deref());
+        for file in &self.generated_files {
+            let Ok(canonical) = file.canonicalize() else {
+                continue;
+            };
+            if let Some(root) = &root
+                && !canonical.starts_with(root)
+            {
+                continue;
+            }
+            if referenced_by_next.contains(&canonical) {
+                if !next
+                    .generated_files
+                    .iter()
+                    .any(|p| p.canonicalize().ok().as_ref() == Some(&canonical))
+                {
+                    next.generated_files.push(file.clone());
+                }
+                continue;
+            }
+            if referenced_by_disk.contains(&canonical) {
+                continue;
+            }
+            let _ = fs::remove_file(&canonical);
+        }
+    }
+
+    fn referenced_paths(
+        &self,
+        text: Option<&str>,
+        root: Option<&Path>,
+    ) -> std::collections::HashSet<PathBuf> {
+        text.and_then(|t| t.parse::<DocumentMut>().ok())
+            .and_then(|doc| {
+                let sounds = doc.get("sounds")?.as_table_like()?;
+                let root = root?;
+                Some(
+                    sounds
+                        .iter()
+                        .filter_map(|(_, item)| item.as_table_like()?.get("file")?.as_str())
+                        .filter_map(|rel| root.join(rel).canonicalize().ok())
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
     }
 
     /// Keep the draft exactly, over any edit made meanwhile. That edit stays in the history.
@@ -529,4 +861,182 @@ impl PendingChange {
         let path = self.dir.join(PROJECT_FILE);
         fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+/// When `new_project` is combined with an incremental `edit_project` that modified an existing
+/// track (e.g. appending a new clip onto `lead`), drop clips on that track that were unchanged
+/// from `original_text` directly on the TOML document (before `Project::parse` requires `[sounds]`)
+/// so old audio or note clips never leak into the blank project.
+fn strip_unchanged_old_clips_on_blank(original_text: &str, merged_text: &str) -> Option<String> {
+    let orig_doc: DocumentMut = original_text.parse().ok()?;
+    let orig_tracks = orig_doc.get("tracks")?.as_table_like()?;
+    let mut merged_doc: DocumentMut = merged_text.parse().ok()?;
+    let mut changed = false;
+
+    for (track_name, orig_tr_item) in orig_tracks.iter() {
+        let Some(orig_clips) = orig_tr_item
+            .as_table_like()
+            .and_then(|t| t.get("clips"))
+            .and_then(|c| crate::diff::as_table_list(Some(c)))
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        let Some(merged_tracks_item) = merged_doc.get_mut("tracks") else {
+            break;
+        };
+        let mut promoted_tracks = None;
+        if let Some(inline) = merged_tracks_item.as_inline_table() {
+            promoted_tracks = Some(inline.clone().into_table());
+        }
+        if let Some(p) = promoted_tracks {
+            *merged_tracks_item = Item::Table(p);
+        }
+        let Some(merged_tracks_tbl) = merged_tracks_item.as_table_mut() else {
+            break;
+        };
+        let Some(merged_tr_item) = merged_tracks_tbl.get_mut(track_name) else {
+            continue;
+        };
+        if let Some(inline_tr) = merged_tr_item.as_inline_table() {
+            *merged_tr_item = Item::Table(inline_tr.clone().into_table());
+        }
+        let Some(merged_tr_tbl) = merged_tr_item.as_table_mut() else {
+            continue;
+        };
+        let Some(clips_item) = merged_tr_tbl.get("clips").cloned() else {
+            continue;
+        };
+        let Some(mut merged_clips) = crate::diff::as_table_list(Some(&clips_item)) else {
+            continue;
+        };
+        let prefer_inline = matches!(clips_item, Item::Value(toml_edit::Value::Array(_)));
+        let mut to_remove = orig_clips;
+        merged_clips.retain(|c| {
+            if let Some(pos) = to_remove
+                .iter()
+                .position(|old_c| crate::diff::table_eq(old_c, c))
+            {
+                to_remove.remove(pos);
+                changed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if merged_clips.is_empty() {
+            merged_tr_tbl.remove("clips");
+        } else {
+            merged_tr_tbl["clips"] = crate::diff::tables_to_item(merged_clips, prefer_inline);
+        }
+    }
+    if !changed {
+        return None;
+    }
+    Some(merged_doc.to_string())
+}
+
+/// Carry over only `[sounds.<name>]` entries from `original_text` that are actively referenced
+/// by tracks/clips in `merged_text` and missing from `merged_text`'s `[sounds]` table. When
+/// `require_on_disk_in` is `Some(dir)` (same-directory `undo`/`redo`), only carry entries whose
+/// WAV file still resolves inside `dir`.
+fn copy_referenced_old_sounds(
+    require_on_disk_in: Option<&Path>,
+    original_text: &str,
+    merged_text: &str,
+) -> Option<String> {
+    let orig_doc: DocumentMut = original_text.parse().ok()?;
+    let orig_sounds = orig_doc.get("sounds")?.as_table_like()?;
+    let mut doc: DocumentMut = merged_text.parse().ok()?;
+    let mut needed = std::collections::BTreeSet::new();
+    if let Some(tracks) = doc.get("tracks").and_then(Item::as_table_like) {
+        for (_, tr_item) in tracks.iter() {
+            let Some(tr) = tr_item.as_table_like() else {
+                continue;
+            };
+            if let Some(inst) = tr.get("instrument").and_then(Item::as_table_like) {
+                if let Some(s) = inst.get("sound").and_then(Item::as_str) {
+                    needed.insert(s.to_owned());
+                }
+                if let Some(corners) = inst.get("corners").and_then(Item::as_array) {
+                    for c in corners.iter() {
+                        if let Some(s) = c.as_str() {
+                            needed.insert(s.to_owned());
+                        }
+                    }
+                }
+                if let Some(pads) = inst.get("pads").and_then(Item::as_table_like) {
+                    for (_, pad_item) in pads.iter() {
+                        if let Some(s) = pad_item
+                            .as_table_like()
+                            .and_then(|p| p.get("sound"))
+                            .and_then(Item::as_str)
+                        {
+                            needed.insert(s.to_owned());
+                        }
+                    }
+                }
+            }
+            if let Some(clips_item) = tr.get("clips") {
+                if let Some(aot) = clips_item.as_array_of_tables() {
+                    for clip in aot.iter() {
+                        if let Some(s) = clip.get("sound").and_then(Item::as_str) {
+                            needed.insert(s.to_owned());
+                        }
+                    }
+                } else if let Some(arr) = clips_item.as_array() {
+                    for v in arr.iter() {
+                        if let Some(s) = v
+                            .as_inline_table()
+                            .and_then(|t| t.get("sound"))
+                            .and_then(|v| v.as_str())
+                        {
+                            needed.insert(s.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if needed.is_empty() {
+        return None;
+    }
+    let disk_root = require_on_disk_in.and_then(|d| d.canonicalize().ok());
+    let existing: std::collections::BTreeSet<String> = doc
+        .get("sounds")
+        .and_then(Item::as_table_like)
+        .map(|s| s.iter().map(|(k, _)| k.to_owned()).collect())
+        .unwrap_or_default();
+    let to_copy: Vec<(String, Item)> = needed
+        .into_iter()
+        .filter(|name| !existing.contains(name))
+        .filter_map(|name| {
+            let item = orig_sounds.get(&name)?;
+            if let Some(dir) = require_on_disk_in {
+                let root = disk_root.as_ref()?;
+                let rel = item.as_table_like()?.get("file")?.as_str()?;
+                let canon = dir.join(rel).canonicalize().ok()?;
+                if !canon.starts_with(root) || !canon.is_file() {
+                    return None;
+                }
+            }
+            Some((name.clone(), item.clone()))
+        })
+        .collect();
+    if to_copy.is_empty() {
+        return None;
+    }
+    let sounds_slot = doc.entry("sounds").or_insert_with(|| {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    if let Some(inline) = sounds_slot.as_inline_table() {
+        *sounds_slot = Item::Table(inline.clone().into_table());
+    }
+    let sounds_tbl = sounds_slot.as_table_mut()?;
+    for (name, item) in to_copy {
+        sounds_tbl.insert(&name, item);
+    }
+    Some(doc.to_string())
 }

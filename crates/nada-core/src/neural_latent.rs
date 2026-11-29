@@ -35,7 +35,12 @@ pub fn discover_rave_models(project_dir: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(dir.join("models"));
     }
     if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".config").join("nada").join("models"));
+        dirs.push(
+            PathBuf::from(home)
+                .join(".config")
+                .join("nada")
+                .join("models"),
+        );
     }
     let mut out = Vec::new();
     for d in dirs {
@@ -57,7 +62,11 @@ pub fn discover_rave_models(project_dir: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-fn unique_sound_name(project: &Project, base: &str) -> String {
+fn reserve_unique_morph_wav(
+    project: &Project,
+    dir: &Path,
+    base: &str,
+) -> Result<(String, String, PathBuf, fs::File), String> {
     let clean: String = base
         .chars()
         .map(|c| {
@@ -73,58 +82,94 @@ fn unique_sound_name(project: &Project, base: &str) -> String {
     } else {
         clean
     };
-    if !project.sounds.contains_key(&base) {
-        return base;
+    let proj_root = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let sounds_dir = dir.join("sounds");
+    if fs::symlink_metadata(&sounds_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "refusing to write RAVE morph through symlinked sounds folder {}",
+            sounds_dir.display()
+        ));
     }
-    let mut n = 2usize;
+    fs::create_dir_all(&sounds_dir).map_err(|e| format!("{}: {e}", sounds_dir.display()))?;
+    let canon_sounds = sounds_dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", sounds_dir.display()))?;
+    if !canon_sounds.starts_with(&proj_root) {
+        return Err(format!(
+            "sounds folder resolves outside project ({})",
+            sounds_dir.display()
+        ));
+    }
+    let mut n = 1usize;
     loop {
-        let candidate = format!("{base}_{n}");
-        if !project.sounds.contains_key(&candidate) {
-            return candidate;
-        }
+        let cand = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}_{n}")
+        };
         n += 1;
+        if project.sounds.contains_key(&cand) {
+            continue;
+        }
+        let rel = format!("sounds/{cand}.wav");
+        if project
+            .sounds
+            .values()
+            .any(|s| Path::new(&s.file) == Path::new(&rel))
+        {
+            continue;
+        }
+        let out_path = dir.join(&rel);
+        if fs::symlink_metadata(&out_path).is_ok() {
+            continue;
+        }
+        match fs::File::create_new(&out_path) {
+            Ok(file) => return Ok((cand, rel, out_path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", out_path.display())),
+        }
     }
+}
+
+fn write_mono_f32_raw(path: &Path, frames: &[Frame]) -> Result<(), String> {
+    use std::io::Write;
+    let file = fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut w = std::io::BufWriter::new(file);
+    for f in frames {
+        let mono = (0.5 * (f64::from(f[0]) + f64::from(f[1]))).clamp(-64.0, 64.0) as f32;
+        w.write_all(&mono.to_le_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    w.flush().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn try_rave_torchscript(
     model_path: &Path,
-    wav_a: &Path,
-    wav_b: &Path,
+    raw_a_f32: &Path,
+    raw_b_f32: &Path,
     out_wav: &Path,
     ratio: f64,
     evolving: bool,
 ) -> Result<(), String> {
     // Self-contained TorchScript RAVE latent-space encoder/interpolator/decoder.
-    // All file paths travel strictly as argv arguments (never string-interpolated into Python).
+    // Inputs are pre-decoded by Nada's Rust WAV decoder (16/24/32-bit int & float32, resampled to 48 kHz)
+    // as little-endian mono f32 streams; all paths travel strictly as argv arguments.
     const PY_SCRIPT: &str = r#"
 import sys, wave, math
 import numpy as np
 import torch
 
-model_path, wav_a_path, wav_b_path, out_path, ratio_s, evolve_s = sys.argv[1:7]
+model_path, raw_a_path, raw_b_path, out_path, ratio_s, evolve_s = sys.argv[1:7]
 ratio = float(ratio_s)
 evolving = evolve_s == "1"
 
-def read_mono_48k(path):
-    with wave.open(path, 'rb') as w:
-        ch = w.getnchannels()
-        sw = w.getsampwidth()
-        n = w.getnframes()
-        raw = w.readframes(n)
-    if sw == 2:
-        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    elif sw == 4:
-        data = np.frombuffer(raw, dtype=np.float32)
-        if not np.isfinite(data).all() or np.max(np.abs(data)) > 2.0:
-            data = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
-    else:
-        raise RuntimeError(f"Unsupported sample width {sw}")
-    data = data.reshape(-1, ch).mean(axis=1)
-    return data
-
-a = read_mono_48k(wav_a_path)
-b = read_mono_48k(wav_b_path)
+a = np.fromfile(raw_a_path, dtype="<f4")
+b = np.fromfile(raw_b_path, dtype="<f4")
 n = max(len(a), len(b))
+if n == 0:
+    raise RuntimeError("Empty input audio for RAVE")
 if len(a) < n:
     a = np.resize(a, n)
 if len(b) < n:
@@ -144,26 +189,29 @@ with torch.no_grad():
     else:
         alpha = ratio
     z = za * (1.0 - alpha) + zb * alpha
-    y = model.decode(z).squeeze().cpu().numpy().astype(np.float32)
+    y = np.atleast_2d(model.decode(z).squeeze(0).cpu().numpy().astype(np.float32))
 
-peak = float(np.max(np.abs(y))) if len(y) else 0.0
+if y.ndim != 2 or y.shape[0] not in (1, 2):
+    raise RuntimeError(f"Expected mono or stereo RAVE output, got shape {y.shape}")
+peak = float(np.max(np.abs(y))) if y.size else 0.0
 if peak > 1e-6:
     y = y * (0.84 / peak)
-pcm = np.clip(y * 32767.0, -32767, 32767).astype(np.int16)
-stereo = np.stack([pcm, pcm], axis=1).reshape(-1)
+pcm = np.clip(y * 32767.0, -32767, 32767).astype("<i2")
+if pcm.shape[0] == 1:
+    pcm = np.repeat(pcm, 2, axis=0)
 with wave.open(out_path, 'wb') as w:
     w.setnchannels(2)
     w.setsampwidth(2)
     w.setframerate(48000)
-    w.writeframes(stereo.tobytes())
+    w.writeframes(pcm.T.tobytes())
 "#;
 
     let output = Command::new("python3")
         .arg("-c")
         .arg(PY_SCRIPT)
         .arg(model_path)
-        .arg(wav_a)
-        .arg(wav_b)
+        .arg(raw_a_f32)
+        .arg(raw_b_f32)
         .arg(out_wav)
         .arg(format!("{ratio:.4}"))
         .arg(if evolving { "1" } else { "0" })
@@ -177,140 +225,240 @@ with wave.open(out_path, 'wb') as w:
 }
 
 /// High-resolution native Rust 2048-pt STFT cepstral/harmonic latent morph between two stereo buffers.
-pub fn native_latent_morph(
-    a: &[Frame],
-    b: &[Frame],
-    ratio: f32,
-    evolving: bool,
-) -> Vec<Frame> {
+pub fn native_latent_morph(a: &[Frame], b: &[Frame], ratio: f32, evolving: bool) -> Vec<Frame> {
+    const PAD: usize = FFT_SIZE - HOP_SIZE; // 1536-sample leading & trailing COLA zero-pad
+    const OLA_SCALE: f32 = 1.0 / (FFT_SIZE as f32 * 1.5);
+
     let len = a.len().max(b.len()).max(FFT_SIZE);
-    let mut out = vec![[0.0f32; 2]; len + FFT_SIZE];
+    let total_hops = ((PAD + len) / HOP_SIZE) + 1;
+    let out_len = (total_hops - 1) * HOP_SIZE + FFT_SIZE;
+    let mut out = vec![[0.0f32; 2]; out_len];
+
     let mut planner = FftPlanner::<f32>::new();
     let fwd = planner.plan_fft_forward(FFT_SIZE);
     let inv = planner.plan_fft_inverse(FFT_SIZE);
+    let scratch_len = fwd
+        .get_inplace_scratch_len()
+        .max(inv.get_inplace_scratch_len());
+    let mut scratch = vec![Complex32::new(0.0, 0.0); scratch_len];
+
     let mut window = [0.0f32; FFT_SIZE];
     for (i, w) in window.iter_mut().enumerate() {
         *w = 0.5 - 0.5 * (TAU * i as f32 / FFT_SIZE as f32).cos();
     }
-    const OLA_SCALE: f32 = 1.0 / (FFT_SIZE as f32 * 1.5);
-    const ENV_RADIUS: usize = 12;
 
-    let mut buf_a = vec![Complex32::new(0.0, 0.0); FFT_SIZE];
-    let mut buf_b = vec![Complex32::new(0.0, 0.0); FFT_SIZE];
-    let mut mag_a = vec![0.0f32; BINS];
-    let mut mag_b = vec![0.0f32; BINS];
+    let mut fft_buf = vec![Complex32::new(0.0, 0.0); FFT_SIZE];
+    let mut spec_a = [
+        vec![Complex32::new(0.0, 0.0); BINS],
+        vec![Complex32::new(0.0, 0.0); BINS],
+    ];
+    let mut spec_b = [
+        vec![Complex32::new(0.0, 0.0); BINS],
+        vec![Complex32::new(0.0, 0.0); BINS],
+    ];
+    let mut out_spec = [
+        vec![Complex32::new(0.0, 0.0); BINS],
+        vec![Complex32::new(0.0, 0.0); BINS],
+    ];
+    let mut mag_a = [vec![0.0f32; BINS], vec![0.0f32; BINS]];
+    let mut mag_b = [vec![0.0f32; BINS], vec![0.0f32; BINS]];
     let mut log_a = vec![0.0f32; BINS];
     let mut log_b = vec![0.0f32; BINS];
     let mut env_a = vec![0.0f32; BINS];
     let mut env_b = vec![0.0f32; BINS];
 
-    let total_hops = (len / HOP_SIZE).max(1);
-    for ch in 0..2 {
-        for hop in 0..total_hops {
-            let start = hop * HOP_SIZE;
-            let s = if evolving {
-                let u = hop as f32 / total_hops.max(1) as f32;
-                ((0.5 - 0.5 * (TAU * u).cos()) * ratio.clamp(0.0, 1.0)).clamp(0.0, 1.0)
-            } else {
-                ratio.clamp(0.0, 1.0)
-            };
-            for i in 0..FFT_SIZE {
-                let ia = (start + i) % a.len().max(1);
-                let ib = (start + i) % b.len().max(1);
-                let sa = a.get(ia).map_or(0.0, |f| f[ch]);
-                let sb = b.get(ib).map_or(0.0, |f| f[ch]);
-                buf_a[i] = Complex32::new(sa * window[i], 0.0);
-                buf_b[i] = Complex32::new(sb * window[i], 0.0);
-            }
-            fwd.process(&mut buf_a);
-            fwd.process(&mut buf_b);
+    let ratio = if ratio.is_finite() { ratio } else { 0.5 }.clamp(0.0, 1.0);
+    let mut gain_smooth = 1.0f32;
 
-            let mut e_a = 0.0f32;
-            let mut e_b = 0.0f32;
-            for k in 0..BINS {
-                let ma = buf_a[k].norm();
-                let mb = buf_b[k].norm();
-                mag_a[k] = ma;
-                mag_b[k] = mb;
-                log_a[k] = (ma + 1e-5).ln();
-                log_b[k] = (mb + 1e-5).ln();
-                e_a += ma * ma;
-                e_b += mb * mb;
+    for hop in 0..total_hops {
+        let start = hop * HOP_SIZE;
+        let s = if evolving {
+            let center = start + FFT_SIZE / 2;
+            let u = ((center as f32 - PAD as f32) / len.max(1) as f32).clamp(0.0, 1.0);
+            ((0.5 - 0.5 * (TAU * u).cos()) * ratio).clamp(0.0, 1.0)
+        } else {
+            ratio
+        };
+
+        // 1. Two packed forward FFTs: (a_L + i*b_L) and (a_R + i*b_R).
+        let mut e_a = [0.0f32; 2];
+        let mut e_b = [0.0f32; 2];
+        for ch in 0..2 {
+            for i in 0..FFT_SIZE {
+                let p = start + i;
+                let clean_s = |x: f32| {
+                    if x.is_finite() {
+                        x.clamp(-64.0, 64.0)
+                    } else {
+                        0.0
+                    }
+                };
+                let (sa, sb) = if p >= PAD && p < PAD + len {
+                    let src = p - PAD;
+                    (
+                        a.get(src).map_or(0.0, |f| clean_s(f[ch])),
+                        b.get(src).map_or(0.0, |f| clean_s(f[ch])),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                let w = window[i];
+                fft_buf[i] = Complex32::new(sa * w, sb * w);
             }
+            fwd.process_with_scratch(&mut fft_buf, &mut scratch);
+
+            let z0 = fft_buf[0];
+            spec_a[ch][0] = Complex32::new(z0.re, 0.0);
+            spec_b[ch][0] = Complex32::new(z0.im, 0.0);
+            let z_nyq = fft_buf[BINS - 1];
+            spec_a[ch][BINS - 1] = Complex32::new(z_nyq.re, 0.0);
+            spec_b[ch][BINS - 1] = Complex32::new(z_nyq.im, 0.0);
+            for k in 1..(BINS - 1) {
+                let zk = fft_buf[k];
+                let znk = fft_buf[FFT_SIZE - k];
+                spec_a[ch][k] = Complex32::new(0.5 * (zk.re + znk.re), 0.5 * (zk.im - znk.im));
+                spec_b[ch][k] = Complex32::new(0.5 * (zk.im + znk.im), 0.5 * (znk.re - zk.re));
+            }
+
+            let mut ea = 0.0f32;
+            let mut eb = 0.0f32;
             for k in 0..BINS {
-                let lo = k.saturating_sub(ENV_RADIUS);
-                let hi = (k + ENV_RADIUS).min(BINS - 1);
+                let ma = spec_a[ch][k].norm();
+                let mb = spec_b[ch][k].norm();
+                mag_a[ch][k] = ma;
+                mag_b[ch][k] = mb;
+                ea += ma * ma;
+                eb += mb * mb;
+            }
+            e_a[ch] = ea;
+            e_b[ch] = eb;
+        }
+
+        // 2. Adaptive log-floor + log-scaled envelope (excluding DC bin 0) + clamped cepstral fine morph.
+        let mut e_m = 0.0f32;
+        for ch in 0..2 {
+            let a_rms = (e_a[ch] / BINS as f32).sqrt();
+            let b_rms = (e_b[ch] / BINS as f32).sqrt();
+            let a_floor = (a_rms * 0.002).max(1e-4);
+            let b_floor = (b_rms * 0.002).max(1e-4);
+
+            for k in 0..BINS {
+                log_a[k] = (mag_a[ch][k] + a_floor).ln();
+                log_b[k] = (mag_b[ch][k] + b_floor).ln();
+            }
+
+            env_a[0] = log_a[0];
+            env_b[0] = log_b[0];
+            for k in 1..BINS {
+                let r = (4 + (k / 32)).min(20);
+                let lo = k.saturating_sub(r).max(1);
+                let hi = (k + r).min(BINS - 1);
                 let mut acc_a = 0.0f32;
                 let mut acc_b = 0.0f32;
                 let mut w_sum = 0.0f32;
                 for m in lo..=hi {
-                    let w = (ENV_RADIUS + 1 - k.abs_diff(m)) as f32;
+                    let w = (r + 1 - k.abs_diff(m)) as f32;
                     acc_a += log_a[m] * w;
                     acc_b += log_b[m] * w;
                     w_sum += w;
                 }
-                env_a[k] = (acc_a / w_sum).exp();
-                env_b[k] = (acc_b / w_sum).exp();
+                let inv_w = 1.0 / w_sum;
+                env_a[k] = acc_a * inv_w;
+                env_b[k] = acc_b * inv_w;
             }
 
-            let mut e_m = 0.0f32;
-            for k in 0..BINS {
-                let ma = mag_a[k];
-                let mb = mag_b[k];
-                let fine_a = ma / (env_a[k] + 1e-5);
-                let fine_b = mb / (env_b[k] + 1e-5);
-                let env_m = env_a[k].powf(1.0 - s) * env_b[k].powf(s);
-                let fine_m = fine_a * (1.0 - s) + fine_b * s;
-                let geom = ma.powf(1.0 - s) * mb.powf(s);
-                let mag = (fine_m * env_m) * 0.65 + geom * 0.35;
+            let dc_re = spec_a[ch][0].re * (1.0 - s) + spec_b[ch][0].re * s;
+            out_spec[ch][0] = Complex32::new(dc_re, 0.0);
+            e_m += dc_re * dc_re;
+
+            for k in 1..BINS {
+                let ma = mag_a[ch][k];
+                let mb = mag_b[ch][k];
+                let log_fine_a = (log_a[k] - env_a[k]).clamp(-4.0, 1.8);
+                let log_fine_b = (log_b[k] - env_b[k]).clamp(-4.0, 1.8);
+                let log_env_m = env_a[k] * (1.0 - s) + env_b[k] * s;
+                let fine_m = log_fine_a.exp() * (1.0 - s) + log_fine_b.exp() * s;
+                let xfer = fine_m * log_env_m.exp();
+                let geom = if ma > 1e-7 && mb > 1e-7 {
+                    (ma.ln() * (1.0 - s) + mb.ln() * s).exp()
+                } else {
+                    0.0
+                };
+                let mag = xfer * 0.65 + geom * 0.35;
                 e_m += mag * mag;
 
-                let ua = if ma > 1e-6 {
-                    buf_a[k] / ma
-                } else {
-                    Complex32::new(1.0, 0.0)
+                let spec = match (ma > 1e-6, mb > 1e-6) {
+                    (true, true) => {
+                        let ua = spec_a[ch][k] / ma;
+                        let ub = spec_b[ch][k] / mb;
+                        let mix_u = ua * (1.0 - s) + ub * s;
+                        let norm = mix_u.norm();
+                        let u = if norm > 1e-5 {
+                            mix_u / norm
+                        } else if s <= 0.5 {
+                            ua
+                        } else {
+                            ub
+                        };
+                        u * mag
+                    }
+                    (true, false) => (spec_a[ch][k] / ma) * mag,
+                    (false, true) => (spec_b[ch][k] / mb) * mag,
+                    (false, false) => Complex32::new(0.0, 0.0),
                 };
-                let ub = if mb > 1e-6 {
-                    buf_b[k] / mb
+                out_spec[ch][k] = if k == BINS - 1 {
+                    Complex32::new(spec.re, 0.0)
                 } else {
-                    ua
+                    spec
                 };
-                let mix_u = ua * (1.0 - s) + ub * s;
-                let norm = mix_u.norm();
-                let u = if norm > 1e-5 { mix_u / norm } else { ua };
-                buf_a[k] = u * mag;
-            }
-            let target_e = e_a * (1.0 - s) + e_b * s;
-            let gain = if e_m > 1e-9 && target_e > 1e-9 {
-                (target_e / e_m).sqrt().clamp(0.25, 3.0)
-            } else {
-                1.0
-            };
-            buf_a[0] = Complex32::new(buf_a[0].re * gain, 0.0);
-            buf_a[BINS - 1] = Complex32::new(buf_a[BINS - 1].re * gain, 0.0);
-            for k in 1..(BINS - 1) {
-                let v = buf_a[k] * gain;
-                buf_a[k] = v;
-                buf_a[FFT_SIZE - k] = v.conj();
-            }
-            inv.process(&mut buf_a);
-            for i in 0..FFT_SIZE {
-                out[start + i][ch] += buf_a[i].re * window[i] * OLA_SCALE;
             }
         }
+
+        // 3. Stereo-linked hop-smoothed loudness conservation.
+        let total_e_a = e_a[0] + e_a[1];
+        let total_e_b = e_b[0] + e_b[1];
+        let target_e = total_e_a * (1.0 - s) + total_e_b * s;
+        let raw_gain = if e_m > 1e-9 && target_e > 1e-9 {
+            (target_e / e_m).sqrt().clamp(0.25, 3.0)
+        } else {
+            0.0
+        };
+        gain_smooth += 0.25 * (raw_gain - gain_smooth);
+        let gain = gain_smooth;
+
+        // 4. One packed inverse FFT for both L and R.
+        fft_buf[0] = Complex32::new(out_spec[0][0].re * gain, out_spec[1][0].re * gain);
+        fft_buf[BINS - 1] = Complex32::new(
+            out_spec[0][BINS - 1].re * gain,
+            out_spec[1][BINS - 1].re * gain,
+        );
+        for k in 1..(BINS - 1) {
+            let l = out_spec[0][k] * gain;
+            let r = out_spec[1][k] * gain;
+            fft_buf[k] = Complex32::new(l.re - r.im, l.im + r.re);
+            fft_buf[FFT_SIZE - k] = Complex32::new(l.re + r.im, -l.im + r.re);
+        }
+        inv.process_with_scratch(&mut fft_buf, &mut scratch);
+        for i in 0..FFT_SIZE {
+            let scale = window[i] * OLA_SCALE;
+            let c = fft_buf[i];
+            out[start + i][0] += c.re * scale;
+            out[start + i][1] += c.im * scale;
+        }
     }
-    out.truncate(len);
-    let peak = out
+
+    let mut trimmed = out[PAD..PAD + len].to_vec();
+    let peak = trimmed
         .iter()
         .fold(0.0f32, |hi, f| hi.max(f[0].abs()).max(f[1].abs()));
     if peak > 1e-6 {
         let scale = 0.841_395_14 / peak;
-        for f in &mut out {
+        for f in &mut trimmed {
             f[0] *= scale;
             f[1] *= scale;
         }
     }
-    out
+    trimmed
 }
 
 /// Morph two registered sounds in neural latent space (RAVE `.ts` if installed, else native
@@ -324,6 +472,7 @@ pub fn morph_project_sounds(
     evolving: bool,
     explicit_model: Option<&Path>,
 ) -> Result<LatentMorphResult, String> {
+    let ratio = if ratio.is_finite() { ratio } else { 0.5 }.clamp(0.0, 1.0);
     let sa = project
         .sounds
         .get(sound_a)
@@ -335,31 +484,53 @@ pub fn morph_project_sounds(
     let wav_a = dir.join(&sa.file);
     let wav_b = dir.join(&sb.file);
 
-    let sound_name = unique_sound_name(project, &format!("{sound_a}_{sound_b}_morph"));
-    let file_rel = format!("sounds/{sound_name}.wav");
-    let out_path = dir.join(&file_rel);
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
+    let (sound_name, file_rel, out_path, reserved_file) =
+        reserve_unique_morph_wav(project, dir, &format!("{sound_a}_{sound_b}_morph"))?;
 
     let model = explicit_model
         .map(Path::to_path_buf)
         .or_else(|| discover_rave_models(Some(dir)).into_iter().next());
 
-    let (backend, duration_s) = if let Some(ref m) = model
-        && try_rave_torchscript(m, &wav_a, &wav_b, &out_path, ratio, evolving).is_ok()
-    {
-        let frames = crate::audio::decode_wav(&out_path, &file_rel)?;
-        (
-            format!(
-                "RAVE TorchScript ({})",
-                m.file_name().and_then(|n| n.to_str()).unwrap_or("model.ts")
-            ),
-            frames.len() as f64 / f64::from(SAMPLE_RATE),
-        )
-    } else {
+    let write_res = (|| -> Result<(String, f64), String> {
         let frames_a = crate::audio::decode_wav(&wav_a, &sa.file)?;
         let frames_b = crate::audio::decode_wav(&wav_b, &sb.file)?;
+        if let Some(ref m) = model {
+            let stage_dir = crate::export::create_exclusive_staging_dir(
+                out_path.parent().unwrap_or(dir),
+                "nada-rave-tmp",
+            )?;
+            let raw_a = stage_dir.join("in_a.f32");
+            let raw_b = stage_dir.join("in_b.f32");
+            let staged_rave = stage_dir.join("rave.wav");
+            let stage_attempt = (|| -> Result<Vec<Frame>, String> {
+                write_mono_f32_raw(&raw_a, &frames_a)?;
+                write_mono_f32_raw(&raw_b, &frames_b)?;
+                try_rave_torchscript(m, &raw_a, &raw_b, &staged_rave, ratio, evolving)?;
+                crate::audio::decode_wav(&staged_rave, &file_rel)
+            })();
+            match stage_attempt {
+                Ok(frames) => {
+                    drop(reserved_file);
+                    let ren = fs::rename(&staged_rave, &out_path)
+                        .map_err(|e| format!("{}: {e}", out_path.display()));
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    ren?;
+                    return Ok((
+                        format!(
+                            "RAVE TorchScript ({})",
+                            m.file_name().and_then(|n| n.to_str()).unwrap_or("model.ts")
+                        ),
+                        frames.len() as f64 / f64::from(SAMPLE_RATE),
+                    ));
+                }
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    if explicit_model.is_some() {
+                        return Err(err);
+                    }
+                }
+            }
+        }
         let morphed = native_latent_morph(&frames_a, &frames_b, ratio as f32, evolving);
         let spec = WavSpec {
             channels: 2,
@@ -367,8 +538,8 @@ pub fn morph_project_sounds(
             bits_per_sample: 32,
             sample_format: SampleFormat::Float,
         };
-        let mut writer =
-            WavWriter::create(&out_path, spec).map_err(|e| format!("{}: {e}", out_path.display()))?;
+        let mut writer = WavWriter::new(std::io::BufWriter::new(reserved_file), spec)
+            .map_err(|e| format!("{}: {e}", out_path.display()))?;
         for f in &morphed {
             writer
                 .write_sample(f[0])
@@ -380,10 +551,17 @@ pub fn morph_project_sounds(
         writer
             .finalize()
             .map_err(|e| format!("{}: {e}", out_path.display()))?;
-        (
+        Ok((
             "Native 2048-pt Cepstral-Latent".into(),
             morphed.len() as f64 / f64::from(SAMPLE_RATE),
-        )
+        ))
+    })();
+    let (backend, duration_s) = match write_res {
+        Ok(done) => done,
+        Err(err) => {
+            let _ = fs::remove_file(&out_path);
+            return Err(err);
+        }
     };
 
     project.sounds.insert(
@@ -428,12 +606,32 @@ mod tests {
             .collect();
         let out = native_latent_morph(&a, &b, 0.5, true);
         assert_eq!(out.len(), n);
-        let peak = out
-            .iter()
-            .fold(0.0f32, |hi, f| {
-                assert!(f[0].is_finite() && f[1].is_finite());
-                hi.max(f[0].abs()).max(f[1].abs())
-            });
-        assert!(peak > 0.7 && peak < 0.9, "expected -1.5 dBFS peak, got {peak}");
+        let peak = out.iter().fold(0.0f32, |hi, f| {
+            assert!(f[0].is_finite() && f[1].is_finite());
+            hi.max(f[0].abs()).max(f[1].abs())
+        });
+        assert!(
+            peak > 0.7 && peak < 0.9,
+            "expected -1.5 dBFS peak, got {peak}"
+        );
+
+        #[cfg(unix)]
+        {
+            let uniq = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let proj_dir = std::env::temp_dir().join(format!("nada-rave-proj-{uniq}"));
+            let ext_dir = std::env::temp_dir().join(format!("nada-rave-ext-{uniq}"));
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::create_dir_all(&ext_dir).unwrap();
+            std::os::unix::fs::symlink(&ext_dir, proj_dir.join("sounds")).unwrap();
+            let proj = Project::default();
+            let err = reserve_unique_morph_wav(&proj, &proj_dir, "hybrid").unwrap_err();
+            assert!(err.contains("symlinked sounds folder"), "unexpected: {err}");
+            assert!(fs::read_dir(&ext_dir).unwrap().next().is_none());
+            let _ = fs::remove_dir_all(&proj_dir);
+            let _ = fs::remove_dir_all(&ext_dir);
+        }
     }
 }

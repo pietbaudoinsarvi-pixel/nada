@@ -224,7 +224,7 @@ devices! {
     }
     Instrument kala {
         law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
-        matter("matter", 0., 5., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle.", ["skin", "wood", "bronze", "obsidian", "water", "ice"]),
+        matter("matter", 0., 7., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle, tabla rings with Syahi harmonic lock and Bayan vocal bend, clay resonates like an Indian Ghatam/Udu pot.", ["skin", "wood", "bronze", "obsidian", "water", "ice", "tabla", "clay"]),
         cohesion("fraction", 0., 1., 0.6, "Pulls the six swarm nodes toward one shared pulse; low values let each drift in its own time."),
         tension("fraction", 0., 1., 0.45, "Raises the stakes: more tihai cadences in cycle, denser cross-ratios in weave, stiffer bounces in drop, livelier signals in mycelium."),
         body("fraction", 0., 1., 0.55, "Sets the size of the struck body: larger rings longer, darker and with a heavier sub."),
@@ -265,12 +265,13 @@ devices! {
         release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
     }
     Instrument kit {
-        style("style", 0., 2., 0., "Chooses the drum world: acoustic Midwest Emo kit, punchy Imagine/Lovers kit, or Naruto Taiko percussion.", ["midwest_emo", "imagine_lovers", "naruto_taiko"]),
+        style("style", 0., 5., 0., "Chooses the percussion world: midwest_emo, imagine_lovers, naruto_taiko, indian_sacred (Tabla Bayan/Dayan, Mridangam, Ghatam, Dhol, Kanjira, Ghungroo), neural_ritual (evolving 6-neuron reservoir kit), or psy_shpongle.", ["midwest_emo", "imagine_lovers", "naruto_taiko", "indian_sacred", "neural_ritual", "psy_shpongle"]),
         punch("fraction", 0., 1., 0.62, "Adds transient snap and chest weight."),
         tone("tone", -1., 1., 0., "Tilts the whole kit darker (negative) or brighter (positive)."),
         snare_wire("fraction", 0., 1., 0.55, "Sets snare wire sizzle and clap air."),
         room("fraction", 0., 1., 0.32, "Blends natural stereo drum-room reflections."),
-        taiko_depth("fraction", 0., 1., 0.65, "Sets the low-end boom of O-Daiko (MIDI 50) and low toms."),
+        taiko_depth("fraction", 0., 1., 0.65, "Sets the low-end boom of O-Daiko (MIDI 74, or 50 in naruto_taiko), Tabla Bayan (58), and Dhol (65)."),
+        neural_morph("fraction", 0., 1., 0.25, "Engages the 6-neuron Echo-State percussion reservoir so hits breathe, saturate, and evolve organically across bars."),
         gain_db("dB", -24., 18., 0., "Sets the overall kit level."),
     }
     Effect eq {

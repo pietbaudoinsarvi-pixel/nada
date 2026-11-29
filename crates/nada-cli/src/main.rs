@@ -3,12 +3,13 @@ mod live;
 mod measure;
 
 use nada_core::{
-    Engine, PROJECT_FILE, SAMPLE_RATE, Session,
+    Engine, SAMPLE_RATE, Session,
     export::{BitDepth, ExportOptions, ExportResult, TailMode, export_all_stems, export_wav},
 };
 use std::{
     env,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -33,6 +34,9 @@ nada warp <dir> <0..1|off> [--bars <1..256>] [--invert <track>] [--follow <track
 nada link <dir> <from> <to> [--sound <0..1>] [--cadence <0..1>] [--both] [--remove]
 nada field <dir> [--gravity <0..1>] [--orbit <track|all> <0..1>]
 nada rig <dir> (<emo-wall|facgce|analog-wall> | chop <sound>)
+nada songkit list
+nada songkit blend <dir> <kit1> [kit2] [kit3]
+nada perc <dir> <indian|swarm|western|alien>
 nada rave <dir> <sound_a> <sound_b> [--ratio <0..1>] [--evolve] [--model <model.ts>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
@@ -193,28 +197,22 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
         _ => {}
     }
     let session = Session::open(dir)?;
-    let stem_paths = stems.into_iter().flat_map(|folder| {
-        session
-            .project
-            .order
-            .iter()
-            .map(move |name| folder.join(format!("{name}.wav")))
-    });
-    for path in out.map(Path::to_path_buf).into_iter().chain(stem_paths) {
-        if let Ok(existing) = path.canonicalize() {
-            let sources = session
-                .project
-                .sounds
-                .values()
-                .map(|sound| dir.join(&sound.file));
-            for source in sources.chain(std::iter::once(dir.join(PROJECT_FILE))) {
-                if source.canonicalize().is_ok_and(|source| source == existing) {
-                    return Err(format!(
-                        "{} belongs to this project; choose another output",
-                        path.display()
-                    ));
-                }
-            }
+    if let Some(out_path) = out {
+        nada_core::export::ensure_safe_export_target(&session, out_path)?;
+    }
+    if let Some(stems_dir) = stems {
+        if stems_dir.as_os_str().is_empty() {
+            return Err("invalid stem export directory".into());
+        }
+        nada_core::export::ensure_safe_export_target(
+            &session,
+            &stems_dir.join("__stem_probe__.wav"),
+        )?;
+        for name in &session.project.order {
+            nada_core::export::ensure_safe_export_target(
+                &session,
+                &stems_dir.join(format!("{name}.wav")),
+            )?;
         }
     }
 
@@ -238,6 +236,13 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
     if end < start {
         return Err("render end must be at or after start".into());
     }
+    let empty_initial = start == end && tail == TailMode::Fixed(0.0);
+    let max_preroll = engine
+        .arrangement_end()
+        .saturating_add(600 * u64::from(SAMPLE_RATE));
+    if !empty_initial && start > max_preroll {
+        return Err("render start exceeds maximum allowed timeline span".into());
+    }
     let bit_depth = options.bits.unwrap_or(BitDepth::Float32);
     let sample_rate = options.rate.unwrap_or(SAMPLE_RATE);
     let bytes_per_frame = match bit_depth {
@@ -247,8 +252,12 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
     };
     // Bound both the core render buffer (stereo f32) and the output RIFF size.
     let wav_limit = u64::from(u32::MAX) - 128;
-    let max_frames = (wav_limit / 8)
+    let max_core_frames = wav_limit / 8;
+    let max_frames = max_core_frames
         .min(wav_limit / bytes_per_frame * u64::from(SAMPLE_RATE) / u64::from(sample_rate));
+    if !empty_initial && (start > max_core_frames || end > max_core_frames) {
+        return Err("selected range exceeds the 4 GiB WAV limit".into());
+    }
     let extra = match tail {
         TailMode::Fixed(seconds) => (f64::from(seconds) * f64::from(SAMPLE_RATE)).round() as u64,
         TailMode::Auto if stems.is_some() => 30 * u64::from(SAMPLE_RATE),
@@ -258,7 +267,11 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
         return Err("selected range exceeds the 4 GiB WAV limit".into());
     }
     if tail == TailMode::Auto && out.is_some() {
-        end = auto_tail_end(&mut engine, end, start + max_frames)?;
+        end = auto_tail_end(
+            &mut engine,
+            end,
+            start.saturating_add(max_frames).min(max_core_frames),
+        )?;
         tail = TailMode::Fixed(0.0);
     }
 
@@ -318,8 +331,125 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
             return Ok(());
         }
+        "songkit" => {
+            let sub = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or("songkit requires 'list' or 'blend <dir> <kit1> [kit2] [kit3]'")?;
+            match sub.as_str() {
+                "list" => {
+                    if args.next().is_some() {
+                        return Err("songkit list takes no extra arguments".into());
+                    }
+                    println!(
+                        "Songkits ({} mixable neural artist/style DNA profiles):",
+                        nada_core::songkits::SongKitId::ALL.len()
+                    );
+                    for id in nada_core::songkits::SongKitId::ALL {
+                        let p = nada_core::songkits::profile(id);
+                        println!(
+                            "  {:28} {} — {} ({}, {:.0} BPM, {})",
+                            id.slug(),
+                            p.title,
+                            p.artist,
+                            p.style_tag,
+                            p.tempo_bpm,
+                            p.key
+                        );
+                    }
+                    println!("\nCurated multi-kit blends:");
+                    for combo in nada_core::songkits::curated_blends() {
+                        let slugs: Vec<&str> = combo.slots.iter().map(|(k, _)| k.slug()).collect();
+                        println!("  {}  [{}]", combo.title, slugs.join(" + "));
+                    }
+                    return Ok(());
+                }
+                "blend" => {
+                    let dir = PathBuf::from(
+                        args.next()
+                            .ok_or("songkit blend requires <dir> <kit1> [kit2] [kit3]")?,
+                    );
+                    let mut raw_kits = Vec::new();
+                    for arg in args {
+                        let s = arg
+                            .into_string()
+                            .map_err(|_| "expected UTF-8 Songkit name")?;
+                        raw_kits.push(s);
+                    }
+                    if raw_kits.is_empty() || raw_kits.len() > 3 {
+                        return Err("songkit blend requires 1 to 3 Songkit slugs or names".into());
+                    }
+                    let mut slots = Vec::new();
+                    for raw in &raw_kits {
+                        let id = nada_core::songkits::SongKitId::parse(raw).ok_or_else(|| {
+                            format!(
+                                "unknown Songkit {raw:?}; run `nada songkit list` to see all {}",
+                                nada_core::songkits::SongKitId::ALL.len()
+                            )
+                        })?;
+                        if !slots.iter().any(|(k, _)| *k == id) {
+                            let layers = match slots.len() {
+                                0 => nada_core::songkits::InfluenceLayers::ALL,
+                                1 => nada_core::songkits::InfluenceLayers::LEAD_AND_VOCAL,
+                                _ => nada_core::songkits::InfluenceLayers::RHYTHM_AND_FX,
+                            };
+                            slots.push((id, layers));
+                        }
+                    }
+                    let mut last_report = None;
+                    for attempt in 0..3 {
+                        let path = dir.join(nada_core::PROJECT_FILE);
+                        let original = fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        let session = Session::from_text(&dir, &original)?;
+                        let mut project = session.project;
+                        let report =
+                            nada_core::songkits::blend_songkits(&mut project, &slots, true);
+                        let text = project.to_text()?;
+                        match nada_core::commit_if_current(&dir, &original, &text) {
+                            Ok(()) => {
+                                last_report = Some(report);
+                                break;
+                            }
+                            Err(e) if attempt < 2 && e.contains("changed since it was read") => {
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    let report =
+                        last_report.ok_or("project.toml kept changing concurrently; retry")?;
+                    println!(
+                        "Blended {} Songkit(s): added {} tracks ({}), {} Field links · {:.0} BPM · {}.",
+                        slots.len(),
+                        report.tracks_added.len(),
+                        report.tracks_added.join(", "),
+                        report.links_added,
+                        report.tempo_bpm,
+                        report.key
+                    );
+                    if !report.arya_prompts.is_empty() {
+                        println!("Arya/Lyria sample prompts:");
+                        for prompt in &report.arya_prompts {
+                            println!("  - {prompt}");
+                        }
+                    }
+                    return Ok(());
+                }
+                "--help" | "-h" => {
+                    println!("{USAGE}");
+                    return Ok(());
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown songkit subcommand {sub:?}; use 'list' or 'blend <dir> <kit1> [kit2] [kit3]'"
+                    ));
+                }
+            }
+        }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
-        | "warp" | "link" | "field" | "rig" | "rave" | "undo" | "redo" | "ask" | "sound" => {}
+        | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask"
+        | "sound" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -342,12 +472,67 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "sound" => return assistant::sound(&dir, args),
         _ => {}
     }
+    if command == "perc" {
+        let raw_style = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or("perc requires <indian|swarm|western|alien>")?;
+        if args.next().is_some() {
+            return Err("perc takes <dir> <indian|swarm|western|alien>".into());
+        }
+        let style = match raw_style.trim().to_ascii_lowercase().as_str() {
+            "indian" | "indian_sacred" | "sacred" | "tabla" => {
+                nada_core::rigs::PercEnsembleStyle::IndianSacredEnsemble
+            }
+            "swarm" | "neural" | "neural_swarm" | "ritual" => {
+                nada_core::rigs::PercEnsembleStyle::TransformingNeuralSwarm
+            }
+            "western" | "western_studio" | "studio" => {
+                nada_core::rigs::PercEnsembleStyle::WesternStudioKit
+            }
+            "alien" | "alien_shots" | "otherworldly" => {
+                nada_core::rigs::PercEnsembleStyle::AlienShotEnsemble
+            }
+            _ => {
+                return Err(format!(
+                    "unknown perc ensemble {raw_style:?}; choose 'indian', 'swarm', 'western', or 'alien'"
+                ));
+            }
+        };
+        let mut added_pair = None;
+        for attempt in 0..3 {
+            let path = dir.join(nada_core::PROJECT_FILE);
+            let original =
+                fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let session = Session::from_text(&dir, &original)?;
+            let mut project = session.project;
+            let pair = nada_core::rigs::add_neural_percussion_ensemble(&mut project, style);
+            let text = project.to_text()?;
+            match nada_core::commit_if_current(&dir, &original, &text) {
+                Ok(()) => {
+                    added_pair = Some(pair);
+                    break;
+                }
+                Err(e) if attempt < 2 && e.contains("changed since it was read") => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let (kit_name, kala_name) =
+            added_pair.ok_or("project.toml kept changing concurrently; retry")?;
+        println!(
+            "Added {:?} percussion ensemble ({kit_name} <-> {kala_name}) with Field Cross-Warp.",
+            style
+        );
+        return Ok(());
+    }
     if command == "rig" {
         let kind = args
             .next()
             .and_then(|s| s.into_string().ok())
             .ok_or("rig requires emo-wall, facgce, analog-wall, or 'chop <sound>'")?;
-        let session = Session::open(&dir)?;
+        let path = dir.join(nada_core::PROJECT_FILE);
+        let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let session = Session::from_text(&dir, &original)?;
         let mut project = session.project.clone();
         let msg = if kind == "chop" {
             let sound = args
@@ -372,7 +557,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             format!("Added Midwest Emo / Neural rig track {name:?}.")
         };
         let text = project.to_text()?;
-        nada_core::commit(&dir, &text)?;
+        nada_core::commit_if_current(&dir, &original, &text)?;
         println!("{msg}");
         return Ok(());
     }
@@ -425,8 +610,29 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             evolving,
             model.as_deref(),
         )?;
-        let text = project.to_text()?;
-        nada_core::commit(&dir, &text)?;
+        let created_sound = project
+            .sounds
+            .get(&res.sound_name)
+            .cloned()
+            .ok_or_else(|| "missing morphed sound entry".to_string())?;
+        let disk_path = dir.join(nada_core::PROJECT_FILE);
+        for attempt in 0..16 {
+            let current_text = fs::read_to_string(&disk_path)
+                .map_err(|e| format!("{}: {e}", disk_path.display()))?;
+            let mut fresh_proj = nada_core::Project::parse(&current_text)?;
+            fresh_proj
+                .sounds
+                .insert(res.sound_name.clone(), created_sound.clone());
+            let next_text = fresh_proj.to_text()?;
+            match nada_core::commit_if_current(&dir, &current_text, &next_text) {
+                Ok(()) => break,
+                Err(_) if attempt < 15 => continue,
+                Err(e) => {
+                    let _ = fs::remove_file(dir.join(&res.file_rel));
+                    return Err(e);
+                }
+            }
+        }
         println!(
             "Created latent morph {:?} ({:.2}s, {}) -> {}",
             res.sound_name, res.duration_s, res.backend, res.file_rel
@@ -807,9 +1013,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         instrument
             .params
             .insert("morph_y".into(), nada_core::project::Setting::Number(0.15));
-        instrument
-            .params
-            .insert("orbit_depth".into(), nada_core::project::Setting::Number(0.28));
+        instrument.params.insert(
+            "orbit_depth".into(),
+            nada_core::project::Setting::Number(0.28),
+        );
         let track = nada_core::project::Track {
             gain_db: -4.0,
             instrument: Some(instrument),
@@ -895,6 +1102,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nada_core::PROJECT_FILE;
     use std::fs;
 
     struct TestDir(PathBuf);

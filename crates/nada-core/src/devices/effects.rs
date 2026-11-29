@@ -154,6 +154,7 @@ impl Effect {
         match &self.0 {
             State::Limiter(_) => LOOKAHEAD_FRAMES,
             State::Saturation(sat) if sat.oversample => SAT_LATENCY_FRAMES,
+            State::NeuralAmp(amp) => amp.latency_frames(),
             _ => 0,
         }
     }
@@ -1207,12 +1208,17 @@ struct Room {
     gains: [f32; 8],
     prev_shape: [f64; 2],
     phases: [f64; 8],
+    lfo_val: [f64; 8],
+    lfo_step: [f64; 8],
+    lfo_count: u8,
     shimmer: OctaveShifter,
     shimmer_out: Frame,
     shimmer_lp: Frame,
 }
 impl Room {
     fn new() -> Self {
+        let phases = [0.09, 0.73, 0.31, 0.61, 0.93, 0.17, 0.42, 0.86];
+        let lfo_val = phases.map(|p| (TAU * p).sin());
         Self {
             scatter: SCATTER.map(Ring::new),
             pre: std::array::from_fn(|_| Ring::new(24002)),
@@ -1225,7 +1231,10 @@ impl Room {
             base: [0.; 8],
             gains: [0.; 8],
             prev_shape: [-1.; 2],
-            phases: [0.09, 0.73, 0.31, 0.61, 0.93, 0.17, 0.42, 0.86],
+            phases,
+            lfo_val,
+            lfo_step: [0.; 8],
+            lfo_count: 0,
             shimmer: OctaveShifter::new(),
             shimmer_out: [0.; 2],
             shimmer_lp: [0.; 2],
@@ -1275,10 +1284,31 @@ impl Room {
             (0.04 + 0.87 * p[damping as usize]) as f32
         };
         let mut fdn_taps = [0.; 8];
-        for (i, tap) in fdn_taps.iter_mut().enumerate() {
-            let offset = 5. * mod_depth_val * (TAU * self.phases[i]).sin();
-            self.phases[i] = (self.phases[i] + (0.23 + 0.037 * i as f64) / RATE).fract();
-            *tap = self.lines[i].read_cubic(self.base[i] + offset);
+        if mod_depth_val <= 1e-6 {
+            for (i, tap) in fdn_taps.iter_mut().enumerate() {
+                *tap = self.lines[i].read_cubic(self.base[i]);
+            }
+        } else {
+            if self.lfo_count == 0 {
+                const STRIDE: f64 = 16.0;
+                for i in 0..8 {
+                    let cur = (TAU * self.phases[i]).sin();
+                    let next_phase =
+                        (self.phases[i] + (0.23 + 0.037 * i as f64) * STRIDE / RATE).fract();
+                    let next = (TAU * next_phase).sin();
+                    self.phases[i] = next_phase;
+                    self.lfo_val[i] = cur;
+                    self.lfo_step[i] = (next - cur) / STRIDE;
+                }
+                self.lfo_count = 16;
+            }
+            self.lfo_count -= 1;
+            let amp = 5.0 * mod_depth_val;
+            for (i, tap) in fdn_taps.iter_mut().enumerate() {
+                let offset = amp * self.lfo_val[i];
+                self.lfo_val[i] += self.lfo_step[i];
+                *tap = self.lines[i].read_cubic(self.base[i] + offset);
+            }
         }
         let wet = [
             (fdn_taps[0] + fdn_taps[2] - fdn_taps[4] - fdn_taps[6]) * 0.5,

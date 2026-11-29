@@ -1,0 +1,756 @@
+tempo_bpm = 72.0
+time_signature = [
+    4,
+    4,
+]
+key = "E minor"
+alive = 0.34
+field_gravity = 0.44
+order = [
+    "hendrix_strat",
+    "miles_trumpet",
+    "banaras_bansuri",
+    "sub_tanpura",
+    "indian_tabla",
+    "sacred_kala",
+]
+
+[[tide]]
+beat = 0.0
+value = 0.18
+
+[[tide]]
+beat = 32.0
+value = 0.42
+
+[[tide]]
+beat = 64.0
+value = 0.68
+
+[[tide]]
+beat = 112.0
+value = 0.84
+
+[[tide]]
+beat = 122.0
+value = 0.08
+
+[[tide]]
+beat = 128.0
+value = 0.92
+
+[[tide]]
+beat = 176.0
+value = 0.24
+
+[[links]]
+from = "hendrix_strat"
+to = "miles_trumpet"
+sound_warp = 0.28
+cadence_warp = 0.22
+
+[[links]]
+from = "banaras_bansuri"
+to = "sub_tanpura"
+sound_warp = 0.36
+cadence_warp = 0.26
+
+[[links]]
+from = "indian_tabla"
+to = "sacred_kala"
+sound_warp = 0.44
+cadence_warp = 0.52
+bidirectional = true
+
+[sounds]
+
+[tracks.banaras_bansuri]
+gain_db = -8.6
+pan = -0.32
+mute = false
+solo = false
+chaos = 0.34
+tide_follow = 0.56
+field_x = 0.62
+field_y = 0.56
+field_orbit = 0.22
+
+[tracks.banaras_bansuri.instrument]
+kind = "bansuri"
+
+[tracks.banaras_bansuri.instrument.params]
+breath = 0.46
+meend_ms = 148.0
+style = "bansuri"
+vibrato_depth = 0.34
+warmth = 0.68
+
+[[tracks.banaras_bansuri.fx]]
+name = "ghat_verb"
+kind = "reverb"
+
+[tracks.banaras_bansuri.fx.params]
+damping = 0.34
+mix = 0.38
+size = 0.82
+
+[tracks.banaras_bansuri.sends]
+
+[[tracks.banaras_bansuri.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 152.0
+notes = """
+2.00  B4   2.40  0.70
+5.00  A4   1.80  0.66
+7.50  G4   2.20  0.72
+10.50 F#4  1.60  0.64
+12.50 E4   2.80  0.74
+"""
+loop_beats = 16.0
+
+[tracks.banaras_bansuri.automation]
+gain_db = [
+    [
+    32.0,
+    -12.0,
+],
+    [
+    56.0,
+    -8.2,
+],
+    [
+    120.0,
+    -6.8,
+],
+    [
+    128.0,
+    -8.6,
+],
+    [
+    168.0,
+    -7.8,
+],
+    [
+    184.0,
+    -15.0,
+],
+]
+
+[tracks.hendrix_strat]
+gain_db = -5.8
+pan = -0.18
+mute = false
+solo = false
+chaos = 0.18
+tide_follow = 0.45
+field_x = 0.24
+field_y = 0.3
+
+[tracks.hendrix_strat.instrument]
+kind = "guitar"
+
+[tracks.hendrix_strat.instrument.params]
+body_res = 0.58
+cutoff_hz = 11400.0
+damping = 0.2
+decay_ms = 3200.0
+grit = 0.14
+pick_pos = 0.24
+ring = 0.64
+stereo_width = 0.36
+style = "midwest_emo"
+twang = 0.76
+voicing = "single"
+
+[[tracks.hendrix_strat.fx]]
+name = "hendrix_plexi"
+kind = "neural_amp"
+model_a = "boutique_tube"
+model_b = "tweed_grit"
+
+[tracks.hendrix_strat.fx.params]
+cabinet = "open_1x12"
+input_db = 4.2
+mix = 1.0
+morph = 0.44
+output_db = -2.6
+route = "parallel"
+sag = 0.44
+tone = 0.16
+
+[[tracks.hendrix_strat.fx]]
+name = "univibe"
+kind = "modulation"
+
+[tracks.hendrix_strat.fx.params]
+depth = 0.42
+mix = 0.34
+mode = "chorus"
+rate_hz = 0.78
+
+[[tracks.hendrix_strat.fx]]
+name = "spring_verb"
+kind = "reverb"
+
+[tracks.hendrix_strat.fx.params]
+damping = 0.36
+mix = 0.26
+size = 0.62
+
+[tracks.hendrix_strat.sends]
+
+[[tracks.hendrix_strat.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 120.0
+notes = """
+0.00  E3   1.85  0.80
+0.00  B3   1.45  0.72
+0.75  E4   0.80  0.76
+1.25  G4   0.70  0.80
+2.00  G3   1.75  0.82
+2.00  D4   1.45  0.72
+2.75  A4   0.55  0.78
+3.25  B4   0.65  0.82
+4.00  A3   1.85  0.84
+4.00  E4   1.45  0.76
+4.75  G4   0.65  0.74
+5.50  E4   0.65  0.70
+6.00  E3   1.65  0.80
+6.00  G4   1.25  0.74
+6.75  F#4  0.55  0.70
+7.25  E4   0.65  0.72
+8.00  B3   1.55  0.80
+8.00  F#4  1.35  0.74
+9.50  A#3  0.50  0.72
+10.00 A3   1.75  0.82
+10.00 C4   1.55  0.74
+11.00 G4   0.85  0.78
+12.00 C3   1.65  0.82
+12.00 E4   1.35  0.74
+13.50 G3   1.15  0.78
+14.50 F3   1.40  0.80
+15.00 A3   0.95  0.76
+"""
+loop_beats = 16.0
+
+[[tracks.hendrix_strat.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 60.0
+notes = """
+0.00  E3   1.90  0.88
+0.00  B3   1.60  0.80
+0.00  G4   1.20  0.84
+0.75  A4   0.75  0.86
+1.50  B4   0.85  0.90
+2.00  G3   1.80  0.88
+2.00  D4   1.50  0.80
+3.00  D5   0.85  0.88
+4.00  A3   1.90  0.90
+4.00  E4   1.60  0.82
+4.75  C5   0.75  0.84
+5.50  B4   0.75  0.80
+6.00  E3   1.70  0.86
+6.75  G4   0.75  0.82
+7.25  F#4  0.70  0.78
+8.00  B3   1.60  0.86
+8.00  F#4  1.40  0.80
+9.50  A#3  0.50  0.76
+10.00 A3   1.80  0.88
+10.00 E5   1.20  0.84
+12.00 C3   1.70  0.88
+12.00 G4   1.50  0.82
+13.50 G3   1.20  0.84
+14.50 F3   1.45  0.84
+15.00 C4   0.95  0.78
+"""
+loop_beats = 16.0
+
+[tracks.hendrix_strat.automation]
+"fx.spring_verb.mix" = [
+    [
+    0.0,
+    0.36,
+],
+    [
+    32.0,
+    0.14,
+],
+    [
+    64.0,
+    0.34,
+],
+    [
+    96.0,
+    0.16,
+],
+    [
+    128.0,
+    0.38,
+],
+    [
+    160.0,
+    0.44,
+],
+]
+gain_db = [
+    [
+    0.0,
+    -7.8,
+],
+    [
+    16.0,
+    -5.6,
+],
+    [
+    64.0,
+    -4.8,
+],
+    [
+    118.0,
+    -7.2,
+],
+    [
+    122.0,
+    -18.0,
+],
+    [
+    128.0,
+    -4.2,
+],
+    [
+    164.0,
+    -5.8,
+],
+    [
+    188.0,
+    -14.0,
+],
+]
+
+[tracks.indian_tabla]
+gain_db = -7.2
+pan = 0.06
+mute = false
+solo = false
+chaos = 0.18
+field_x = 0.3
+field_y = 0.74
+fx = []
+
+[tracks.indian_tabla.instrument]
+kind = "kit"
+
+[tracks.indian_tabla.instrument.params]
+neural_morph = 0.54
+punch = 0.74
+room = 0.38
+style = "indian_sacred"
+
+[tracks.indian_tabla.sends]
+
+[[tracks.indian_tabla.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 104.0
+notes = """
+0.00  58  0.40  0.88
+0.50  60  0.20  0.64
+1.00  40  0.22  0.54
+1.50  63  0.24  0.68
+2.00  62  0.30  0.80
+2.50  67  0.18  0.50
+3.00  58  0.36  0.82
+3.50  64  0.24  0.72
+4.00  58  0.42  0.90
+4.50  53  0.24  0.52
+5.00  60  0.24  0.72
+5.50  66  0.20  0.62
+6.00  65  0.32  0.84
+6.50  67  0.20  0.54
+7.00  63  0.25  0.70
+7.50  68  0.28  0.62
+"""
+loop_beats = 8.0
+
+[[tracks.indian_tabla.clips]]
+kind = "notes"
+start_beats = 120.0
+length_beats = 8.0
+notes = """
+0.00  73  4.00  0.86
+4.00  69  2.00  0.64
+"""
+
+[[tracks.indian_tabla.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 56.0
+notes = """
+0.00  58  0.42  0.92
+0.50  60  0.20  0.70
+1.00  40  0.25  0.64
+1.50  63  0.24  0.72
+2.00  62  0.32  0.84
+2.50  67  0.18  0.58
+3.00  71  0.38  0.78
+3.50  64  0.24  0.76
+4.00  58  0.44  0.94
+4.50  53  0.26  0.58
+5.00  60  0.24  0.76
+5.50  66  0.22  0.68
+6.00  65  0.34  0.88
+6.50  70  0.32  0.62
+7.00  63  0.26  0.74
+7.50  72  0.28  0.66
+"""
+loop_beats = 8.0
+
+[tracks.indian_tabla.automation]
+"instrument.neural_morph" = [
+    [
+    16.0,
+    0.28,
+],
+    [
+    64.0,
+    0.62,
+],
+    [
+    116.0,
+    0.82,
+],
+    [
+    128.0,
+    0.74,
+],
+    [
+    168.0,
+    0.88,
+],
+    [
+    184.0,
+    0.34,
+],
+]
+
+[tracks.miles_trumpet]
+gain_db = -8.2
+pan = 0.24
+mute = false
+solo = false
+chaos = 0.26
+tide_follow = 0.5
+field_x = 0.72
+field_y = 0.34
+field_orbit = 0.18
+
+[tracks.miles_trumpet.instrument]
+kind = "chimera"
+corners = [
+    "vapor_brass",
+    "bansuri_flute",
+    "throat_choir",
+    "bowed_glass",
+]
+
+[tracks.miles_trumpet.instrument.params]
+attack_ms = 92.0
+glide_ms = 74.0
+morph_x = 0.22
+morph_y = 0.18
+orbit_depth = 0.14
+orbit_rate_hz = 0.11
+orbit_shape = "drift"
+release_ms = 540.0
+
+[[tracks.miles_trumpet.fx]]
+name = "tape_echo"
+kind = "delay"
+
+[tracks.miles_trumpet.fx.params]
+feedback = 0.34
+feedback_cutoff_hz = 2800.0
+mix = 0.24
+time_beats = 0.75
+
+[[tracks.miles_trumpet.fx]]
+name = "midnight_room"
+kind = "reverb"
+
+[tracks.miles_trumpet.fx.params]
+damping = 0.44
+mix = 0.34
+size = 0.76
+
+[tracks.miles_trumpet.sends]
+
+[[tracks.miles_trumpet.clips]]
+kind = "notes"
+start_beats = 16.0
+length_beats = 104.0
+notes = """
+1.50  B4      2.30  0.72
+4.25  A4      1.35  0.66
+5.75  G4-28c  2.60  0.70
+10.50 E4      1.60  0.64
+12.25 F#4     1.20  0.68
+13.50 G4-28c  2.10  0.74
+"""
+loop_beats = 16.0
+
+[[tracks.miles_trumpet.clips]]
+kind = "notes"
+start_beats = 132.0
+length_beats = 48.0
+notes = """
+0.50  E5      2.40  0.78
+3.25  D5-14c  1.80  0.74
+5.50  B4      2.20  0.72
+9.50  A4      1.40  0.68
+11.00 G4-28c  2.90  0.76
+"""
+loop_beats = 16.0
+
+[tracks.miles_trumpet.automation]
+"fx.midnight_room.mix" = [
+    [
+    16.0,
+    0.22,
+],
+    [
+    48.0,
+    0.46,
+],
+    [
+    80.0,
+    0.2,
+],
+    [
+    112.0,
+    0.48,
+],
+    [
+    144.0,
+    0.28,
+],
+    [
+    176.0,
+    0.52,
+],
+]
+gain_db = [
+    [
+    16.0,
+    -10.5,
+],
+    [
+    48.0,
+    -7.8,
+],
+    [
+    96.0,
+    -7.2,
+],
+    [
+    120.0,
+    -16.0,
+],
+    [
+    132.0,
+    -6.8,
+],
+    [
+    176.0,
+    -13.0,
+],
+]
+
+[tracks.sacred_kala]
+gain_db = -9.4
+pan = -0.14
+mute = false
+solo = false
+chaos = 0.24
+field_x = 0.36
+field_y = 0.72
+fx = []
+
+[tracks.sacred_kala.instrument]
+kind = "kala"
+
+[tracks.sacred_kala.instrument.params]
+alive = 0.54
+body = 0.62
+cohesion = 0.48
+decay_ms = 720.0
+matter = "tabla"
+sub_weight = 0.46
+tension = 0.56
+
+[tracks.sacred_kala.sends]
+
+[[tracks.sacred_kala.clips]]
+kind = "notes"
+start_beats = 32.0
+length_beats = 88.0
+notes = """
+0.25  E2  0.45  0.72
+1.75  B2  0.35  0.62
+3.25  G2  0.40  0.68
+4.75  E3  0.35  0.60
+6.25  A2  0.45  0.70
+"""
+loop_beats = 8.0
+
+[[tracks.sacred_kala.clips]]
+kind = "notes"
+start_beats = 128.0
+length_beats = 52.0
+notes = """
+0.25  E2  0.45  0.78
+1.25  B2  0.35  0.68
+2.75  G2  0.42  0.74
+4.25  E3  0.38  0.68
+5.75  D3  0.40  0.70
+7.25  B2  0.35  0.64
+"""
+loop_beats = 8.0
+
+[tracks.sacred_kala.automation]
+
+[tracks.sub_tanpura]
+gain_db = -12.4
+pan = 0.0
+mute = false
+solo = false
+field_x = 0.5
+field_y = 0.5
+
+[tracks.sub_tanpura.instrument]
+kind = "chimera"
+corners = [
+    "sub_organ",
+    "bowed_glass",
+    "lovers_pad",
+    "throat_choir",
+]
+
+[tracks.sub_tanpura.instrument.params]
+attack_ms = 620.0
+glide_ms = 90.0
+morph_x = 0.34
+morph_y = 0.28
+release_ms = 1400.0
+
+[[tracks.sub_tanpura.fx]]
+name = "tanpura_wash"
+kind = "reverb"
+
+[tracks.sub_tanpura.fx.params]
+damping = 0.48
+mix = 0.36
+size = 0.86
+
+[tracks.sub_tanpura.sends]
+
+[[tracks.sub_tanpura.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 188.0
+notes = """
+0.00  E1   15.80  0.76
+0.00  B1   15.80  0.54
+0.00  E2   15.80  0.48
+"""
+loop_beats = 16.0
+
+[tracks.sub_tanpura.automation]
+"instrument.morph_x" = [
+    [
+    0.0,
+    0.2,
+],
+    [
+    64.0,
+    0.65,
+],
+    [
+    124.0,
+    0.14,
+],
+    [
+    152.0,
+    0.72,
+],
+    [
+    184.0,
+    0.25,
+],
+]
+
+[returns]
+
+[master]
+gain_db = 0.0
+pan = 0.0
+mute = false
+solo = false
+
+[[master.fx]]
+name = "ai_master_eq"
+kind = "eq"
+
+[master.fx.params]
+high_db = 1.93
+high_shelf_hz = 7500.0
+low_cut_hz = 26.0
+low_db = 0.45
+low_shelf_hz = 110.0
+mid_db = -0.64
+mid_hz = 280.0
+mid_q = 0.85
+
+[[master.fx]]
+name = "ai_master_glue"
+kind = "compressor"
+
+[master.fx.params]
+attack_ms = 28.0
+knee_db = 8.0
+makeup_db = 5.32
+mix = 1.0
+ratio = 2.0
+release_ms = 160.0
+sc_hp_hz = 95.0
+threshold_db = -10.39
+
+[[master.fx]]
+name = "ai_master_color"
+kind = "saturation"
+
+[master.fx.params]
+character = "tape"
+drive_db = 2.4
+mix = 0.2
+tone_hz = 19000.0
+
+[[master.fx]]
+name = "ai_master_width"
+kind = "width"
+
+[master.fx.params]
+mono_below_hz = 115.0
+width = 1.3
+
+[[master.fx]]
+name = "ai_master_limiter"
+kind = "limiter"
+
+[master.fx.params]
+ceiling_db = -1.0
+release_ms = 115.0
+
+[master.automation]

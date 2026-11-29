@@ -66,6 +66,8 @@ pub fn install(ctx: &egui::Context) {
     // instead of egui scaling the whole window UI.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let mut style = (*ctx.global_style()).clone();
+    // Crisp, interruptible 140 ms micro-transitions (hover, toggles, focus rings).
+    style.animation_time = 0.14;
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(11.)),
         (TextStyle::Body, FontId::proportional(14.)),
@@ -91,10 +93,22 @@ pub fn install(ctx: &egui::Context) {
     v.faint_bg_color = RAISED;
     v.code_bg_color = DARK;
     v.window_stroke = Stroke::new(1.0_f32, LINE);
-    v.window_shadow = egui::epaint::Shadow::NONE;
-    v.popup_shadow = egui::epaint::Shadow::NONE;
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    // Soft elevation shadows for floating modals & popups; crisp 1px strokes for structure.
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(150),
+    };
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(130),
+    };
+    // Concentric radii: 12px outer windows/cards -> 7px menus -> 5px inner controls.
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(7);
     v.override_text_color = Some(BONE);
     v.selection.bg_fill = SAFFRON.gamma_multiply(0.43);
     v.selection.stroke = Stroke::new(1.0_f32, GOLD);
@@ -125,6 +139,8 @@ pub fn install(ctx: &egui::Context) {
         widget.corner_radius = CornerRadius::same(5);
         widget.expansion = 0.;
     }
+    // Subtle physical press-in on active controls (tactile feedback without hover jitter).
+    v.widgets.active.expansion = -0.6;
     ctx.set_global_style(style);
 }
 
@@ -195,11 +211,12 @@ pub fn glyph_button(ui: &mut Ui, glyph: Glyph, active: bool, name: &str) -> egui
 pub fn paint_glyph(ui: &Ui, center: egui::Pos2, glyph: Glyph, color: Color32) {
     let p = ui.painter();
     match glyph {
+        // Optical centering (+1.2 px right) so the Play triangle's visual mass sits dead-center.
         Glyph::Play => p.add(egui::Shape::convex_polygon(
             vec![
-                center + vec2(-4., -5.),
-                center + vec2(5., 0.),
-                center + vec2(-4., 5.),
+                center + vec2(-2.8, -5.),
+                center + vec2(6.2, 0.),
+                center + vec2(-2.8, 5.),
             ],
             color,
             Stroke::NONE,

@@ -240,13 +240,14 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         })
     );
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     for (tool, (name, required)) in tools.iter().zip([
         ("read_project", json!([])),
         ("write_project", json!(["text"])),
         ("edit_project", json!(["replacements"])),
         ("make_sound", json!(["mode", "name", "prompt"])),
         ("measure", json!([])),
+        ("control_studio", json!([])),
     ]) {
         assert_eq!(tool["name"], name);
         assert!(tool["description"].is_string());
@@ -597,8 +598,10 @@ fn make_sound_accepts_fal_and_lyria_controls() {
         input["name"] = json!("take");
         input["prompt"] = json!("Ambient texture");
         let mut draft = Draft::open(&dir.0).unwrap();
+        let mut actions = Vec::new();
         let result = crate::tools::run(
             &mut draft,
+            &mut actions,
             &json!({"id":"test","name":"make_sound","input":input}),
             None,
             "Claude",
@@ -924,7 +927,7 @@ fn gemini_streams_thoughts_and_function_calls_and_returns_function_responses() {
     let declarations = first["tools"][0]["functionDeclarations"]
         .as_array()
         .unwrap();
-    assert_eq!(declarations.len(), 5);
+    assert_eq!(declarations.len(), 6);
     assert!(
         declarations[0].get("parameters").is_none(),
         "read_project takes nothing"
@@ -1676,6 +1679,7 @@ fn pending_merge_handles_absent_tables_inline_tables_and_safe_discard() {
         proposed_text: proposed.into(),
         generated_files: vec![wav.clone()],
         diff: ProjectDiff::between(&dir.text(), proposed),
+        wrote_full_project: false,
     };
     assert!(pending.commit().unwrap());
     pending.discard();
@@ -1710,4 +1714,1183 @@ fn retry_backoff_respects_cancellation_promptly() {
     assert!(err.contains("Stopped"), "{err}");
     assert!(start.elapsed() < Duration::from_secs(2));
     server.join().unwrap();
+}
+
+#[test]
+fn control_studio_switches_modes_combines_with_edits_and_rejects_bad_values() {
+    let dir = ProjectDir::new();
+    let bad_call = sse([start()]
+        .into_iter()
+        .chain(tool(0, "control_studio", r#"{"mode":"invalid_mode"}"#))
+        .chain(stop("tool_use")));
+    let combined_call = sse(
+        [start()]
+            .into_iter()
+            .chain(tool(
+                0,
+                "control_studio",
+                r#"{"mode":"studio","editor":"conversation","view":"field","export":"wav_24","ai_master":"streaming"}"#,
+            ))
+            .chain(tool(
+                1,
+                "edit_project",
+                r#"{"replacements":[{"old":"tempo_bpm = 120","new":"tempo_bpm = 128"}]}"#,
+            ))
+            .chain(stop("tool_use")),
+    );
+    let done = text_answer("Overgeschakeld naar Studio Modus en tempo aangepast.");
+    let (url, server) = serve(vec![bad_call, combined_call, done]);
+
+    let direction = Direction {
+        preview_only: true,
+        studio: StudioContext {
+            guided_mode: true,
+            mentor_level: Some("Bouwer".into()),
+            guide_step: Some("3/7 Sfeer".into()),
+            ..StudioContext::default()
+        },
+        ..Direction::default()
+    };
+    let outcome = Conversation::default()
+        .run_controlled(
+            &dir.0,
+            "ik wil niet meer verder met guide mode zet me om naar studio mode en geef me tips",
+            &api(url),
+            &direction,
+            |_| unreachable!(),
+            |_| (),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(outcome.studio_actions.len(), 1);
+    let action = &outcome.studio_actions[0];
+    assert_eq!(action.mode.as_deref(), Some("studio"));
+    assert_eq!(action.editor.as_deref(), Some("conversation"));
+    assert_eq!(action.view.as_deref(), Some("field"));
+    assert_eq!(action.export.as_deref(), Some("wav_24"));
+    assert_eq!(action.ai_master.as_deref(), Some("streaming"));
+    assert!(
+        outcome.pending.is_some(),
+        "combined edit_project should still return a previewable pending change"
+    );
+    assert!(
+        outcome
+            .pending
+            .as_ref()
+            .unwrap()
+            .proposed_text
+            .contains("tempo_bpm = 128")
+    );
+
+    let requests = server.join().unwrap();
+    let first = body(&requests[0]);
+    let brief = first["messages"][0]["content"][1]["text"].as_str().unwrap();
+    assert!(brief.contains("Guide mode"), "{brief}");
+    assert!(brief.contains("Mentor level: Bouwer"), "{brief}");
+    let second = body(&requests[1]);
+    let tool_err = second["messages"][2]["content"][0].clone();
+    assert_eq!(tool_err["is_error"], true);
+}
+
+#[test]
+fn control_studio_validates_expanded_daw_and_mp3_fields() {
+    let dir = ProjectDir::new();
+    let bad_calls = sse([start()]
+        .into_iter()
+        .chain(tool(0, "control_studio", r#"{"record":"invalid"}"#))
+        .chain(tool(1, "control_studio", r#"{"preview_decision":"maybe"}"#))
+        .chain(tool(2, "control_studio", r#"{"export_range":"bars"}"#))
+        .chain(tool(3, "control_studio", r#"{"open_sound_maker":"magic"}"#))
+        .chain(tool(4, "control_studio", r#"{"blend_songkits":[]}"#))
+        .chain(tool(
+            5,
+            "control_studio",
+            r#"{"blend_songkits":["a","b","c","d"]}"#,
+        ))
+        .chain(tool(
+            6,
+            "control_studio",
+            r#"{"add_perc_ensemble":"bongos"}"#,
+        ))
+        .chain(stop("tool_use")));
+    let expanded_call = sse([start()]
+        .into_iter()
+        .chain(tool(
+            0,
+            "control_studio",
+            r#"{
+                    "export":"mp3",
+                    "export_range":"loop",
+                    "pulse_mode":true,
+                    "snap":true,
+                    "metronome":true,
+                    "follow":false,
+                    "draw_tool":true,
+                    "arm_track":"guitar",
+                    "record":"sketch",
+                    "monitoring":true,
+                    "capture_remainder":true,
+                    "start_blueprint":"math rock met osho pauzes",
+                    "clear_chat":true,
+                    "preview_decision":"after",
+                    "loop_section":"climax",
+                    "loop_start_beat":8.0,
+                    "field_auto_weave":true,
+                    "show_automation":"gain_db",
+                    "open_sound_maker":"sketch",
+                    "open_songkits":true,
+                    "blend_songkits":["hendrix_little_wing","miles_davis","shpongle_star_banner"],
+                    "add_perc_ensemble":"indian_sacred"
+                }"#,
+        ))
+        .chain(stop("tool_use")));
+    let done = text_answer("Alle DAW-acties en MP3-export ingepland.");
+    let (url, server) = serve(vec![bad_calls, expanded_call, done]);
+
+    let outcome = Conversation::default()
+        .run_controlled(
+            &dir.0,
+            "exporteer de loop als mp3 en open voice sketch",
+            &api(url),
+            &Direction::default(),
+            |_| unreachable!(),
+            |_| (),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(outcome.studio_actions.len(), 1);
+    let action = &outcome.studio_actions[0];
+    assert_eq!(action.export.as_deref(), Some("mp3"));
+    assert_eq!(action.export_range.as_deref(), Some("loop"));
+    assert_eq!(action.pulse_mode, Some(true));
+    assert_eq!(action.snap, Some(true));
+    assert_eq!(action.metronome, Some(true));
+    assert_eq!(action.follow, Some(false));
+    assert_eq!(action.draw_tool, Some(true));
+    assert_eq!(action.arm_track.as_deref(), Some("guitar"));
+    assert_eq!(action.record.as_deref(), Some("sketch"));
+    assert_eq!(action.monitoring, Some(true));
+    assert_eq!(action.capture_remainder, Some(true));
+    assert_eq!(
+        action.start_blueprint.as_deref(),
+        Some("math rock met osho pauzes")
+    );
+    assert_eq!(action.clear_chat, Some(true));
+    assert_eq!(action.preview_decision.as_deref(), Some("after"));
+    assert_eq!(action.loop_section.as_deref(), Some("climax"));
+    assert_eq!(action.loop_start_beat, Some(8.0));
+    assert_eq!(action.field_auto_weave, Some(true));
+    assert_eq!(action.show_automation.as_deref(), Some("gain_db"));
+    assert_eq!(action.open_sound_maker.as_deref(), Some("sketch"));
+    assert_eq!(action.open_songkits, Some(true));
+    assert_eq!(
+        action.blend_songkits.as_deref(),
+        Some(
+            [
+                "hendrix_little_wing".to_owned(),
+                "miles_davis".to_owned(),
+                "shpongle_star_banner".to_owned(),
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(action.add_perc_ensemble.as_deref(), Some("indian_sacred"));
+
+    let requests = server.join().unwrap();
+    let second = body(&requests[1]);
+    let results = second["messages"][2]["content"].as_array().unwrap();
+    assert_eq!(results.len(), 7);
+    for r in results {
+        assert_eq!(r["is_error"], true, "{r}");
+    }
+}
+
+#[test]
+fn rebase_merges_added_tracks_clips_fx_and_links_without_breaking_order() {
+    let base = r#"
+tempo_bpm = 110
+key = "D minor"
+order = ["lead"]
+
+[tracks.lead.instrument]
+kind = "synth"
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D4 1 0.8"
+"#;
+
+    // Preview 1 (`theirs`) added track `bass`, appended a second clip on `lead`, and added reverb `verb`.
+    let theirs = r#"
+tempo_bpm = 110
+key = "D minor"
+order = ["lead", "bass"]
+
+[[links]]
+from = "bass"
+to = "lead"
+sound_warp = 0.45
+
+[tracks.lead.instrument]
+kind = "synth"
+
+[[tracks.lead.fx]]
+name = "verb"
+kind = "reverb"
+params = { mix = 0.25 }
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D4 1 0.8"
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 4
+length_beats = 4
+notes = "0 F4 1 0.85"
+
+[tracks.bass.instrument]
+kind = "synth"
+
+[[tracks.bass.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D2 2 0.9"
+"#;
+
+    // Follow-up draft (`ours`, built from `base`) added track `drums`, appended a third clip on `lead`,
+    // and added compressor `comp`.
+    let ours = r#"
+tempo_bpm = 110
+key = "D minor"
+order = ["lead", "drums"]
+
+[tracks.lead.instrument]
+kind = "synth"
+
+[[tracks.lead.fx]]
+name = "comp"
+kind = "compressor"
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D4 1 0.8"
+
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 8
+length_beats = 4
+notes = "0 A4 1 0.9"
+
+[tracks.drums.instrument]
+kind = "kala"
+
+[[tracks.drums.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 36 0.5 0.95"
+"#;
+
+    // Both strict `merge` and `merge_sequential` should preserve all three tracks, all three clips,
+    // both named effects, and valid `order`!
+    for strict in [true, false] {
+        let merged = if strict {
+            crate::diff::merge(base, ours, theirs).expect("disjoint track/clip/fx merge")
+        } else {
+            crate::diff::merge_sequential(base, ours, theirs).expect("sequential merge")
+        };
+        let parsed = nada_core::Project::parse(&merged).expect("merged project must validate");
+        assert_eq!(
+            parsed.order,
+            vec!["lead".to_owned(), "bass".to_owned(), "drums".to_owned()]
+        );
+        assert_eq!(parsed.tracks["lead"].clips.len(), 3);
+        assert_eq!(parsed.tracks["lead"].fx.len(), 2);
+        assert_eq!(parsed.links.len(), 1);
+    }
+
+    // Also verify `PendingChange::rebase_onto_text` directly.
+    let dir = ProjectDir::new();
+    nada_core::commit(&dir.0, theirs).unwrap();
+    let mut change = PendingChange {
+        dir: dir.0.clone(),
+        original_text: base.into(),
+        proposed_text: ours.into(),
+        diff: ProjectDiff::between(base, ours),
+        generated_files: Vec::new(),
+        wrote_full_project: true,
+    };
+    change.rebase_onto_text(theirs, true).unwrap();
+    let rebased = nada_core::Project::parse(&change.proposed_text).unwrap();
+    assert_eq!(
+        rebased.order,
+        vec!["lead".to_owned(), "bass".to_owned(), "drums".to_owned()]
+    );
+    assert_eq!(rebased.tracks["lead"].clips.len(), 3);
+}
+
+#[test]
+fn rebase_onto_loaded_doc_handles_undo_and_new_project_cleanly() {
+    // 1. Same-directory `undo`: undone step had added `ghost`; draft adds `pad`.
+    let before_undo = r#"
+tempo_bpm = 96
+key = "D minor"
+order = ["keys", "ghost"]
+
+[tracks.keys.instrument]
+kind = "synth"
+
+[tracks.ghost.instrument]
+kind = "synth"
+"#;
+    let after_undo = r#"
+tempo_bpm = 96
+key = "D minor"
+order = ["keys"]
+
+[tracks.keys.instrument]
+kind = "synth"
+"#;
+    let draft_text = r#"
+tempo_bpm = 96
+key = "D minor"
+order = ["keys", "ghost", "pad"]
+
+[tracks.keys.instrument]
+kind = "synth"
+
+[tracks.ghost.instrument]
+kind = "synth"
+
+[tracks.pad.instrument]
+kind = "synth"
+"#;
+    let same_dir = ProjectDir::new();
+    nada_core::commit(&same_dir.0, after_undo).unwrap();
+    let mut undo_draft = PendingChange {
+        dir: same_dir.0.clone(),
+        original_text: before_undo.into(),
+        proposed_text: draft_text.into(),
+        diff: ProjectDiff::between(before_undo, draft_text),
+        generated_files: Vec::new(),
+        wrote_full_project: false,
+    };
+    undo_draft
+        .rebase_onto_loaded_doc(&same_dir.0, after_undo)
+        .unwrap();
+    let parsed_undo = nada_core::Project::parse(&undo_draft.proposed_text).unwrap();
+    assert_eq!(parsed_undo.order, vec!["keys".to_owned(), "pad".to_owned()]);
+    assert!(!parsed_undo.tracks.contains_key("ghost"));
+    assert!(parsed_undo.tracks.contains_key("pad"));
+
+    // 2. Cross-directory `new_project` with full `write_project` (`wrote_full_project = true`):
+    // draft keeps `tempo_bpm = 96` and `key = "D minor"` even though they matched `before_undo`.
+    let old_dir = ProjectDir::new();
+    nada_core::commit(&old_dir.0, before_undo).unwrap();
+    let new_void_dir = ProjectDir::new();
+    let blank_void_text = nada_core::Project::default().to_text().unwrap();
+    nada_core::commit(&new_void_dir.0, &blank_void_text).unwrap();
+
+    let fresh_draft_for_void = r#"
+tempo_bpm = 96
+key = "D minor"
+order = ["sitar"]
+
+[tracks.sitar.instrument]
+kind = "guitar"
+"#;
+    let mut new_proj_draft = PendingChange {
+        dir: old_dir.0.clone(),
+        original_text: before_undo.into(),
+        proposed_text: fresh_draft_for_void.into(),
+        diff: ProjectDiff::between(before_undo, fresh_draft_for_void),
+        generated_files: Vec::new(),
+        wrote_full_project: true,
+    };
+    new_proj_draft
+        .rebase_onto_loaded_doc(&new_void_dir.0, &blank_void_text)
+        .unwrap();
+    let parsed_void = nada_core::Project::parse(&new_proj_draft.proposed_text).unwrap();
+    assert_eq!(parsed_void.tempo_bpm, 96.0);
+    assert_eq!(parsed_void.key, "D minor");
+    assert_eq!(parsed_void.order, vec!["sitar".to_owned()]);
+    assert_eq!(new_proj_draft.dir, new_void_dir.0);
+    assert_eq!(new_proj_draft.original_text, blank_void_text);
+
+    // 3. Cross-directory `new_project` with incremental `edit_project` (`wrote_full_project = false`)
+    // that only changed `tempo_bpm = 96 -> 108` MUST NOT carry old tracks `keys` and `ghost` over,
+    // AND must NEVER unlink a generated WAV that `old_dir/project.toml` concurrently registered!
+    let shared_wav = old_dir.0.join("sounds/shared.wav");
+    fs::create_dir_all(shared_wav.parent().unwrap()).unwrap();
+    nada_gen::Audio::from_stereo(vec![[0.1; 2]; 512])
+        .unwrap()
+        .save_wav(&shared_wav)
+        .unwrap();
+    nada_core::commit(
+        &old_dir.0,
+        r#"
+tempo_bpm = 96
+order = ["keys"]
+[sounds.shared]
+file = "sounds/shared.wav"
+[tracks.keys.instrument]
+kind = "synth"
+"#,
+    )
+    .unwrap();
+    let incremental_proposed = before_undo.replace("tempo_bpm = 96", "tempo_bpm = 108");
+    let new_void_dir_2 = ProjectDir::new();
+    nada_core::commit(&new_void_dir_2.0, &blank_void_text).unwrap();
+    let mut inc_draft = PendingChange {
+        dir: old_dir.0.clone(),
+        original_text: before_undo.into(),
+        proposed_text: incremental_proposed.clone(),
+        diff: ProjectDiff::between(before_undo, &incremental_proposed),
+        generated_files: vec![shared_wav.clone()],
+        wrote_full_project: false,
+    };
+    inc_draft
+        .rebase_onto_loaded_doc(&new_void_dir_2.0, &blank_void_text)
+        .unwrap();
+    let parsed_inc = nada_core::Project::parse(&inc_draft.proposed_text).unwrap();
+    assert_eq!(parsed_inc.tempo_bpm, 108.0);
+    assert!(
+        parsed_inc.tracks.is_empty() && parsed_inc.order.is_empty(),
+        "incremental tempo edit with new_project must not leak old tracks: {:?}",
+        parsed_inc.order
+    );
+    assert!(
+        shared_wav.is_file(),
+        "WAV referenced by old_dir/project.toml must never be unlinked on cross-dir rebase"
+    );
+
+    // 4. Destination symlink escape on cross-dir rebase MUST be refused without creating external
+    // subdirectories, colliding destination WAV names allocate a fresh `take-2.wav` instead of
+    // substituting unrelated audio, incremental `new_project` appending a clip onto an existing
+    // track drops old clips, and `Undo` removing an imported WAV registration preserves `[sounds]`
+    // when the WAV still exists on disk and the draft uses it!
+    #[cfg(unix)]
+    {
+        let outside_dir = ProjectDir::new();
+        let symlink_void_dir = ProjectDir::new();
+        nada_core::commit(&symlink_void_dir.0, &blank_void_text).unwrap();
+        std::os::unix::fs::symlink(&outside_dir.0, symlink_void_dir.0.join("media")).unwrap();
+        let media_src = old_dir.0.join("media/new/take.wav");
+        fs::create_dir_all(media_src.parent().unwrap()).unwrap();
+        nada_gen::Audio::from_stereo(vec![[0.1; 2]; 256])
+            .unwrap()
+            .save_wav(&media_src)
+            .unwrap();
+        let symlink_draft_txt = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.take]
+file = "media/new/take.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "take"
+start_beats = 0
+length_beats = 1
+"#;
+        let mut sym_draft = PendingChange {
+            dir: old_dir.0.clone(),
+            original_text: blank_void_text.clone(),
+            proposed_text: symlink_draft_txt.into(),
+            diff: ProjectDiff::between(&blank_void_text, symlink_draft_txt),
+            generated_files: Vec::new(),
+            wrote_full_project: true,
+        };
+        assert!(
+            sym_draft
+                .rebase_onto_loaded_doc(&symlink_void_dir.0, &blank_void_text)
+                .is_err(),
+            "symlinked destination subdir must be rejected"
+        );
+        assert!(
+            !outside_dir.0.join("new").exists(),
+            "rebase must not create subdirectories inside external symlink target"
+        );
+    }
+
+    // Colliding `sounds/take.wav` with different bytes in `new_dir` allocates `sounds/take-2.wav`
+    // and rewrites `sound.file` in `proposed_text` so the draft keeps its own audio!
+    let collide_src_dir = ProjectDir::new();
+    nada_core::commit(&collide_src_dir.0, &blank_void_text).unwrap();
+    let src_take = collide_src_dir.0.join("sounds/take.wav");
+    fs::create_dir_all(src_take.parent().unwrap()).unwrap();
+    nada_gen::Audio::from_stereo(vec![[0.25; 2]; 256])
+        .unwrap()
+        .save_wav(&src_take)
+        .unwrap();
+    let src_bytes = fs::read(&src_take).unwrap();
+
+    let collide_dst_dir = ProjectDir::new();
+    nada_core::commit(&collide_dst_dir.0, &blank_void_text).unwrap();
+    let dst_existing = collide_dst_dir.0.join("sounds/take.wav");
+    fs::create_dir_all(dst_existing.parent().unwrap()).unwrap();
+    nada_gen::Audio::from_stereo(vec![[-0.4; 2]; 512])
+        .unwrap()
+        .save_wav(&dst_existing)
+        .unwrap();
+    let dst_orig_bytes = fs::read(&dst_existing).unwrap();
+
+    let collide_draft_txt = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.take]
+file = "sounds/take.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "take"
+start_beats = 0
+length_beats = 1
+"#;
+    let mut collide_draft = PendingChange {
+        dir: collide_src_dir.0.clone(),
+        original_text: blank_void_text.clone(),
+        proposed_text: collide_draft_txt.into(),
+        diff: ProjectDiff::between(&blank_void_text, collide_draft_txt),
+        generated_files: vec![src_take.clone()],
+        wrote_full_project: true,
+    };
+    collide_draft
+        .rebase_onto_loaded_doc(&collide_dst_dir.0, &blank_void_text)
+        .unwrap();
+    let rebased_collide = nada_core::Project::parse(&collide_draft.proposed_text).unwrap();
+    assert_eq!(rebased_collide.sounds["take"].file, "sounds/take-2.wav");
+    assert_eq!(
+        fs::read(&dst_existing).unwrap(),
+        dst_orig_bytes,
+        "existing destination sounds/take.wav must remain untouched"
+    );
+    assert_eq!(
+        fs::read(collide_dst_dir.0.join("sounds/take-2.wav")).unwrap(),
+        src_bytes,
+        "rebased draft audio must be preserved at sounds/take-2.wav"
+    );
+
+    // Incremental `new_project` appending a second clip to `lead` strips `lead`'s old AUDIO clip
+    // (and drops its unreferenced `[sounds.old_loop]`), even when `lead` uses a sampler sound `pad_snd`!
+    let old_with_clip = r#"
+tempo_bpm = 120
+order = ["lead"]
+[sounds.old_loop]
+file = "sounds/old_loop.wav"
+[sounds.pad_snd]
+file = "sounds/pad_snd.wav"
+[tracks.lead.instrument]
+kind = "sampler"
+sound = "pad_snd"
+[[tracks.lead.clips]]
+kind = "audio"
+sound = "old_loop"
+start_beats = 0
+length_beats = 4
+"#;
+    let inc_appended_clip = r#"
+tempo_bpm = 120
+order = ["lead"]
+[sounds.old_loop]
+file = "sounds/old_loop.wav"
+[sounds.pad_snd]
+file = "sounds/pad_snd.wav"
+[tracks.lead.instrument]
+kind = "sampler"
+sound = "pad_snd"
+[[tracks.lead.clips]]
+kind = "audio"
+sound = "old_loop"
+start_beats = 0
+length_beats = 4
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 8
+length_beats = 4
+notes = "0 G4 1 0.9"
+"#;
+    let inc_clip_draft = PendingChange {
+        dir: old_dir.0.clone(),
+        original_text: old_with_clip.into(),
+        proposed_text: inc_appended_clip.into(),
+        diff: ProjectDiff::between(old_with_clip, inc_appended_clip),
+        generated_files: Vec::new(),
+        wrote_full_project: false,
+    };
+    let projected_blank = inc_clip_draft.project_onto_blank(&blank_void_text).unwrap();
+    let parsed_blank = nada_core::Project::parse(&projected_blank).unwrap();
+    assert_eq!(parsed_blank.tracks["lead"].clips.len(), 1);
+    assert!(
+        !parsed_blank.sounds.contains_key("old_loop"),
+        "stripped old audio clip's unreferenced sound must not leak"
+    );
+    assert!(
+        parsed_blank.sounds.contains_key("pad_snd"),
+        "sampler instrument's sound must be carried across"
+    );
+    match &parsed_blank.tracks["lead"].clips[0] {
+        nada_core::project::Clip::Notes(nc) => assert_eq!(nc.start_beats, 8.0),
+        _ => panic!("expected notes clip"),
+    }
+
+    // Same-dir `Undo` removing `[sounds.take]` while `media/take.wav` remains on disk + draft adds clip:
+    let imported_wav = old_dir.0.join("media/take.wav");
+    fs::create_dir_all(imported_wav.parent().unwrap()).unwrap();
+    nada_gen::Audio::from_stereo(vec![[0.1; 2]; 256])
+        .unwrap()
+        .save_wav(&imported_wav)
+        .unwrap();
+    let rev1_imported = "[sounds.take]\nfile = \"media/take.wav\"\n";
+    let imported_draft_txt = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.take]
+file = "media/take.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "take"
+start_beats = 0
+length_beats = 1
+"#;
+    let mut undo_wav_draft = PendingChange {
+        dir: old_dir.0.clone(),
+        original_text: rev1_imported.into(),
+        proposed_text: imported_draft_txt.into(),
+        diff: ProjectDiff::between(rev1_imported, imported_draft_txt),
+        generated_files: Vec::new(),
+        wrote_full_project: false,
+    };
+    undo_wav_draft
+        .rebase_onto_loaded_doc(&old_dir.0, &blank_void_text)
+        .unwrap();
+    let parsed_after_wav_undo = nada_core::Project::parse(&undo_wav_draft.proposed_text).unwrap();
+    assert!(parsed_after_wav_undo.sounds.contains_key("take"));
+}
+
+#[test]
+fn merge_preserves_order_placement_fx_reorder_clip_fields_1bpm_tide_and_prunes_orphan_send_auto() {
+    // 1. Inserting `b` between `a` and `c` while the other side appends `d` -> `[a, b, c, d]`,
+    // plus moving `comp` before `eq` while the other side tweaks `eq` parameter `high_db`,
+    // plus independent audio clip edits (`gain_db` vs `fade_in_ms`), plus 1 BPM distinct-frame Tide!
+    let base = r#"
+tempo_bpm = 1
+order = ["a", "c"]
+tide = [{ beat = 0.0, value = 0.2 }]
+
+[sounds.loop]
+file = "sounds/loop.wav"
+
+[tracks.a.instrument]
+kind = "synth"
+[[tracks.a.fx]]
+name = "eq"
+kind = "eq"
+[tracks.a.fx.params]
+high_db = 0.0
+[[tracks.a.fx]]
+name = "comp"
+kind = "compressor"
+[tracks.a.fx.params]
+ratio = 4.0
+[[tracks.a.clips]]
+kind = "audio"
+sound = "loop"
+start_beats = 0
+length_beats = 1
+gain_db = 0.0
+fade_in_ms = 0.0
+
+[tracks.c.instrument]
+kind = "synth"
+"#;
+
+    let theirs = r#"
+tempo_bpm = 1
+order = ["a", "c", "d"]
+tide = [{ beat = 0.0, value = 0.2 }, { beat = 1.0000004, value = 0.8 }]
+
+[sounds.loop]
+file = "sounds/loop.wav"
+
+[tracks.a.instrument]
+kind = "synth"
+[[tracks.a.fx]]
+name = "eq"
+kind = "eq"
+[tracks.a.fx.params]
+high_db = 3.0
+[[tracks.a.fx]]
+name = "comp"
+kind = "compressor"
+[tracks.a.fx.params]
+ratio = 4.0
+[[tracks.a.clips]]
+kind = "audio"
+sound = "loop"
+start_beats = 0
+length_beats = 1
+gain_db = 0.0
+fade_in_ms = 45.0
+
+[tracks.c.instrument]
+kind = "synth"
+
+[tracks.d.instrument]
+kind = "synth"
+"#;
+
+    let ours = r#"
+tempo_bpm = 1
+order = ["a", "b", "c"]
+tide = [{ beat = 0.0, value = 0.2 }, { beat = 1.0, value = 0.5 }]
+
+[sounds.loop]
+file = "sounds/loop.wav"
+
+[tracks.a.instrument]
+kind = "synth"
+[[tracks.a.fx]]
+name = "comp"
+kind = "compressor"
+[tracks.a.fx.params]
+ratio = 4.0
+[[tracks.a.fx]]
+name = "eq"
+kind = "eq"
+[tracks.a.fx.params]
+high_db = 0.0
+[[tracks.a.clips]]
+kind = "audio"
+sound = "loop"
+start_beats = 0
+length_beats = 1
+gain_db = -3.5
+fade_in_ms = 0.0
+
+[tracks.b.instrument]
+kind = "synth"
+
+[tracks.c.instrument]
+kind = "synth"
+"#;
+
+    for strict in [true, false] {
+        let merged = if strict {
+            crate::diff::merge(base, ours, theirs).expect("strict merge must converge")
+        } else {
+            crate::diff::merge_sequential(base, ours, theirs).expect("sequential merge")
+        };
+        let p = nada_core::Project::parse(&merged).expect("merged project must validate");
+        assert_eq!(p.order, vec!["a", "b", "c", "d"]);
+        assert_eq!(
+            p.tracks["a"]
+                .fx
+                .iter()
+                .map(|d| d.name.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["comp", "eq"]
+        );
+        assert_eq!(
+            p.tracks["a"].fx[0].params["ratio"],
+            nada_core::project::Setting::Number(4.0)
+        );
+        assert_eq!(
+            p.tracks["a"].fx[1].params["high_db"],
+            nada_core::project::Setting::Number(3.0)
+        );
+        match &p.tracks["a"].clips[0] {
+            nada_core::project::Clip::Audio(c) => {
+                assert_eq!(c.gain_db, -3.5);
+                assert_eq!(c.fade_in_ms, 45.0);
+            }
+            _ => panic!("expected audio clip"),
+        }
+        assert_eq!(p.tide.len(), 3);
+        assert!(p.tide[1].beat < p.tide[2].beat);
+    }
+
+    // 2. Undo removes a return `[returns.hall]` while draft adds a track sending + automating `sends.hall.gain_db`.
+    let base_ret = r#"
+tempo_bpm = 120
+order = ["lead"]
+[returns.hall]
+[[returns.hall.fx]]
+name = "verb"
+kind = "reverb"
+[tracks.lead.instrument]
+kind = "synth"
+"#;
+    let theirs_after_undo = r#"
+tempo_bpm = 120
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+"#;
+    let ours_with_send_auto = r#"
+tempo_bpm = 120
+order = ["lead", "arp"]
+[returns.hall]
+[[returns.hall.fx]]
+name = "verb"
+kind = "reverb"
+[tracks.lead.instrument]
+kind = "synth"
+[tracks.arp.instrument]
+kind = "synth"
+[tracks.arp.sends]
+hall = -6.0
+[tracks.arp.automation]
+"sends.hall.gain_db" = [[0, -6.0], [4, -2.0]]
+"#;
+    let merged_ret =
+        crate::diff::merge_sequential(base_ret, ours_with_send_auto, theirs_after_undo).unwrap();
+    let parsed_ret =
+        nada_core::Project::parse(&merged_ret).expect("orphan send automation must be pruned");
+    assert!(parsed_ret.tracks["arp"].sends.is_empty());
+    assert!(parsed_ret.tracks["arp"].automation.is_empty());
+
+    // 3. Moved clip + multi-clip gain edit (both directions, strict & sequential):
+    // Base has clips A@0 and B@4; one side moves A to beat 8, the other changes gain_db on both A and B.
+    let base_mv = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.a]
+file = "sounds/a.wav"
+[sounds.b]
+file = "sounds/b.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "a"
+start_beats = 0
+length_beats = 4
+gain_db = 0.0
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "b"
+start_beats = 4
+length_beats = 4
+gain_db = 0.0
+"#;
+    let moved_a = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.a]
+file = "sounds/a.wav"
+[sounds.b]
+file = "sounds/b.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "a"
+start_beats = 8
+length_beats = 4
+gain_db = 0.0
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "b"
+start_beats = 4
+length_beats = 4
+gain_db = 0.0
+"#;
+    let gained_both = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.a]
+file = "sounds/a.wav"
+[sounds.b]
+file = "sounds/b.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "a"
+start_beats = 0
+length_beats = 4
+gain_db = -4.0
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "b"
+start_beats = 4
+length_beats = 4
+gain_db = -2.0
+"#;
+    for (ours_side, theirs_side) in [(gained_both, moved_a), (moved_a, gained_both)] {
+        for strict in [true, false] {
+            let m = if strict {
+                crate::diff::merge(base_mv, ours_side, theirs_side).unwrap()
+            } else {
+                crate::diff::merge_sequential(base_mv, ours_side, theirs_side).unwrap()
+            };
+            let pm = nada_core::Project::parse(&m).unwrap();
+            assert_eq!(
+                pm.tracks["vox"].clips.len(),
+                2,
+                "moved clip must never duplicate: {m}"
+            );
+            let mut clips_by_sound = std::collections::BTreeMap::new();
+            for clip in &pm.tracks["vox"].clips {
+                if let nada_core::project::Clip::Audio(ac) = clip {
+                    clips_by_sound.insert(ac.sound.as_str(), (ac.start_beats, ac.gain_db));
+                }
+            }
+            assert_eq!(clips_by_sound["a"], (8.0, -4.0));
+            assert_eq!(clips_by_sound["b"], (4.0, -2.0));
+        }
+    }
+
+    // 4. Swapping two clips (`a` at 0 <-> `b` at 4) while changing `a`'s gain must apply the
+    // gain change to `a` (now at beat 4), never to `b`!
+    let swapped = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.a]
+file = "sounds/a.wav"
+[sounds.b]
+file = "sounds/b.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "b"
+start_beats = 0
+length_beats = 4
+gain_db = 0.0
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "a"
+start_beats = 4
+length_beats = 4
+gain_db = 0.0
+"#;
+    let gain_only_a = r#"
+tempo_bpm = 120
+order = ["vox"]
+[sounds.a]
+file = "sounds/a.wav"
+[sounds.b]
+file = "sounds/b.wav"
+[tracks.vox]
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "a"
+start_beats = 0
+length_beats = 4
+gain_db = -5.5
+[[tracks.vox.clips]]
+kind = "audio"
+sound = "b"
+start_beats = 4
+length_beats = 4
+gain_db = 0.0
+"#;
+    for strict in [true, false] {
+        let m = if strict {
+            crate::diff::merge(base_mv, gain_only_a, swapped).unwrap()
+        } else {
+            crate::diff::merge_sequential(base_mv, gain_only_a, swapped).unwrap()
+        };
+        let pm = nada_core::Project::parse(&m).unwrap();
+        let mut by_sound = std::collections::BTreeMap::new();
+        for clip in &pm.tracks["vox"].clips {
+            if let nada_core::project::Clip::Audio(ac) = clip {
+                by_sound.insert(ac.sound.as_str(), (ac.start_beats, ac.gain_db));
+            }
+        }
+        assert_eq!(by_sound["a"], (4.0, -5.5));
+        assert_eq!(by_sound["b"], (0.0, 0.0));
+    }
+
+    // 5. Inline track tables (`tracks = { lead = { clips = [...] } }`) merge clip fields and prune
+    // orphan sends/automation; and sequential Tide merge after a 120 -> 240 BPM jump keeps BOTH points!
+    let inline_base = r#"
+tempo_bpm = 120
+order = ["lead"]
+tide = [{ beat = 1.0, value = 0.2 }]
+returns = { hall = { fx = [{ name = "verb", kind = "reverb" }] } }
+sounds = { loop = { file = "sounds/loop.wav" } }
+tracks = { lead = { sends = { hall = -6.0 }, automation = { "sends.hall.gain_db" = [[0, -6.0], [4, -2.0]] }, clips = [{ kind = "audio", sound = "loop", start_beats = 0.0, length_beats = 4.0, gain_db = 0.0, fade_in_ms = 0.0 }] } }
+"#;
+    let inline_theirs = r#"
+tempo_bpm = 240
+order = ["lead"]
+tide = [{ beat = 1.0, value = 0.2 }]
+sounds = { loop = { file = "sounds/loop.wav" } }
+tracks = { lead = { clips = [{ kind = "audio", sound = "loop", start_beats = 0.0, length_beats = 4.0, gain_db = 0.0, fade_in_ms = 30.0 }] } }
+"#;
+    let inline_ours = r#"
+tempo_bpm = 120
+order = ["lead"]
+tide = [{ beat = 1.0, value = 0.2 }, { beat = 1.00003, value = 0.85 }]
+returns = { hall = { fx = [{ name = "verb", kind = "reverb" }] } }
+sounds = { loop = { file = "sounds/loop.wav" } }
+tracks = { lead = { sends = { hall = -6.0 }, automation = { "sends.hall.gain_db" = [[0, -6.0], [4, -2.0]] }, clips = [{ kind = "audio", sound = "loop", start_beats = 0.0, length_beats = 4.0, gain_db = -3.0, fade_in_ms = 0.0 }] } }
+"#;
+    assert!(
+        crate::diff::merge(inline_base, inline_ours, inline_theirs).is_none(),
+        "strict merge must reject frame-colliding Tide points after tempo change"
+    );
+    let inline_seq =
+        crate::diff::merge_sequential(inline_base, inline_ours, inline_theirs).unwrap();
+    let p_inline = nada_core::Project::parse(&inline_seq).unwrap();
+    assert_eq!(p_inline.tide.len(), 2, "both Tide points must survive");
+    assert!((p_inline.tide[0].value - 0.2).abs() < 1e-6);
+    assert!((p_inline.tide[1].value - 0.85).abs() < 1e-6);
+    assert!(p_inline.tracks["lead"].sends.is_empty());
+    assert!(p_inline.tracks["lead"].automation.is_empty());
+    match &p_inline.tracks["lead"].clips[0] {
+        nada_core::project::Clip::Audio(ac) => {
+            assert_eq!(ac.gain_db, -3.0);
+            assert_eq!(ac.fade_in_ms, 30.0);
+        }
+        _ => panic!("expected audio clip"),
+    }
+
+    // 6. Swapping 1-beat and 2-beat clips sharing the same `sound` + `offset_s` while adding a fade
+    // to the 1-beat clip keeps the fade on the 1-beat clip in BOTH strict and sequential merges;
+    // sub-nanobeat Tide points on frames 0 and 1 (`0.0000208332` and `0.0000208334` at 120 BPM)
+    // merge cleanly in BOTH modes; and sequential Undo removing a track prunes orphaned `sidechain`
+    // on BOTH `master` and `returns` effects!
+    let same_snd_base = r#"
+tempo_bpm = 120
+order = ["drums"]
+tide = []
+[sounds.hit]
+file = "sounds/hit.wav"
+[tracks.drums]
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 0
+length_beats = 1
+fade_in_ms = 0.0
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 4
+length_beats = 2
+fade_in_ms = 0.0
+"#;
+    let same_snd_swapped = r#"
+tempo_bpm = 120
+order = ["drums"]
+tide = [{ beat = 0.0000208332, value = 0.25 }]
+[sounds.hit]
+file = "sounds/hit.wav"
+[tracks.drums]
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 0
+length_beats = 2
+fade_in_ms = 0.0
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 4
+length_beats = 1
+fade_in_ms = 0.0
+"#;
+    let same_snd_faded = r#"
+tempo_bpm = 120
+order = ["drums"]
+tide = [{ beat = 0.0000208334, value = 0.75 }]
+[sounds.hit]
+file = "sounds/hit.wav"
+[tracks.drums]
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 0
+length_beats = 1
+fade_in_ms = 25.0
+[[tracks.drums.clips]]
+kind = "audio"
+sound = "hit"
+start_beats = 4
+length_beats = 2
+fade_in_ms = 0.0
+"#;
+    for strict in [true, false] {
+        let merged = if strict {
+            crate::diff::merge(same_snd_base, same_snd_faded, same_snd_swapped)
+                .expect("distinct-frame Tide points must merge cleanly in strict mode")
+        } else {
+            crate::diff::merge_sequential(same_snd_base, same_snd_faded, same_snd_swapped).unwrap()
+        };
+        let pm = nada_core::Project::parse(&merged).unwrap();
+        assert_eq!(pm.tide.len(), 2);
+        assert!((pm.tide[0].value - 0.25).abs() < 1e-6);
+        assert!((pm.tide[1].value - 0.75).abs() < 1e-6);
+        let mut by_len = std::collections::BTreeMap::new();
+        for clip in &pm.tracks["drums"].clips {
+            if let nada_core::project::Clip::Audio(ac) = clip {
+                by_len.insert(ac.length_beats as u32, (ac.start_beats, ac.fade_in_ms));
+            }
+        }
+        assert_eq!(
+            by_len[&1],
+            (4.0, 25.0),
+            "fade must stay on the 1-beat clip after swap"
+        );
+        assert_eq!(by_len[&2], (0.0, 0.0));
+    }
+
+    let sc_base = r#"
+tempo_bpm = 120
+order = ["drums", "kick"]
+return_order = ["hall"]
+[tracks.drums.instrument]
+kind = "synth"
+[tracks.kick.instrument]
+kind = "synth"
+[returns.hall]
+[[returns.hall.fx]]
+name = "duck"
+kind = "compressor"
+"#;
+    let sc_after_undo = r#"
+tempo_bpm = 120
+order = ["drums"]
+return_order = ["hall"]
+[tracks.drums.instrument]
+kind = "synth"
+[returns.hall]
+[[returns.hall.fx]]
+name = "duck"
+kind = "compressor"
+"#;
+    let sc_draft = r#"
+tempo_bpm = 120
+order = ["drums", "kick"]
+return_order = ["hall"]
+[tracks.drums.instrument]
+kind = "synth"
+[tracks.kick.instrument]
+kind = "synth"
+[returns.hall]
+[[returns.hall.fx]]
+name = "duck"
+kind = "compressor"
+sidechain = "kick"
+[[master.fx]]
+name = "glue"
+kind = "compressor"
+sidechain = "kick"
+"#;
+    let sc_merged = crate::diff::merge_sequential(sc_base, sc_draft, sc_after_undo).unwrap();
+    let sc_proj = nada_core::Project::parse(&sc_merged)
+        .expect("orphaned master & return sidechains must be pruned after Undo");
+    assert_eq!(sc_proj.master.fx[0].sidechain, None);
+    assert_eq!(sc_proj.returns["hall"].fx[0].sidechain, None);
 }

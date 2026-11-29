@@ -1,16 +1,17 @@
 //! Indian Bamboo Bansuri & Japanese Shakuhachi expressive wind instrument.
 //!
-//! Features true continuous *meend* (legato pitch-glide between overlapping notes),
-//! velocity-triggered embouchure breath chiff, pitch-tracking bamboo air turbulence,
-//! overblow harmonic bloom, delayed natural breath vibrato, and woody bore warmth.
+//! Features true logarithmic *meend* (continuous semitone pitch-glide between overlapping notes),
+//! decoupled embouchure attack scoop, breath-jet FM turbulence, register- and velocity-dependent
+//! Nyquist-guarded bamboo harmonics, woody bore formants, delayed natural breath vibrato,
+//! pitch-bend (*gamak* / *andolan*) support, and phase-clean stereo air reflections.
 //! Zero heap allocation on the audio thread.
 
-use super::Svf;
 use crate::Frame;
-use crate::dsp::zap;
+use crate::dsp::{AdAaTanh, SvfMono, zap};
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
+const AIR_DELAY_LEN: usize = 640;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BansuriStyle {
@@ -38,8 +39,13 @@ pub struct BansuriEngine {
     held_stack: [u8; 16],
     held_cents: [f32; 16],
     held_len: usize,
-    current_hz: f32,
-    target_hz: f32,
+    /// Current & target pitch in MIDI semitones (for true logarithmic *meend*!).
+    current_semi: f32,
+    target_semi: f32,
+    /// Independent fast embouchure attack scoop (in semitones) so staccato notes stay in tune!
+    scoop_semi: f32,
+    pitch_bend_semi: f32,
+    pitch_bend_smooth: f32,
     velocity: f32,
     env: f32,
     note_age_s: f32,
@@ -48,13 +54,19 @@ pub struct BansuriEngine {
     vib_phase: f32,
     drift_phase: f32,
     rng: u32,
-    breath_bp: Svf,
-    chiff_bp: Svf,
-    body_lp: Svf,
-    warmth_bell: Svf,
-    /// Subtle micro-stereo bamboo air delay (~11 ms) for intimate organic presence.
+    /// Mono SVFs (half the CPU of stereo SVF!)
+    jet_fm_bp: SvfMono,
+    breath_bp: SvfMono,
+    chiff_bp: SvfMono,
+    body_lp: SvfMono,
+    bore_wood_bp: SvfMono,
+    bore_air_bp: SvfMono,
+    tube_adaa: AdAaTanh,
+    /// Phase-clean stereo air delay (applied ONLY to breath/chiff & soft diffused room tail!)
     air_delay: Vec<f32>,
     air_head: usize,
+    room_lp: f32,
+    tail_energy: f32,
 }
 
 impl BansuriEngine {
@@ -64,8 +76,11 @@ impl BansuriEngine {
             held_stack: [0; 16],
             held_cents: [0.0; 16],
             held_len: 0,
-            current_hz: 440.0,
-            target_hz: 440.0,
+            current_semi: 69.0,
+            target_semi: 69.0,
+            scoop_semi: 0.0,
+            pitch_bend_semi: 0.0,
+            pitch_bend_smooth: 0.0,
             velocity: 0.7,
             env: 0.0,
             note_age_s: 0.0,
@@ -74,12 +89,17 @@ impl BansuriEngine {
             vib_phase: 0.0,
             drift_phase: 0.0,
             rng: 0xBA45_0211,
-            breath_bp: Svf::default(),
-            chiff_bp: Svf::default(),
-            body_lp: Svf::default(),
-            warmth_bell: Svf::default(),
-            air_delay: vec![0.0; 640],
+            jet_fm_bp: SvfMono::default(),
+            breath_bp: SvfMono::default(),
+            chiff_bp: SvfMono::default(),
+            body_lp: SvfMono::default(),
+            bore_wood_bp: SvfMono::default(),
+            bore_air_bp: SvfMono::default(),
+            tube_adaa: AdAaTanh::default(),
+            air_delay: vec![0.0; AIR_DELAY_LEN],
             air_head: 0,
+            room_lp: 0.0,
+            tail_energy: 0.0,
         }
     }
 
@@ -92,14 +112,17 @@ impl BansuriEngine {
     }
 
     #[inline]
-    fn pitch_to_hz(pitch: u8, cents: f32) -> f32 {
-        let semi = (f32::from(pitch) - 69.0) + cents * 0.01;
-        (440.0 * 2.0_f32.powf(semi / 12.0)).clamp(80.0, 3520.0)
+    fn pitch_to_semi(pitch: u8, cents: f32) -> f32 {
+        f32::from(pitch) + cents * 0.01
+    }
+
+    pub fn set_pitch_bend(&mut self, semitones: f64) {
+        self.pitch_bend_semi = (semitones as f32).clamp(-12.0, 12.0);
     }
 
     pub fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
         let legato = self.held_len > 0 && self.env > 0.04;
-        let hz = Self::pitch_to_hz(pitch, cents);
+        let semi = Self::pitch_to_semi(pitch, cents);
         // Push onto mono priority stack (deduplicating same pitch).
         if let Some(pos) = self.held_stack[..self.held_len]
             .iter()
@@ -120,17 +143,20 @@ impl BansuriEngine {
             self.held_cents[self.held_len - 1] = cents;
         }
 
-        self.target_hz = hz;
+        self.target_semi = semi;
         self.velocity = velocity.clamp(0.05, 1.0);
         self.active = true;
         if !legato {
-            // Fresh breath: slight graceful scoop-up from below on shakuhachi/bansuri attack.
-            self.current_hz = hz * 0.985;
+            // Fresh breath: snap target semi & apply a fast, graceful 45 ms embouchure scoop (-24c)
+            // completely decoupled from long legato meend_ms so staccato notes stay cleanly in tune!
+            self.current_semi = semi;
+            self.scoop_semi = -0.24;
             self.note_age_s = 0.0;
             self.chiff_env = 1.0;
         } else {
-            // Legato meend glide: keep breath continuous, tiny soft grace accent.
-            self.chiff_env = (self.chiff_env + 0.18).min(0.45);
+            // Legato meend glide: keep breath continuous, tiny grace accent, let vibrato settle cleanly
+            self.chiff_env = (self.chiff_env + 0.16).min(0.42);
+            self.note_age_s *= 0.45;
         }
     }
 
@@ -145,15 +171,14 @@ impl BansuriEngine {
             }
             self.held_len -= 1;
             if self.held_len > 0 {
-                // Legato return to the previously held note (classic Indian meend ornament!).
                 let top = self.held_len - 1;
-                self.target_hz = Self::pitch_to_hz(self.held_stack[top], self.held_cents[top]);
+                self.target_semi = Self::pitch_to_semi(self.held_stack[top], self.held_cents[top]);
             }
         }
     }
 
     pub fn sounding(&self) -> bool {
-        self.active && (self.held_len > 0 || self.env > 1e-4)
+        self.active && (self.held_len > 0 || self.env > 1e-4 || self.tail_energy > 1e-5)
     }
 
     pub fn render_frame(&mut self, params: &BansuriParams) -> Frame {
@@ -171,48 +196,69 @@ impl BansuriEngine {
             1.0 - (-1.0 / (rel_s * RATE)).exp()
         };
         self.env = zap(self.env + coeff * (target_env - self.env));
-        if !held && self.env < 1e-4 {
-            self.active = false;
-            self.env = 0.0;
-            return [0.0; 2];
-        }
 
-        // Continuous *meend* pitch glide (logarithmic frequency slide).
+        // True logarithmic *meend* pitch glide (in semitones!) + fast 45 ms decoupled embouchure scoop
         let meend_s = (params.meend_ms * 0.001).clamp(0.004, 1.6);
         let glide = 1.0 - (-3.5 / (meend_s * RATE)).exp();
-        self.current_hz += glide * (self.target_hz - self.current_hz);
+        let glide_err = self.target_semi - self.current_semi;
+        self.current_semi += glide * glide_err;
+        self.scoop_semi = zap(self.scoop_semi * 0.99954); // ~45 ms settle
+        self.pitch_bend_smooth += 0.004 * (self.pitch_bend_semi - self.pitch_bend_smooth);
 
-        // Delayed organic breath vibrato (blooms smoothly after vibrato_delay_ms).
+        // Delayed organic breath vibrato (dips gracefully during active meend glides, blooms on swara)
         self.note_age_s += 1.0 / RATE;
         let delay_s = (params.vibrato_delay_ms * 0.001).max(0.01);
         let vib_ramp = ((self.note_age_s - delay_s) / 0.35).clamp(0.0, 1.0);
-        let vib_env = vib_ramp * vib_ramp * (3.0 - 2.0 * vib_ramp);
+        let glide_suppress = 1.0 / (1.0 + 4.0 * glide_err.abs());
+        let vib_env = vib_ramp * vib_ramp * (3.0 - 2.0 * vib_ramp) * glide_suppress;
         self.vib_phase = (self.vib_phase + params.vibrato_rate_hz / RATE).fract();
         self.drift_phase = (self.drift_phase + 0.37 / RATE).fract();
-        let slow_drift = (TAU * self.drift_phase).sin() * 0.0022;
+        let slow_drift_semi = (TAU * self.drift_phase).sin() * 0.035;
         let vib_lfo = (TAU * self.vib_phase).sin();
-        let vib_cents = vib_lfo * vib_env * params.vibrato_depth * 24.0;
-        let inst_hz = (self.current_hz * 2.0_f32.powf(vib_cents / 1200.0) * (1.0 + slow_drift))
-            .clamp(60.0, 6000.0);
+        let vib_semi = vib_lfo * vib_env * params.vibrato_depth * 0.24;
+
+        // Breath-jet turbulence FM (±2.5..6 cents alive embouchure flutter)
+        let white = self.noise();
+        let (_, jet_fm, _) = self.jet_fm_bp.process(white, 340.0, 0.8);
+        let fm_semi = jet_fm * (0.025 + 0.045 * (params.breath + self.chiff_env));
+
+        let eff_semi = self.current_semi
+            + self.scoop_semi
+            + self.pitch_bend_smooth
+            + vib_semi
+            + slow_drift_semi
+            + fm_semi;
+        let inst_hz = (440.0 * 2.0_f32.powf((eff_semi - 69.0) / 12.0)).clamp(70.0, 6000.0);
 
         self.phase = (self.phase + inst_hz / RATE).fract();
         let w = TAU * self.phase;
 
-        // Harmonic balance tuned from real bamboo flute physics + our distilled Bansuri DNA:
-        // Dominant pure woody fundamental + velocity/overblow-driven 2nd, 3rd, 4th harmonics.
+        // Register- & velocity-dependent Nyquist-guarded bamboo harmonics:
+        // Low octave is warm/woody with stronger h2/h3; high octave is luminous & pure.
         let blow = (params.overblow * (0.35 + 0.65 * self.env)).clamp(0.0, 1.0);
+        let reg_factor = ((1200.0 - inst_hz) / 900.0).clamp(0.18, 1.0);
+        let nyq_guard = |k: f32| -> f32 {
+            let f = k * inst_hz;
+            if f > 0.43 * RATE {
+                0.0
+            } else if f > 0.34 * RATE {
+                (0.43 * RATE - f) / (0.09 * RATE)
+            } else {
+                1.0
+            }
+        };
         let (h2, h3, h4, h5) = match params.style {
             BansuriStyle::Bansuri => (
-                0.24 + 0.28 * blow,
-                0.08 + 0.14 * blow,
-                0.03 + 0.06 * blow,
-                0.015 * blow,
+                (0.20 + 0.28 * blow) * (0.65 + 0.35 * reg_factor) * nyq_guard(2.0),
+                (0.07 + 0.14 * blow) * reg_factor * nyq_guard(3.0),
+                (0.025 + 0.055 * blow) * reg_factor * nyq_guard(4.0),
+                0.015 * blow * reg_factor * nyq_guard(5.0),
             ),
             BansuriStyle::Shakuhachi => (
-                0.20 + 0.22 * blow,
-                0.15 + 0.22 * blow,
-                0.04 + 0.08 * blow,
-                0.035 * blow,
+                (0.18 + 0.22 * blow) * (0.65 + 0.35 * reg_factor) * nyq_guard(2.0),
+                (0.14 + 0.24 * blow) * (0.7 + 0.3 * reg_factor) * nyq_guard(3.0),
+                (0.035 + 0.075 * blow) * reg_factor * nyq_guard(4.0),
+                0.030 * blow * reg_factor * nyq_guard(5.0),
             ),
         };
         let core = w.sin()
@@ -220,22 +266,22 @@ impl BansuriEngine {
             + h3 * (3.0 * w).sin()
             + h4 * (4.0 * w).sin()
             + h5 * (5.0 * w).sin();
-        // Gentle bamboo tube warmth (subtle odd/even soft saturation).
-        let tube = (core * (0.72 + 0.45 * blow)).tanh();
+        // Anti-aliased ADAA warm bamboo saturation (zero aliasing in high register!)
+        let tube = self.tube_adaa.process(core * (0.72 + 0.42 * blow));
 
-        // Breath noise tracking the bore resonance + embouchure chiff transient.
-        let white = self.noise();
-        let breath_hz = f64::from((inst_hz * 2.8).clamp(750.0, 5200.0));
+        // Pitch-tracking breath noise + decaying embouchure chiff burst (~55 ms)
+        let breath_hz = (inst_hz * 2.75).clamp(720.0, 5200.0);
         let breath_scale = match params.style {
             BansuriStyle::Bansuri => 0.24 * params.breath,
             BansuriStyle::Shakuhachi => 0.42 * params.breath,
         };
-        let air = self.breath_bp.filter([white, white], breath_hz, 1.9, 2)[0] * breath_scale;
+        let (_, air_bp, _) = self.breath_bp.process(white, breath_hz, 1.85);
+        let air = air_bp * breath_scale;
 
-        // Decaying embouchure chiff burst at note onset (~55 ms).
-        self.chiff_env *= 0.9990;
-        let chiff_hz = f64::from((inst_hz * 3.8).clamp(1400.0, 6200.0));
-        let chiff_sig = self.chiff_bp.filter([white, white], chiff_hz, 2.4, 2)[0]
+        self.chiff_env = zap(self.chiff_env * 0.9990);
+        let chiff_hz = (inst_hz * 3.8).clamp(1400.0, 6200.0);
+        let (_, chiff_bp, _) = self.chiff_bp.process(white, chiff_hz, 2.3);
+        let chiff_sig = chiff_bp
             * self.chiff_env
             * params.chiff
             * match params.style {
@@ -243,22 +289,37 @@ impl BansuriEngine {
                 BansuriStyle::Shakuhachi => 0.56,
             };
 
-        // Tremolo coupled slightly to breath vibrato for organic human phrasing.
-        let amp_vib = 1.0 + 0.07 * vib_lfo * vib_env * params.vibrato_depth;
-        let raw = (tube * 0.72 + air + chiff_sig) * self.env * amp_vib;
+        let amp_vib = 1.0 + 0.065 * vib_lfo * vib_env * params.vibrato_depth + 0.03 * jet_fm;
+        let tonal_in = tube * 0.74 * self.env * amp_vib;
+        let air_in = (air + chiff_sig) * self.env * amp_vib;
 
-        // Warm bamboo low-pass + woody mid body bell.
-        let lp_hz = f64::from(2400.0 + (1.0 - params.warmth) * 6500.0 + blow * 3500.0);
-        let smooth = self.body_lp.filter([raw, raw], lp_hz, 0.72, 0)[0];
-        let body = self.warmth_bell.filter([smooth, smooth], 620.0, 1.2, 2)[0] * (0.28 * params.warmth);
-        let mono = (smooth + body) * 0.68;
+        // Warm bamboo lowpass + dual fixed bamboo-bore resonances (520 Hz wood chest + 1550 Hz bore)
+        let lp_hz =
+            (2400.0 + (1.0 - params.warmth) * 6500.0 + blow * 3500.0).clamp(1200.0, 14500.0);
+        let (tonal_lp, _, _) = self.body_lp.process(tonal_in, lp_hz, 0.72);
+        let (_, wood_chest, _) = self.bore_wood_bp.process(tonal_lp, 520.0, 1.35);
+        let (_, bore_air, _) = self.bore_air_bp.process(tonal_lp + air_in, 1550.0, 1.6);
+        let tonal_mono = (tonal_lp + wood_chest * (0.24 * params.warmth) + bore_air * 0.12) * 0.68;
 
-        // Intimate micro-stereo bamboo air reflection (~11 ms Haas width).
-        let delayed = self.air_delay[self.air_head];
-        self.air_delay[self.air_head] = zap(mono);
-        self.air_head = (self.air_head + 1) % self.air_delay.len();
-        let spread = 0.16 * params.warmth;
-        [mono + delayed * spread, mono - delayed * spread * 0.85]
+        // Phase-clean stereo: keep tonal fundamental dead-center & phase-pure (NO 75 Hz comb!),
+        // apply micro-stereo reflection ONLY to breath/chiff air + soft LPF room reflection tail!
+        let room_send = air_in * 0.58 + tonal_mono * 0.14;
+        self.room_lp = zap(self.room_lp + 0.24 * (room_send - self.room_lp));
+        let delayed_air = self.air_delay[self.air_head];
+        self.air_delay[self.air_head] = zap(self.room_lp);
+        self.air_head = (self.air_head + 1) % AIR_DELAY_LEN;
+
+        let spread = 0.26 * (0.35 + 0.65 * params.warmth);
+        let out_l = tonal_mono + air_in * 0.45 + delayed_air * spread;
+        let out_r = tonal_mono + air_in * 0.45 - delayed_air * spread * 0.88;
+
+        self.tail_energy = zap(self.tail_energy * 0.996 + delayed_air.abs() * 0.004);
+        if !held && self.env < 1e-4 && self.tail_energy < 1e-5 {
+            self.active = false;
+            self.env = 0.0;
+            return [0.0; 2];
+        }
+        [out_l, out_r]
     }
 }
 

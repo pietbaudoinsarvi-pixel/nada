@@ -218,7 +218,38 @@ impl Studio {
                             self.view = view;
                         }
                     }
-                    ui.add_space(6.);
+                    ui.add_space(4.);
+                    if ui
+                        .add(
+                            egui::Button::new(strong("Guide", 12.).color(TIDE_ALIEN))
+                                .fill(RAISED)
+                                .stroke(Stroke::new(1., TIDE_ALIEN)),
+                        )
+                        .on_hover_text(
+                            "Schakel naar Guide-modus: één rustig element tegelijk, op maat gemaakt bouwplan en AI muziek-mentor",
+                        )
+                        .clicked()
+                    {
+                        self.toggle_guide_mode();
+                    }
+                    ui.add_space(4.);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                strong("Songkits", 12.)
+                                    .color(if self.songkits_open { INK } else { GOLD }),
+                            )
+                            .fill(if self.songkits_open { SAFFRON } else { RAISED })
+                            .stroke(Stroke::new(1., SAFFRON)),
+                        )
+                        .on_hover_text(
+                            "Meng tot 3 van de 15 neurale artiest- & stijl-Songkits met modulaire lagen en Arya/Lyria sample-recepten",
+                        )
+                        .clicked()
+                    {
+                        self.songkits_open = !self.songkits_open;
+                    }
+                    ui.add_space(4.);
                     let mastering = self.master_job.is_some();
                     ui.add_enabled_ui(!mastering, |ui| {
                         ui.menu_button(
@@ -315,6 +346,84 @@ impl Studio {
                                         self.edit(doc, project);
                                         ui.close();
                                     }
+                                }
+                            });
+                            ui.menu_button("Rhythm & Chaos", |ui| {
+                                if ui
+                                    .button("Indian Sacred Tabla & Kala")
+                                    .on_hover_text(
+                                        "Layered Tabla Bayan (heel-bend Ge), Syahi Dayan, Ghatam, Mridangam, Dhol + autonomous Tala Kala wired via Field Cross-Warp",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
+                                        &mut project,
+                                        nada_core::rigs::PercEnsembleStyle::IndianSacredEnsemble,
+                                    );
+                                    self.select(Channel::Track(a.clone()), None);
+                                    self.edit(doc, project);
+                                    self.notice(format!(
+                                        "Added Indian Sacred Percussion Ensemble ({a} ↔ {b})"
+                                    ));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Neural Percussion Swarm")
+                                    .on_hover_text(
+                                        "6-neuron Echo-State transforming NeuralRitual kit + obsidian mycelium Kala + Mirror antimatter + Field Cross-Warp",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
+                                        &mut project,
+                                        nada_core::rigs::PercEnsembleStyle::TransformingNeuralSwarm,
+                                    );
+                                    self.select(Channel::Track(a.clone()), None);
+                                    self.edit(doc, project);
+                                    self.notice(format!(
+                                        "Added Transforming Neural Percussion Swarm ({a} ↔ {b})"
+                                    ));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Western Studio Kit (Kick/Snare/Hats + Room)")
+                                    .on_hover_text(
+                                        "Punchy physical-modeled Western studio drum kit + overheads/room Field-linked pair",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
+                                        &mut project,
+                                        nada_core::rigs::PercEnsembleStyle::WesternStudioKit,
+                                    );
+                                    self.select(Channel::Track(a.clone()), None);
+                                    self.edit(doc, project);
+                                    self.notice(format!(
+                                        "Added Western Studio Drum Kit ({a} ↔ {b})"
+                                    ));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Alien Percussion Shots (Mercury Drop + Glass Implosion)")
+                                    .on_hover_text(
+                                        "Never-existed otherworldly percussion shots (Liquid Mercury, Glass Implosion, Sub Quake, Quantum Rim) + Reservoir Swarm",
+                                    )
+                                    .clicked()
+                                {
+                                    let mut project = doc.project.clone();
+                                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
+                                        &mut project,
+                                        nada_core::rigs::PercEnsembleStyle::AlienShotEnsemble,
+                                    );
+                                    self.select(Channel::Track(a.clone()), None);
+                                    self.edit(doc, project);
+                                    self.notice(format!(
+                                        "Added Alien Percussion Shots Ensemble ({a} ↔ {b})"
+                                    ));
+                                    ui.close();
                                 }
                             });
                             ui.menu_button("Organic Underlayers", |ui| {
@@ -625,7 +734,10 @@ impl Studio {
         top: f32,
         height: f32,
     ) {
-        let full = Rect::from_min_max(pos2(chart.area.left(), top), pos2(grid.right(), top + height));
+        let full = Rect::from_min_max(
+            pos2(chart.area.left(), top),
+            pos2(grid.right(), top + height),
+        );
         let head = Rect::from_min_max(full.min, pos2(grid.left(), full.bottom()));
         let lane = Rect::from_min_max(pos2(grid.left(), top), full.max);
 
@@ -640,6 +752,7 @@ impl Studio {
                 .max_rect(head.shrink2(vec2(9., 3.))),
             |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(strong("TIDE", 11.5).color(TIDE_ALIEN));
                     if doc.project.warp > 0.0 {
                         ui.label(
@@ -670,15 +783,19 @@ impl Studio {
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("▲ Alien").size(10.).color(TIDE_ALIEN));
-                    ui.label(RichText::new("▼ Grounded").size(10.).color(SAFFRON));
+                    ui.label(RichText::new("↑ Alien").size(10.).color(TIDE_ALIEN));
+                    ui.label(RichText::new("↓ Grounded").size(10.).color(SAFFRON));
                 });
             },
         );
 
         let p = ui.painter_at(lane);
         p.rect_filled(lane, 0., Color32::from_rgb(16, 18, 24));
-        p.hline(lane.x_range(), lane.center().y, Stroke::new(1.0_f32, SOFT_LINE));
+        p.hline(
+            lane.x_range(),
+            lane.center().y,
+            Stroke::new(1.0_f32, SOFT_LINE),
+        );
         p.hline(lane.x_range(), lane.bottom(), Stroke::new(1.0_f32, LINE));
 
         let pad = 5.0_f32;
@@ -757,7 +874,11 @@ impl Studio {
                     "Beat {:.1} · {}% {} · Drag to move · Right-click for Snap / Delete",
                     pt.beat,
                     (pt.value * 100.).round() as u32,
-                    if pt.snap { "(Threshold Snap)" } else { "(Smooth Wave)" }
+                    if pt.snap {
+                        "(Threshold Snap)"
+                    } else {
+                        "(Smooth Wave)"
+                    }
                 ));
             let c = tide_color(pt.value);
             if pt.snap {
@@ -786,7 +907,9 @@ impl Studio {
             {
                 node_handled = true;
                 let mut project = doc.project.clone();
-                let lo = i.checked_sub(1).map_or(0.0, |k| project.tide[k].beat + 0.25);
+                let lo = i
+                    .checked_sub(1)
+                    .map_or(0.0, |k| project.tide[k].beat + 0.25);
                 let hi = project
                     .tide
                     .get(i + 1)
@@ -802,7 +925,9 @@ impl Studio {
                 self.tide_drag = None;
                 if let Some(pos) = r.interact_pointer_pos() {
                     let mut project = doc.project.clone();
-                    let lo = i.checked_sub(1).map_or(0.0, |k| project.tide[k].beat + 0.25);
+                    let lo = i
+                        .checked_sub(1)
+                        .map_or(0.0, |k| project.tide[k].beat + 0.25);
                     let hi = project
                         .tide
                         .get(i + 1)
@@ -1107,7 +1232,14 @@ impl Studio {
             section_h,
         );
         if show_tide {
-            self.draw_tide_lane(ui, doc, &chart, grid, area.top() + section_h + RULER, tide_h);
+            self.draw_tide_lane(
+                ui,
+                doc,
+                &chart,
+                grid,
+                area.top() + section_h + RULER,
+                tide_h,
+            );
         }
 
         let mut clip_hits = Vec::new();
@@ -2051,7 +2183,7 @@ impl Studio {
                                 };
                                 let follow_val = track.tide_follow.unwrap_or(if tide_active { 1.0 } else { 0.0 });
                                 let text = if follow_val < -0.01 {
-                                    format!("⇄{pct}%")
+                                    format!("↔{pct}%")
                                 } else if follow_val.abs() <= 0.01 {
                                     format!("C{pct}·pin")
                                 } else {

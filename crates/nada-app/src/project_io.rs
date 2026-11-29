@@ -93,6 +93,12 @@ impl Document {
         )
     }
 
+    /// This document immediately after a synchronous disk commit (e.g. `keep_change`),
+    /// updating both the parsed `Project` and the on-disk `text` baseline for follow-up edits.
+    pub fn with_committed(&self, text: String, project: Project) -> Self {
+        Self::derive(self.dir.clone(), text, project, self.assets.clone())
+    }
+
     fn derive(dir: PathBuf, text: String, project: Project, assets: Assets) -> Self {
         let notes = project
             .tracks
@@ -201,6 +207,7 @@ pub enum Command {
     RestartAudio,
     Undo(bool),
     Refresh,
+    Barrier(u64, Box<Command>),
     Record(Capture),
     SavePreferences(crate::panels::Preferences),
 }
@@ -218,6 +225,7 @@ pub enum Event {
     Loaded(Arc<Document>, bool, LaunchMode),
     Status(String),
     Failed(String),
+    Barrier(u64, Result<(), String>),
     Sketch(String),
     Preferences(crate::panels::Preferences),
     /// A staged take is now this project sound.
@@ -357,6 +365,31 @@ impl Worker {
             .inspect_err(|_| self.rejected = Some(text))
     }
 
+    /// Explicit UI refresh (`Command::Refresh`): always emits a completion event (`Loaded` or `Status`)
+    /// even when disk text already matches `current.text`, so `Studio`'s pending counter never stalls.
+    fn refresh(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+        let Some((current, _)) = &self.current else {
+            emit(Event::Status("No project open".into()));
+            return Ok(());
+        };
+        let current_doc = current.clone();
+        let dir = current_doc.dir.clone();
+        let text = match read(&dir) {
+            Ok(text) if text == current_doc.text => {
+                self.rejected = None;
+                emit(Event::Loaded(current_doc, false, LaunchMode::Normal));
+                return Ok(());
+            }
+            Ok(text) => text,
+            Err(e) => {
+                self.rejected = Some(e.clone());
+                return Err(e);
+            }
+        };
+        self.publish(dir, text.clone(), false, LaunchMode::Normal, emit)
+            .inspect_err(|_| self.rejected = Some(text))
+    }
+
     fn restore(&mut self) -> Result<(), String> {
         if self.previewed
             && let Some((_, session)) = &self.current
@@ -477,9 +510,17 @@ impl Worker {
                 } else {
                     nada_core::undo(&doc.dir)?;
                 }
-                self.reload(emit)
+                self.refresh(emit)
             }
-            Command::Refresh => self.reload(emit),
+            Command::Refresh => self.refresh(emit),
+            Command::Barrier(tag, inner) => {
+                let res = self.run(*inner, emit);
+                if res.is_err() {
+                    let _ = self.restore();
+                }
+                emit(Event::Barrier(tag, res));
+                Ok(())
+            }
             Command::Record(capture) => self.record(capture, emit),
             Command::SavePreferences(prefs) => prefs.save(),
         }
