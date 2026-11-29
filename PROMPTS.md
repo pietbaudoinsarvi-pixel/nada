@@ -499,3 +499,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 100
 
 > When you are finished do another round across the entire app with neon agents to check and improve and finetune everything and optimize also Dont skip corners like with the neural guitars make everything reaaaly high end sound and everything
+
+### 101
+
+> also really dogfood it by making 3 new songs at least! read the prompts to make sure you did everything
+> after the dogfooding do another improvement round
