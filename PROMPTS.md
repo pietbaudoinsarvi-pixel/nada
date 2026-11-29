@@ -554,3 +554,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 113
 
 > hey waar zijn de 3 mp3s van het dogfooden zet eens op het bureablad
+
+### 114
+
+> lol heb je 20 rondes gedraait voordat het goed was wat was er allemaal mis in laymans terms?
