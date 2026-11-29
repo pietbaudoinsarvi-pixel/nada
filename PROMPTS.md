@@ -491,3 +491,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 98
 
 > je moet ALTIJD in IEDERE prompt window de HELE DAW EN IEDERE MOGELIJKE OPTIE OF BEWERKING OF EXPORT OF WAT DAN OOK KUNNEN VERANDEREN DOOR HET TE VRAGEN AAN DE AGENT dus ook bijvoorbeeld : ik wil niet meer verder met guide mode zet me om naar studio mode en geef me een paar tips hoe ik verder kan gaan. MAar in studio mode kan je ook prompten en dan kan je zeggen ok ik wil dat er afwisselend reverb word geplaatst op de helft van de instrumentatie OF  WAT DAN OOK ALLES MOET WERKEN VAN UIT DE AGENT/PROMPT
+
+### 99
+
+> ok de harde schijf zat vol dus we waren onderbroken bouw het allemaal en test het en verfijn het etc ik ga dutten
