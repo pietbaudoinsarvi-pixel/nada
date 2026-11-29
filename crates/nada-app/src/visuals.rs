@@ -324,7 +324,7 @@ impl Studio {
         self.note_hover(
             &toggle,
             "Klankbeeld",
-            "Volg het loslaten, de fasebanden en het licht van de klinkende mix.",
+            "Zie hoe lang een noot naklinkt, hoe klanken samengaan en hoe de mix in de ruimte ligt.",
             None,
         );
         if toggle.clicked() {
@@ -348,21 +348,22 @@ impl Studio {
             return;
         }
         egui::Panel::top("klankbeeld")
-            .exact_size(108.0)
+            .exact_size(117.0)
             .frame(egui::Frame::new().fill(OBSIDIAN).inner_margin(egui::Margin::symmetric(12, 4)))
             .show(ui, |ui| {
                 let mut cells = [Rect::NOTHING; 3];
                 ui.columns(3, |columns| {
-                    for (i, (name, body, tip)) in [
-                        ("Weinreich Seal", "Volg het verval na het loslaten van Bridge, in dB en over vier seconden. De punt markeert waar een snellere uitdoving aantoonbaar overgaat in een langer naklinkende staart.", "Laat een noot met Bridge los en luister na de inzet."),
-                        ("Chimera Knot", "De lichte kern probeert in fase te komen. De asgrijze ring blijft drijven. De naald toont de gezamenlijke orde. Zonder hoorbare E8 zie je het faseverschil en de samenhang van links en rechts in zestien masterbanden.", "Kies een spoor met E8 en speel een akkoord."),
-                        ("Horizon", "De lijn volgt de versterkingswet van Depth en Day/Night. Daarboven zie je de werkelijke Turing-cellen gewogen door zestien E8-enveloppen, of de masterbanden. Onder de lijn zie je de energie van de twee Bridge-lichamen.", "Beweeg Day/Night met het modwiel. Alleen verzadigde Turing-cellen kleuren ember."),
+                    for (i, (name, takeaway, body, tip)) in [
+                        ("Naklank", "Hoor hoe lang je noot blijft klinken.", "Volg het verval na het loslaten van Bridge, in dB en over vier seconden. De punt markeert waar een snellere uitdoving aantoonbaar overgaat in een langer naklinkende staart.", "Laat een noot met Bridge los en luister na de inzet."),
+                        ("Samenhang", "Hoor hoe je klanken samen bewegen.", "De lichte kern probeert in fase te komen. De asgrijze ring blijft drijven. De naald toont de gezamenlijke orde. Zonder hoorbare E8 zie je het faseverschil en de samenhang van links en rechts in zestien masterbanden.", "Kies een spoor met E8 en speel een akkoord."),
+                        ("Diepte & ruimte", "Hoor wat dichtbij en ver weg klinkt.", "De lijn volgt de versterkingswet van Depth en Day/Night. Daarboven zie je de werkelijke Turing-cellen gewogen door zestien E8-enveloppen, of de masterbanden. Onder de lijn zie je de energie van de twee Bridge-lichamen.", "Beweeg Day/Night met het modwiel. Alleen verzadigde Turing-cellen kleuren ember."),
                     ].into_iter().enumerate() {
                         let col = &mut columns[i];
                         let label = col.label(egui::RichText::new(name).size(11.0).color(ASH));
-                        let (rect, chart) = col.allocate_exact_size(vec2(col.available_width(), 72.0), Sense::hover());
+                        let takeaway = col.add(egui::Label::new(crate::theme::small(takeaway)).truncate());
+                        let (rect, chart) = col.allocate_exact_size(vec2(col.available_width(), 66.0), Sense::hover());
                         cells[i] = rect.shrink2(vec2(6.0, 3.0));
-                        self.note_hover(&label.union(chart), name, body, Some(tip));
+                        self.note_hover(&label.union(takeaway).union(chart), name, body, Some(tip));
                     }
                 });
                 if self.visuals.paint(ui.painter(), cells) {

@@ -5,12 +5,16 @@ mod diff;
 mod messages;
 mod project;
 mod providers;
+mod reply;
 mod tools;
 
+pub use agy::{agy_is_warm, agy_is_warming, reset_agy, warm_agy};
 pub use diff::ProjectDiff;
 pub use nada_gen::{Provider as SoundProvider, generate as generate_sound};
 pub use project::{PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest};
+pub use providers::resolve as resolve_provider;
 pub use providers::{AssistantProvider, AssistantProvider as Provider, available_models};
+pub use reply::{ChatOption, ParsedReply, ProposedAction, parse_reply_tags};
 
 use messages::Messages;
 use nada_gen::{GeneratedSound, GenerationRequest};
@@ -19,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -27,11 +31,23 @@ pub type Result<T> = std::result::Result<T, String>;
 const MAX_TOOL_ROUNDS: usize = 20;
 const SNAPSHOT: &str = "Current project.toml:\n";
 const SNAPSHOT_OMITTED: &str = "[earlier project.toml snapshot omitted]";
+const CONTEXT: &str = "The musician is looking at this.";
 const CHAT_FILE: &str = "chat.json";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Conversation {
     messages: Vec<Value>,
+    session_id: u64,
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        Self {
+            messages: Vec::new(),
+            session_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,11 +102,11 @@ impl Default for Usage {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudioAction {
-    /// Switch between `"guide"` (AI-guided single-focus workflow) and `"studio"` (full DAW).
+    /// Switch between `"guide"`, `"studio"` and `"kweek"`.
     pub mode: Option<String>,
     /// Switch the Studio main view: `"arrangement"`, `"field"`, or `"mixer"`.
     pub view: Option<String>,
-    /// Switch the Studio bottom editor tab: `"devices"`, `"notes"`, `"conversation"`, or `"paint"`.
+    /// Switch the Studio bottom editor tab or open Agent Nada with `"conversation"`.
     pub editor: Option<String>,
     /// Select a track by name (or `"master"`, or `"return:<name>"`).
     pub select_track: Option<String>,
@@ -105,6 +121,8 @@ pub struct StudioAction {
     pub sounds_panel: Option<bool>,
     /// Show or hide the Structure ↔ Chaos Tide curve on the timeline.
     pub show_tide: Option<bool>,
+    /// Show or hide Klankbeeld charts above the active workspace.
+    pub show_visuals: Option<bool>,
     /// Playback transport command: `"play"`, `"stop"`, or `"toggle"`.
     pub transport: Option<String>,
     /// Move the playhead to an absolute quarter-note beat position.
@@ -222,6 +240,12 @@ impl std::str::FromStr for Boldness {
 /// What the musician is looking at, so "this", "here" and "what I selected" resolve.
 #[derive(Clone, Debug, Default)]
 pub struct StudioContext {
+    pub surface: Option<String>,
+    pub kweek_ground: Option<String>,
+    pub story: Option<String>,
+    pub hovered_title: Option<String>,
+    pub hovered_body: Option<String>,
+    pub selected_device: Option<String>,
     pub selected_track: Option<String>,
     pub selected_clips: Vec<String>,
     pub selected_section: Option<String>,
@@ -254,8 +278,26 @@ impl Direction {
     fn brief(&self) -> Option<String> {
         let studio = &self.studio;
         let mut lines = Vec::new();
+        if let Some(surface) = &studio.surface {
+            lines.push(format!("Active workspace: {surface}"));
+        }
+        for (name, value) in [
+            ("Kweek ground", &studio.kweek_ground),
+            ("Start story", &studio.story),
+            ("Info View title", &studio.hovered_title),
+            ("Info View explanation", &studio.hovered_body),
+            ("Selected device", &studio.selected_device),
+        ] {
+            if let Some(value) = value {
+                lines.push(format!("{name}: {value}"));
+            }
+        }
         if studio.guided_mode {
-            lines.push("Active workspace mode: Guide mode (single-focus AI-directed flow)".into());
+            if studio.surface.is_none() {
+                lines.push(
+                    "Active workspace mode: Guide mode (single-focus AI-directed flow)".into(),
+                );
+            }
             if let Some(step) = &studio.guide_step {
                 lines.push(format!("Current Guide step: {step}"));
             }
@@ -263,7 +305,11 @@ impl Direction {
                 lines.push(format!("Mentor level: {lvl}"));
             }
         } else if let Some(view) = &studio.view {
-            lines.push(format!("Active workspace mode: Studio mode ({view} view)"));
+            if studio.surface.is_some() {
+                lines.push(format!("Studio view: {view}"));
+            } else {
+                lines.push(format!("Active workspace mode: Studio mode ({view} view)"));
+            }
         }
         if studio.stillness {
             lines.push("Stillness full-screen listening mode is active.".into());
@@ -298,7 +344,7 @@ impl Direction {
         let mut text = String::new();
         if !lines.is_empty() {
             text = format!(
-                "The musician is looking at this. \"This\", \"here\" and \"what I selected\" mean it.\n- {}",
+                "{CONTEXT} \"This\", \"here\" and \"what I selected\" mean it.\n- {}",
                 lines.join("\n- ")
             );
         }
@@ -322,6 +368,60 @@ impl Direction {
 }
 
 impl Conversation {
+    /// Identifies this live conversation, including clones used by a request worker.
+    pub fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    /// User-facing turns, excluding project snapshots, context and tool traffic.
+    pub fn visible_turns(&self) -> Vec<(String, String)> {
+        let mut turns = Vec::new();
+        let mut current = None;
+        for message in &self.messages {
+            let Some(content) = message["content"].as_array() else {
+                continue;
+            };
+            let texts = content
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str());
+            match message["role"].as_str() {
+                Some("user") => {
+                    let mut texts = texts.rev();
+                    let Some(prompt) = texts.next() else { continue };
+                    // The current format stores the prompt in its own block.
+                    // Tool results use the user role without any top-level text.
+                    let prompt = if texts.next().is_some() {
+                        strip_legacy_guide_prefix(prompt.trim())
+                    } else {
+                        visible_prompt(prompt)
+                    };
+                    if !prompt.is_empty() {
+                        if let Some(turn) = current.take() {
+                            turns.push(turn);
+                        }
+                        current = Some((prompt.to_owned(), String::new()));
+                    }
+                }
+                Some("assistant") if !content.iter().any(|block| block["type"] == "tool_use") => {
+                    if let Some((_, answer)) = &mut current {
+                        *answer = texts.collect::<Vec<_>>().join("\n");
+                    }
+                }
+                _ => {}
+            }
+        }
+        turns.extend(current);
+        turns
+    }
+    /// Keep a successful answer given by the host's local controls in the same thread.
+    pub fn record_local_reply(&mut self, prompt: &str, answer: &str) {
+        self.messages.extend([
+            json!({"role": "user", "content": [{"type": "text", "text": prompt}]}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": answer}]}),
+        ]);
+    }
+
     /// Stream a musician's request. Keep this instance for follow-up requests.
     /// Only successful requests advance the conversation or publish the draft.
     pub fn ask(&mut self, dir: &Path, prompt: &str, emit: impl FnMut(Event)) -> Result<Outcome> {
@@ -388,16 +488,16 @@ impl Conversation {
         self.run_controlled(dir, prompt, &api, direction, generate, emit, options.cancel)
     }
 
-    /// Store the history in `<dir>/.nada/chat.json`, without snapshots or thinking.
+    /// Store the history in `<dir>/chat.json`, without snapshots or thinking.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let mut messages = self.messages.clone();
         condense(&mut messages);
-        let folder = dir.join(".nada");
-        fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        static NEXT_SAVE: AtomicU64 = AtomicU64::new(0);
         let text = serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())?;
-        let temporary = folder.join(format!("{CHAT_FILE}.tmp-{}", std::process::id()));
-        if let Err(e) = fs::write(&temporary, text)
-            .and_then(|()| fs::rename(&temporary, folder.join(CHAT_FILE)))
+        let save = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        let temporary = dir.join(format!(".{CHAT_FILE}.tmp-{}-{save}", std::process::id()));
+        if let Err(e) =
+            fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, dir.join(CHAT_FILE)))
         {
             let _ = fs::remove_file(&temporary);
             return Err(format!("Could not save the chat ({e})."));
@@ -407,8 +507,15 @@ impl Conversation {
 
     /// The chat saved for this project, or an empty one when there is none.
     pub fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join(".nada").join(CHAT_FILE);
-        let text = match fs::read_to_string(&path) {
+        let mut path = dir.join(CHAT_FILE);
+        let read = fs::read_to_string(&path).or_else(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            path = dir.join(".nada").join(CHAT_FILE);
+            fs::read_to_string(&path)
+        });
+        let text = match read {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -421,7 +528,10 @@ impl Conversation {
         }) {
             return Err(format!("{} is not a saved chat.", path.display()));
         }
-        Ok(Self { messages })
+        Ok(Self {
+            messages,
+            ..Self::default()
+        })
     }
 
     fn run(
@@ -485,7 +595,15 @@ impl Conversation {
         let mut studio_actions = Vec::new();
         let response = (|| {
             loop {
-                let turn = api.turn(&system, &tools, &messages, &mut usage, &mut emit, cancel)?;
+                let turn = api.turn(
+                    self.session_id,
+                    &system,
+                    &tools,
+                    &messages,
+                    &mut usage,
+                    &mut emit,
+                    cancel,
+                )?;
                 match turn.reason.as_str() {
                     "refusal" => return Err(format!("{label} declined this request.")),
                     "max_tokens" => {
@@ -569,6 +687,44 @@ impl Conversation {
     }
 }
 
+fn visible_prompt(text: &str) -> &str {
+    let mut text = text.trim();
+    if text == SNAPSHOT_OMITTED {
+        return "";
+    }
+    if text.starts_with(SNAPSHOT) {
+        // TOML may have its own blank lines. The longest valid TOML prefix
+        // before the separator ends at the boundary with the context or prompt.
+        text = text
+            .rmatch_indices("\n\n")
+            .find(|(at, _)| {
+                text.get(SNAPSHOT.len()..*at)
+                    .is_some_and(|prefix| prefix.parse::<toml_edit::DocumentMut>().is_ok())
+            })
+            .map_or("", |(at, _)| text[at + 2..].trim_start());
+    }
+    if text.starts_with(CONTEXT) {
+        text = text
+            .split_once("\n\n")
+            .map_or("", |(_, rest)| rest.trim_start());
+        if text.starts_with("Boldness: subtle.") || text.starts_with("Boldness: strange.") {
+            text = text
+                .split_once("\n\n")
+                .map_or("", |(_, rest)| rest.trim_start());
+        }
+    }
+    strip_legacy_guide_prefix(text.trim())
+}
+
+fn strip_legacy_guide_prefix(text: &str) -> &str {
+    if text.starts_with("[Guide Mode | ") || text.starts_with("[Guided Song Blueprint:") {
+        text.split_once("\n\n")
+            .map_or(text, |(_, rest)| rest.trim())
+    } else {
+        text
+    }
+}
+
 /// Earlier turns keep their words but not their project snapshots, so each request
 /// carries one copy of the project. Changing an earlier turn invalidates the thinking
 /// that followed it, so thinking from earlier turns goes too.
@@ -578,19 +734,44 @@ fn condense(messages: &mut [Value]) {
         let Some(content) = message["content"].as_array_mut() else {
             continue;
         };
+        let last_text = content.iter().rposition(|block| block["type"] == "text");
+        let mut index = 0;
         content.retain(|block| {
-            !matches!(
-                block["type"].as_str(),
-                Some("thinking" | "redacted_thinking")
-            )
+            let is_brief = !assistant
+                && Some(index) != last_text
+                && block["type"] == "text"
+                && block["text"].as_str().is_some_and(|text| {
+                    text.starts_with(CONTEXT) || text.starts_with("Boldness: ")
+                });
+            index += 1;
+            !is_brief
+                && !matches!(
+                    block["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                )
         });
-        for block in content.iter_mut() {
-            if block["type"] == "text"
-                && block["text"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with(SNAPSHOT))
-            {
-                block["text"] = SNAPSHOT_OMITTED.into();
+        if !assistant {
+            let last_text = content.iter().rposition(|block| block["type"] == "text");
+            for (index, block) in content.iter_mut().enumerate() {
+                if block["type"] != "text" {
+                    continue;
+                }
+                let Some(text) = block["text"].as_str() else {
+                    continue;
+                };
+                if text.starts_with(SNAPSHOT) {
+                    let prompt = if Some(index) == last_text {
+                        visible_prompt(text)
+                    } else {
+                        ""
+                    };
+                    block["text"] = if prompt.is_empty() {
+                        SNAPSHOT_OMITTED
+                    } else {
+                        prompt
+                    }
+                    .into();
+                }
             }
         }
         if assistant && content.is_empty() {

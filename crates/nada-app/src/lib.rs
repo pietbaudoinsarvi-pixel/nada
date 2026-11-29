@@ -1,4 +1,5 @@
 //! Nada's native studio. The project worker owns file access and preparation.
+mod agent_nada;
 mod audio;
 mod cloud;
 mod creative_preview;
@@ -40,7 +41,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuilder, vec2};
-use nada_agent::{Boldness, Conversation, PendingChange};
+use nada_agent::PendingChange;
 use nada_core::{
     Project,
     project::{Clip, Note, NoteClip},
@@ -100,7 +101,6 @@ pub fn launch() -> Result<(), String> {
 enum Editor {
     Devices,
     Notes,
-    Conversation,
     Paint,
 }
 
@@ -131,15 +131,6 @@ struct CountIn {
     next: Instant,
     interval: Duration,
     click: Arc<[nada_core::Frame]>,
-}
-
-struct Message {
-    prompt: String,
-    thinking: String,
-    answer: String,
-    actions: Vec<String>,
-    cost: String,
-    result: String,
 }
 
 /// A staged generation in flight.
@@ -246,8 +237,7 @@ struct Studio {
     pub organism_keys: bool,
     wheel_light: Option<(f64, Instant)>,
     obsidian: obsidian_page::ObsidianState,
-    agent_open: bool,
-    agent_focus: bool,
+    agent_nada: agent_nada::AgentNada,
     devices: Option<nada_core::live::Devices>,
     input_channels: Option<Result<u16, String>>,
     midi_ports: Vec<String>,
@@ -277,22 +267,15 @@ struct Studio {
     stillness_state: stillness::StillnessState,
     meters: mixer::MixerMeterState,
     meter_clock: Instant,
-    boldness: Boldness,
     pending_change: Option<Box<PendingChange>>,
     hear_after: bool,
     keep_conflict: Option<String>,
-    chat_restored: bool,
     capture_started: Option<Instant>,
     /// An edit made while the previous one is still saving; saved as soon as that one lands.
     queued: bool,
     saved: Option<Arc<Document>>,
     dialog: Option<Dialog>,
     icon: egui::TextureHandle,
-    prompt: String,
-    vibe_salt: u64,
-    messages: Vec<Message>,
-    conversation: Conversation,
-    ask_job: Option<(Receiver<cloud::Reply>, Arc<AtomicBool>)>,
     held_keys: BTreeSet<u8>,
     take: Option<CaptureNotes>,
     armed: Option<String>,
@@ -381,8 +364,7 @@ impl Studio {
             organism_keys: false,
             wheel_light: None,
             obsidian: obsidian_page::ObsidianState::default(),
-            agent_open: false,
-            agent_focus: false,
+            agent_nada: agent_nada::AgentNada::default(),
             devices: None,
             input_channels: None,
             midi_ports: Vec::new(),
@@ -411,21 +393,14 @@ impl Studio {
             stillness_state: stillness::StillnessState::default(),
             meters: mixer::MixerMeterState::default(),
             meter_clock: Instant::now(),
-            boldness: Boldness::default(),
             pending_change: None,
             hear_after: true,
             keep_conflict: None,
-            chat_restored: false,
             capture_started: None,
             queued: false,
             saved: None,
             dialog: None,
             icon,
-            prompt: String::new(),
-            vibe_salt: vibes::fresh_salt(),
-            messages: Vec::new(),
-            conversation: Conversation::default(),
-            ask_job: None,
             held_keys: BTreeSet::new(),
             take: None,
             armed: None,
@@ -454,7 +429,6 @@ impl Studio {
             }
             self.reset_kweek_document(mode == LaunchMode::Kweek);
             self.reset_start_audio();
-            self.obsidian.cancel_agent();
             self.wheel_light = None;
             self.last_hover_info = None;
             self.pending_refreshes = 0;
@@ -468,15 +442,16 @@ impl Studio {
             {
                 draft.discard();
             }
-            self.cancel_ask();
             self.cancel_stage();
             self.staged.clear();
             self.discard_change();
             self.queued = false;
             self.sound.error = None;
-            self.messages.clear();
-            self.conversation = Conversation::load(&doc.dir).unwrap_or_default();
-            self.chat_restored = doc.dir.join(".nada").join("chat.json").is_file();
+            if matches!(mode, LaunchMode::StoryGuide | LaunchMode::StoryStudio) {
+                self.save_agent_chat(&doc.dir);
+            } else {
+                self.load_agent_chat(&doc.dir);
+            }
             self.export = None;
             self.held_keys.clear();
             self.take = None;
@@ -807,6 +782,7 @@ impl Studio {
                     self.organism_keys = prefs.organism_keys;
                     self.audio(AudioCommand::OrganismKeys(self.organism_keys));
                     self.prefs = prefs;
+                    self.sync_agent_provider();
                 }
             }
         }
@@ -887,169 +863,7 @@ impl Studio {
         }
         self.poll_stage();
         self.poll_export(ctx);
-        while let Some(reply) = self
-            .ask_job
-            .as_ref()
-            .and_then(|(job, _)| job.try_recv().ok())
-        {
-            match reply {
-                cloud::Reply::Stream(event) => {
-                    let Some(message) = self.messages.last_mut() else {
-                        continue;
-                    };
-                    let event = match event {
-                        nada_agent::Update::Thinking(text) => {
-                            message.thinking.push_str(&text);
-                            continue;
-                        }
-                        nada_agent::Update::Event(event) => event,
-                    };
-                    match event {
-                        nada_agent::Event::Text(text) => message.answer.push_str(&text),
-                        nada_agent::Event::ToolStarted(text) => message.actions.push(text),
-                        nada_agent::Event::ToolFinished(text) => {
-                            if let Some(line) = message.actions.last_mut() {
-                                *line = text;
-                            } else {
-                                message.actions.push(text);
-                            }
-                        }
-                        nada_agent::Event::Final(text) => message.answer = text,
-                        nada_agent::Event::Usage(usage) => {
-                            message.cost = usage.cost_usd.map_or_else(
-                                || "Price unavailable".into(),
-                                |cost| format!("US$ {cost:.6}"),
-                            );
-                        }
-                    }
-                }
-                cloud::Reply::Done(reply) => {
-                    self.ask_job = None;
-                    let last_prompt = self
-                        .messages
-                        .last()
-                        .map(|m| m.prompt.clone())
-                        .unwrap_or_default();
-                    match reply {
-                        Ok((conversation, outcome)) => {
-                            self.conversation = conversation;
-                            self.chat_restored = false;
-                            let had_actions = !outcome.studio_actions.is_empty();
-                            if let Some(message) = self.messages.last_mut() {
-                                message.result = if outcome.committed {
-                                    "Saved as one undo step".into()
-                                } else if outcome.pending.is_some() {
-                                    "Listen, then keep or discard".into()
-                                } else if had_actions {
-                                    "DAW updated".into()
-                                } else {
-                                    "Conversation only".into()
-                                };
-                            }
-                            if !outcome.answer.trim().is_empty() {
-                                self.guide.advice = outcome.answer.clone();
-                            }
-                            if outcome.committed {
-                                self.send_refresh_if_worker_stale();
-                            }
-                            let had_open_preview = self.pending_change.is_some();
-                            let turn_created_pending = outcome.pending.is_some();
-                            let mut actions = outcome.studio_actions.clone();
-                            let mut same_turn_keep_result: Option<(String, String)> = None;
-                            let mut same_turn_keep_conflicted = false;
-                            if had_open_preview {
-                                let mut early_decision = None;
-                                for act in &mut actions {
-                                    if let Some(d) = act.preview_decision.take() {
-                                        early_decision = Some(d);
-                                    }
-                                }
-                                if let Some(dec) = early_decision {
-                                    match dec.as_str() {
-                                        "keep" => {
-                                            if let Some(pair) = self.keep_change(false) {
-                                                same_turn_keep_result = Some(pair);
-                                            } else {
-                                                same_turn_keep_conflicted = true;
-                                            }
-                                        }
-                                        "discard" => {
-                                            if !turn_created_pending {
-                                                self.discard_change();
-                                                self.notice("Discarded the assistant's change");
-                                            }
-                                        }
-                                        "before" => self.hear_change(false),
-                                        "after" => self.hear_change(true),
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            if let Some(mut change) = outcome.pending {
-                                if same_turn_keep_conflicted {
-                                    change.discard();
-                                    let msg = self
-                                        .keep_conflict
-                                        .clone()
-                                        .unwrap_or_else(|| "Resolve the open preview conflict before applying a new draft.".into());
-                                    if let Some(message) = self.messages.last_mut() {
-                                        message.result = msg.clone();
-                                    }
-                                    self.error(msg);
-                                } else if let Some((pre_disk, post_disk)) = same_turn_keep_result {
-                                    let allow_sequential = pre_disk == change.original_text;
-                                    match change.rebase_onto_text(&post_disk, allow_sequential) {
-                                        Ok(()) => {
-                                            if let Some(old) = self.pending_change.take() {
-                                                old.discard_transferring(&mut change);
-                                            }
-                                            self.pending_change = Some(change);
-                                            self.keep_conflict = None;
-                                            self.hear_change(true);
-                                        }
-                                        Err(err) => {
-                                            change.discard();
-                                            if let Some(message) = self.messages.last_mut() {
-                                                message.result = err.clone();
-                                            }
-                                            self.error(err);
-                                        }
-                                    }
-                                } else {
-                                    if let Some(old) = self.pending_change.take() {
-                                        old.discard_transferring(&mut change);
-                                    }
-                                    self.pending_change = Some(change);
-                                    self.keep_conflict = None;
-                                    self.hear_change(true);
-                                }
-                            }
-                            if had_actions && !same_turn_keep_conflicted {
-                                self.apply_studio_actions_with_origin(
-                                    ctx,
-                                    &actions,
-                                    None,
-                                    turn_created_pending,
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            if let Some(local_reply) =
-                                self.apply_offline_studio_fallback(ctx, &last_prompt, &error)
-                            {
-                                if let Some(message) = self.messages.last_mut() {
-                                    message.answer = local_reply.clone();
-                                    message.result = "DAW updated (local)".into();
-                                }
-                                self.guide.advice = local_reply;
-                            } else if let Some(message) = self.messages.last_mut() {
-                                message.result = error;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.poll_agent_nada(ctx);
         let master_wait_for_io = self
             .master_job
             .as_ref()
@@ -1190,48 +1004,118 @@ impl Studio {
         true
     }
 
-    fn launch_ask(&mut self, ctx: &Context) {
-        let Some(doc) = &self.doc else {
-            return;
-        };
-        let prompt = self.prompt.trim().to_owned();
-        if prompt.is_empty() || self.ask_job.is_some() {
-            return;
+    fn finish_agent_outcome(&mut self, ctx: &Context, outcome: nada_agent::Outcome) {
+        let had_actions = !outcome.studio_actions.is_empty();
+        if let Some(message) = self.agent_nada.messages.last_mut() {
+            message.answer = outcome.answer;
+            message.result = if outcome.committed {
+                "Bewaard als één stap".into()
+            } else if outcome.pending.is_some() {
+                "Luister en kies Bewaar of Weggooien".into()
+            } else if had_actions {
+                "Bediening aangepast".into()
+            } else {
+                "".into()
+            };
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let direction = nada_agent::Direction {
-            provider: self.prefs.provider.parse().unwrap_or_default(),
-            boldness: self.boldness,
-            studio: self.studio_context(doc),
-            preview_only: true,
-        };
-        let job = cloud::ask(
-            ctx.clone(),
-            doc.dir.clone(),
-            self.conversation.clone(),
-            prompt.clone(),
-            self.prefs.clone(),
-            direction,
-            cancel.clone(),
-        );
-        self.messages.push(Message {
-            prompt,
-            thinking: String::new(),
-            answer: String::new(),
-            actions: Vec::new(),
-            cost: String::new(),
-            result: String::new(),
-        });
-        self.ask_job = Some((job, cancel));
-        self.editor = Editor::Conversation;
-        self.prompt.clear();
+        if outcome.committed {
+            self.send_refresh_if_worker_stale();
+        }
+        let had_open_preview = self.pending_change.is_some();
+        let turn_created_pending = outcome.pending.is_some();
+        let mut actions = outcome.studio_actions;
+        let mut same_turn_keep_result: Option<(String, String)> = None;
+        let mut same_turn_keep_conflicted = false;
+        if had_open_preview {
+            let mut early_decision = None;
+            for act in &mut actions {
+                if let Some(d) = act.preview_decision.take() {
+                    early_decision = Some(d);
+                }
+            }
+            if let Some(dec) = early_decision {
+                match dec.as_str() {
+                    "keep" => {
+                        if let Some(pair) = self.keep_change(false) {
+                            same_turn_keep_result = Some(pair);
+                        } else {
+                            same_turn_keep_conflicted = true;
+                        }
+                    }
+                    "discard" => {
+                        if !turn_created_pending {
+                            self.discard_change();
+                            self.notice("Voorstel weggegooid");
+                        }
+                    }
+                    "before" => self.hear_change(false),
+                    "after" => self.hear_change(true),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(mut change) = outcome.pending {
+            if same_turn_keep_conflicted {
+                change.discard();
+                let msg = self
+                    .keep_conflict
+                    .clone()
+                    .unwrap_or_else(|| "Los het verschil met je eigen bewerking eerst op voordat je een nieuw voorstel toepast.".into());
+                if let Some(message) = self.agent_nada.messages.last_mut() {
+                    message.result = msg.clone();
+                }
+                self.error(msg);
+            } else if let Some((pre_disk, post_disk)) = same_turn_keep_result {
+                let allow_sequential = pre_disk == change.original_text;
+                match change.rebase_onto_text(&post_disk, allow_sequential) {
+                    Ok(()) => {
+                        if let Some(old) = self.pending_change.take() {
+                            old.discard_transferring(&mut change);
+                        }
+                        self.pending_change = Some(change);
+                        self.keep_conflict = None;
+                        self.hear_change(true);
+                    }
+                    Err(err) => {
+                        change.discard();
+                        if let Some(message) = self.agent_nada.messages.last_mut() {
+                            message.result = err.clone();
+                        }
+                        self.error(err);
+                    }
+                }
+            } else {
+                if let Some(old) = self.pending_change.take() {
+                    old.discard_transferring(&mut change);
+                }
+                self.pending_change = Some(change);
+                self.keep_conflict = None;
+                self.hear_change(true);
+            }
+        }
+        if had_actions && !same_turn_keep_conflicted {
+            self.apply_studio_actions_with_origin(ctx, &actions, None, turn_created_pending);
+        }
     }
 
     /// What the musician is looking at, in words the assistant can resolve "this" against.
-    fn studio_context(&self, doc: &Document) -> nada_agent::StudioContext {
+    fn studio_project_context(&self, doc: &Document) -> nada_agent::StudioContext {
         let p = &doc.project;
+        let selected_device = if self.editor == Editor::Devices {
+            self.track
+                .as_ref()
+                .and_then(|track| track.track(p))
+                .and_then(|track| track.instrument.as_ref())
+                .map(|device| {
+                    nada_core::devices::spec(&device.kind)
+                        .map_or_else(|| device.kind.clone(), |spec| spec.name.to_owned())
+                })
+        } else {
+            None
+        };
         let beats = |b: f64| (b * 1000.).round() / 1000.;
         nada_agent::StudioContext {
+            selected_device,
             selected_track: self.track.as_ref().map(|t| t.name().to_owned()),
             selected_clips: self
                 .clips_selected
@@ -1274,6 +1158,7 @@ impl Studio {
             guide_step: self.guide_current_step_label(),
             playing: self.running,
             stillness: self.stillness,
+            ..Default::default()
         }
     }
 
@@ -1417,10 +1302,11 @@ impl Studio {
                     _ => View::Arrangement,
                 };
             }
-            if let Some(editor) = &action.editor {
+            if action.editor.as_deref() == Some("conversation") {
+                self.open_agent_nada();
+            } else if let Some(editor) = &action.editor {
                 let next_editor = match editor.as_str() {
                     "notes" => Editor::Notes,
-                    "conversation" => Editor::Conversation,
                     "paint" => Editor::Paint,
                     _ => Editor::Devices,
                 };
@@ -1500,6 +1386,9 @@ impl Studio {
             if let Some(tide) = action.show_tide {
                 self.show_tide = tide;
             }
+            if let Some(visuals) = action.show_visuals {
+                self.visuals.open = visuals;
+            }
             if let Some(pulse) = action.pulse_mode {
                 self.pulse = pulse;
                 if !pulse {
@@ -1560,9 +1449,9 @@ impl Studio {
                 deferred_post_ops.push(DeferredPostOp::Transport(tr.clone()));
             }
             if let Some(b) = &action.boldness
-                && let Ok(parsed) = b.parse::<Boldness>()
+                && let Ok(parsed) = b.parse::<nada_agent::Boldness>()
             {
-                self.boldness = parsed;
+                self.agent_nada.boldness = parsed;
             }
             if let Some(open) = action.open_songkits {
                 if open {
@@ -2715,18 +2604,6 @@ impl Studio {
         self.keep_conflict = None;
     }
 
-    fn new_chat(&mut self) {
-        self.cancel_ask();
-        self.messages.clear();
-        self.conversation = Conversation::default();
-        self.chat_restored = false;
-        if let Some(doc) = &self.doc
-            && let Err(error) = self.conversation.save(&doc.dir)
-        {
-            self.error(error);
-        }
-    }
-
     fn cancel_stage(&mut self) {
         if let Some(job) = self.stage_job.take() {
             job.cancel.store(true, Ordering::Release);
@@ -2823,15 +2700,6 @@ impl Studio {
         {
             let key = mixer::meter_key(&Channel::Return(name.clone()));
             self.meters.update(&key, *peak, rms(first + i), dt);
-        }
-    }
-
-    fn cancel_ask(&mut self) {
-        if let Some((_, flag)) = self.ask_job.take() {
-            flag.store(true, Ordering::Release);
-            if let Some(message) = self.messages.last_mut() {
-                message.result = "Stopped".into();
-            }
         }
     }
 
@@ -3242,7 +3110,7 @@ impl Studio {
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
             && !self.settings
-            && !self.agent_focus
+            && !self.agent_nada.focus
             && !self.songkits_open
             && self.dialog.is_none()
             && self.export.is_none()
@@ -3701,7 +3569,7 @@ impl Studio {
 impl Drop for Studio {
     fn drop(&mut self) {
         self.cancel_ask();
-        self.obsidian.cancel_agent();
+        self.reset_agent_process();
         self.audio(AudioCommand::Shutdown);
     }
 }
@@ -3713,38 +3581,50 @@ impl eframe::App for Studio {
         self.paint_tick(&ctx);
         self.poll(&ctx);
         self.info_shortcut(&ctx);
+        self.agent_shortcut(&ctx);
         self.settle_light(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
-        if !self.stillness
-            && self.editor_keys(&ctx)
-            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.panic_silence();
+        if self.agent_nada.busy() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if self.agent_nada.open && nada_agent::agy_is_warming() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if !self.stillness && self.editor_keys(&ctx) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.panic_silence();
+            }
+            if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+                self.enter_stillness();
+            }
         }
         let status_bar = Panel::bottom("status")
             .exact_size(27.)
             .frame(frame(PANEL, 13, 0))
             .show(ui, |ui| self.status_bar(ui));
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        if !self.stillness {
+            Panel::top("transport")
+                .exact_size(66.)
+                .frame(frame(PANEL, 14, 0))
+                .show(ui, |ui| self.transport(ui));
+            if self.doc.is_some() || self.main_mode == MainMode::Kweek {
+                Panel::top("main_navigation")
+                    .exact_size(31.)
+                    .frame(frame(PANEL, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
+                    .show(ui, |ui| self.main_navigation(ui));
+                self.visuals_drawer(ui);
+            } else {
+                self.visuals_listen(false);
+            }
+        }
+        self.agent_drawer(ui);
+        let workspace = ui.available_rect_before_wrap();
         if let Some(bottom_bar_top) = self.stillness_frame(ui) {
             self.visuals_listen(false);
-            self.show_info_view(&ctx, bottom_bar_top);
-            self.agent_window(&ctx);
+            self.show_info_view(&ctx, workspace, bottom_bar_top);
+            self.dialogs(&ctx);
             return;
-        }
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        Panel::top("transport")
-            .exact_size(66.)
-            .frame(frame(PANEL, 14, 0))
-            .show(ui, |ui| self.transport(ui));
-        if self.doc.is_some() || self.main_mode == MainMode::Kweek {
-            Panel::top("main_navigation")
-                .exact_size(31.)
-                .frame(frame(PANEL, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
-                .show(ui, |ui| self.main_navigation(ui));
-            self.visuals_drawer(ui);
-        } else {
-            self.visuals_listen(false);
         }
         let bottom_bar_top = if self.main_mode == MainMode::Kweek {
             self.kweek_frame(ui)
@@ -3757,14 +3637,17 @@ impl eframe::App for Studio {
             self.dropped_files(&ctx);
             guide.inner
         } else if let Some(doc) = self.doc.clone() {
-            let prompt = Panel::bottom("prompt")
-                .exact_size(if self.pending_change.is_some() {
-                    118.
-                } else {
-                    76.
-                })
-                .frame(frame(PANEL, 16, 0))
-                .show(ui, |ui| self.prompt_panel(ui));
+            let bottom = if self.pending_change.is_some() && !self.agent_nada.open {
+                Panel::bottom("workspace_preview")
+                    .exact_size(58.)
+                    .frame(frame(PANEL, 12, 5))
+                    .show(ui, |ui| self.preview_bar(ui))
+                    .response
+                    .rect
+                    .top()
+            } else {
+                status_bar.response.rect.top()
+            };
             if self.sounds_open {
                 let width = if ui.available_width() < 1050. {
                     241.
@@ -3797,7 +3680,7 @@ impl eframe::App for Studio {
                 .frame(frame(INK, 0, 0))
                 .show(ui, |ui| self.studio_view(ui, &doc));
             self.dropped_files(&ctx);
-            prompt.response.rect.top()
+            bottom
         } else {
             let start = egui::CentralPanel::default()
                 .frame(frame(OBSIDIAN, 0, 0))
@@ -3812,17 +3695,7 @@ impl eframe::App for Studio {
         if self.main_mode != MainMode::Kweek {
             self.stop_kweek_audition();
         }
-        self.show_info_view(&ctx, bottom_bar_top);
-        self.agent_window(&ctx);
-        if self.editor_keys(&ctx)
-            && self.doc.is_some()
-            && self.main_mode == MainMode::Studio
-            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
-        {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
-            self.text_owned_keys = true;
-            ctx.request_repaint();
-        }
+        self.show_info_view(&ctx, workspace, bottom_bar_top);
         let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)
             && self.main_mode == MainMode::Studio
@@ -3847,8 +3720,7 @@ impl eframe::App for Studio {
         if let Some(count) = self.take.as_ref().and_then(|take| take.count.as_ref()) {
             ctx.request_repaint_after(count.next.saturating_duration_since(Instant::now()));
         }
-        if self.ask_job.is_some()
-            || self.stage_job.is_some()
+        if self.stage_job.is_some()
             || self.export_job.is_some()
             || self.master_job.is_some()
             || self.audio_capture.is_some()

@@ -109,9 +109,9 @@ impl Studio {
                 ui,
                 crate::glyphs::Glyph::Ear,
                 if self.ear.armed {
-                    "Ear · T gewapend"
+                    "Tik mee · T actief"
                 } else {
-                    "Ear · T"
+                    "Tik mee (T)"
                 },
                 self.ear.armed,
                 f32::from(!self.ear.taps.is_empty()),
@@ -196,10 +196,10 @@ impl Studio {
                 );
             }
             let ready = !self.ear.taps.is_empty();
-            let raise = ui.add_enabled(ready && !self.pending, egui::Link::new("Til op (Raise)"));
+            let raise = ui.add_enabled(ready && !self.pending, egui::Link::new("Til op"));
             self.note_hover(
                 &raise,
-                "Til op (Raise)",
+                "Til op",
                 "Zet de tikken als bewerkbare noten in je stuk, met de toonhoogtes van je partij.",
                 None,
             );
@@ -245,7 +245,7 @@ mod tests {
         ui.studio.main_mode = crate::MainMode::Kweek;
         ui.studio.ear.tap(1., 0., original.project.tempo_bpm, false);
         let frame = ui.draw(vec![]);
-        ui.click(text_rect(&frame, "Til op (Raise)").center());
+        ui.click(text_rect(&frame, "Til op").center());
 
         assert!(ui.studio.pending);
         assert_eq!(ui.studio.track, Some(model::Channel::Track("Ear".into())));

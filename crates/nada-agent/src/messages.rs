@@ -131,9 +131,7 @@ impl Messages {
                 provider,
                 url: String::new(),
                 key: String::new(),
-                model: model
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| providers::default_model(provider).into()),
+                model: model.unwrap_or_default().into(),
                 effort: String::new(),
                 agy: Some(agy),
             });
@@ -170,8 +168,10 @@ impl Messages {
         providers::label(self.provider)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn turn(
         &self,
+        session_id: u64,
         system: &Value,
         tools: &Value,
         messages: &[Value],
@@ -187,12 +187,7 @@ impl Messages {
                 return providers::openai_turn(self, system, tools, messages, usage, emit, cancel);
             }
             AssistantProvider::Agy => {
-                let binary = self
-                    .agy
-                    .as_deref()
-                    .ok_or("AGY executable is unavailable.")?;
-                usage.cost_usd = None;
-                return crate::agy::turn(binary, &self.model, system, messages, emit, cancel);
+                return crate::agy::turn(self, session_id, system, messages, usage, emit, cancel);
             }
             AssistantProvider::Anthropic | AssistantProvider::Auto => {}
         }

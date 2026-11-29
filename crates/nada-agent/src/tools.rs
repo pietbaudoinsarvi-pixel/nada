@@ -78,17 +78,18 @@ pub(crate) fn definitions() -> Value {
         ),
         definition(
             "control_studio",
-            "Control the Nada Shesha DAW interface, workflow, transport, AI mastering, and export directly from any prompt window (Guide or Studio). Combine freely with edit_project / write_project / make_sound and a conversational reply in the same turn.",
+            "Control the Nada Shesha DAW interface, workflow, transport, AI mastering, and export directly from Agent Nada. Combine freely with edit_project / write_project / make_sound and a conversational reply in the same turn.",
             json!({
-                "mode": {"type":"string","enum":["guide","studio"],"description":"Switch between Guide mode and full Studio mode while keeping the arrangement intact."},
+                "mode": {"type":"string","enum":["guide","studio","kweek"],"description":"Switch workspace while keeping the arrangement intact."},
                 "view": {"type":"string","enum":["arrangement","field","mixer"],"description":"Switch the Studio main view (Canvas arrangement, Field orbital warp, or Mixer)."},
-                "editor": {"type":"string","enum":["devices","notes","conversation","paint"],"description":"Open a bottom editor tab in Studio mode."},
+                "editor": {"type":"string","enum":["devices","notes","conversation","paint"],"description":"Open a Studio editor tab, or use conversation to open Agent Nada."},
                 "select_track": {"type":"string","description":"Select a track by name, 'master', or 'return:<name>'."},
                 "guide_focus": {"type":"string","description":"Focus a Guide step or tool ('spark','arrangement','voice','field','master','warp','cadence','next','prev','blueprint', or any instrument/effect name like 'reverb','mirror','guitar','kala')."},
                 "mentor_level": {"type":"string","enum":["verkenner","bouwer","alchemist"],"description":"Set the adaptive Guide mentor level."},
                 "stillness": {"type":"boolean","description":"Enter or exit full-screen Stillness listening mode."},
                 "sounds_panel": {"type":"boolean","description":"Show or hide the Sounds library panel in Studio mode."},
                 "show_tide": {"type":"boolean","description":"Show or hide the Structure <-> Chaos Tide lane on the timeline."},
+                "show_visuals": {"type":"boolean","description":"Show or hide Klankbeeld charts above the active workspace."},
                 "transport": {"type":"string","enum":["play","stop","toggle"],"description":"Start, stop, or toggle playback."},
                 "seek_beat": {"type":"number","minimum":0,"description":"Jump playhead to an absolute quarter-note beat (bar 1 = 0, bar N = (N-1)*4 in 4/4)."},
                 "loop_enabled": {"type":"boolean","description":"Turn loop playback on or off."},
@@ -246,8 +247,7 @@ fn execute(
             "Measured the draft".into(),
         )),
         "control_studio" => {
-            let action: StudioAction = parse(input)?;
-            let summary = validate_studio_action(&action)?;
+            let (action, summary) = studio_action(input)?;
             studio_actions.push(action);
             Ok((
                 format!("Studio control queued: {summary}."),
@@ -258,11 +258,17 @@ fn execute(
     }
 }
 
+pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
+    let action = parse(input)?;
+    let summary = validate_studio_action(&action)?;
+    Ok((action, summary))
+}
+
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
     if let Some(mode) = &action.mode {
-        if !matches!(mode.as_str(), "guide" | "studio") {
-            return Err("mode must be 'guide' or 'studio'.".into());
+        if !matches!(mode.as_str(), "guide" | "studio" | "kweek") {
+            return Err("mode must be 'guide', 'studio', or 'kweek'.".into());
         }
         parts.push(format!("mode={mode}"));
     }
@@ -301,6 +307,9 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
     }
     if let Some(tide) = action.show_tide {
         parts.push(format!("tide={tide}"));
+    }
+    if let Some(visuals) = action.show_visuals {
+        parts.push(format!("klankbeeld={visuals}"));
     }
     if let Some(tr) = &action.transport {
         if !matches!(tr.as_str(), "play" | "stop" | "toggle") {

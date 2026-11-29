@@ -793,3 +793,102 @@ Antwoorden op architectuurvragen:
 
 neon leid de rest voert uit
 en de high level taken ook aan neon geven
+
+## 29 November 2026
+
+### 157
+
+Build **PILLAR 1: ONE Persistent, Warm-CLI, Flexible Agent Nada + Plain Dutch Musician UX** cleanly and thoroughly across `crates/nada-agent` and `crates/nada-app`. Focus 100% on making Pillar 1 genuinely solid! NEVER mention any painter's personal name anywhere!
+
+Read `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/scratch/whole_app_architecture.md` and `scratch/neon_architecture_audit.md` for full context.
+
+### Part A — `crates/nada-agent`: Warm Persistent Streaming AGY Daemon + Interactive Tags + Plain Dutch Persona
+1. **Warm Persistent Streaming `AgyDaemon` (`crates/nada-agent/src/agy.rs` + exports in `lib.rs`)**:
+   - Spawn `agy` persistently with:
+     `--print="" --input-format stream-json --output-format stream-json --disable-slash-commands` (plus `--model <m>` / `--effort <e>` when specified; do NOT pass `--mode plan` because `agy` warns it has no effect with `--disable-slash-commands`; keep `current_dir(env::temp_dir())`, `NO_COLOR=1`, Unix `process_group(0)`).
+   - Verified real wire protocol of `agy`:
+     - On boot stdout emits: `{"event":"init","conversation_id":"...","init":{...}}`
+     - Send each turn as ONE NDJSON line on stdin + flush: `{"event":"user","message":{"content":"..."}}`
+     - Stdout emits NDJSON lines:
+       - `{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"...","thinking_delta":"..."}}` (also tolerate `thought_delta`; stream live via `emit(Event::Text(...))` and `emit(Update::Thinking(...))`!)
+       - `{"event":"result","result":{"status":"SUCCESS","response":"...","error":"...","usage":{...}}}`
+     - Ignore non-JSON warning/diagnostic lines gracefully.
+   - Keep a process-wide `Mutex<Option<WarmAgy>>` keyed by `(binary, model, effort, session_id)` so:
+     - `pub fn warm_agy(model: Option<&str>, effort: Option<&str>)` spawns & awaits `init` on a background thread (used on Nada app boot when provider is `Agy` or `Auto` without cloud keys) so even Turn 1 skips CLI boot latency!
+     - `pub fn reset_agy()` kills (`killpg` on Unix) and drops any warm process (called on New Chat, opening a different project, model change, or app drop).
+     - Turn 1 on a warm process sends the full system prompt + conversation history + latest turn. Turn 2+ on the SAME warm process (same `session_id` / continuing conversation) sends ONLY the fresh delta (latest StudioContext + current project.toml + new user message) so AGY hits its ~89% KV-cache!
+     - Use non-blocking pipe I/O / cancellation polling so clicking Stop returns promptly (`< 1s`) even if a `setsid` grandchild holds stdout open, killing the process group and dropping the stale handle cleanly.
+     - If a model is rejected (`rejected_model()`), kill the warm process and retry cleanly with `model = None`.
+2. **Interactive Chat Options & Action Chips (`crates/nada-agent/src/lib.rs`)**:
+   - Add public types & parser:
+     - `pub struct ChatOption { pub label: String, pub prompt: String }`
+     - `pub struct ProposedAction { pub label: String, pub action: StudioAction }`
+     - `pub struct ParsedReply { pub text: String, pub options: Vec<ChatOption>, pub actions: Vec<ProposedAction> }`
+     - `pub fn parse_reply_tags(raw: &str) -> ParsedReply`
+   - Parse `<nada-optie label="...">...</nada-optie>` and `<nada-actie label="...">{StudioAction JSON}</nada-actie>` (case-insensitive tag names, resilient to whitespace/newlines, invalid JSON ignored safely, valid tags stripped cleanly from `ParsedReply::text`).
+3. **Visible Conversation Rehydration (`Conversation::visible_turns(&self) -> Vec<(String, String)>` + `Conversation::session_id(&self) -> u64`)**:
+   - Extract clean `(user_prompt, assistant_answer)` pairs from saved `chat.json` (stripping any prepended `The musician is looking at this.` / `Current project.toml:` context blocks!) so reopening any project restores the visible conversation history in the Agent Nada drawer!
+   - Give `Conversation` a stable `session_id` (fresh random/atomic u64 on `Default` or `load`, preserved on `clone`) so `WarmAgy` never leaks turns across different projects or after New Chat!
+4. **Extended `StudioContext` (`crates/nada-agent/src/lib.rs`)**:
+   - Add fields: `pub surface: Option<String>`, `pub kweek_ground: Option<String>`, `pub story: Option<String>`, `pub hovered_title: Option<String>`, `pub hovered_body: Option<String>`, `pub selected_device: Option<String>`.
+   - Format them cleanly in `Direction::brief()` (automatically condensed away on subsequent turns).
+5. **Plain, Warm, Concrete Dutch Bandmate Persona (`crates/nada-agent/assistant.md`)**:
+   - Place at the very top of `assistant.md`:
+     - Answer the musician's question FIRST in plain, warm everyday Dutch (matching the user's language) in at most 3 short sentences unless they ask for deeper theory.
+     - Always say concretely what they press/turn and what they will hear. No poetic riddles or academic jargon (Weinreich, Coxeter, spinor, antipode) unless asked.
+     - Only ask a question back when you genuinely need their choice to proceed.
+     - Whenever offering 2–4 concrete musical directions/choices, emit clickable `<nada-optie label="Korte knop">Volledige opdracht</nada-optie>` tags.
+     - Whenever offering a live DAW UI action (especially in AGY text mode without native tools), emit a 1-click `<nada-actie label="Korte knop">{StudioAction JSON}</nada-actie>` tag.
+   - Rewrite the Obsidian Page / Start description in plain everyday words ("Houd de inktstreek ingedrukt en laat los: lang vasthouden klinkt langer na, kort tikken dempt meteen").
+
+### Part B — `crates/nada-app`: ONE Persistent Agent Nada Drawer + Intent-Aware Inputs + Plain Dutch UI
+1. **Create `crates/nada-app/src/agent_nada.rs` (Single Owner of Agent Nada)**:
+   - Move ALL Agent Nada state into `Studio.agent_nada: agent_nada::AgentNada`:
+     - `open: bool` (**default `true`** — sleek persistent right-side drawer `egui::Panel::right("agent_nada_drawer")`, resizable 280..520px, default 336px, always ready across Start, Guide, Kweek, Studio, Stillness!).
+     - `conversation: nada_agent::Conversation`, `messages: Vec<AgentTurn>`, `input: String`, `pinned_info: Option<HoverInfo>`, `job: Option<AgentJob>` (with `started_at: Instant`, `phase: AgentPhase`, `provider: AssistantProvider`).
+     - Delete disconnected silos: remove `obsidian.advice`, `obsidian.agent_reply`, `AdviceJob`, `cloud::start_advice`, floating `info_view::agent_window`, Studio bottom `prompt_panel` text box, and Guide's duplicate 46px `guide.coach_input` / `guide.advice` chat silo!
+     - Pre-project (Start): run `cloud::ask_ephemeral` (or unified `cloud::ask` with `dir: Option<PathBuf>`, writing a temp sketch project ONLY when `dir.is_none()`, while preserving the REAL `self.agent_nada.conversation` across turns!).
+     - **Start → Project persistence**: when `NewStory` opens the new project, DO NOT wipe `self.agent_nada.conversation` or `self.agent_nada.messages` — save the ongoing Start conversation straight into `<new_project_dir>/chat.json`!
+     - **Project reopen persistence**: when opening an existing project, load `chat.json`, call `reset_agy()`, and rehydrate `self.agent_nada.messages` via `conversation.visible_turns()` so past turns are immediately readable!
+     - On `Studio::new` / boot (or preference load): call `nada_agent::warm_agy(...)` when active provider resolves to `Agy` (unless running under unit test / `NADA_FAKE_AI` / headless test without real provider).
+   - **Unmistakable Wall-Clock Thinking, Streaming & Honest Errors**:
+     - Whenever `self.agent_nada.busy()`, `Studio::ui` calls `ctx.request_repaint_after(Duration::from_millis(50))` (so Start, Guide, Kweek, Studio, Stillness ALL animate smoothly!).
+     - Status-bar `(·) Agent Nada` glyph animates from real wall-clock `ctx.input(|i| i.time)` while busy (NOT `position.field.phase_x`!).
+     - Inside the drawer while busy: pulsing Saffron `(·)` dot + live elapsed seconds + clear Dutch phase (`"Leest je stuk…"` → `"Agent Nada denkt na… (3s)"` → `"Past spoor aan…"` / for AGY `"Agent Nada (AGY) denkt na… (3s)"`) + live streamed thinking/text + **`Stop`** button.
+     - **NEVER** put a hardcoded placeholder question in the answer bubble!
+     - If an error occurs (missing key, AGY missing, provider error), display a clear Dutch error box inside the turn with a 1-click **`Instellingen openen`** button.
+   - **Flexible Interactive Drawer UI**:
+     - Header: `(·) Agent Nada`, honest provider pill (`AGY · warm` / `Claude` / `Gemini` / `OpenAI`), `Nieuw` (clears chat & resets warm AGY), `×` collapse.
+     - Inline `Voor / Na / Bewaar / Weggooien` preview strip right inside the drawer when `self.pending_change.is_some()` (and keep a slim preview strip in Studio/Guide when drawer is closed!).
+     - Inside every Agent Nada answer: render clean `ParsedReply::text` followed by clickable **`<nada-optie>`** pill buttons (clicking sends `opt.prompt` straight to Agent Nada!) and 1-click **`<nada-actie>`** pill buttons (clicking executes `self.apply_studio_actions(ctx, vec![act.action])`!).
+     - Live context pill above the input showing what Agent Nada currently sees (e.g. `Start · Inktstreek`, `Kweek · Ritme`, `Guide · Stap 2`, `Studio · Gitaar`).
+     - Boldness toggles (`Subtiel` / `Eigen` / `Vreemd`), single prompt box (`"Vraag Agent Nada iets of geef een opdracht…"`), `Enter` sends (`Shift+Enter` newline), `Ctrl/Cmd+Enter` sends, `Stuur` / `Stop`.
+     - **`Ctrl+L`** toggles/focuses the Agent Nada drawer from **EVERY mode** (Start, Guide, Kweek, Studio, Stillness)!
+     - Asking Agent Nada NEVER switches `self.editor` away from `Devices`/`Notes`/`Paint`! (Keep `Editor::Conversation` removed or redirecting cleanly to opening the drawer so no stale duplicate tab exists.)
+2. **Intent-Aware Main-Screen Inputs (FLEXIBILITEIT)**:
+   - Implement `pub(crate) fn looks_like_agent_intent(text: &str) -> bool` (detects questions like `?`, `wat is`, `wat betekent`, `hoe werkt`, `leg uit`, `waarom`, `kan je`, `kun je`, `help`, `what does`, `how do`, AND DAW/creative requests like `zet me`, `open `, `maak een`, `voeg toe`, `verander`, `speel`, `exporteer`, `master`).
+   - **Start Page** (`obsidian_page.rs`): in `"Of antwoord in je eigen woorden…"`, if `looks_like_agent_intent(&words)` is true, route straight to `self.ask_agent_nada(ctx, words)` (opening the drawer if closed, injecting Start story + last hover info) instead of advancing the 3-step picker!
+   - **Guide Page** (`guide.rs`): replace the old 46px `guide.advice` + `guide.coach_input` chat box with a clean slim footer: quick command/tweak box (`"Open een tool of stel een vraag…"`) that checks local level/tweak routing FIRST and otherwise routes ANY question or musical request straight to `self.ask_agent_nada(ctx, text)` (NO `[Guided Song Blueprint…]` prefix pasted into user messages — `StudioContext` already carries Guide step + mentor level!), plus a crisp `"Vraag Agent Nada →"` button.
+   - **Info View** (`info_view.rs`): clicking `"Vraag Agent Nada →"` opens the persistent drawer, pins `info` into `StudioContext`, and **immediately sends** `format!("Wat doet '{}' precies en wat hoor ik als ik het gebruik?", info.title)` in the SAME persistent thread!
+   - Make sure Info View card clears the right-side Agent Nada drawer cleanly when the drawer is open (anchor inside the remaining workspace rect so Info View NEVER overlaps the Agent Nada drawer!).
+3. **Consistent Plain Dutch Musician Label Pass**:
+   - **Start Page**: `"Lift when you want it to sing"` → `"Houd ingedrukt en laat los — zo klinkt je eerste toon."`; heading `"Agent Nada"` in the 3-step column → `"Eerste klank"`.
+   - **Top Navigation**: clear Dutch mode names & plain Info View tooltips (`Kweek` = spelen & kruisen, `Guide` = stap voor stap opbouwen, `Studio` = volledige DAW).
+   - **Kweek**: plain Dutch labels for the methods/actions (`"Drie ritmevarianten"`, `"Vertak melodie"`, `"Glijdende stemlijn"`, `"Kort refrein"`, `"Gesproken loop"`, `"Laat refrein te laat vallen"`, `"Groeiende vorm"`, `"Kleur de drums"`, `"Spanningsboog"`), keeping exact E8/Quasikristal/Physarum explanations in Info View; add source line (`van: <spoor>`) under `"Jouw lijn"`.
+   - **Klankbeeld**: plain Dutch titles (`"Naklank"`, `"Samenhang"`, `"Diepte & ruimte"`) + 1-line musical takeaway, with acoustic physics tucked into Info View.
+   - **Ear**: `"Tik mee (T)"` / `"Tik mee · T actief"` / `"Til op"`.
+   - **Settings**: `"ASSISTANT"` → `"AGENT NADA"`; consistent Dutch labels in Studio chrome (`Voor` / `Na` / `Bewaar` / `Weggooien`, `Instellingen`, `Nieuw gesprek`) while keeping natural DAW terms (`Mixer`, `Reverb`, `Delay`, `BPM`, `Tracks`, `Loop`, `Devices`, `Field`).
+
+### Part C — Thorough Verification & Regression Tests
+- Add focused tests in `nada-agent` for:
+  1. Warm persistent `agy` stream-json reuse (2 turns share ONE process PID, live `text_delta` + `thinking_delta` streaming, prompt cache continuity, clean `reset_agy` & fast `<1s` cancel with `setsid` grandchild holding stdout open).
+  2. `parse_reply_tags` for `<nada-optie>` + `<nada-actie>` + malformed JSON resilience.
+  3. `Conversation::visible_turns()` round-trip across `save`/`load`.
+- Add headless egui tests in `nada-app` for:
+  1. Agent Nada drawer open by default, `Ctrl+L` toggles/focuses across Start / Guide / Kweek / Studio / Stillness.
+  2. Asking on Start shows live thinking state (NEVER hardcoded `QUESTIONS[turn]`), survives `NewStory` into the opened project, and rehydrates visible turns on project reopen.
+  3. Intent-aware Start input (`"wat betekent dit?"` routes to Agent Nada without consuming a Start picker turn).
+  4. Info View `"Vraag Agent Nada →"` immediately sends in the unified drawer AND Info View card never overlaps the open Agent Nada drawer.
+  5. Clicking a `<nada-optie>` chip sends the prompt and clicking a `<nada-actie>` chip runs the live `StudioAction`.
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app` plus focused `nada-agent` tests!

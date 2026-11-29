@@ -78,7 +78,7 @@ impl Notes {
 }
 
 impl Document {
-    fn new(dir: PathBuf, text: String, session: &Session) -> Self {
+    pub(super) fn new(dir: PathBuf, text: String, session: &Session) -> Self {
         Self::derive(dir, text, session.project.clone(), session.assets().clone())
     }
 

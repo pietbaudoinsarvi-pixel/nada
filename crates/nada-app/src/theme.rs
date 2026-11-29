@@ -189,7 +189,6 @@ pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
 #[derive(Clone, Copy)]
 pub enum Glyph {
     Record,
-    Prompt,
 }
 
 pub fn glyph_button(ui: &mut Ui, glyph: Glyph, active: bool, name: &str) -> egui::Response {
@@ -211,16 +210,6 @@ pub fn paint_glyph(ui: &Ui, center: egui::Pos2, glyph: Glyph, color: Color32) {
     let p = ui.painter();
     match glyph {
         Glyph::Record => p.circle_filled(center, 4.3, color),
-        Glyph::Prompt => p.add(egui::Shape::convex_polygon(
-            vec![
-                center + vec2(0., -8.),
-                center + vec2(8., 0.),
-                center + vec2(0., 8.),
-                center + vec2(-8., 0.),
-            ],
-            color,
-            Stroke::NONE,
-        )),
     };
 }
 

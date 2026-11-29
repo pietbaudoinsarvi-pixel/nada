@@ -226,19 +226,19 @@ impl Studio {
                     MainMode::Guide,
                     Mark::Guide,
                     "Guide",
-                    "Bouw je stuk één muzikale stap tegelijk.",
+                    "Bouw je stuk stap voor stap op.",
                 ),
                 (
                     MainMode::Studio,
                     Mark::Studio,
                     "Studio",
-                    "Bewerk je arrangement, sporen en effecten.",
+                    "Open de volledige studio met tijdlijn, mixer en effecten.",
                 ),
                 (
                     MainMode::Kweek,
                     Mark::Kweek,
                     "Kweek",
-                    "Kruis lijnen en luister naar hun nakomelingen.",
+                    "Speel met ritmes en melodieën en kruis je favoriete lijnen.",
                 ),
             ] {
                 let tab = ui
@@ -421,7 +421,7 @@ impl Studio {
                         self.stop_kweek_audition();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.link("Settings").clicked() {
+                        if ui.link("Instellingen").clicked() {
                             self.open_settings();
                         }
                     });
@@ -429,7 +429,7 @@ impl Studio {
                 }
                 let Some(doc) = self.doc.clone() else {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Settings").clicked() {
+                        if ui.button("Instellingen").clicked() {
                             self.open_settings();
                         }
                     });
@@ -529,7 +529,7 @@ impl Studio {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .button("Settings")
+                        .button("Instellingen")
                         .on_hover_text("Studio settings · Ctrl+,")
                         .clicked()
                     {
@@ -713,126 +713,6 @@ impl Studio {
         }
     }
 
-    pub fn prompt_panel(&mut self, ui: &mut Ui) {
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.max_rect().top(),
-            Stroke::new(1.0_f32, LINE),
-        );
-        ui.add_space(9.);
-        if self.pending_change.is_some() {
-            self.preview_bar(ui);
-            ui.add_space(6.);
-        } else {
-            ui.add_space(2.);
-        }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.;
-            let (mark, _) = ui.allocate_exact_size(vec2(22., 26.), Sense::hover());
-            paint_glyph(ui, mark.center(), Glyph::Prompt, SAFFRON);
-            ui.vertical(|ui| {
-                ui.label(strong("Agent Nada", 14.).color(BONE));
-                ui.label(label("CTRL + L"));
-            });
-            ui.add_space(5.);
-            let enabled = self.doc.is_some();
-            let busy = self.ask_job.is_some();
-            let width = (ui.available_width() - 88. - 196.).max(50.);
-            let answer = ui.add_enabled(
-                enabled && !busy,
-                TextEdit::singleline(&mut self.prompt)
-                    .id(Id::unique("nada_prompt"))
-                    .desired_width(width)
-                    .margin(vec2(11., 9.))
-                    .hint_text(if enabled {
-                        "Ask the AI to change anything in the music or DAW — alternating effects, automation, Guide mode, Field, Master, Export…"
-                    } else {
-                        "Open a project to ask the assistant…"
-                    }),
-            );
-            let enter = answer.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.spacing_mut().item_spacing.x = 2.;
-            for (text, boldness, help) in [
-                ("Subtle", Boldness::Subtle, "Stay close to what is there"),
-                ("Bold", Boldness::Bold, "The assistant's own measure"),
-                ("Strange", Boldness::Strange, "Go further than asked"),
-            ] {
-                if action(ui, text, self.boldness == boldness)
-                    .on_hover_text(help)
-                    .clicked()
-                {
-                    self.boldness = boldness;
-                }
-            }
-            ui.spacing_mut().item_spacing.x = 10.;
-            if busy {
-                if action(ui, "Stop", true).clicked() {
-                    self.cancel_ask();
-                }
-            } else {
-                let send = ui.add_enabled(
-                    enabled,
-                    egui::Button::new(strong("Ask", 13.).color(INK))
-                        .fill(SAFFRON)
-                        .min_size(vec2(65., 37.)),
-                );
-                if send.clicked() || enter {
-                    self.launch_ask(ui.ctx());
-                }
-            }
-        });
-        ui.add_space(5.);
-        ui.horizontal(|ui| {
-            let text = self.status.lines().next().unwrap_or_default();
-            ui.label(
-                RichText::new(text)
-                    .size(11.)
-                    .color(if self.fault { GOLD } else { FAINT }),
-            )
-            .on_hover_text(&self.status);
-            if self.pending {
-                ui.label(small("Saving…"));
-            }
-            // Whisper-quiet vibe word-soup chips when the prompt bar is ready for a spark.
-            if self.doc.is_some()
-                && self.ask_job.is_none()
-                && self.pending_change.is_none()
-                && self.prompt.trim().is_empty()
-            {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("shuffle").size(10.5).color(FAINT))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(0.8, SOFT_LINE)),
-                        )
-                        .on_hover_text("Deal fresh vibe sparks")
-                        .clicked()
-                    {
-                        self.vibe_salt = crate::vibes::fresh_salt();
-                    }
-                    let sparks = crate::vibes::awaken_vibe_chips(self.vibe_salt, 3);
-                    for spark in sparks {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(&spark).size(10.5).color(MUTED))
-                                    .fill(DARK)
-                                    .stroke(Stroke::new(0.8, SOFT_LINE)),
-                            )
-                            .on_hover_text("Click to seed the assistant with this vibe")
-                            .clicked()
-                        {
-                            self.prompt = spark;
-                            ui.ctx()
-                                .memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
-                        }
-                    }
-                });
-            }
-        });
-    }
-
     /// Before and After of the assistant's draft, heard live, kept or discarded in one click.
     pub(crate) fn preview_bar(&mut self, ui: &mut Ui) {
         let Some(change) = &self.pending_change else {
@@ -843,93 +723,42 @@ impl Studio {
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;
-        let nl = self.main_mode == crate::MainMode::Guide;
-        let max_chips = if ui.available_width() < 780. {
-            1
-        } else if ui.available_width() < 1040. {
-            2
-        } else {
-            chips.len()
-        };
         Frame::new()
             .fill(SAFFRON.gamma_multiply(0.16))
             .stroke(Stroke::new(1.0_f32, SAFFRON))
             .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 5))
+            .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
-                    ui.label(label(if nl { "VOORBEELD" } else { "PREVIEW" }));
-                    let pairs = if nl {
-                        [("Voor", false), ("Na", true)]
-                    } else {
-                        [("Before", false), ("After", true)]
-                    };
-                    for (text, after) in pairs {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    for (text, after) in [("Voor", false), ("Na", true)] {
                         if action(ui, text, self.hear_after == after)
-                            .on_hover_text(if after {
-                                "Hear the assistant's draft"
-                            } else {
-                                "Hear the piece as it is"
-                            })
+                            .on_hover_text(if after { "Hoor het voorstel" } else { "Hoor je huidige stuk" })
                             .clicked()
                         {
                             hear = Some(after);
                         }
                     }
-                    ui.add_space(6.);
-                    for chip in chips.iter().take(max_chips) {
-                        Frame::new()
-                            .fill(RAISED)
-                            .corner_radius(9)
-                            .inner_margin(egui::Margin::symmetric(8, 2))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(chip).size(11.).color(BONE))
-                                        .truncate(),
-                                );
-                            })
-                            .response
-                            .on_hover_text(&summary);
+                    if ui.add(egui::Button::new(strong("Bewaar", 13.).color(INK)).fill(SAFFRON))
+                        .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
+                        .clicked()
+                    {
+                        keep = Some(false);
                     }
-                    if chips.len() > max_chips {
-                        ui.label(small(format!("+{}", chips.len() - max_chips)))
-                            .on_hover_text(&summary);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(if nl { "Verwerp" } else { "Discard" }).clicked() {
-                            discard = true;
-                        }
-                        if self.keep_conflict.is_some()
-                            && ui
-                                .button(if nl {
-                                    "Behoud AI-versie"
-                                } else {
-                                    "Keep AI version"
-                                })
-                                .on_hover_text(
-                                    "Keep the draft exactly. Your edit stays in the history.",
-                                )
-                                .clicked()
-                        {
-                            keep = Some(true);
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    strong(if nl { "Behoud" } else { "Keep" }, 13.).color(INK),
-                                )
-                                .fill(SAFFRON)
-                                .min_size(vec2(58., 24.)),
-                            )
-                            .on_hover_text("Keep as one undo step")
+                    discard = ui.button("Weggooien").clicked();
+                    if self.keep_conflict.is_some()
+                        && ui.button("Bewaar AI-versie")
+                            .on_hover_text("Bewaar het hele voorstel. Je eigen bewerking blijft in de geschiedenis.")
                             .clicked()
-                        {
-                            keep = Some(false);
-                        }
-                    });
+                    {
+                        keep = Some(true);
+                    }
                 });
+                let Some(chip) = chips.first() else { return };
+                let extra = chips.len().saturating_sub(1);
+                let label = if extra == 0 { chip.clone() } else { format!("{chip}  +{extra}") };
+                ui.add(egui::Label::new(small(label)).truncate()).on_hover_text(&summary);
             });
         if let Some(after) = hear {
             self.hear_change(after);
@@ -939,7 +768,7 @@ impl Studio {
         }
         if discard {
             self.discard_change();
-            self.notice("Discarded the assistant's change");
+            self.notice("Voorstel weggegooid");
         }
     }
 
@@ -956,7 +785,6 @@ impl Studio {
                 for (text, editor) in [
                     ("Devices", Editor::Devices),
                     ("Piano roll", Editor::Notes),
-                    ("Agent Nada", Editor::Conversation),
                     ("Paint", Editor::Paint),
                 ] {
                     if tab(ui, text, self.editor == editor).clicked() {
@@ -972,20 +800,9 @@ impl Studio {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.editor == Editor::Conversation {
-                        if ui
-                            .add_enabled(self.ask_job.is_none(), egui::Button::new("New chat"))
-                            .on_hover_text("Start over; the piece stays as it is")
-                            .clicked()
-                        {
-                            self.new_chat();
-                        }
-                        if self.ask_job.is_some() {
-                            ui.spinner();
-                            ui.label(small("Working"));
-                        }
-                    } else if self.editor == Editor::Paint {
-                    } else if let Some(track) = &self.track {
+                    if self.editor != Editor::Paint
+                        && let Some(track) = &self.track
+                    {
                         ui.label(label(track.name().to_uppercase()));
                     }
                 });
@@ -997,73 +814,10 @@ impl Studio {
         match self.editor {
             Editor::Devices => self.devices_panel(ui, doc),
             Editor::Notes => self.piano_panel(ui, doc),
-            Editor::Conversation => self.conversation_panel(ui),
             Editor::Paint => self.paint_panel(ui, doc),
         }
     }
 
-    pub(crate) fn conversation_panel(&mut self, ui: &mut Ui) {
-        let busy = self.ask_job.is_some();
-        let last = self.messages.len().saturating_sub(1);
-        frame(INK, 18, 8).show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                ui.set_max_width(740.);
-                if self.messages.is_empty() {
-                    ui.add_space(12.);
-                    ui.label(strong("Talk about the piece", 18.));
-                    ui.add_space(4.);
-                    ui.label(small(if self.chat_restored {
-                        "This project's conversation continues where it left off. New chat starts over."
-                    } else {
-                        "Ask where the arrangement could go next. Every change comes back as a preview to keep or discard."
-                    }));
-                }
-                for (i, message) in self.messages.iter().enumerate() {
-                    ui.add_space(10.);
-                    ui.label(label("YOU"));
-                    ui.label(strong(&message.prompt, 15.));
-                    ui.add_space(9.);
-                    ui.label(label("NADA"));
-                    let streaming = busy && i == last;
-                    if !message.thinking.is_empty() || streaming && message.answer.is_empty() {
-                        Frame::new()
-                            .fill(PANEL)
-                            .corner_radius(6)
-                            .inner_margin(egui::Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                let title = if streaming && message.answer.is_empty() {
-                                    "Thinking…"
-                                } else {
-                                    "Thought"
-                                };
-                                egui::CollapsingHeader::new(small(title))
-                                    .id_salt(("thinking", i))
-                                    .default_open(streaming)
-                                    .show(ui, |ui| {
-                                        if message.thinking.is_empty() {
-                                            ui.spinner();
-                                        } else {
-                                            ui.label(RichText::new(&message.thinking).size(12.).color(MUTED));
-                                        }
-                                    });
-                            });
-                        ui.add_space(4.);
-                    }
-                    for line in &message.actions { ui.label(small(format!("•  {line}"))); }
-                    if !message.answer.is_empty() { ui.label(RichText::new(&message.answer).size(15.)); }
-                    ui.add_space(6.);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.;
-                        if !message.result.is_empty() { ui.label(small(&message.result)); }
-                        if !message.cost.is_empty() { ui.label(label(&message.cost)); }
-                    });
-                    ui.add_space(9.);
-                    ui.separator();
-                }
-            });
-        });
-    }
     pub fn sounds_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.painter().vline(
             ui.max_rect().left(),
@@ -1487,10 +1241,10 @@ impl Studio {
                             .on_hover_text(take.sound.prompt.as_deref().unwrap_or_default());
                         ui.label(small(format!("{seconds:.1} s")));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Discard").clicked() {
+                            if ui.small_button("×").on_hover_text("Weggooien").clicked() {
                                 discard = Some(i);
                             }
-                            if action(ui, "Keep", true)
+                            if action(ui, "Bewaar", true)
                                 .on_hover_text("Add to the project's sounds")
                                 .clicked()
                             {
@@ -2325,7 +2079,7 @@ impl Studio {
         if self.settings {
             let mut open = true;
             let mut save = false;
-            egui::Window::new("Studio settings")
+            egui::Window::new("Instellingen")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
                 .collapsible(false)
@@ -2409,10 +2163,10 @@ impl Studio {
                         "One-bar count-in before recording",
                     );
                     ui.separator();
-                    ui.label(label("ASSISTANT"));
+                    ui.label(label("AGENT NADA"));
                     let provider: AssistantProvider =
                         self.prefs.provider.parse().unwrap_or_default();
-                    ComboBox::from_label("Provider")
+                    ComboBox::from_label("Aanbieder")
                         .selected_text(provider_name(provider))
                         .width(215.)
                         .show_ui(ui, |ui| {
@@ -2436,7 +2190,7 @@ impl Studio {
                     let known = models.iter().find(|(id, _)| *id == self.prefs.model);
                     ComboBox::from_label("Model")
                         .selected_text(match (known, self.prefs.model.is_empty()) {
-                            (_, true) => "Provider default",
+                            (_, true) => "Standaard van aanbieder",
                             (Some((_, name)), _) => name,
                             (None, false) => "Custom",
                         })
@@ -2445,7 +2199,7 @@ impl Studio {
                             ui.selectable_value(
                                 &mut self.prefs.model,
                                 String::new(),
-                                "Provider default",
+                                "Standaard van aanbieder",
                             );
                             for (id, name) in models {
                                 ui.selectable_value(&mut self.prefs.model, (*id).to_owned(), *name);
@@ -2455,20 +2209,20 @@ impl Studio {
                         ui.add(
                             TextEdit::singleline(&mut self.prefs.model)
                                 .desired_width(206.)
-                                .hint_text("Or type a model id"),
+                                .hint_text("Of typ een modelnaam"),
                         );
-                        ui.label(small("Custom model"));
+                        ui.label(small("Eigen model"));
                     });
-                    ComboBox::from_label("Effort")
+                    ComboBox::from_label("Denkdiepte")
                         .selected_text(if self.prefs.effort.is_empty() {
-                            "From configuration"
+                            "Uit instellingen"
                         } else {
                             &self.prefs.effort
                         })
                         .width(215.)
                         .show_ui(ui, |ui| {
                             for (value, title) in [
-                                ("", "From configuration"),
+                                ("", "Uit instellingen"),
                                 ("low", "Low"),
                                 ("medium", "Medium"),
                                 ("high", "High"),
@@ -2479,22 +2233,25 @@ impl Studio {
                             }
                         });
                     ui.separator();
-                    ui.label(label("API KEYS"));
+                    ui.label(label("API-SLEUTELS"));
                     if let Some(keys) = &mut self.api_keys
                         && dialogs::draw_api_keys_section(ui, keys)
                     {
                         keys.refresh();
                     }
                     ui.add_space(9.);
-                    save = action(ui, "Apply settings", true).clicked();
+                    save = action(ui, "Toepassen", true).clicked();
                 });
             if save {
                 self.audio(AudioCommand::Setup(self.prefs.clone()));
                 self.send(Command::SavePreferences(self.prefs.clone()));
                 self.send(Command::RestartAudio);
-                self.notice("Settings applied");
+                self.notice("Instellingen toegepast");
             }
             self.settings = open && !save && !ctx.input(|i| i.key_pressed(Key::Escape));
+            if !self.settings {
+                self.sync_agent_provider();
+            }
         }
     }
 }

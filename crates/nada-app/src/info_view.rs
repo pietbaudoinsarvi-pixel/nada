@@ -104,17 +104,16 @@ impl Studio {
                 Some("F1"),
             );
             ui.separator();
-            let thinking = self.ask_job.is_some() || self.obsidian.agent_busy();
-            let activity = if thinking {
-                self.position.field.phase_x.abs().clamp(0.0, 1.0)
+            let activity = if self.agent_nada.busy() {
+                crate::agent_nada::agent_pulse(ui.ctx())
             } else {
-                0.0
+                0.
             };
             let agent = glyphs::button(
                 ui,
                 Glyph::AgentNada,
                 "Agent Nada",
-                self.agent_open,
+                self.agent_nada.open || self.agent_nada.busy(),
                 activity,
             );
             self.note_hover(
@@ -124,8 +123,7 @@ impl Studio {
                 None,
             );
             if agent.clicked() {
-                self.agent_open = !self.agent_open;
-                self.agent_focus = self.agent_open;
+                self.toggle_agent_nada(ui.ctx());
             }
             let status = self.status.lines().next().unwrap_or_default();
             if !status.is_empty() {
@@ -143,7 +141,12 @@ impl Studio {
         });
     }
 
-    pub(crate) fn show_info_view(&mut self, ctx: &Context, bottom_bar_top: f32) {
+    pub(crate) fn show_info_view(
+        &mut self,
+        ctx: &Context,
+        mut workspace: egui::Rect,
+        bottom_bar_top: f32,
+    ) {
         if !self.info_view {
             self.last_hover_info = None;
             return;
@@ -151,19 +154,23 @@ impl Studio {
         if let Some(info) = &self.hover_info {
             self.last_hover_info = Some(info.clone());
         }
-        let Some(info) = self.last_hover_info.as_ref() else {
+        let Some(info) = self.last_hover_info.clone() else {
             return;
         };
-        let mut ask = false;
-        let (corner, x) = match info.side {
-            CardSide::Left => (Align2::LEFT_BOTTOM, 12.),
-            CardSide::Right => (Align2::RIGHT_BOTTOM, -12.),
+        workspace.max.y = workspace.max.y.min(bottom_bar_top);
+        let workspace = workspace.shrink2(vec2(12., 7.));
+        if workspace.width() < 160. || workspace.height() < 90. {
+            return;
+        }
+        let corner = match info.side {
+            CardSide::Left => Align2::LEFT_BOTTOM,
+            CardSide::Right => Align2::RIGHT_BOTTOM,
         };
-        Area::new(egui::Id::unique("nada_info_view"))
-            .anchor(
-                corner,
-                vec2(x, bottom_bar_top - ctx.content_rect().bottom() - 7.),
-            )
+        let width = workspace.width().min(300.);
+        let ask = Area::new(egui::Id::unique("nada_info_view"))
+            .anchor(corner, Vec2::ZERO)
+            .constrain_to(workspace)
+            .default_width(width)
             .order(Order::Foreground)
             .movable(false)
             .show(ctx, |ui| {
@@ -172,94 +179,30 @@ impl Studio {
                     .stroke(Stroke::new(1., LINE))
                     .inner_margin(12)
                     .show(ui, |ui| {
-                        ui.set_width(276.);
+                        ui.set_width(width - 26.);
                         ui.label(strong(&info.title, 14.));
                         ui.label(RichText::new(&info.body).color(MUTED));
                         if let Some(tip) = &info.tip {
                             ui.label(small(tip));
                         }
-                        ask = ui.link("Vraag Agent Nada →").clicked();
-                    });
-            });
+                        ui.add_enabled(
+                            !self.agent_nada.busy(),
+                            egui::Link::new("Vraag Agent Nada →"),
+                        )
+                        .clicked()
+                    })
+                    .inner
+            })
+            .inner;
         if ask {
-            self.prompt = format!(
-                "Leg uit hoe {} muzikaal werkt in Nada Shesha en hoe ik het creatief kan inzetten.",
+            let question = format!(
+                "Wat doet '{}' precies en wat hoor ik als ik het gebruik?",
                 info.title
             );
-            self.agent_open = true;
-            self.agent_focus = true;
+            self.agent_nada.pinned_info = Some(info);
+            self.open_agent_nada();
+            self.ask_agent_nada(ctx, question);
         }
-    }
-
-    pub(crate) fn agent_window(&mut self, ctx: &Context) {
-        if !self.agent_open {
-            self.agent_focus = false;
-            return;
-        }
-        let id = egui::Id::unique("nada_agent_window");
-        // Earlier versions allowed this window to be collapsed.
-        if let Some(mut state) =
-            egui::collapsing_header::CollapsingState::load(ctx, id.with("collapsing"))
-            && !state.is_open()
-        {
-            state.set_open(true);
-            state.store(ctx);
-        }
-        let mut open = self.agent_open;
-        egui::Window::new("Agent Nada")
-            .id(id)
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(460.)
-            .default_pos(egui::pos2(
-                (ctx.content_rect().right() - 500.).max(16.),
-                88.,
-            ))
-            .show(ctx, |ui| {
-                if self.doc.is_some() {
-                    egui::ScrollArea::vertical()
-                        .max_height(290.)
-                        .show(ui, |ui| self.conversation_panel(ui));
-                    if self.main_mode == MainMode::Kweek || self.stillness {
-                        self.preview_bar(ui);
-                    }
-                } else if let Some(reply) = &self.obsidian.agent_reply {
-                    ui.label(RichText::new(reply).color(MUTED));
-                }
-                let busy = self.ask_job.is_some() || self.obsidian.agent_busy();
-                let prompt_id = egui::Id::unique("nada_agent_text");
-                let submit = !busy
-                    && (self.agent_focus || ctx.memory(|memory| memory.has_focus(prompt_id)))
-                    && ui.input_mut(|input| {
-                        input.consume_key(Modifiers::COMMAND, Key::Enter)
-                            || input.consume_key(Modifiers::CTRL, Key::Enter)
-                    });
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut self.prompt)
-                        .id(prompt_id)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3)
-                        .hint_text("Wat wil je muzikaal onderzoeken?"),
-                );
-                if self.agent_focus {
-                    response.request_focus();
-                }
-                if busy {
-                    if ui.link("Stop").clicked() {
-                        self.cancel_ask();
-                        self.obsidian.cancel_agent();
-                    }
-                } else if (ui.link("Vraag →").clicked() || submit) && !self.prompt.trim().is_empty()
-                {
-                    if self.doc.is_some() {
-                        self.launch_ask(ctx);
-                    } else {
-                        self.ask_from_obsidian(ctx);
-                    }
-                }
-            });
-        self.agent_focus = false;
-        self.agent_open = open;
     }
 }
 
@@ -277,6 +220,13 @@ mod tests {
         studio.main_mode = MainMode::Studio;
         let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(1080., 620.));
         let id = egui::Id::unique("nada_info_view");
+        let requests = crate::agent_nada::mock_worker(&mut studio);
+        let session = studio.agent_nada.conversation.session_id();
+        studio
+            .agent_nada
+            .conversation
+            .record_local_reply("Wat hoor ik?", "Luister naar de inzet.");
+        studio.agent_nada.open = false;
         let mut render = |events| {
             let mut output = ctx.run_ui(
                 RawInput {
@@ -292,7 +242,7 @@ mod tests {
                             ui.interact(rect, egui::Id::unique(title), egui::Sense::click());
                         studio.note_hover(&response, title, "Control help", None);
                     }
-                    studio.show_info_view(&ctx, view.bottom());
+                    studio.show_info_view(&ctx, view, view.bottom());
                 },
             );
             output.textures_delta.clear();
@@ -316,8 +266,23 @@ mod tests {
         render(vec![Event::PointerMoved(link)]);
         render(vec![button(true)]);
         render(vec![button(false)]);
-        assert!(studio.agent_open);
-        assert!(studio.prompt.contains("Right control"));
+        assert!(studio.agent_nada.open);
+        assert!(studio.agent_nada.busy());
+        assert_eq!(
+            studio.agent_nada.messages[0].prompt,
+            "Wat doet 'Right control' precies en wat hoor ik als ik het gebruik?"
+        );
+        assert_eq!(
+            studio.agent_nada.pinned_info.as_ref().unwrap().title,
+            "Right control"
+        );
+        let (request, _) = requests.try_recv().unwrap();
+        assert_eq!(request.conversation.session_id(), session);
+        assert_eq!(request.conversation.visible_turns().len(), 1);
+        assert_eq!(
+            request.direction.studio.hovered_title.as_deref(),
+            Some("Right control")
+        );
     }
 
     #[test]
@@ -351,31 +316,22 @@ mod tests {
             diff: nada_agent::ProjectDiff::between(&doc.text, proposed),
             wrote_full_project: false,
         };
-        for preview in [false, true] {
-            ui.studio.pending_change = preview.then(|| Box::new(change.clone()));
-            for (mode, controls) in [
-                (MainMode::Studio, ["Before", "After"]),
-                (MainMode::Guide, ["Voor", "Na"]),
-            ] {
+        for drawer in [false, true] {
+            ui.studio.agent_nada.open = drawer;
+            ui.studio.pending_change = Some(Box::new(change.clone()));
+            for mode in [MainMode::Studio, MainMode::Guide] {
                 ui.studio.main_mode = mode;
                 ui.draw(vec![]);
                 let frame = ui.draw(vec![]);
                 let card = card(&ui.ctx);
-                let prompt = ui
-                    .ctx
-                    .read_response(egui::Id::unique("nada_prompt"))
-                    .unwrap();
-                assert!(
-                    card.bottom() < prompt.rect.top(),
-                    "{mode:?}, preview={preview}"
-                );
-                if preview {
-                    for control in controls {
-                        assert!(
-                            card.bottom() < text_rect(&frame, control).top(),
-                            "{control}"
-                        );
-                    }
+                for control in ["Voor", "Na", "Bewaar", "Weggooien"] {
+                    assert!(
+                        !card.intersects(text_rect(&frame, control)),
+                        "{mode:?}, {control}"
+                    );
+                }
+                if drawer {
+                    assert!(card.right() < text_rect(&frame, "(·) Agent Nada").left());
                 }
             }
         }
@@ -385,119 +341,6 @@ mod tests {
             ui.draw(vec![]);
             let frame = ui.draw(vec![]);
             assert!(card(&ui.ctx).bottom() < text_rect(&frame, "Tik").top());
-        }
-    }
-
-    #[test]
-    fn agent_window_reopens_old_collapsed_state_and_cannot_collapse_again() {
-        use egui::collapsing_header::CollapsingState;
-
-        let mut ui = TestUi::new();
-        let window = egui::Id::unique("nada_agent_window");
-        let collapsing = window.with("collapsing");
-        let mut state = CollapsingState::load_with_default_open(&ui.ctx, collapsing, false);
-        state.set_open(false);
-        state.store(&ui.ctx);
-        ui.studio.agent_open = true;
-        ui.studio.agent_focus = true;
-        ui.draw(vec![]);
-        assert!(!ui.studio.agent_focus);
-        assert!(
-            CollapsingState::load(&ui.ctx, collapsing)
-                .unwrap()
-                .is_open()
-        );
-
-        ui.draw(vec![]);
-        let rect = egui::AreaState::load(&ui.ctx, window).unwrap().rect();
-        let title = egui::pos2(rect.center().x, rect.top() + 12.);
-        ui.click(title);
-        ui.click(title);
-        assert!(
-            CollapsingState::load(&ui.ctx, collapsing)
-                .unwrap()
-                .is_open()
-        );
-        ui.draw(vec![]);
-        assert!(ui.studio.editor_keys(&ui.ctx));
-    }
-
-    #[test]
-    fn hover_captures_title_body_and_tip() {
-        let ctx = Context::default();
-        let render = |ui: &mut Ui| {
-            let response = ui.label("Depth");
-            (
-                response.rect.center(),
-                hover_info(&response, "Depth", "Balance", Some("Night")),
-            )
-        };
-        let mut at = egui::Pos2::ZERO;
-        ctx.run_ui(RawInput::default(), |ui| at = render(ui).0)
-            .textures_delta
-            .clear();
-        ctx.run_ui(
-            RawInput {
-                events: vec![Event::PointerMoved(at)],
-                ..Default::default()
-            },
-            |ui| {
-                let info = render(ui).1.unwrap();
-                assert_eq!(info.title, "Depth");
-                assert_eq!(info.body, "Balance");
-                assert_eq!(info.tip.as_deref(), Some("Night"));
-            },
-        )
-        .textures_delta
-        .clear();
-    }
-
-    #[test]
-    fn control_and_command_enter_send_from_the_focused_agent_prompt() {
-        use std::sync::mpsc;
-        let ctx = Context::default();
-        let icon = ctx.load_texture(
-            "agent test",
-            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
-            egui::TextureOptions::NEAREST,
-        );
-        let mut studio = Studio::with_workers(
-            icon,
-            mpsc::channel().0,
-            mpsc::channel().1,
-            mpsc::channel().0,
-            mpsc::channel().1,
-        );
-        studio.prefs.provider.clear();
-        studio.agent_open = true;
-        for (mode, modifiers) in [
-            (MainMode::Studio, Modifiers::CTRL),
-            (MainMode::Kweek, Modifiers::COMMAND),
-        ] {
-            studio.main_mode = mode;
-            studio.agent_focus = true;
-            studio.prompt = "Hoe klinkt deze lijn?".into();
-            studio.obsidian.agent_reply = None;
-            ctx.run_ui(RawInput::default(), |_| studio.agent_window(&ctx))
-                .textures_delta
-                .clear();
-            ctx.run_ui(
-                RawInput {
-                    events: vec![Event::Key {
-                        key: Key::Enter,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                    }],
-                    ..RawInput::default()
-                },
-                |_| studio.agent_window(&ctx),
-            )
-            .textures_delta
-            .clear();
-            assert!(studio.prompt.is_empty());
-            assert!(studio.obsidian.agent_reply.is_some());
         }
     }
 

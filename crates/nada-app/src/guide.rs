@@ -143,12 +143,11 @@ pub struct SongBlueprint {
 
 pub struct GuideState {
     pub spark_input: String,
-    pub coach_input: String,
+    pub quick_input: String,
     pub sketch_prompt: String,
     pub blueprint: Option<SongBlueprint>,
     pub step_index: usize,
     pub detour: Option<(String, String, FocusKind)>,
-    pub advice: String,
     pub last_applied: Option<String>,
     /// Name of the currently live-auditioned (`Proefluister`) choice card, if any.
     pub auditioning_card: Option<String>,
@@ -164,12 +163,11 @@ impl Default for GuideState {
     fn default() -> Self {
         Self {
             spark_input: String::new(),
-            coach_input: String::new(),
+            quick_input: String::new(),
             sketch_prompt: "Indiase bansuri solo met vloeiende meend".into(),
             blueprint: None,
             step_index: 0,
             detour: None,
-            advice: "Vertel wat voor nummer je wilt maken — ik bouw een plan op maat en leer je stap voor stap muziek maken in Nada Shesha. Zeg het direct als iets te simpel of juist te diep gaat.".into(),
             last_applied: None,
             auditioning_card: None,
             audition_started_play: false,
@@ -963,11 +961,6 @@ impl Studio {
         self.guide.step_index = target_step;
         self.guide.detour = None;
         self.guide.last_applied = None;
-        self.guide.advice = format!(
-            "Project '{name}' staat open met {} sporen ({}). Ik heb een passend bouwplan klaargezet — draai direct aan de zielknoppen, proefluister een extra laag of typ onderaan wat je wilt aanpassen.",
-            p.order.len(),
-            p.order.join(", "),
-        );
     }
 
     /// Build and launch a tailored Guide Song Blueprint from a creative vision prompt.
@@ -1051,11 +1044,6 @@ impl Studio {
             }
             mutated = true;
         }
-        self.guide.advice = format!(
-            "Bouwplan klaar ({} stappen) voor \"{}\". Proefluister elke optie eerst voordat je hem vastzet!",
-            bp.steps.len(),
-            bp.vision,
-        );
         self.guide.blueprint = Some(bp);
         self.guide.step_index = 1;
         self.guide.detour = None;
@@ -1078,10 +1066,19 @@ impl Studio {
         if let Some((title, _, _)) = &self.guide.detour {
             return Some(format!("Tweak: {title}"));
         }
-        self.guide.blueprint.as_ref().map(|bp| {
-            let idx = self.guide.step_index.min(bp.steps.len().saturating_sub(1));
-            format!("{}/{} {}", idx + 1, bp.steps.len(), bp.steps[idx].title)
-        })
+        self.guide.blueprint.as_ref().map_or_else(
+            || (self.main_mode == MainMode::Guide).then(|| "Stap 1 · Begin".into()),
+            |bp| {
+                let idx = self.guide.step_index.min(bp.steps.len().saturating_sub(1));
+                format!(
+                    "Stap {}/{} · {}",
+                    idx + 1,
+                    bp.steps.len(),
+                    bp.steps[idx].title
+                )
+                .into()
+            },
+        )
     }
 
     pub(crate) fn guide_focus_from_name(&mut self, focus: &str, doc: &Arc<Document>) {
@@ -1110,7 +1107,7 @@ impl Studio {
             _ => {
                 if let Some((title, body, kind, advice)) = route_tweak_request(&low, &doc.project) {
                     self.guide.detour = Some((title, body, kind));
-                    self.guide.advice = advice;
+                    self.notice(advice);
                 } else {
                     self.guide.detour = None;
                 }
@@ -1224,22 +1221,15 @@ impl Studio {
 
     /// Full single-focus `Guide` creation sanctuary.
     pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
-        if self.running
-            || self.ask_job.is_some()
-            || self.master_job.is_some()
-            || self.audio_capture.is_some()
-        {
+        if self.running || self.master_job.is_some() || self.audio_capture.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, DARK);
 
         let ribbon_h = 56.0;
-        let bottom_h = if self.pending_change.is_some() {
-            174.0
-        } else {
-            124.0
-        };
+        let show_preview = self.pending_change.is_some() && !self.agent_nada.open;
+        let bottom_h = if show_preview { 106.0 } else { 48.0 };
         let ribbon = Rect::from_min_max(full.min, pos2(full.right(), full.top() + ribbon_h));
         let coach_bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bottom_h), full.max);
         let stage_area = Rect::from_min_max(
@@ -1617,131 +1607,49 @@ impl Studio {
             },
         );
 
-        // --- 4. Bottom Comprehensive Guidance & Tweak Bar ---
         ui.painter().rect_filled(coach_bar, 0.0, PANEL);
         ui.painter()
             .hline(coach_bar.x_range(), coach_bar.top(), Stroke::new(1.0, LINE));
         ui.scope_builder(
             UiBuilder::new()
-                .id_salt("guide_coach_bar")
-                .max_rect(coach_bar.shrink2(vec2(18.0, 8.0))),
+                .id_salt("guide_quick_input")
+                .max_rect(coach_bar.shrink2(vec2(14.0, 7.0))),
             |ui| {
-                if self.pending_change.is_some() {
+                if show_preview {
                     self.preview_bar(ui);
                     ui.add_space(4.0);
                 }
-                let shown_advice = if self.ask_job.is_some() {
-                    self.messages
-                        .last()
-                        .map(|m| m.answer.trim())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("AI-mentor denkt en bouwt mee…")
-                } else {
-                    self.guide.advice.as_str()
-                };
-                ScrollArea::vertical()
-                    .id_salt("guide_advice_scroll")
-                    .max_height(46.0)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(shown_advice).size(12.0).color(MUTED));
-                    });
-                ui.add_space(6.0);
-                let mut submit_guide = false;
-                let mut submit_ai = false;
+                let mut local_first = false;
+                let mut ask = false;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let box_w = (ui.available_width() - 265.0).max(180.0);
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.guide.coach_input)
-                            .id(Id::unique("nada_prompt"))
-                            .desired_width(box_w)
-                            .margin(vec2(10.0, 7.0))
-                            .hint_text(
-                                "Vraag de AI ALLES in de DAW (effecten, automation, export, master, of 'zet me om naar studio mode')…",
-                            ),
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    let response = ui.add(
+                        TextEdit::singleline(&mut self.guide.quick_input)
+                            .id(Id::unique("guide_quick_input"))
+                            .desired_width((ui.available_width() - 232.).max(75.))
+                            .margin(vec2(8., 6.))
+                            .hint_text("Open een tool of stel een vraag…"),
                     );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let trimmed = self.guide.coach_input.trim();
-                        if trimmed.split_whitespace().count() <= 3
-                            && detect_level_command(trimmed).is_some()
-                        {
-                            submit_guide = true;
-                        } else {
-                            submit_ai = true;
-                        }
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(strong("Tweak-paneel", 12.0).color(GUIDE_CYAN))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0, GUIDE_CYAN)),
-                        )
-                        .on_hover_text("Open direct het lokale bedieningspaneel voor een effect, instrument of tool")
-                        .clicked()
-                    {
-                        submit_guide = true;
-                    }
-                    if self.ask_job.is_some() {
-                        if action(ui, "▪ Stop", true)
-                            .on_hover_text("Stop het lopende AI-verzoek")
-                            .clicked()
-                        {
-                            self.cancel_ask();
-                        }
-                    } else if ui
-                        .add(
-                            egui::Button::new(strong("Vraag Agent Nada", 12.0).color(GUIDE_GOLD))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0, SAFFRON)),
-                        )
-                        .on_hover_text(
-                            "Laat de AI-agent alles in het nummer én de DAW aanpassen (inclusief effecten, automation, export, master of switch naar Studio)",
-                        )
-                        .clicked()
-                    {
-                        submit_ai = true;
-                    }
+                    local_first = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    local_first |= ui.button("Open tool").clicked();
+                    ask = ui.link("Vraag Agent Nada →").clicked();
                 });
-                let text = self.guide.coach_input.trim().to_owned();
-                if submit_guide && !text.is_empty() {
-                    if let Some((new_lvl, reply)) = detect_level_command(&text) {
-                        self.set_mentor_level(new_lvl);
-                        self.guide.advice = reply.into();
-                        self.guide.coach_input.clear();
-                    } else if let Some((dt, db, df, advice)) =
-                        route_tweak_request(&text, &doc.project)
-                    {
-                        self.stop_guide_audition();
-                        self.guide.detour = Some((dt, db, df));
-                        self.guide.advice = advice;
-                        self.guide.coach_input.clear();
-                        self.reward_mentor_xp(1);
-                    } else {
-                        submit_ai = true;
-                    }
+                if !local_first && !ask {
+                    return;
                 }
-                if submit_ai && !text.is_empty() {
-                    if self.ask_job.is_some() {
-                        self.guide.advice =
-                            "Even geduld — de AI-mentor rondt eerst het huidige verzoek af (of klik ▪ Stop)."
-                                .into();
-                    } else {
-                        self.stop_guide_audition();
-                        let lvl_name = self.mentor_level().label();
-                        let context_prefix = self.guide.blueprint.as_ref().map_or_else(
-                            || format!("[Guide Mode | Mentor level: {lvl_name}. Answer in clear Dutch, teach why, and propose/apply concrete Nada Shesha changes when requested.]\n\n"),
-                            |bp| {
-                                let step = &bp.steps[self.guide.step_index.min(bp.steps.len() - 1)];
-                                format!(
-                                    "[Guided Song Blueprint: {} | Step: {} — {} | Mentor level: {lvl_name}]\n\
-                                     Respond in clear Dutch adapted to mentor level {lvl_name}, explain musical choices/effects, mention optional DSPs outside the plan when helpful, and edit project.toml cleanly (including full-song sections and volume/filter automation when asked).\n\n",
-                                    bp.vision, step.title, step.doing_now
-                                )
-                            },
-                        );
-                        self.guide.advice = format!("Verzoek aan AI-mentor gestuurd: \"{text}\"");
-                        self.guide.coach_input.clear();
-                        self.send_guided_ai(ui.ctx(), doc, format!("{context_prefix}{text}"));
+                let text = self.guide.quick_input.trim().to_owned();
+                if text.is_empty() {
+                    if ask {
+                        self.open_agent_nada();
+                    }
+                    return;
+                }
+                if local_first && self.route_guide_quick_input(doc, &text) {
+                    self.guide.quick_input.clear();
+                } else {
+                    self.stop_guide_audition();
+                    if self.ask_agent_nada(ui.ctx(), text) {
+                        self.guide.quick_input.clear();
                     }
                 }
             },
@@ -1829,41 +1737,30 @@ impl Studio {
         }
     }
 
-    fn send_guided_ai(&mut self, ctx: &Context, doc: &Arc<Document>, prompt: String) {
-        if prompt.is_empty() || self.ask_job.is_some() {
-            return;
+    fn route_guide_quick_input(&mut self, doc: &Document, text: &str) -> bool {
+        let lower = text.to_lowercase();
+        if (lower.split_whitespace().count() <= 3 || lower.contains("mentor"))
+            && !lower.contains('?')
+            && let Some((level, reply)) = detect_level_command(&lower)
+        {
+            self.set_mentor_level(level);
+            self.notice(reply);
+            return true;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let direction = nada_agent::Direction {
-            provider: self.prefs.provider.parse().unwrap_or_default(),
-            boldness: self.boldness,
-            studio: self.studio_context(doc),
-            preview_only: true,
-        };
-        let job = cloud::ask(
-            ctx.clone(),
-            doc.dir.clone(),
-            self.conversation.clone(),
-            prompt.clone(),
-            self.prefs.clone(),
-            direction,
-            cancel.clone(),
-        );
-        let display_prompt = prompt
-            .rsplit("\n\n")
-            .next()
-            .unwrap_or(&prompt)
-            .trim()
-            .to_owned();
-        self.messages.push(Message {
-            prompt: display_prompt,
-            thinking: String::new(),
-            answer: String::new(),
-            actions: Vec::new(),
-            cost: String::new(),
-            result: String::new(),
-        });
-        self.ask_job = Some((job, cancel));
+        let explicit_open = lower.starts_with("open ") || lower.starts_with("toon ");
+        let bare_tool = lower.split_whitespace().count() <= 3
+            && !crate::agent_nada::looks_like_agent_intent(&lower);
+        if (explicit_open || bare_tool)
+            && !lower.contains('?')
+            && let Some((title, body, focus, hint)) = route_tweak_request(text, &doc.project)
+        {
+            self.stop_guide_audition();
+            self.guide.detour = Some((title, body, focus));
+            self.notice(hint);
+            self.reward_mentor_xp(1);
+            return true;
+        }
+        false
     }
 
     fn guide_spark_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -3105,7 +3002,7 @@ impl Studio {
                         }
                         if ui
                             .add_enabled(
-                                self.ask_job.is_none(),
+                                !self.agent_nada.busy(),
                                 egui::Button::new(
                                     RichText::new("Laat AI brug & variaties componeren")
                                         .size(11.5)
@@ -3117,9 +3014,8 @@ impl Studio {
                             .clicked()
                         {
                             self.stop_guide_audition();
-                            self.send_guided_ai(
+                            self.ask_agent_nada(
                                 ui.ctx(),
-                                doc,
                                 "Bouw dit uit tot een compleet, spannend nummer van 48 tot 64 maten met een echte brug/variatie, levende volume- en filter-automation per spoor zodat er elke 4 tot 8 maten iets beweegt, en één sterk Wekker-drempelmoment. Leg kort in het Nederlands uit wat je deed.".into(),
                             );
                         }

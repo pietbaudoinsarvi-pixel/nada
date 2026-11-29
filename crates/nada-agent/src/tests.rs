@@ -102,119 +102,269 @@ fn agy_fixture(project: &ProjectDir, script: &str) -> Messages {
 }
 
 #[cfg(unix)]
+static AGY_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+fn agy_conversation_turn(
+    conversation: &mut Conversation,
+    dir: &ProjectDir,
+    api: &Messages,
+    prompt: &str,
+    emit: impl FnMut(Update),
+    cancel: Option<&AtomicBool>,
+) -> Result<Outcome> {
+    conversation.run_controlled(
+        &dir.0,
+        prompt,
+        api,
+        &Direction {
+            studio: StudioContext {
+                surface: Some("Start".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        |_| panic!("AGY text turn cannot call generation"),
+        emit,
+        cancel,
+    )
+}
+
+#[cfg(unix)]
 #[test]
-fn agy_retries_a_rejected_model_and_emits_only_the_answer() {
+fn agy_retries_a_rejected_model_and_reuses_the_fallback() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
     let dir = ProjectDir::new();
     let original = dir.text();
-    let api = agy_fixture(
+    let mut api = agy_fixture(
         &dir,
         r#"
-[ "$1 $2 $3 $4 $5 $6" = "--print --output-format text --mode plan --disable-slash-commands" ] || exit 5
+[ "$1 $2 $3 $4 $5 $6" = "--print= --input-format stream-json --output-format stream-json --disable-slash-commands" ] || exit 5
+[ "$NO_COLOR" = "1" ] && [ "$PWD" = "${TMPDIR:-/tmp}" ] || exit 6
 shift 6
 if [ "$1" = "--model" ]; then
-    [ "$2" = "gemini-4-neon" ] || exit 6
-    : > "$0.rejected"
+    [ "$2" = "gemini-4-neon" ] || exit 7
     echo "Unknown model gemini-4-neon" >&2
+    echo "rejected" >> "$0.rejected"
     exit 2
 fi
-[ "$#" = 0 ] || exit 7
-case "$(cat)" in
-    *'Agent Nada'*'Current project.toml:'*'How do I hear the wood?'*) ;;
-    *) exit 8 ;;
-esac
-echo "diagnostic log" >&2
-printf '\nListen for the ring after the lift.\n'
+[ "$*" = "--effort high" ] || exit 8
+printf '%s\n' '{"event":"init","conversation_id":"test","init":{}}'
+while IFS= read -r turn; do
+    case "$turn" in
+        *'Current project.toml:'*'How do I hear the wood?'*) ;;
+        *) exit 9 ;;
+    esac
+    echo "$$" >> "$0.pid"
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Listen for the ring after the lift."}}'
+done
 "#,
     );
-    let mut events = Vec::new();
-    let answer = Conversation::default()
-        .run_controlled(
-            &dir.0,
-            "How do I hear the wood?",
+    api.effort = "high".into();
+    let mut conversation = Conversation::default();
+    for _ in 0..2 {
+        let mut events = Vec::new();
+        let answer = agy_conversation_turn(
+            &mut conversation,
+            &dir,
             &api,
-            &Direction::default(),
-            |_| panic!("AGY text turn cannot call generation"),
+            "How do I hear the wood?",
             |event| events.push(event),
             None,
         )
         .unwrap();
-    assert!(dir.0.join("agy.rejected").is_file());
-    assert_eq!(answer.answer, "Listen for the ring after the lift.");
-    assert!(matches!(&events[0], Update::Event(Event::Text(text)) if *text == answer.answer));
-    assert!(matches!(&events[1], Update::Event(Event::Final(text)) if *text == answer.answer));
-    assert_eq!(dir.text(), original);
-}
-
-#[cfg(unix)]
-#[test]
-fn agy_receives_a_large_prompt_on_stdin_with_no_prompt_arguments() {
-    let dir = ProjectDir::new();
-    let api = agy_fixture(
-        &dir,
-        r#"
-[ "$#" = 6 ] || exit 5
-dd if=/dev/zero bs=1024 count=192 2>/dev/null | tr '\000' x >&2
-[ "$(wc -c)" -gt 262144 ] || exit 6
-printf 'Received the complete prompt.\n'
-"#,
+        assert_eq!(answer.answer, "Listen for the ring after the lift.");
+        assert!(matches!(&events[0], Update::Event(Event::Text(text)) if *text == answer.answer));
+        assert!(matches!(&events[1], Update::Event(Event::Final(text)) if *text == answer.answer));
+    }
+    assert_eq!(
+        fs::read_to_string(dir.0.join("agy.rejected"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
     );
-    let message =
-        json!({"role": "user", "content": [{"type": "text", "text": "p".repeat(262_144)}]});
-    let mut events = Vec::new();
-    agy::turn(
-        api.agy.as_deref().unwrap(),
-        "auto",
-        &json!([]),
-        &[message],
-        &mut |event| events.push(event),
-        None,
-    )
-    .unwrap();
-    assert!(matches!(
-        events.as_slice(),
-        [Update::Event(Event::Text(answer))] if answer == "Received the complete prompt."
-    ));
+    let pids = fs::read_to_string(dir.0.join("agy.pid")).unwrap();
+    let pids = pids.lines().collect::<Vec<_>>();
+    assert_eq!(pids[0], pids[1]);
+    assert_eq!(dir.text(), original);
+    reset_agy();
 }
 
 #[cfg(unix)]
 #[test]
-fn cancelling_while_agy_is_running_returns_without_an_answer() {
+fn agy_prewarms_streams_deltas_reuses_one_process_and_resets() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    reset_agy();
     let dir = ProjectDir::new();
     let mut api = agy_fixture(
         &dir,
         r#"
+echo $$ >> "$0.pids"
+echo 'non-JSON diagnostic on stdout'
+printf '%s\n' '{"event":"init","conversation_id":"mock","init":{}}'
+count=0
+while IFS= read -r turn; do
+    count=$((count + 1))
+    printf '%s\n' "$turn" >> "$0.input"
+    case "$count" in
+        1) printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","thinking_delta":"Luistert."}}' ;;
+        *) printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","thought_delta":"Denkt verder."}}' ;;
+    esac
+    printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Hoor "}}'
+    for attempt in $(seq 1 100); do
+        [ -f "$0.ack.$count" ] && break
+        sleep 0.02
+    done
+    [ -f "$0.ack.$count" ] || exit 12
+    printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"de staart."}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Hoor de staart.","usage":{"input_tokens":100,"output_tokens":8,"cache_read_input_tokens":89}}}'
+done
+"#,
+    );
+    api.model.clear();
+    agy::warm_binary(api.agy.as_deref().unwrap());
+    assert!(agy_is_warm());
+    let first_pid = fs::read_to_string(dir.0.join("agy.pids")).unwrap();
+    assert_eq!(first_pid.lines().count(), 1);
+
+    let mut conversation = Conversation::default();
+    for (index, prompt) in ["Eerste vraag", "Nieuwe vraag"].into_iter().enumerate() {
+        let mut updates = Vec::new();
+        let outcome = agy_conversation_turn(
+            &mut conversation,
+            &dir,
+            &api,
+            prompt,
+            |update| {
+                if matches!(&update, Update::Event(Event::Text(chunk)) if chunk == "Hoor ") {
+                    fs::write(dir.0.join(format!("agy.ack.{}", index + 1)), "").unwrap();
+                }
+                updates.push(update);
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            matches!(&updates[0], Update::Thinking(thinking) if thinking == ["Luistert.", "Denkt verder."][index])
+        );
+        assert!(matches!(&updates[2], Update::Event(Event::Text(text)) if text == "de staart."));
+        assert_eq!(outcome.answer, "Hoor de staart.");
+        assert_eq!(outcome.usage.cache_read_input_tokens, 89);
+    }
+    let input = fs::read_to_string(dir.0.join("agy.input")).unwrap();
+    let lines = input
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2);
+    let prompt = |index: usize| {
+        assert_eq!(lines[index]["event"], "user");
+        lines[index]["message"]["content"].as_str().unwrap()
+    };
+    assert!(prompt(0).contains("Be Agent Nada") && prompt(0).contains("Eerste vraag"));
+    assert!(prompt(1).contains("Nieuwe vraag") && prompt(1).contains("Active workspace: Start"));
+    assert!(!prompt(1).contains("Be Agent Nada") && !prompt(1).contains("Eerste vraag"));
+    assert!(!prompt(1).contains("Hoor de staart."));
+    assert_eq!(prompt(1).matches("Current project.toml:").count(), 1);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("agy.pids")).unwrap(),
+        first_pid
+    );
+
+    let pid: libc::pid_t = first_pid.trim().parse().unwrap();
+    reset_agy();
+    assert!(!agy_is_warm());
+    // SAFETY: the fixture recorded the PID of our already reaped child.
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+    agy_conversation_turn(
+        &mut conversation,
+        &dir,
+        &api,
+        "Na opnieuw starten",
+        |_| {},
+        None,
+    )
+    .unwrap();
+    let input = fs::read_to_string(dir.0.join("agy.input")).unwrap();
+    let reset_turn: Value = serde_json::from_str(input.lines().last().unwrap()).unwrap();
+    let reset_prompt = reset_turn["message"]["content"].as_str().unwrap();
+    assert!(reset_prompt.contains("Eerste vraag") && reset_prompt.contains("Nieuwe vraag"));
+    assert!(reset_prompt.contains("Na opnieuw starten") && reset_prompt.contains("Be Agent Nada"));
+    assert_eq!(reset_prompt.matches("Active workspace: Start").count(), 1);
+    assert_ne!(
+        fs::read_to_string(dir.0.join("agy.pids"))
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+        first_pid.trim()
+    );
+
+    let mut unrelated = Conversation::default();
+    agy_conversation_turn(&mut unrelated, &dir, &api, "Ander project", |_| {}, None).unwrap();
+    let input = fs::read_to_string(dir.0.join("agy.input")).unwrap();
+    let unrelated: Value = serde_json::from_str(input.lines().last().unwrap()).unwrap();
+    let unrelated = unrelated["message"]["content"].as_str().unwrap();
+    assert!(unrelated.contains("Be Agent Nada") && unrelated.contains("Ander project"));
+    assert!(!unrelated.contains("Eerste vraag"));
+    assert_eq!(
+        fs::read_to_string(dir.0.join("agy.pids"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    reset_agy();
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_receives_a_large_ndjson_line_without_prompt_arguments() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = ProjectDir::new();
+    let mut api = agy_fixture(
+        &dir,
+        r#"
+[ "$#" = 6 ] || exit 5
+printf '%s\n' '{"event":"init","conversation_id":"test","init":{}}'
+dd if=/dev/zero bs=1024 count=192 2>/dev/null | tr '\000' x >&2
+IFS= read -r line
+[ "${#line}" -gt 262144 ] || exit 6
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Received the complete prompt."}}'
+"#,
+    );
+    api.model = "auto".into();
+    let outcome = agy_conversation_turn(
+        &mut Conversation::default(),
+        &dir,
+        &api,
+        &"p".repeat(262_144),
+        |_| {},
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome.answer, "Received the complete prompt.");
+    reset_agy();
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_while_agy_is_running_kills_its_process_group() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = ProjectDir::new();
+    let mut api = agy_fixture(
+        &dir,
+        r#"
+printf '%s\n' '{"event":"init","conversation_id":"test","init":{}}'
+IFS= read -r turn
 sleep 30 &
 printf '%s\n' "$!" > "$0.started"
 wait
 "#,
     );
     api.model = "auto".into();
-    let cancel = AtomicBool::new(false);
-    let begin = std::time::Instant::now();
-    let outcome = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !fs::metadata(dir.0.join("agy.started")).is_ok_and(|file| file.len() > 0)
-                && begin.elapsed() < Duration::from_secs(2)
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            cancel.store(true, Ordering::Relaxed);
-        });
-        Conversation::default().run_controlled(
-            &dir.0,
-            "Listen",
-            &api,
-            &Direction::default(),
-            |_| unreachable!(),
-            |event| {
-                assert!(!matches!(
-                    event,
-                    Update::Event(Event::Text(_) | Event::Final(_))
-                ))
-            },
-            Some(&cancel),
-        )
-    });
+    let (outcome, latency) = cancel_fixture(&dir, &api);
     let descendant = fs::read_to_string(dir.0.join("agy.started")).unwrap();
     let pid = descendant.trim();
     let status = std::process::Command::new("ps")
@@ -229,22 +379,42 @@ wait
         panic!("AGY descendant was still running after cancellation");
     }
     assert!(outcome.err().unwrap().contains("Stopped assistant request"));
-    assert!(begin.elapsed() < Duration::from_secs(3));
+    assert!(latency < Duration::from_secs(1), "Stop took {latency:?}");
+    assert!(!agy_is_warm());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn cancelling_agy_returns_promptly_with_stdout_held_by_a_new_session() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
     let dir = ProjectDir::new();
     let api = agy_fixture(
         &dir,
         r#"
-setsid sh -c 'printf "%s\n" "$$" > "$1"; exec sleep 2' sh "$0.started" 2>/dev/null &
+printf '%s\n' '{"event":"init","conversation_id":"test","init":{}}'
+IFS= read -r turn
+setsid sh -c 'printf "%s\n" "$$" > "$1"; exec sleep 5' sh "$0.started" 2>/dev/null &
+wait
 "#,
     );
+    let (outcome, latency) = cancel_fixture(&dir, &api);
+    let pid = fs::read_to_string(dir.0.join("agy.started"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: the fixture recorded the PID of its own detached sleeper.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(outcome.err().unwrap().contains("Stopped assistant request"));
+    assert!(latency < Duration::from_secs(1), "Stop took {latency:?}");
+    assert!(!agy_is_warm());
+}
+
+#[cfg(unix)]
+fn cancel_fixture(dir: &ProjectDir, api: &Messages) -> (Result<Outcome>, Duration) {
     let cancel = AtomicBool::new(false);
     let marker = dir.0.join("agy.started");
-    let (outcome, cancelled_at) = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let signal = scope.spawn(|| {
             let start = std::time::Instant::now();
             while !fs::metadata(&marker).is_ok_and(|file| file.len() > 0)
@@ -256,23 +426,21 @@ setsid sh -c 'printf "%s\n" "$$" > "$1"; exec sleep 2' sh "$0.started" 2>/dev/nu
             cancel.store(true, Ordering::Relaxed);
             now
         });
-        let outcome = Conversation::default().run_controlled(
-            &dir.0,
+        let outcome = agy_conversation_turn(
+            &mut Conversation::default(),
+            dir,
+            api,
             "Listen",
-            &api,
-            &Direction::default(),
-            |_| unreachable!(),
-            |_| {},
+            |event| {
+                assert!(!matches!(
+                    event,
+                    Update::Event(Event::Text(_) | Event::Final(_))
+                ));
+            },
             Some(&cancel),
         );
-        (outcome, signal.join().unwrap())
-    });
-    let latency = cancelled_at.elapsed();
-    let pid = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
-    // SAFETY: the fixture recorded the PID of its own detached sleeper.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    assert!(outcome.err().unwrap().contains("Stopped assistant request"));
-    assert!(latency < Duration::from_secs(1), "Stop took {latency:?}");
+        (outcome, signal.join().unwrap().elapsed())
+    })
 }
 
 fn start() -> Value {
@@ -1482,6 +1650,108 @@ fn earlier_snapshots_and_thinking_are_condensed_and_the_chat_survives_a_restart(
 }
 
 #[test]
+fn visible_turns_restore_questions_answers_and_chips_from_saved_and_legacy_chat() {
+    let dir = ProjectDir::new();
+    let blocks = |role: &str, texts: &[&str]| {
+        json!({
+            "role":role, "content":texts.iter().map(|text| json!({"type":"text","text":text})).collect::<Vec<_>>()
+        })
+    };
+    let raw = r#"Hoor de naklank. <nada-optie label="Langer">Maak de staart langer</nada-optie>"#;
+    let legacy = format!(
+        "{SNAPSHOT}tempo_bpm = 94\n\n[tracks]\n\n{CONTEXT}\n- Selected track: Gitaar\n\nWat hoor ik?\n\nEn wat doe ik?"
+    );
+    let conversation = Conversation {
+        messages: vec![
+            blocks(
+                "user",
+                &[
+                    "Current project.toml:\ntempo_bpm = 94",
+                    "The musician is looking at this.\n- Studio",
+                    "Gewoon mijn woorden.",
+                ],
+            ),
+            json!({"role":"assistant","content":[{"type":"text","text":"Tussentijds"},{"type":"tool_use"}]}),
+            json!({"role":"user","content":[{"type":"tool_result","content":"not a musician turn"}]}),
+            blocks("assistant", &[raw]),
+            blocks("user", &[&legacy]),
+            blocks("assistant", &["Draai Reverb open.", "Hoor de ruimte."]),
+        ],
+        ..Conversation::default()
+    };
+    let expected = vec![
+        ("Gewoon mijn woorden.".into(), raw.into()),
+        (
+            "Wat hoor ik?\n\nEn wat doe ik?".into(),
+            "Draai Reverb open.\nHoor de ruimte.".into(),
+        ),
+    ];
+    assert_eq!(conversation.visible_turns(), expected);
+    assert_eq!(conversation.session_id(), conversation.clone().session_id());
+    let legacy_path = dir.0.join(".nada/chat.json");
+    fs::write(
+        &legacy_path,
+        serde_json::to_string(&conversation.messages).unwrap(),
+    )
+    .unwrap();
+    let legacy = Conversation::load(&dir.0).unwrap();
+    assert_eq!(legacy.visible_turns(), expected);
+    conversation.save(&dir.0).unwrap();
+    let loaded = Conversation::load(&dir.0).unwrap();
+    assert!(dir.0.join("chat.json").is_file());
+    assert_eq!(loaded.visible_turns(), expected);
+    assert_ne!(conversation.session_id(), loaded.session_id());
+    assert_eq!(
+        parse_reply_tags(&loaded.visible_turns()[0].1).options[0].label,
+        "Langer"
+    );
+    let saved = fs::read_to_string(dir.0.join("chat.json")).unwrap();
+    assert!(!saved.contains("tempo_bpm") && !saved.contains(CONTEXT));
+}
+
+#[test]
+fn parse_reply_tags_keeps_dutch_prose_and_ignores_invalid_actions() {
+    let reply = parse_reply_tags(
+        r#"
+        Draai Reverb open.
+<NADA-OPTIE
+ LABEL = " Meer ruimte ">   Geef de gitaar
+meer ruimte. </NaDa-OpTiE >
+<nada-actie label="Speel af">
+    {"transport":"play","seek_beat":2.5}
+</nada-actie>
+<nada-actie label="Fout">{onleesbaar}</nada-actie>
+<nada-actie label="Onbekend">{"unknown":true}</nada-actie>
+<nada-actie label="Foute knop">{"transport":"invalid","new_project":true}</nada-actie>
+<nada-actie label="Niets">{}</nada-actie>
+        Luister naar de staart.
+    "#,
+    );
+    assert_eq!(
+        reply.text,
+        "Draai Reverb open.\n\n        Luister naar de staart."
+    );
+    assert_eq!(
+        reply.options,
+        vec![ChatOption {
+            label: "Meer ruimte".into(),
+            prompt: "Geef de gitaar\nmeer ruimte.".into()
+        }]
+    );
+    assert_eq!(
+        reply.actions,
+        vec![ProposedAction {
+            label: "Speel af".into(),
+            action: StudioAction {
+                transport: Some("play".into()),
+                seek_beat: Some(2.5),
+                ..Default::default()
+            },
+        }]
+    );
+}
+
+#[test]
 fn studio_context_and_boldness_travel_with_the_prompt() {
     let dir = ProjectDir::new();
     let (url, server) = serve(vec![text_answer("Stranger."), text_answer("Gentler.")]);
@@ -1714,7 +1984,7 @@ fn api_keys_never_persist_in_chat_history_even_across_split_chunks_or_tool_error
     assert!(!outcome.answer.contains(KEY));
     assert!(outcome.answer.contains("[redacted]"));
     conv.save(&dir.0).unwrap();
-    let saved = fs::read_to_string(dir.0.join(".nada/chat.json")).unwrap();
+    let saved = fs::read_to_string(dir.0.join("chat.json")).unwrap();
     assert!(!saved.contains(KEY), "KEY leaked into chat.json: {saved}");
     for e in &events {
         assert!(
@@ -1750,7 +2020,7 @@ fn api_keys_never_persist_in_chat_history_even_across_split_chunks_or_tool_error
     .unwrap();
     assert!(!g_out.answer.contains(TEST_KEY));
     g_conv.save(&g_dir.0).unwrap();
-    let g_saved = fs::read_to_string(g_dir.0.join(".nada/chat.json")).unwrap();
+    let g_saved = fs::read_to_string(g_dir.0.join("chat.json")).unwrap();
     assert!(!g_saved.contains(TEST_KEY));
     g_server.join().unwrap();
 }

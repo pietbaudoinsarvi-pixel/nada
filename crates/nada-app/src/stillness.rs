@@ -567,7 +567,7 @@ impl Studio {
         };
     }
 
-    /// Tab enters. If Stillness draws the frame, return the top of its bottom bar.
+    /// If Stillness draws the frame, return the top of its bottom bar.
     pub(crate) fn stillness_frame(&mut self, ui: &mut Ui) -> Option<f32> {
         let ctx = ui.ctx().clone();
         let Some(doc) = self.doc.clone() else {
@@ -578,12 +578,7 @@ impl Studio {
             return None;
         };
         if !self.stillness {
-            if !(self.editor_keys(&ctx)
-                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)))
-            {
-                return None;
-            }
-            self.enter_stillness();
+            return None;
         }
         let ear_bar = egui::Panel::bottom("stillness_ear")
             .exact_size(39.)

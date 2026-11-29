@@ -76,10 +76,7 @@ pub fn available_models(provider: AssistantProvider) -> &'static [(&'static str,
     }
 }
 
-pub(crate) fn resolve(
-    provider: AssistantProvider,
-    model: Option<&str>,
-) -> Result<AssistantProvider> {
+pub fn resolve(provider: AssistantProvider, model: Option<&str>) -> Result<AssistantProvider> {
     if provider != AssistantProvider::Auto {
         return Ok(provider);
     }

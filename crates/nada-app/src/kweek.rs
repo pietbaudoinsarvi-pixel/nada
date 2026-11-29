@@ -47,6 +47,16 @@ impl Ground {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Rhythm => "Ritme",
+            Self::Tone => "Klank",
+            Self::Melody => "Melodie",
+            Self::Hook => "Refrein",
+            Self::Form => "Vorm",
+        }
+    }
+
+    fn track_name(self) -> &'static str {
+        match self {
             Self::Rhythm => "Rhythm",
             Self::Tone => "Tone",
             Self::Melody => "Melody",
@@ -390,7 +400,7 @@ fn plant(
     } else if ground == Ground::Melody {
         number(&mut instrument, "meend_ms", [95., 185., 290.][variant]);
     }
-    let name = model::add_track(project, ground.label(), Some(instrument));
+    let name = model::add_track(project, ground.track_name(), Some(instrument));
     let track = project.tracks.get_mut(&name).unwrap();
     track.gain_db = -13.;
     track.clips.push(Clip::Notes(note_phrase(
@@ -621,13 +631,17 @@ fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring
                     room,
                     sketch_beats(habitat.source).min(6.) * [0.15, 0.22, 0.30][i],
                 )?;
-                ["De Gemiste Afspraak", "Grotere aarzeling", "Laat antwoord"][i]
+                ["Later invallen", "Nog later invallen", "Laat antwoord"][i]
             } else if matches!(a.0, Ground::Rhythm) || matches!(b.0, Ground::Rhythm) {
                 if i == 2 {
                     let manners = extract_songkit_manners(SongKitId::ThieveryLaFemme);
                     apply_manners_swap_chairs(&mut project, &left, &right, &manners)?;
                 }
-                ["Kala", "Quasikristal", "Swap Chairs"][i]
+                [
+                    "Slagen laten vallen",
+                    "Onregelmatig ritme",
+                    "Wissel de inzetten",
+                ][i]
             } else {
                 let right_track = project.tracks.get_mut(&right).unwrap();
                 right_track.pan = [-0.36, 0.30, 0.08][i];
@@ -660,16 +674,16 @@ fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, St
         SeedAction::Pair(a, b) => breed(habitat, a, b),
         SeedAction::Rhythm => breed(habitat, a(Ground::Rhythm), b(Ground::Rhythm)),
         SeedAction::MissedAppointment => breed(habitat, a(Ground::Hook), b(Ground::Form)),
-        SeedAction::Tone => one(Ground::Tone, 0, "E8 Resonantie"),
+        SeedAction::Tone => one(Ground::Tone, 0, "Resonantie"),
         SeedAction::Melody(variant) => one(
             Ground::Melody,
             variant,
-            ["L-System", "Meend", "L-System"][variant],
+            ["Vertakte melodie", "Glijdende stemlijn", "Vertakte melodie"][variant],
         ),
-        SeedAction::Hook => one(Ground::Hook, 0, "Refrein"),
+        SeedAction::Hook => one(Ground::Hook, 0, "Kort refrein"),
         SeedAction::Form => Ok(vec![
-            one(Ground::Form, 0, "Physarum · Lotka–Volterra")?.remove(0),
-            one(Ground::Form, 1, "E8-NCA")?.remove(0),
+            one(Ground::Form, 0, "Groeiende paden")?.remove(0),
+            one(Ground::Form, 1, "Herstellende lagen")?.remove(0),
         ]),
         SeedAction::Spoken => {
             let mut project = habitat.source.clone();
@@ -677,7 +691,7 @@ fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, St
             add_spoken_loop(&mut project, &own, habitat.assets)?;
             project.validate()?;
             Ok(vec![Offspring {
-                label: "Spoken Loop",
+                label: "Gesproken loop",
                 project,
             }])
         }
@@ -721,6 +735,10 @@ pub(crate) struct Kweek {
 }
 
 impl Kweek {
+    pub(crate) fn ground_label(&self) -> &'static str {
+        self.ground.label()
+    }
+
     pub(crate) fn is_auditioning(&self) -> bool {
         self.request.is_some()
             || self.listen && self.job.is_some()
@@ -855,9 +873,6 @@ impl Studio {
     }
 
     pub(crate) fn kweek_frame(&mut self, ui: &mut Ui) -> f32 {
-        if self.doc.is_none() {
-            self.poll_start_advice();
-        }
         let dropped = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -932,6 +947,14 @@ impl Studio {
 
     fn kweek_ground(&mut self, ui: &mut Ui) {
         let ground = self.kweek.ground;
+        let own_source = self
+            .doc
+            .as_ref()
+            .and_then(|doc| match self.track.as_ref() {
+                Some(Channel::Track(name)) if doc.project.tracks.contains_key(name) => Some(name),
+                _ => doc.project.order.first(),
+            })
+            .map_or_else(|| "nieuwe schets".into(), Clone::clone);
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             for line in Line::ALL {
@@ -943,7 +966,13 @@ impl Studio {
                 let painter = ui.painter_at(rect);
                 let stroke = if hovering || response.has_focus() { GOLD } else { LINE };
                 painter.hline(rect.x_range(), rect.bottom() - 2., (1., stroke));
-                painter.text(rect.left_center() + vec2(3., 0.), egui::Align2::LEFT_CENTER, line.label(), egui::FontId::proportional(15.), if response.hovered() || hovering { GOLD } else { BONE });
+                let color = if response.hovered() || hovering { GOLD } else { BONE };
+                let title_y = rect.center().y - if line == Line::Own { 8. } else { 0. };
+                painter.text(egui::pos2(rect.left() + 3., title_y), egui::Align2::LEFT_CENTER, line.label(), egui::FontId::proportional(15.), color);
+                if line == Line::Own {
+                    let source = painter.layout_no_wrap(format!("van: {own_source}"), egui::FontId::proportional(11.), MUTED);
+                    painter.galley(egui::pos2(rect.left() + 3., title_y + 10.), source, MUTED);
+                }
                 self.note_hover(&response, line.label(), "Klik voor vier seconden. Sleep op een andere lijn om hun klank en gebaar te kruisen.", Some("Houd de lijn boven een ander veld om daar te kruisen."));
                 if response.clicked() {
                     self.audition_specimen(specimen);
@@ -959,44 +988,44 @@ impl Studio {
             Ground::Rhythm | Ground::Melody | Ground::Hook | Ground::Form => {
                 let methods: &[(&str, SeedAction, &str)] = match ground {
                     Ground::Rhythm => &[(
-                        "Kala · Quasikristal · Swap Chairs",
+                        "Drie ritmevarianten",
                         SeedAction::Rhythm,
-                        "Laat dezelfde lijnen op drie manieren samen ritme maken.",
+                        "Kala laat slagen vallen. Het quasikristal verdeelt inzetten zonder een kort herhalend patroon. Swap Chairs wisselt de inzetten tussen de lijnen.",
                     )],
                     Ground::Melody => &[
                         (
-                            "L-System",
+                            "Vertak melodie",
                             SeedAction::Melody(0),
-                            "Laat je frase zichzelf vertakken.",
+                            "Met een L-systeem groeit je frase in kortere zijlijnen.",
                         ),
                         (
-                            "Stemcontour · Meend",
+                            "Glijdende stemlijn",
                             SeedAction::Melody(1),
-                            "Glijd met bamboefluit door de toonhoogtecontour van je lijn of opname.",
+                            "De bamboefluit volgt de toonhoogte van je lijn of opname. Met Meend hoor je hoe de toon tussen noten glijdt.",
                         ),
                     ],
                     Ground::Hook => &[
                         (
-                            "Refrein",
+                            "Kort refrein",
                             SeedAction::Hook,
                             "Laat maximaal vier noten terugkeren in een korte frase.",
                         ),
                         (
-                            "Spoken Loop",
+                            "Gesproken loop",
                             SeedAction::Spoken,
                             "Haal een korte zin uit een opname en geef elke herhaling ademruimte.",
                         ),
                     ],
                     Ground::Form => &[
                         (
-                            "De Gemiste Afspraak",
+                            "Laat refrein te laat vallen",
                             SeedAction::MissedAppointment,
-                            "Laat Hook te laat invallen terwijl Form op de oorspronkelijke inzet blijft.",
+                            "Het refrein valt later in. De begeleiding blijft op haar oorspronkelijke inzet, zodat je de ruimte ertussen hoort.",
                         ),
                         (
-                            "Physarum · E8-NCA",
+                            "Groeiende vorm",
                             SeedAction::Form,
-                            "Vergelijk gevoede paden met een zelfherstellend wortelveld.",
+                            "Vergelijk Physarum, dat een netwerk van gevoede paden laat groeien, met E8-NCA, dat na verstoring naar samenhang tussen de wortels terugkeert.",
                         ),
                     ],
                     Ground::Tone => unreachable!(),
@@ -1032,12 +1061,12 @@ impl Studio {
         let percussion = ground == Ground::Rhythm;
         let (label, help) = if percussion {
             (
-                "E8 Drum Warp",
+                "Kleur de drums",
                 "Stuur de bestaande slagen door E8 en Bridge. Alle pads, samples en nootinzetten blijven intact.",
             )
         } else {
             (
-                "E8 Compositieboog",
+                "Spanningsboog",
                 "Schrijf vier wortelwissels over het stuk. De thuiswortel keert via zijn antipode en Coxeter-buur terug, met tussenruimtes uit het quasikristal.",
             )
         };
@@ -1448,15 +1477,15 @@ mod tests {
         render(&mut studio, vec![button(at, true)]);
         let entries = render(&mut studio, vec![button(at, false)]);
         assert!(studio.visuals.open);
-        assert!(entries.contains_key("Weinreich Seal"));
-        assert!(entries.contains_key("Chimera Knot"));
-        assert!(entries.contains_key("Horizon"));
+        assert!(entries.contains_key("Naklank"));
+        assert!(entries.contains_key("Samenhang"));
+        assert!(entries.contains_key("Diepte & ruimte"));
         render(&mut studio, vec![button(at, true)]);
         let entries = render(&mut studio, vec![button(at, false)]);
         assert!(!studio.visuals.open);
-        assert!(!entries.contains_key("Horizon"));
+        assert!(!entries.contains_key("Diepte & ruimte"));
 
-        let at = render(&mut studio, vec![])["Hook"];
+        let at = render(&mut studio, vec![])["Refrein"];
         render(&mut studio, vec![Event::PointerMoved(at)]);
         render(&mut studio, vec![button(at, true)]);
         render(&mut studio, vec![button(at, false)]);
@@ -1464,7 +1493,7 @@ mod tests {
 
         let entries = render(&mut studio, vec![]);
         let start = entries["Jouw lijn"];
-        let tab = entries["Form"];
+        let tab = entries["Vorm"];
         render(&mut studio, vec![Event::PointerMoved(start)]);
         render(&mut studio, vec![button(start, true)]);
         render(
@@ -1478,7 +1507,7 @@ mod tests {
         render(&mut studio, vec![button(target, false)]);
         assert_eq!(
             studio.kweek.tray.as_ref().unwrap().offspring[0].label,
-            "De Gemiste Afspraak"
+            "Later invallen"
         );
 
         let at = render(&mut studio, vec![])["Behoud"];
@@ -1514,7 +1543,7 @@ mod tests {
             keeping: false,
         };
         let project = tray.candidate(&source).unwrap();
-        assert_eq!(tray.offspring[0].label, "De Gemiste Afspraak");
+        assert_eq!(tray.offspring[0].label, "Later invallen");
         assert!(model::clip_range(&project.tracks["Hook"].clips[0]).0 > 0.);
         assert_eq!(model::clip_range(&project.tracks["Form"].clips[0]).0, 0.);
         project.validate().unwrap();

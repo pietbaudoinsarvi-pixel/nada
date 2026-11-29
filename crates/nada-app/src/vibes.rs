@@ -37,35 +37,6 @@ const ARCHETYPES: [&str; 15] = [
 
 const ORBITS: [&str; 4] = ["lissajous", "figure8", "drift", "chaos"];
 
-/// Whisper-quiet vibe suggestions for the Agent Nada bar inside an open piece.
-const AWAKEN_VIBES: &[&str] = &[
-    "pull the floor away for a breath",
-    "let only frost and shimmer remain",
-    "drift the rhythm out of orbit",
-    "wake it with obsidian and antimatter",
-    "turn repetition into warm mist",
-    "fold the phrase backwards like a mirror",
-    "add a slow breathing bronze Kala pulse",
-    "hollow out the center until one voice glows",
-    "bend it into another gravity",
-    "graft glass onto bone",
-    "dissolve into underwater cathedral haze",
-    "let the silence listen back",
-    "shift from sleep into sharp crystalline light",
-    "weather the edges with rust and wind",
-    "open a sudden threshold of stillness",
-    "weave a quiet swarm beneath the harmony",
-    "slip a living moss-and-voice underlayer beneath the structure",
-    "carve long Osho-like pauses into the tide wave",
-    "distill a voice into a neural glass-resonator drone",
-    "let a bamboo bansuri glide across the chord changes",
-    "let a ghost mycelium Kala breathe underneath the groove",
-    "let structure continuously warp into chaos and crystallize back",
-    "invert the underlayer so chaos and structure trade places",
-    "melt two tracks into each other's spectrum and cadence in the Field",
-    "set the instruments into slow neural orbits so they meet and fuse",
-];
-
 /// Deterministic splitmix64 PRNG so every seed is reproducible in tests and unique in use.
 struct Rng(u64);
 
@@ -113,19 +84,6 @@ fn hash_str(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x0000_0100_0000_01b3)
     })
-}
-
-/// Generate `count` distinct whisper-quiet awakening prompts for the Agent Nada bar.
-pub fn awaken_vibe_chips(salt: u64, count: usize) -> Vec<String> {
-    let mut rng = Rng::new(salt ^ 0xA4A4_E001);
-    let mut indices: Vec<usize> = (0..AWAKEN_VIBES.len()).collect();
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count.min(indices.len()) {
-        let pick = rng.usize(indices.len());
-        let idx = indices.swap_remove(pick);
-        out.push(AWAKEN_VIBES[idx].to_owned());
-    }
-    out
 }
 
 /// Turn an optional vibe phrase into a clean title-case folder name (e.g. `"Thawing Obsidian"`).
@@ -786,11 +744,5 @@ mod tests {
             "Thawing Obsidian"
         );
         assert_eq!(folder_name_for_vibe(Some("   ")), "Chimera");
-    }
-
-    #[test]
-    fn awakening_prompts_fit_the_requested_count() {
-        let wake = awaken_vibe_chips(42, 3);
-        assert_eq!(wake.len(), 3);
     }
 }
