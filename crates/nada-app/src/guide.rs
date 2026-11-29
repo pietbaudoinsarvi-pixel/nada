@@ -20,7 +20,7 @@ use super::*;
 use crate::model::{add_track, device};
 use eframe::egui::{
     Align, Color32, Frame, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, UiBuilder, pos2,
+    UiBuilder, pos2,
 };
 use nada_core::{
     cadence::{CadenceTarget, SpeechProfile, UnderlayerStyle},
@@ -30,10 +30,7 @@ use nada_core::{
     rigs::EmoRigStyle,
 };
 
-const GUIDE_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
-const GUIDE_GOLD: Color32 = Color32::from_rgb(220, 172, 103);
 // Warm obsidian-walnut surface harmonizing strictly with theme.rs (zero cold blue-slate split).
-const GUIDE_CARD: Color32 = Color32::from_rgb(31, 27, 24);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MentorLevel {
@@ -141,36 +138,16 @@ pub struct SongBlueprint {
     pub steps: Vec<BlueprintStep>,
 }
 
+#[derive(Default)]
 pub struct GuideState {
-    pub spark_input: String,
-    pub quick_input: String,
-    pub sketch_prompt: String,
     pub blueprint: Option<SongBlueprint>,
     pub step_index: usize,
     pub detour: Option<(String, String, FocusKind)>,
     pub last_applied: Option<String>,
-    /// Name of the currently live-auditioned (`Proefluister`) choice card, if any.
     /// Key of the currently dismissed Wekker whisper chip, if any.
     pub dismissed_whisper: Option<String>,
     pub show_all_studio_tools: bool,
     pub(crate) crafter: crafter::Crafter,
-}
-
-impl Default for GuideState {
-    fn default() -> Self {
-        Self {
-            spark_input: String::new(),
-            quick_input: String::new(),
-            sketch_prompt: "Indiase bansuri solo met vloeiende meend".into(),
-            blueprint: None,
-            step_index: 0,
-            detour: None,
-            last_applied: None,
-            dismissed_whisper: None,
-            show_all_studio_tools: false,
-            crafter: crafter::Crafter::default(),
-        }
-    }
 }
 
 /// Construct a tailored 7-step Song Blueprint adapted to the musician's opening prompt.
@@ -1006,7 +983,6 @@ impl Studio {
 
     pub(crate) fn apply_blueprint_to_project(&mut self, p: &mut Project, vision: String) -> bool {
         self.stop_all_auditions();
-        self.guide.spark_input = vision.clone();
         let bp = build_blueprint(&vision);
         let mut mutated = false;
         if p.order.is_empty() {
@@ -1059,7 +1035,7 @@ impl Studio {
 
     pub(crate) fn guide_current_step_label(&self) -> Option<String> {
         if let Some((title, _, _)) = &self.guide.detour {
-            return Some(format!("Tweak: {title}"));
+            return Some(format!("Uitstapje · {title}"));
         }
         self.guide.blueprint.as_ref().map_or_else(
             || (self.main_mode == MainMode::Guide).then(|| "Stap 1 · Begin".into()),
@@ -1153,7 +1129,7 @@ impl Studio {
 
     fn draw_mini_arc(&self, ui: &mut Ui, doc: &Arc<Document>, rect: Rect, active_frac: f32) {
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 4.0, Color32::from_rgb(16, 18, 25));
+        p.rect_filled(rect, 4.0, OBSIDIAN);
         let total = doc.end.max(32.0);
         let steps = 40usize;
         let mut prev: Option<Pos2> = None;
@@ -1171,14 +1147,9 @@ impl Studio {
             let pt = pos2(x, y);
             if let Some(a) = prev {
                 let col = if (u - active_frac).abs() < 0.14 {
-                    GUIDE_GOLD
+                    GOLD
                 } else {
-                    Color32::from_rgba_unmultiplied(
-                        GUIDE_CYAN.r(),
-                        GUIDE_CYAN.g(),
-                        GUIDE_CYAN.b(),
-                        155,
-                    )
+                    Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 155)
                 };
                 p.line_segment([a, pt], Stroke::new(1.8, col));
             }
@@ -1203,7 +1174,7 @@ impl Studio {
         ui.painter().rect_filled(full, 0.0, DARK);
 
         let ribbon_h = 56.0;
-        let show_preview = self.pending_change.is_some() && !self.agent_nada.open;
+        let show_preview = self.pending_change.is_some();
         let bottom_h = if show_preview { 106.0 } else { 48.0 };
         let ribbon = Rect::from_min_max(full.min, pos2(full.right(), full.top() + ribbon_h));
         let coach_bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bottom_h), full.max);
@@ -1230,7 +1201,7 @@ impl Studio {
             |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = if compact_steps { 5.0 } else { 7.0 };
-                    ui.label(strong("GUIDE", 12.5).color(GUIDE_GOLD));
+                    ui.label(strong("GUIDE", 12.5).color(GOLD));
                     use crate::glyphs::{self, Glyph};
                     if glyphs::icon_button(ui, Glyph::Play, self.running, "Afspelen · Spatie", 0.0).clicked() {
                         self.play(true);
@@ -1248,16 +1219,14 @@ impl Studio {
                     // Adaptive mentor level pill (clickable to cycle OR changed by text command!)
                     let lvl_col = match level {
                         MentorLevel::Verkenner => SAFFRON,
-                        MentorLevel::Bouwer => GUIDE_GOLD,
-                        MentorLevel::Alchemist => GUIDE_CYAN,
+                        MentorLevel::Bouwer => GOLD,
+                        MentorLevel::Alchemist => CYAN,
                     };
                     let mentor = ui
                         .add(
-                            egui::Button::new(
+                            Keycap::new(
                                 RichText::new(level.label()).size(10.5).color(lvl_col),
-                            )
-                            .fill(FIELD)
-                            .stroke(Stroke::new(1.0, LINE)),
+                            ),
                         )
                         ;
                     self.note_hover(&mentor, "Mentorniveau", "Kies hoeveel muzikale uitleg en detail Agent Nada bij elke stap geeft.", Some("Klik om het niveau te wijzigen, of typ ‘simpeler’ in Guide."));
@@ -1281,22 +1250,13 @@ impl Studio {
                             let col = if active {
                                 BONE
                             } else if done {
-                                GUIDE_GOLD
+                                GOLD
                             } else {
                                 MUTED
                             };
                             let btn = ui
                                 .add(
-                                    egui::Button::new(RichText::new(text).size(11.0).color(col))
-                                        .fill(if active {
-                                            Color32::from_rgb(56, 48, 30)
-                                        } else {
-                                            FIELD
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0,
-                                            if active { GUIDE_GOLD } else { LINE },
-                                        )),
+                                    Keycap::new(RichText::new(text).size(11.0).color(col)).selected(active),
                                 )
                                 .on_hover_text(format!("{}. {}", i + 1, step.title));
                             if btn.clicked() {
@@ -1306,13 +1266,11 @@ impl Studio {
                         if self.guide.detour.is_some()
                             && ui
                                 .add(
-                                    egui::Button::new(
+                                    Keycap::new(
                                         RichText::new("← Bouwplan")
                                             .size(11.0)
-                                            .color(GUIDE_CYAN),
-                                    )
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.0, GUIDE_CYAN)),
+                                            .color(CYAN),
+                                    ),
                                 )
                                 .clicked()
                         {
@@ -1324,11 +1282,9 @@ impl Studio {
                         if self.guide.detour.is_some()
                             && ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new("← Terug").size(11.0).color(GUIDE_CYAN),
-                                    )
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.0, GUIDE_CYAN)),
+                                    Keycap::new(
+                                        RichText::new("← Terug").size(11.0).color(CYAN),
+                                    ),
                                 )
                                 .clicked()
                         {
@@ -1340,11 +1296,9 @@ impl Studio {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new("Neurie").size(11.0).color(GUIDE_CYAN),
-                                )
-                                .fill(FIELD)
-                                .stroke(Stroke::new(1.0, LINE)),
+                                Keycap::new(
+                                    RichText::new("Neurie").size(11.0).color(CYAN),
+                                ),
                             )
                             .on_hover_text("Spreek of neurie een idee in → AI Instrument (Sketch) of Voice-Drone")
                             .clicked()
@@ -1436,13 +1390,13 @@ impl Studio {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                        ui.label(RichText::new(step_badge).size(11.0).color(GUIDE_GOLD));
+                        ui.label(RichText::new(step_badge).size(11.0).color(GOLD));
                         if !matches!(&focus, FocusKind::Choices(ChoiceStep::Foundation(_) | ChoiceStep::Underlayer | ChoiceStep::SoundCraft)) {
                         ui.label(strong(&title, 25.0).color(BONE));
 
                         // Context + Skill-Adapted Musical Mentor Box
                         Frame::new()
-                            .fill(Color32::from_rgb(18, 21, 29))
+                            .fill(FIELD)
                             .stroke(Stroke::new(1.0, SOFT_LINE))
                             .corner_radius(8.0)
                             .inner_margin(13.0)
@@ -1463,7 +1417,7 @@ impl Studio {
                                             level.label()
                                         ))
                                         .size(11.8)
-                                        .color(GUIDE_CYAN),
+                                        .color(CYAN),
                                     );
                                 }
                             });
@@ -1478,9 +1432,9 @@ impl Studio {
                                 ui.label(
                                     RichText::new(format!("● Proefluisteren: {card}"))
                                         .size(12.0)
-                                        .color(GUIDE_GOLD),
+                                        .color(GOLD),
                                 );
-                                if ui.small_button("▪ Stop proefluister").clicked() {
+                                if ui.small_keycap("▪ Stop proefluister").clicked() {
                                     self.stop_all_auditions();
                                 }
                             });
@@ -1490,7 +1444,7 @@ impl Studio {
                                     "● {msg}  ·  Druk op Spatie om live te luisteren"
                                 ))
                                 .size(12.0)
-                                .color(GUIDE_CYAN),
+                                .color(CYAN),
                             );
                         }
 
@@ -1534,13 +1488,13 @@ impl Studio {
                         if let Some(next_title) = next_step_short {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if ui.button("← Vorige stap").clicked() {
+                                if ui.keycap("← Vorige stap").clicked() {
                                     self.stop_all_auditions();
                                     self.guide.step_index =
                                         self.guide.step_index.saturating_sub(1);
                                 }
                                 if ui
-                                    .button(if self.guide.show_all_studio_tools {
+                                    .keycap(if self.guide.show_all_studio_tools {
                                         "Verberg extra Studio-opties ↑"
                                     } else {
                                         "Alle Studio-opties verkennen ↓"
@@ -1555,15 +1509,13 @@ impl Studio {
                                     if let Some(next_title) = &next_title
                                         && ui
                                             .add(
-                                                egui::Button::new(
+                                                Keycap::new(
                                                     strong(
                                                         format!("Volgende: {next_title} →"),
                                                         12.5,
                                                     )
-                                                    .color(GUIDE_GOLD),
-                                                )
-                                                .fill(RAISED)
-                                                .stroke(Stroke::new(1.0, SAFFRON)),
+                                                    .color(GOLD),
+                                                ).accent(GOLD),
                                             )
                                             .clicked()
                                     {
@@ -1582,51 +1534,54 @@ impl Studio {
             },
         );
 
-        ui.painter().rect_filled(coach_bar, 0.0, PANEL);
-        ui.painter()
-            .hline(coach_bar.x_range(), coach_bar.top(), Stroke::new(1.0, LINE));
+        ui.painter().rect_filled(coach_bar, 0.0, DARK);
+        ui.painter().hline(
+            coach_bar.x_range(),
+            coach_bar.top(),
+            Stroke::new(1.1, NEON_SOFT),
+        );
         ui.scope_builder(
             UiBuilder::new()
-                .id_salt("guide_quick_input")
+                .id_salt("guide_coach")
                 .max_rect(coach_bar.shrink2(vec2(14.0, 7.0))),
             |ui| {
                 if show_preview {
                     self.preview_bar(ui);
                     ui.add_space(4.0);
                 }
-                let mut local_first = false;
-                let mut ask = false;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
-                    let response = ui.add(
-                        TextEdit::singleline(&mut self.guide.quick_input)
-                            .id(Id::unique("guide_quick_input"))
-                            .desired_width((ui.available_width() - 232.).max(75.))
-                            .margin(vec2(8., 6.))
-                            .hint_text("Open een tool of stel een vraag…"),
-                    );
-                    local_first = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    local_first |= ui.button("Open tool").clicked();
-                    ask = ui.link("Vraag Agent Nada →").clicked();
-                });
-                if !local_first && !ask {
-                    return;
-                }
-                let text = self.guide.quick_input.trim().to_owned();
-                if text.is_empty() {
-                    if ask {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.;
+                    if cockpit_led_button(ui, strong("Vraag Agent Nada →", 12.), true, NEON_BRIGHT)
+                        .clicked()
+                    {
                         self.open_agent_nada();
                     }
-                    return;
-                }
-                if local_first && self.route_guide_quick_input(doc, &text) {
-                    self.guide.quick_input.clear();
-                } else {
-                    self.stop_all_auditions();
-                    if self.ask_agent_nada(ui.ctx(), text) {
-                        self.guide.quick_input.clear();
+                    for (title, description, focus) in [
+                        (
+                            "Songkits",
+                            "Kies en meng de muzikale invloeden voor je stuk.",
+                            FocusKind::SongKits,
+                        ),
+                        (
+                            "Field",
+                            "Geef je sporen een plek in het klankveld.",
+                            FocusKind::FieldMini,
+                        ),
+                        (
+                            "Master",
+                            "Luister naar de eindmix en exporteer je stuk.",
+                            FocusKind::MasterExport,
+                        ),
+                    ] {
+                        if cockpit_button(ui, title, false).clicked() {
+                            self.stop_all_auditions();
+                            self.guide.detour = Some((title.into(), description.into(), focus));
+                        }
                     }
-                }
+                    if cockpit_button(ui, "Studio", false).clicked() {
+                        self.switch_main_mode(MainMode::Studio);
+                    }
+                });
             },
         );
         coach_bar.top()
@@ -1677,7 +1632,7 @@ impl Studio {
                 return;
             }
             Frame::new()
-                .fill(Color32::from_rgb(35, 31, 27))
+                .fill(PANEL)
                 .stroke(Stroke::new(
                     1.0,
                     Color32::from_rgba_unmultiplied(90, 212, 232, 85),
@@ -1686,22 +1641,18 @@ impl Studio {
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("• {msg}"))
-                            .size(11.5)
-                            .color(GUIDE_CYAN),
-                    );
+                    ui.label(RichText::new(format!("• {msg}")).size(11.5).color(CYAN));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .small_button("×")
+                                .small_keycap("×")
                                 .on_hover_text("Verberg deze suggestie")
                                 .clicked()
                             {
                                 self.guide.dismissed_whisper = Some(key.to_owned());
                             }
-                            if ui.small_button(btn).clicked() {
+                            if ui.small_keycap(btn).clicked() {
                                 self.stop_all_auditions();
                                 self.guide.detour =
                                     Some(("Wekker Suggestie".into(), msg.into(), next_focus));
@@ -1712,70 +1663,15 @@ impl Studio {
         }
     }
 
-    fn route_guide_quick_input(&mut self, doc: &Document, text: &str) -> bool {
-        let lower = text.to_lowercase();
-        if (lower.split_whitespace().count() <= 3 || lower.contains("mentor"))
-            && !lower.contains('?')
-            && let Some((level, reply)) = detect_level_command(&lower)
-        {
-            self.set_mentor_level(level);
-            self.notice(reply);
-            return true;
-        }
-        let explicit_open = lower.starts_with("open ") || lower.starts_with("toon ");
-        let bare_tool = lower.split_whitespace().count() <= 3
-            && !crate::agent_nada::looks_like_agent_intent(&lower);
-        if (explicit_open || bare_tool)
-            && !lower.contains('?')
-            && let Some((title, body, focus, hint)) = route_tweak_request(text, &doc.project)
-        {
-            self.stop_all_auditions();
-            self.guide.detour = Some((title, body, focus));
-            self.notice(hint);
-            self.reward_mentor_xp(1);
-            return true;
-        }
-        false
-    }
-
     fn guide_spark_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        Frame::new()
-            .fill(GUIDE_CARD)
-            .stroke(Stroke::new(1.0, LINE))
-            .corner_radius(10.0)
-            .inner_margin(18.0)
-            .show(ui, |ui| {
+        cockpit_frame(false).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(strong("Beschrijf het nummer dat je wilt maken", 14.5).color(BONE));
-                ui.add_space(6.0);
-                let mut start_plan = false;
-                let resp = ui.add(
-                    TextEdit::multiline(&mut self.guide.spark_input)
-                        .desired_rows(2)
-                        .desired_width(ui.available_width())
-                        .hint_text("Bijv. 'Math rock / Midwest emo gitaarstructuur die continu in organische chaos en Osho-pauzes warpt'"),
-                );
-                if resp.has_focus()
-                    && ui.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.ctrl || i.modifiers.command))
-                {
-                    start_plan = true;
+                if cockpit_led_button(ui, "Beschrijf je eigen nummer aan Agent Nada →", true, NEON_BRIGHT).clicked() {
+                    self.open_agent_nada();
                 }
-                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add(
-                            egui::Button::new(
-                                strong("Maak mijn bouwplan & start →", 13.0).color(GUIDE_GOLD),
-                            )
-                            .fill(RAISED)
-                            .stroke(Stroke::new(1.2, SAFFRON)),
-                        )
-                        .clicked()
-                    {
-                        start_plan = true;
-                    }
-                    if ui
-                        .button("Start met geneurie / stem-opname")
+                        .keycap("Start met geneurie / stem-opname")
                         .on_hover_text("Neem je stem of neuriën op en zet het via Lyria/Stability/Fal om in een instrumentpartij")
                         .clicked()
                     {
@@ -1787,7 +1683,7 @@ impl Studio {
                         ));
                     }
                     if ui
-                        .button("Start vanuit Songkits (15 artiesten mengen)")
+                        .keycap("Start vanuit Songkits")
                         .on_hover_text("Meng tot 3 neurale artiest- & stijl-Songkits met modulaire lagen en Arya/Lyria sample-recepten")
                         .clicked()
                     {
@@ -1799,7 +1695,7 @@ impl Studio {
                         ));
                     }
                     if ui
-                        .button("Start vanuit beeld (Paint)")
+                        .keycap("Start vanuit beeld (Paint)")
                         .on_hover_text("Laad een foto of schilder licht direct om naar klank")
                         .clicked()
                     {
@@ -1839,24 +1735,19 @@ impl Studio {
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(strong(title, 13.0).color(GUIDE_GOLD));
+                            ui.label(strong(title, 13.0).color(GOLD));
                             ui.add_space(2.0);
                             ui.label(small(desc));
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Kies →").clicked() {
-                                        self.guide.spark_input = seed_prompt.into();
-                                        start_plan = true;
+                                    if ui.keycap("Kies →").clicked() {
+                                        self.start_blueprint_from_vision(doc, seed_prompt.into());
                                     }
                                 });
                             });
                         });
                     ui.add_space(4.0);
-                }
-                if start_plan {
-                    let vision = self.guide.spark_input.clone();
-                    self.start_blueprint_from_vision(doc, vision);
                 }
             });
     }
@@ -1872,10 +1763,10 @@ impl Studio {
     ) {
         let is_auditioning = self.audition.guide_card() == Some(title);
         Frame::new()
-            .fill(GUIDE_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(
                 1.0,
-                if is_auditioning { GUIDE_GOLD } else { LINE },
+                if is_auditioning { GOLD } else { LINE },
             ))
             .corner_radius(10.0)
             .inner_margin(14.0)
@@ -1889,9 +1780,7 @@ impl Studio {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(strong("Kies deze", 12.0).color(GUIDE_GOLD))
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.0, SAFFRON)),
+                                Keycap::new(strong("Kies deze", 12.0).color(GOLD)).accent(GOLD),
                             )
                             .clicked()
                         {
@@ -2230,13 +2119,13 @@ impl Studio {
         match target {
             TweakTarget::GlobalWarp => {
                 Frame::new()
-                    .fill(GUIDE_CARD)
+                    .fill(PANEL)
                     .stroke(Stroke::new(1.0, LINE))
                     .corner_radius(10.0)
                     .inner_margin(18.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(strong("Structuur ↔ Chaos Warp (Echo-State Attractor)", 14.0).color(GUIDE_CYAN));
+                        ui.label(strong("Structuur ↔ Chaos Warp (Echo-State Attractor)", 14.0).color(CYAN));
                         ui.label(small("Luistert live naar herhaling en stiltes: herhaling trekt het stuk de chaos in, Osho-pauzes kristalliseren terug naar structuur."));
                         let wr = crate::field::live_slider(
                             ui,
@@ -2351,7 +2240,7 @@ impl Studio {
                 });
 
                 Frame::new()
-                    .fill(GUIDE_CARD)
+                    .fill(PANEL)
                     .stroke(Stroke::new(1.0, LINE))
                     .corner_radius(10.0)
                     .inner_margin(16.0)
@@ -2381,13 +2270,7 @@ impl Studio {
                                 ),
                             ] {
                                 if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(lbl).size(11.5).color(GUIDE_GOLD),
-                                        )
-                                        .fill(FIELD)
-                                        .stroke(Stroke::new(1.0, SOFT_LINE)),
-                                    )
+                                    .add(Keycap::new(RichText::new(lbl).size(11.5).color(GOLD)))
                                     .on_hover_text(tip)
                                     .clicked()
                                 {
@@ -2632,7 +2515,7 @@ impl Studio {
                     }
                 });
                 Frame::new()
-                    .fill(GUIDE_CARD)
+                    .fill(PANEL)
                     .stroke(Stroke::new(1.0, LINE))
                     .corner_radius(10.0)
                     .inner_margin(16.0)
@@ -2643,15 +2526,13 @@ impl Studio {
                             .iter()
                             .position(|f| f.kind == fx_kind);
                         ui.horizontal(|ui| {
-                            ui.label(
-                                strong(format!("{fx_kind} op '{name}'"), 14.5).color(GUIDE_CYAN),
-                            );
+                            ui.label(strong(format!("{fx_kind} op '{name}'"), 14.5).color(CYAN));
                             ui.with_layout(
                                 Layout::right_to_left(Align::Center),
                                 |ui| match fx_idx {
                                     Some(i) => {
                                         if ui
-                                            .small_button("Verwijder")
+                                            .small_keycap("Verwijder")
                                             .on_hover_text(
                                                 "Verwijder dit effect van het spoor (1 undo-stap)",
                                             )
@@ -2683,15 +2564,14 @@ impl Studio {
                                     None => {
                                         if ui
                                             .add(
-                                                egui::Button::new(
+                                                Keycap::new(
                                                     strong(
                                                         format!("+ Zet {fx_kind} op '{name}'"),
                                                         12.0,
                                                     )
-                                                    .color(GUIDE_GOLD),
+                                                    .color(GOLD),
                                                 )
-                                                .fill(RAISED)
-                                                .stroke(Stroke::new(1.0, SAFFRON)),
+                                                .accent(GOLD),
                                             )
                                             .clicked()
                                         {
@@ -2818,7 +2698,7 @@ impl Studio {
 
     fn guide_field_mini_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
-            .fill(GUIDE_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
             .corner_radius(10.0)
             .inner_margin(18.0)
@@ -2828,12 +2708,11 @@ impl Studio {
                     if doc.project.order.len() >= 2
                         && ui
                             .add(
-                                egui::Button::new(
+                                Keycap::new(
                                     strong("Auto-Weave (STFT Sound + Kadans + Orbits)", 12.5)
-                                        .color(GUIDE_GOLD),
+                                        .color(GOLD),
                                 )
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0, SAFFRON)),
+                                .accent(GOLD),
                             )
                             .clicked()
                     {
@@ -2860,7 +2739,7 @@ impl Studio {
                         self.reward_mentor_xp(2);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Open 2D Field →").clicked() {
+                        if ui.keycap("Open 2D Field →").clicked() {
                             self.switch_main_mode(crate::MainMode::Studio);
                             self.view = View::Field;
                         }
@@ -2911,9 +2790,9 @@ impl Studio {
                 ui.label(label("ZELF-LUISTERENDE 12-NEURONEN ECHO-STATE ATTRACTOR"));
                 ui.horizontal(|ui| {
                     for (lbl, val, col) in [
-                        ("Flux", ft.flux, GUIDE_GOLD),
+                        ("Flux", ft.flux, GOLD),
                         ("Herhaling", ft.predictability, SAFFRON),
-                        ("Chaos Pull", ft.chaos_pull, GUIDE_CYAN),
+                        ("Chaos Pull", ft.chaos_pull, CYAN),
                     ] {
                         ui.label(small(lbl));
                         let (rect, _) = ui.allocate_exact_size(vec2(86.0, 10.0), Sense::hover());
@@ -2957,7 +2836,7 @@ impl Studio {
         );
 
         Frame::new()
-            .fill(GUIDE_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
             .corner_radius(10.0)
             .inner_margin(16.0)
@@ -2966,20 +2845,18 @@ impl Studio {
                 ui.horizontal(|ui| {
                     ui.label(strong("Secties & Spoorbalans", 14.0).color(BONE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Open volledige tijdlijn →").clicked() {
+                        if ui.keycap("Open volledige tijdlijn →").clicked() {
                             self.switch_main_mode(crate::MainMode::Studio);
                             self.view = View::Arrangement;
                         }
                         if ui
                             .add_enabled(
                                 !self.agent_nada.busy(),
-                                egui::Button::new(
+                                Keycap::new(
                                     RichText::new("Laat AI brug & variaties componeren")
                                         .size(11.5)
-                                        .color(GUIDE_GOLD),
-                                )
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0, SAFFRON)),
+                                        .color(GOLD),
+                                ).accent(GOLD),
                             )
                             .clicked()
                         {
@@ -3005,13 +2882,11 @@ impl Studio {
                                 .max(start_bar);
                             if ui
                                 .add(
-                                    egui::Button::new(
+                                    Keycap::new(
                                         RichText::new(format!("{sname} (m.{start_bar}–{end_bar})"))
                                             .size(11.5)
-                                            .color(GUIDE_GOLD),
-                                    )
-                                    .fill(FIELD)
-                                    .stroke(Stroke::new(1.0, SOFT_LINE)),
+                                            .color(GOLD),
+                                    ),
                                 )
                                 .on_hover_text("Auto-Spotlight: loop direct deze sectie")
                                 .clicked()
@@ -3063,7 +2938,7 @@ impl Studio {
                                     ui.label(
                                         RichText::new(format!("Auto ×{auto_count}"))
                                             .size(10.5)
-                                            .color(GUIDE_CYAN),
+                                            .color(CYAN),
                                     );
                                 }
                                 ui.spacing_mut().slider_width = 110.0;
@@ -3093,7 +2968,7 @@ impl Studio {
                                     crate::field::SliderAct::None => {}
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Tweak →").clicked() {
+                                    if ui.keycap("Tweak →").clicked() {
                                         self.stop_all_auditions();
                                         self.select(Channel::Track(name.clone()), None);
                                         self.guide.detour = Some((
@@ -3115,7 +2990,7 @@ impl Studio {
     /// Voice Hum / Recording → AI Instrument (`Sketch`: Lyria / Stability / Fal) / Neural Drone / Cadence.
     fn guide_voice_sketch_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
-            .fill(GUIDE_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
             .corner_radius(10.0)
             .inner_margin(18.0)
@@ -3130,7 +3005,7 @@ impl Studio {
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(
+                            Keycap::new(
                                 strong(
                                     if recording {
                                         "▪ Stop microfoon-opname"
@@ -3139,10 +3014,8 @@ impl Studio {
                                     },
                                     13.0,
                                 )
-                                .color(if recording { CLIP } else { GUIDE_GOLD }),
-                            )
-                            .fill(RAISED)
-                            .stroke(Stroke::new(1.2, if recording { CLIP } else { SAFFRON })),
+                                .color(if recording { CLIP } else { GOLD }),
+                            ),
                         )
                         .clicked()
                     {
@@ -3167,14 +3040,6 @@ impl Studio {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.label(strong("2. Stuur jouw opname naar AI-instrument, Drone of Kadans", 14.0).color(BONE));
-                ui.horizontal(|ui| {
-                    ui.label(small("Gewenst instrument / solo:"));
-                    ui.add(
-                        TextEdit::singleline(&mut self.guide.sketch_prompt)
-                            .desired_width((ui.available_width() - 8.0).clamp(180.0, 360.0))
-                            .hint_text("Bijv. 'Math rock gitaarsolo', 'Indiase bansuri', 'warme cello'"),
-                    );
-                });
                 ui.add_space(8.0);
                 if doc.project.sounds.is_empty() {
                     ui.label(small(
@@ -3192,7 +3057,7 @@ impl Studio {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(strong(&name, 12.5).color(BONE));
                                     if ui
-                                        .button("AI Instrument (Sketch)")
+                                        .keycap("AI Instrument (Sketch)")
                                         .on_hover_text(
                                             "Opent de Voice Sketch generator (Lyria / Stability / Fal) met deze opname als schets",
                                         )
@@ -3204,9 +3069,9 @@ impl Studio {
                                             crate::panels::Mode::Sketch,
                                             [name.clone(), String::new()],
                                         );
-                                        self.sound.prompt = self.guide.sketch_prompt.clone();
+                                        self.edit_sound_prompt();
                                     }
-                                    if ui.button("Neural Voice-Drone").clicked() {
+                                    if ui.keycap("Neural Voice-Drone").clicked() {
                                         let mut p = doc.project.clone();
                                         match nada_core::cadence::add_voice_neural_drone(&mut p, &name) {
                                             Ok(track) => {
@@ -3219,7 +3084,7 @@ impl Studio {
                                             Err(e) => self.error(e),
                                         }
                                     }
-                                    if ui.button("Pauzes → Tide").clicked()
+                                    if ui.keycap("Pauzes → Tide").clicked()
                                         && let Some(frames) = doc.assets.sound_frames(&name)
                                     {
                                         let a = nada_core::cadence::analyse_audio(
@@ -3245,7 +3110,7 @@ impl Studio {
 
     fn guide_master_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
-            .fill(GUIDE_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
             .corner_radius(10.0)
             .inner_margin(18.0)
@@ -3262,15 +3127,13 @@ impl Studio {
                         ui.horizontal(|ui| {
                             if ui
                                 .add(
-                                    egui::Button::new(
+                                    Keycap::new(
                                         strong(
                                             format!("{} — {}", style.label(), style.subtitle()),
                                             13.0,
                                         )
-                                        .color(GUIDE_GOLD),
-                                    )
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.0, SAFFRON)),
+                                        .color(GOLD),
+                                    ).accent(GOLD),
                                 )
                                 .clicked()
                             {
@@ -3286,11 +3149,9 @@ impl Studio {
                 ui.add_space(6.0);
                 if ui
                     .add(
-                        egui::Button::new(
+                        Keycap::new(
                             strong("Exporteer nummer (WAV / MP3 / Stems)…", 13.0).color(BONE),
-                        )
-                        .fill(RAISED)
-                        .stroke(Stroke::new(1.0, GUIDE_CYAN)),
+                        ),
                     )
                     .clicked()
                 {
@@ -3303,7 +3164,7 @@ impl Studio {
     /// Collapsible drawer exposing ALL Studio capabilities inside `Guide` without overwhelming the default screen.
     fn guide_all_tools_drawer(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
-            .fill(Color32::from_rgb(17, 19, 26))
+            .fill(DARK)
             .stroke(Stroke::new(1.0, SOFT_LINE))
             .corner_radius(8.0)
             .inner_margin(12.0)
@@ -3322,7 +3183,7 @@ impl Studio {
                         ("+ Drum Kit", "kit"),
                         ("+ Synth", "synth"),
                     ] {
-                        if ui.small_button(lbl).clicked() {
+                        if ui.small_keycap(lbl).clicked() {
                             self.stop_all_auditions();
                             let mut p = doc.project.clone();
                             let inst = device(kind, &p.sounds);
@@ -3336,7 +3197,7 @@ impl Studio {
                             ));
                         }
                     }
-                    if ui.small_button("Songkits Blender").clicked() {
+                    if ui.small_keycap("Songkits Blender").clicked() {
                         self.stop_all_auditions();
                         self.guide.detour = Some((
                             "Songkits — 15 Artiesten & Stijlen Mengen".into(),
@@ -3345,7 +3206,7 @@ impl Studio {
                             FocusKind::SongKits,
                         ));
                     }
-                    if ui.small_button("Indian Sacred Tabla & Kala").clicked() {
+                    if ui.small_keycap("Indian Sacred Tabla & Kala").clicked() {
                         self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
@@ -3357,7 +3218,7 @@ impl Studio {
                         self.guide.last_applied =
                             Some(format!("Indian Sacred Tabla & Kala ({a} ↔ {b}) toegevoegd"));
                     }
-                    if ui.small_button("Neural Percussion Swarm").clicked() {
+                    if ui.small_keycap("Neural Percussion Swarm").clicked() {
                         self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
@@ -3369,7 +3230,7 @@ impl Studio {
                         self.guide.last_applied =
                             Some(format!("Neural Percussion Swarm ({a} ↔ {b}) toegevoegd"));
                     }
-                    if ui.small_button("Western Studio Kit").clicked() {
+                    if ui.small_keycap("Western Studio Kit").clicked() {
                         self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
@@ -3381,7 +3242,7 @@ impl Studio {
                         self.guide.last_applied =
                             Some(format!("Western Studio Kit ({a} ↔ {b}) toegevoegd"));
                     }
-                    if ui.small_button("Alien Percussion Shots").clicked() {
+                    if ui.small_keycap("Alien Percussion Shots").clicked() {
                         self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
@@ -3393,15 +3254,15 @@ impl Studio {
                         self.guide.last_applied =
                             Some(format!("Alien Percussion Shots ({a} ↔ {b}) toegevoegd"));
                     }
-                    if ui.small_button("Paint Canvas").clicked() {
+                    if ui.small_keycap("Paint Canvas").clicked() {
                         self.switch_main_mode(crate::MainMode::Studio);
                         self.editor = Editor::Paint;
                     }
-                    if ui.small_button("2D Field").clicked() {
+                    if ui.small_keycap("2D Field").clicked() {
                         self.switch_main_mode(crate::MainMode::Studio);
                         self.view = View::Field;
                     }
-                    if ui.small_button("Mixer").clicked() {
+                    if ui.small_keycap("Mixer").clicked() {
                         self.switch_main_mode(crate::MainMode::Studio);
                         self.view = View::Mixer;
                     }

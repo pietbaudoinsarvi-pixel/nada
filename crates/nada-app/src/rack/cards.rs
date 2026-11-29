@@ -119,14 +119,14 @@ impl Studio {
                     .selected_text(corner_label(current))
                     .show_ui(ui, |ui| {
                         for a in Archetype::ALL {
-                            if ui.selectable_label(a.key() == current, a.name()).clicked() {
+                            if ui.select_keycap(a.key() == current, a.name()).clicked() {
                                 chosen = Some(a.key().to_owned());
                             }
                         }
                         if !doc.project.sounds.is_empty() {
                             ui.separator();
                             for name in doc.project.sounds.keys() {
-                                if ui.selectable_label(name == current, name).clicked() {
+                                if ui.select_keycap(name == current, name).clicked() {
                                     chosen = Some(name.clone());
                                 }
                             }
@@ -284,7 +284,7 @@ impl Studio {
                                 ui.separator();
                             }
                             let key = rig.key();
-                            if ui.selectable_label(&key == current, rig.name()).clicked() {
+                            if ui.select_keycap(&key == current, rig.name()).clicked() {
                                 chosen = Some(key);
                             }
                         }

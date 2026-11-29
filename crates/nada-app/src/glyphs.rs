@@ -1,8 +1,9 @@
+use crate::theme::{Keycap, NEON_BRIGHT};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 use std::f32::consts::{PI, TAU};
 
-pub(crate) const ASH: Color32 = Color32::from_rgb(0x8D, 0x86, 0x7B);
-pub(crate) const BONE: Color32 = Color32::from_rgb(0xE8, 0xE2, 0xD6);
+pub(crate) const ASH: Color32 = Color32::from_rgb(0x9B, 0x8F, 0xB8);
+pub(crate) const BONE: Color32 = Color32::from_rgb(0xF3, 0xEE, 0xFA);
 pub(crate) const SAFFRON: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
 pub(crate) const EMBER: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x3A);
 
@@ -277,7 +278,7 @@ pub(crate) fn button(
     active: bool,
     live: f32,
 ) -> egui::Response {
-    widget(ui, glyph, text, active, live, false)
+    widget(ui, glyph, text, active, live)
 }
 
 pub(crate) fn icon_button(
@@ -287,32 +288,32 @@ pub(crate) fn icon_button(
     name: &str,
     live: f32,
 ) -> egui::Response {
-    let response = widget(ui, glyph, "", active, live, true);
+    let response = widget(ui, glyph, "", active, live);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     response.on_hover_text(name)
 }
 
-fn widget(
-    ui: &mut Ui,
-    glyph: Glyph,
-    text: &str,
-    active: bool,
-    live: f32,
-    framed: bool,
-) -> egui::Response {
+fn widget(ui: &mut Ui, glyph: Glyph, text: &str, active: bool, live: f32) -> egui::Response {
     let id = egui::IdSalt::new("semantic glyph");
     let atoms = egui::Atom::custom(id, vec2(16., 16.));
-    let layout = if text.is_empty() {
-        egui::Button::new(atoms).min_size(vec2(28., 25.))
-    } else {
-        let label = egui::RichText::new(text).color(match (active, glyph) {
-            (true, Glyph::Mic) => EMBER,
-            (true, _) => SAFFRON,
-            _ => BONE,
-        });
-        egui::Button::new((atoms, label)).gap(4.).small()
+    let accent = match glyph {
+        Glyph::Play | Glyph::Stop => SAFFRON,
+        Glyph::Mic if active => EMBER,
+        _ => NEON_BRIGHT,
     };
-    let result = layout.frame(framed).atom_ui(ui);
+    let label = egui::RichText::new(text).color(if active || glyph == Glyph::Play {
+        accent
+    } else {
+        BONE
+    });
+    let layout = if text.is_empty() {
+        Keycap::selectable(active, atoms).min_size(vec2(28., 25.))
+    } else {
+        Keycap::selectable(active || glyph == Glyph::Play, (atoms, label))
+            .gap(4.)
+            .min_size(vec2(0., 23.))
+    };
+    let result = layout.small().accent(accent).atom_ui(ui);
     let response = result.response.clone();
     if let Some(rect) = result.rect(id) {
         let state = if active {

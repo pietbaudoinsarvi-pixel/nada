@@ -12,10 +12,6 @@ use nada_core::songkits::{
     profile,
 };
 
-const SONGKIT_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
-const SONGKIT_GOLD: Color32 = Color32::from_rgb(220, 172, 103);
-const SONGKIT_CARD: Color32 = Color32::from_rgb(31, 27, 24);
-
 pub struct SongKitsState {
     pub slots: Vec<(SongKitId, InfluenceLayers)>,
     pub auto_field_warp: bool,
@@ -44,6 +40,72 @@ impl Default for SongKitsState {
     }
 }
 
+fn kit_color(id: SongKitId) -> (&'static str, &'static str) {
+    use SongKitId::*;
+    match id {
+        CannonsHurricane => (
+            "Nachtelijke synthpop",
+            "Ronde analoge bas, glanzende gitaar en een stem als nevel.",
+        ),
+        InfectedMushroom => (
+            "Psytrance en metal",
+            "Rollende acidbas, scherpe gitaar en ritmes die haperen en terugvouwen.",
+        ),
+        ShpongleStarBanner => (
+            "Psybient en wereldmuziek",
+            "Glijdende bamboefluit, buigende tablaslagen en echo's die om je heen draaien.",
+        ),
+        ShpongleElation => (
+            "Dansende psy-dub",
+            "Verende dubbas, antwoordende snaren en fluit, en heldere percussie.",
+        ),
+        BernsteinAdagio => (
+            "Orkestrale klaagzang",
+            "Lange gelaagde strijkers, zuiver gestemde akkoorden en plotselinge stilte.",
+        ),
+        HendrixLittleWing => (
+            "Warme buizengitaar",
+            "Heldere dubbele noten met zachte buizenvervorming en draaiende galm.",
+        ),
+        MilesDavisModal => (
+            "Ruime modale jazz",
+            "Een gedempte trompet die achter de tel speelt en stiltes laat vallen.",
+        ),
+        SpringsteenFire => (
+            "Donkere hartslag",
+            "Gedempte gitaar met korte echo, zachte synth en een vast kloppend ritme.",
+        ),
+        TearsForFears => (
+            "Brede jaren-tachtigpop",
+            "Wiegende drums, brede synthesizers en glanzende gitaar.",
+        ),
+        NirvanaKurt => (
+            "Grunge van zacht naar hard",
+            "Een korrelige stem groeit van een fluistering naar een muur van vervorming.",
+        ),
+        AviciiHooks => (
+            "Folk en dansmuziek",
+            "Akoestische aanslag en een stijgend motief op een ritme van drie, drie en twee.",
+        ),
+        BryanAdamsRun => (
+            "Voorwaartse gitaarrock",
+            "Strak gedempte snaren en open, lang doorklinkende akkoorden.",
+        ),
+        KlangkarussellGhostkeeper => (
+            "Melodische house",
+            "Een diepe pols met vilten piano, houten shakers en een verre stem.",
+        ),
+        ThieveryLaFemme => (
+            "Bossa en dub",
+            "Warme gitaren, diepe bas en een zachte Franse stem tegen een geborsteld ritme.",
+        ),
+        ThieveryLebaneseBlonde => (
+            "Sitar en dub",
+            "Lang nadreunende sitarsnaren, tabla en warme echo's.",
+        ),
+    }
+}
+
 impl Studio {
     pub(crate) fn essence_controls(&mut self, ui: &mut Ui, kweek: bool, has_tracks: bool) -> bool {
         let mut apply = false;
@@ -53,7 +115,7 @@ impl Studio {
                     .selected_text(profile(self.songkits.kweek_essence).title)
                     .show_ui(ui, |ui| {
                         for id in SongKitId::ALL {
-                            ui.selectable_value(&mut self.songkits.kweek_essence, id, profile(id).title);
+                            ui.select_keycap_value(&mut self.songkits.kweek_essence, id, profile(id).title);
                         }
                     });
             }
@@ -62,7 +124,7 @@ impl Studio {
             self.note_hover(&slider, "Sterkte", "Bepaalt hoeveel het stuk overneemt van het licht, de diepte, de resonantie en de vorm van de gekozen Songkit.", None);
             let enabled = has_tracks && !self.pending && (kweek || !self.songkits.slots.is_empty())
                 && self.songkits.essence_strength > 0.0;
-            let response = ui.add_enabled(enabled, egui::Button::new("Drapeer Essentie (Heel Stuk)"));
+            let response = ui.add_enabled(enabled, Keycap::new("Drapeer Essentie (Heel Stuk)"));
             self.note_hover(&response, "Drapeer Essentie (Heel Stuk)",
                 "Pas de resonantie, het loslaten, licht, diepte en vorm van de Songkit toe op je bestaande sporen. Noten en opnamen blijven behouden.",
                 Some(if kweek { "Luister in de Staging Tray naar Voor en Na en kies Behoud." } else { "Kies één tot drie Songkits. Pas de laag toe in één stap die je kunt terugdraaien." }));
@@ -125,7 +187,7 @@ impl Studio {
         let win_w = (rect.width() - 72.0).clamp(700.0, 980.0);
         let win_h = (rect.height() - 88.0).clamp(440.0, 650.0);
         let mut open = true;
-        egui::Window::new("Songkits — Neural Artiest- & Stijl-Blender")
+        egui::Window::new("Songkits · Meng muzikale invloeden")
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .order(egui::Order::Foreground)
             .collapsible(false)
@@ -145,7 +207,7 @@ impl Studio {
     /// Single-focus Songkits card embedded directly inside Guide mode.
     pub(crate) fn guide_songkits_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
-            .fill(SONGKIT_CARD)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
             .corner_radius(10.0)
             .inner_margin(14.0)
@@ -179,7 +241,7 @@ impl Studio {
         }
 
         ui.label(small(
-            "Gebruik 1 tot 3 Songkits als basis — Nada voegt per kit een eigen neurale Chimera-textuur, live STFT Cross-Warp & Osho-drempel toe zodat je iets volstrekt nieuws maakt.",
+            "Kies maximaal drie Songkits. Bepaal zelf welke ritmes, klanken en effecten uit elke kit in je stuk komen.",
         ));
         ui.add_space(6.0);
 
@@ -203,16 +265,17 @@ impl Studio {
                         let full_slots = self.songkits.slots.len() >= 3;
                         for id in SongKitId::ALL {
                             let prof = profile(id);
+                            let (style, description) = kit_color(id);
                             let selected = self.songkits.slots.iter().any(|(k, _)| *k == id);
                             Frame::new()
                                 .fill(if selected {
-                                    Color32::from_rgb(41, 36, 32)
+                                    NEON_DEEP
                                 } else {
                                     FIELD
                                 })
                                 .stroke(Stroke::new(
                                     1.0,
-                                    if selected { SONGKIT_CYAN } else { SOFT_LINE },
+                                    if selected { CYAN } else { SOFT_LINE },
                                 ))
                                 .corner_radius(8.0)
                                 .inner_margin(9.0)
@@ -225,14 +288,14 @@ impl Studio {
                                     ui.label(
                                         RichText::new(format!(
                                             "{} · {:.0} BPM · {}",
-                                            prof.style_tag, prof.tempo_bpm, prof.key
+                                            style, prof.tempo_bpm, crate::obsidian_page::sculptor::key_name(prof.key)
                                         ))
                                         .size(10.8)
-                                        .color(SONGKIT_GOLD),
+                                        .color(GOLD),
                                     );
                                     ui.add_space(2.0);
-                                    let description = ui.label(small(prof.tagline));
-                                    self.note_hover(&description, prof.title, prof.tagline, Some("Kies de kit en gebruik de laagknoppen om zijn rol te bepalen."));
+                                    let description_label = ui.label(small(description));
+                                    self.note_hover(&description_label, prof.title, description, Some("Kies de kit en geef hem een rol met de laagknoppen."));
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -245,11 +308,9 @@ impl Studio {
                                             } else if ui
                                                 .add_enabled(
                                                     !full_slots,
-                                                    egui::Button::new(
-                                                        strong("+ Voeg toe", 11.5).color(SONGKIT_CYAN),
-                                                    )
-                                                    .fill(RAISED)
-                                                    .stroke(Stroke::new(1.0, LINE)),
+                                                    Keycap::new(
+                                                        strong("+ Voeg toe", 11.5).color(CYAN),
+                                                    ),
                                                 )
                                                 .clicked()
                                             {
@@ -270,7 +331,7 @@ impl Studio {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 7.0;
-                        ui.label(label("CURATED MULTI-KIT COMBOS (1 KLIK)"));
+                        ui.label(label("KANT-EN-KLARE COMBINATIES"));
                         for combo in curated_blends() {
                             Frame::new()
                                 .fill(FIELD)
@@ -279,12 +340,12 @@ impl Studio {
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(strong(combo.title, 12.0).color(SONGKIT_GOLD));
+                                    ui.label(strong(combo.title, 12.0).color(GOLD));
                                     ui.label(RichText::new(combo.subtitle).size(11.0).color(MUTED));
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui.small_button("Laad combo →").clicked() {
+                                            if ui.small_keycap("Kies combinatie →").clicked() {
                                                 apply_combo = Some(combo.slots.to_vec());
                                             }
                                         });
@@ -301,7 +362,7 @@ impl Studio {
 
                         if self.songkits.slots.is_empty() {
                             ui.label(small(
-                                "Kies links 1 tot 3 Songkits of klik op een Curated Combo hierboven.",
+                                "Kies links 1 tot 3 Songkits of kies hierboven een combinatie.",
                             ));
                         } else {
                             for (idx, (kit_id, layers)) in
@@ -309,7 +370,7 @@ impl Studio {
                             {
                                 let prof = profile(*kit_id);
                                 Frame::new()
-                                    .fill(Color32::from_rgb(38, 33, 29))
+                                    .fill(FIELD)
                                     .stroke(Stroke::new(1.0, LINE))
                                     .corner_radius(8.0)
                                     .inner_margin(9.0)
@@ -331,14 +392,14 @@ impl Studio {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
-                                                    if ui.small_button("×").clicked() {
+                                                    if ui.small_keycap("×").clicked() {
                                                         remove_slot = Some(idx);
                                                     }
                                                 },
                                             );
                                         });
                                         ui.label(
-                                            RichText::new(prof.neural_craft)
+                                            RichText::new(kit_color(*kit_id).1)
                                                 .size(10.6)
                                                 .color(MUTED),
                                         );
@@ -363,7 +424,7 @@ impl Studio {
                         }
 
                         ui.add_space(4.0);
-                        ui.checkbox(
+                        ui.keycap_toggle(
                             &mut self.songkits.auto_field_warp,
                             "Neural Alchemy, Texturen & Osho-drempel (Field Cross-Warp)",
                         );
@@ -373,7 +434,7 @@ impl Studio {
                                 ui.label(
                                     RichText::new("Weirdness")
                                         .size(11.5)
-                                        .color(SONGKIT_CYAN),
+                                        .color(CYAN),
                                 );
                                 ui.spacing_mut().slider_width = 140.0;
                                 ui.add(
@@ -418,9 +479,8 @@ impl Studio {
                             if ui
                                 .add_enabled(
                                     can_blend,
-                                    egui::Button::new(strong("Meng in Project →", 13.0).color(INK))
-                                        .fill(SAFFRON)
-                                        .min_size(vec2(150.0, 30.0)),
+                                    Keycap::new(strong("Meng in Project →", 13.0).color(GOLD))
+                                        .min_size(vec2(150.0, 30.0)).accent(GOLD).selected(true),
                                 )
                                 .clicked()
                             {
@@ -428,11 +488,9 @@ impl Studio {
                             }
                             if ui
                                 .add(
-                                    egui::Button::new(
-                                        strong("Bots 2 Werelden", 11.8).color(SONGKIT_CYAN),
-                                    )
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.0, LINE)),
+                                    Keycap::new(
+                                        strong("Bots 2 Werelden", 11.8).color(CYAN),
+                                    ),
                                 )
                                 .on_hover_text(
                                     "Blind Alchemy: botst twee onwaarschijnlijke Songkits met live STFT Cross-Warp & neurale textuur",
@@ -444,11 +502,9 @@ impl Studio {
                             if !doc.project.tracks.is_empty()
                                 && ui
                                     .add(
-                                        egui::Button::new(
-                                            strong("Mutate", 11.8).color(SONGKIT_GOLD),
-                                        )
-                                        .fill(RAISED)
-                                        .stroke(Stroke::new(1.0, LINE)),
+                                        Keycap::new(
+                                            strong("Mutate", 11.8).color(GOLD),
+                                        ),
                                     )
                                     .on_hover_text(
                                         "Parallel Universum (1 undo-stap): kruisbestuift Chimera-hoeken, Kala, neural_morph & Field-links zonder noten te wissen",
@@ -458,7 +514,7 @@ impl Studio {
                                 mutate_now = true;
                             }
                             if !self.songkits.slots.is_empty()
-                                && ui.button("Wis").clicked()
+                                && ui.keycap("Wis").clicked()
                             {
                                 self.songkits.slots.clear();
                             }
@@ -467,14 +523,14 @@ impl Studio {
                         drape_now = self.essence_controls(ui, false, !doc.project.tracks.is_empty());
 
                         if let Some(msg) = &self.songkits.last_message {
-                            ui.label(RichText::new(format!("● {msg}")).size(11.2).color(SONGKIT_CYAN));
+                            ui.label(RichText::new(format!("● {msg}")).size(11.2).color(CYAN));
                         }
 
                         // --- Arya / Lyria Curated Sample Recipes ---
                         if !self.songkits.slots.is_empty() {
                             ui.add_space(6.0);
                             ui.separator();
-                            ui.label(label("ARYA / LYRIA SAMPLE RECEPTEN"));
+                            ui.label(label("KLANKRECEPTEN VOOR ARYA EN LYRIA"));
                             for (kit_id, _) in &self.songkits.slots {
                                 let prof = profile(*kit_id);
                                 for (pi, &prompt) in prof.arya_lyria_prompts.iter().enumerate() {
@@ -498,7 +554,7 @@ impl Studio {
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     if ui
-                                                        .small_button("Maak Sample (Arya/Lyria)")
+                                                        .small_keycap("Maak Sample (Arya/Lyria)")
                                                         .clicked()
                                                     {
                                                         let sample_name = format!(

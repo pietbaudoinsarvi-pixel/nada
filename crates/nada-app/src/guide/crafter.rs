@@ -387,7 +387,7 @@ impl Studio {
                     self.release_audition(&AuditionOwner::GuideCrafter);
                 }
             }
-            if ui.add_enabled(!self.pending, egui::Button::new("Zet in mijn stuk")).clicked() {
+            if ui.add_enabled(!self.pending, Keycap::new("Zet in mijn stuk")).clicked() {
                 self.stop_all_auditions();
                 let mut project = doc.project.clone();
                 let track = build_crafted_track(&mut project, &self.guide.crafter.spec);
@@ -446,7 +446,7 @@ impl Studio {
                 .sample_name
                 .clone()
                 .unwrap_or_else(|| "Kies projectgeluid".into());
-            let menu = ui.menu_button(attached, |ui| {
+            let menu = ui.keycap_menu(attached, |ui| {
                 for name in doc
                     .project
                     .sounds

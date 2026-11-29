@@ -2,6 +2,7 @@
 //!
 //! Nothing here touches the studio: `draw_mixer` returns what the hand did as `MixerAction`s and
 //! the caller sends them to `preview` (while dragging) or `edit` (once, on release).
+use crate::theme::Keycap;
 use crate::{
     model::{Channel, add_track, unique},
     theme::*,
@@ -783,10 +784,9 @@ impl Console<'_> {
             let rect = Rect::from_min_size(pos2(left, row.top()), vec2(24., 22.));
             left += 27.;
             // The look of `theme::action`, at one size for every letter.
-            let button = egui::Button::new(strong(text, 12.).color(if on { INK } else { BONE }))
-                .fill(if on { SAFFRON } else { RAISED })
-                .stroke(Stroke::new(1.0_f32, if on { SAFFRON } else { LINE }))
-                .min_size(rect.size());
+            let button = Keycap::new(strong(text, 12.).color(if on { GOLD } else { BONE }))
+                .min_size(rect.size())
+                .selected(on);
             let response = ui.put(rect, button).on_hover_text(hint);
             let body = match text {
                 "M" => "Maak dit spoor stil en luister wat de rest zelf draagt.",

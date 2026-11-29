@@ -574,7 +574,7 @@ impl Studio {
                 }
                 if !drums
                     && ui
-                        .add(egui::Button::selectable(self.piano.guide, "Guide"))
+                        .add(Keycap::selectable(self.piano.guide, "Guide"))
                         .on_hover_text("Show the keyboard and pitch guide")
                         .clicked()
                 {
@@ -592,7 +592,7 @@ impl Studio {
                     .show_ui(ui, |ui| {
                         for (grid, name) in Grid::CHOICES {
                             if ui
-                                .selectable_value(&mut self.piano.grid, grid, name)
+                                .select_keycap_value(&mut self.piano.grid, grid, name)
                                 .clicked()
                             {
                                 self.piano_focus = true;
@@ -606,7 +606,7 @@ impl Studio {
                         editable
                             && !self.piano.selected.is_empty()
                             && self.piano.grid.step().is_some(),
-                        egui::Button::new("Quantise"),
+                        Keycap::new("Zet op de tel"),
                     )
                     .on_hover_text("Snap selected starts to the chosen grid")
                     .on_disabled_hover_text("Select notes and a timing grid to quantise")

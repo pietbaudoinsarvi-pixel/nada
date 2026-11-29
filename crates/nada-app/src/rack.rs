@@ -281,18 +281,13 @@ fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
 
 /// Quiet disclosure pill with a vector chevron (Lato has no triangle glyphs).
 fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
-    let text = if open { "   Less" } else { "   Deep" };
+    let text = if open { "   Minder" } else { "   Meer" };
     let color = if open { GOLD } else { MUTED };
     let response = ui.add(
-        egui::Button::new(strong(text, 10.5).color(color))
-            .fill(if open {
-                SAFFRON.gamma_multiply(0.18)
-            } else {
-                FIELD
-            })
-            .stroke(Stroke::new(1.0_f32, if open { SAFFRON } else { SOFT_LINE }))
+        Keycap::new(strong(text, 10.5).color(color))
             .corner_radius(9)
-            .min_size(vec2(52., 19.)),
+            .min_size(vec2(52., 19.))
+            .selected(open),
     );
     let c = pos2(response.rect.left() + 9., response.rect.center().y);
     let tri = if open {
@@ -326,9 +321,11 @@ impl Studio {
             .filter(|ch| ch.track(&doc.project).is_some() || ch.bus(&doc.project).is_some())
         else {
             frame(INK, 20, 18).show(ui, |ui| {
-                ui.label(strong("Select a track", 18.));
+                ui.label(strong("Kies een spoor", 18.));
                 ui.add_space(5.);
-                ui.label(small("Choose a track to shape its instrument and effects."));
+                ui.label(small(
+                    "Kies een spoor om het instrument en de effecten vorm te geven.",
+                ));
             });
             return;
         };
@@ -405,10 +402,7 @@ impl Studio {
                             let track = channel.track(&doc.project).unwrap();
                             let has_notes = track.clips.iter().any(|c| matches!(c, Clip::Notes(_)));
                             if ui
-                                .add_enabled(
-                                    !has_notes,
-                                    egui::Button::new("No instrument").frame(false),
-                                )
+                                .add_enabled(!has_notes, Keycap::new("Geen instrument"))
                                 .clicked()
                             {
                                 let mut project = doc.project.clone();
@@ -427,7 +421,7 @@ impl Studio {
                                 if ui
                                     .add_enabled(
                                         can,
-                                        egui::Button::selectable(s.name == kind, pretty(s.name)),
+                                        Keycap::selectable(s.name == kind, pretty(s.name)),
                                     )
                                     .on_disabled_hover_text("Make a sound first.")
                                     .clicked()
@@ -529,7 +523,7 @@ impl Studio {
         current: &str,
     ) {
         ui.horizontal(|ui| {
-            ui.label(small("Sound"));
+            ui.label(small("Klank"));
             ComboBox::from_id_salt(("rack_sound", channel, pad))
                 .selected_text(if current.is_empty() {
                     "Choose sound"
@@ -539,7 +533,7 @@ impl Studio {
                 .width(109.)
                 .show_ui(ui, |ui| {
                     for name in doc.project.sounds.keys() {
-                        if ui.selectable_label(name == current, name).clicked() {
+                        if ui.select_keycap(name == current, name).clicked() {
                             self.assign_rack_sound(doc, channel, pad, name);
                         }
                     }
@@ -587,16 +581,9 @@ impl Studio {
                                 |pad| format!("{n} · {}", pad.sound),
                             );
                             let active = n == pitch;
-                            let fill = if active {
-                                RAISED
-                            } else if pad.is_some() {
-                                INK
-                            } else {
-                                DARK
-                            };
                             let response = ui.add_sized(
                                 [62., 30.],
-                                egui::Button::new(egui::RichText::new(&label).size(10.5).color(
+                                Keycap::new(egui::RichText::new(&label).size(10.5).color(
                                     if active {
                                         BONE
                                     } else if pad.is_some() {
@@ -605,9 +592,8 @@ impl Studio {
                                         FAINT
                                     },
                                 ))
-                                .fill(fill)
-                                .stroke(Stroke::new(1., if active { GOLD } else { LINE }))
                                 .selected(active)
+                                .led(if pad.is_some() { GOLD } else { NEON_BRIGHT })
                                 .truncate(),
                             );
                             if response.clicked() {
@@ -662,7 +648,7 @@ Click to audition · Drop a sound to replace"
                         .show_ui(ui, |ui| {
                             for (n, pad) in other {
                                 if ui
-                                    .selectable_label(pitch == n, format!("{n} · {}", pad.sound))
+                                    .select_keycap(pitch == n, format!("{n} · {}", pad.sound))
                                     .clicked()
                                 {
                                     pitch = n;
@@ -689,7 +675,7 @@ Click to audition · Drop a sound to replace"
                             .flatten()
                             .any(|clip| clip.notes.iter().any(|note| note.pitch == pitch));
                         if ui
-                            .add_enabled(!used, egui::Button::new("Clear pad").small())
+                            .add_enabled(!used, Keycap::new("Maak pad leeg").small())
                             .on_disabled_hover_text("This pad is used by notes in the track")
                             .clicked()
                         {
@@ -771,7 +757,7 @@ Click to audition · Drop a sound to replace"
                     .on_hover_text(pretty(name));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .small_button("×")
+                        .small_keycap("×")
                         .on_hover_text("Remove effect")
                         .clicked()
                     {
@@ -782,13 +768,17 @@ Click to audition · Drop a sound to replace"
                             .retain(|key, _| !key.starts_with(&format!("{path}.")));
                         self.edit(doc, project);
                     }
-                    if action(ui, if effect.bypass { "Off" } else { "On" }, !effect.bypass)
-                        .on_hover_text(if effect.bypass {
-                            "Bypassed · click to enable"
-                        } else {
-                            "Active · click to bypass"
-                        })
-                        .clicked()
+                    if action(
+                        ui,
+                        if effect.bypass { "Uit" } else { "Aan" },
+                        !effect.bypass,
+                    )
+                    .on_hover_text(if effect.bypass {
+                        "Bypassed · click to enable"
+                    } else {
+                        "Active · click to bypass"
+                    })
+                    .clicked()
                     {
                         let mut project = doc.project.clone();
                         channel.fx_mut(&mut project)[i].bypass = !effect.bypass;
@@ -797,13 +787,13 @@ Click to audition · Drop a sound to replace"
                     for (symbol, help, target) in [
                         (
                             ">",
-                            "Move right",
+                            "Verplaats naar rechts",
                             (i + 1 < channel.fx(&doc.project).len()).then_some(i + 1),
                         ),
-                        ("<", "Move left", i.checked_sub(1)),
+                        ("<", "Verplaats naar links", i.checked_sub(1)),
                     ] {
                         if ui
-                            .add_enabled(target.is_some(), egui::Button::new(symbol).small())
+                            .add_enabled(target.is_some(), Keycap::new(symbol).small())
                             .on_hover_text(help)
                             .clicked()
                             && let Some(to) = target
@@ -920,10 +910,10 @@ Click to audition · Drop a sound to replace"
                 .truncate()
                 .selected_text(current.unwrap_or("None"))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut next, None, "None");
+                    ui.select_keycap_value(&mut next, None, "None");
                     for track in &doc.project.order {
                         if !matches!(channel, Channel::Track(name) if name == track) {
-                            ui.selectable_value(&mut next, Some(track.as_str()), track);
+                            ui.select_keycap_value(&mut next, Some(track.as_str()), track);
                         }
                     }
                 });
@@ -1297,7 +1287,7 @@ Inner tint · Stereo spread",
     }
 
     fn add_effect(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
-        ui.menu_button("+ Effect", |ui| {
+        ui.keycap_menu("+ Effect", |ui| {
             for s in specs().iter().filter(|s| s.is_effect()) {
                 match s.name {
                     "neural_amp" => {
@@ -1309,7 +1299,7 @@ Inner tint · Stereo spread",
                     }
                     _ => {}
                 }
-                if ui.button(pretty(s.name)).clicked() {
+                if ui.keycap(pretty(s.name)).clicked() {
                     let mut project = doc.project.clone();
                     let effects = channel.fx_mut(&mut project);
                     let name = unique(s.name, |name| {
@@ -1329,7 +1319,7 @@ Inner tint · Stereo spread",
 
     fn sends(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
         card(ui, 160., |ui| {
-            ui.label(label("RETURNS"));
+            ui.label(label("RETOUR"));
             let track = channel.track(&doc.project).unwrap();
             for (name, value) in &track.sends {
                 ui.horizontal(|ui| {
@@ -1348,7 +1338,7 @@ Inner tint · Stereo spread",
                     );
                     ui.label(small(name));
                     if ui
-                        .small_button("×")
+                        .small_keycap("×")
                         .on_hover_text("Disconnect send")
                         .clicked()
                     {
@@ -1360,14 +1350,14 @@ Inner tint · Stereo spread",
                     }
                 });
             }
-            ui.menu_button("+ Send", |ui| {
+            ui.keycap_menu("+ Stuur naar", |ui| {
                 for name in doc
                     .project
                     .returns
                     .keys()
                     .filter(|name| !track.sends.contains_key(*name))
                 {
-                    if ui.button(name).clicked() {
+                    if ui.keycap(name).clicked() {
                         let mut project = doc.project.clone();
                         channel
                             .track_mut(&mut project)
@@ -1527,11 +1517,11 @@ Inner tint · Stereo spread",
             };
             info(self, &title);
             title.context_menu(|ui| {
-                if ui.button("Show automation").clicked() {
+                if ui.keycap("Toon automatisering").clicked() {
                     select_lane = true;
                     ui.close();
                 }
-                if ui.button("Reset to default").clicked() {
+                if ui.keycap("Zet terug op beginwaarde").clicked() {
                     updated = Some(p.default);
                     ui.close();
                 }
@@ -1539,7 +1529,7 @@ Inner tint · Stereo spread",
             match p.control {
                 Control::Switch => {
                     ui.add_space(6.);
-                    let r = action(ui, if value == 0. { "Off" } else { "On" }, value != 0.);
+                    let r = action(ui, if value == 0. { "Uit" } else { "Aan" }, value != 0.);
                     if r.double_clicked() {
                         updated = Some(p.default);
                     } else if r.clicked() {
@@ -1558,7 +1548,7 @@ Inner tint · Stereo spread",
                         .show_ui(ui, |ui| {
                             for (i, choice) in choices.iter().enumerate() {
                                 if ui
-                                    .selectable_label(i == value as usize, pretty(choice))
+                                    .select_keycap(i == value as usize, pretty(choice))
                                     .clicked()
                                 {
                                     updated = Some(i as f64);
@@ -1642,7 +1632,7 @@ Inner tint · Stereo spread",
                         .as_ref()
                         .filter(|drag| drag.id == id)
                         .map_or(value, |drag| drag.value);
-                    dial_painter(ui, dial, unit(p, shown), r.hovered() || r.dragged());
+                    paint_rotary(ui, &r, dial.center(), 11.5, unit(p, shown) as f32);
                     info(self, &r);
                     knob_menu(r, p, &mut select_lane, &mut updated);
                     let shown_value = display_value(p, shown);
@@ -1927,40 +1917,15 @@ fn knob_menu(r: egui::Response, p: &Param, lane: &mut bool, next: &mut Option<f6
         p.description
     ))
     .context_menu(|ui| {
-        if ui.button("Show automation").clicked() {
+        if ui.keycap("Toon automatisering").clicked() {
             *lane = true;
             ui.close();
         }
-        if ui.button("Reset to default").clicked() {
+        if ui.keycap("Zet terug op beginwaarde").clicked() {
             *next = Some(p.default);
             ui.close();
         }
     });
-}
-
-fn dial_painter(ui: &Ui, rect: Rect, amount: f64, active: bool) {
-    let p = ui.painter();
-    let center = rect.center();
-    let r = 10.5;
-    let point = |t: f32, radius: f32| {
-        let angle = (135. + t * 270.) * std::f32::consts::PI / 180.;
-        center + vec2(radius * angle.cos(), radius * angle.sin())
-    };
-    p.circle_filled(center, r, FIELD);
-    p.circle_stroke(center, r, Stroke::new(1.0_f32, LINE));
-    let arc = |fraction, color| {
-        let points = (0..=24)
-            .map(|i| point(i as f32 / 24. * fraction, r + 2.))
-            .collect();
-        p.add(egui::Shape::line(points, Stroke::new(1.6_f32, color)));
-    };
-    arc(1., LINE);
-    let amount = amount as f32;
-    arc(amount, if active { GOLD } else { SAFFRON });
-    p.line_segment(
-        [point(amount, 3.5), point(amount, 9.)],
-        Stroke::new(1.5_f32, BONE),
-    );
 }
 
 fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {

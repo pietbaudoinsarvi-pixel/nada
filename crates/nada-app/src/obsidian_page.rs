@@ -3,7 +3,7 @@ use crate::{
     glyphs::{self, Glyph},
     voice_mic::{START_SOUND, VoiceSeed, VoiceTarget, apply_start_voice, voice_sound},
 };
-use egui::{Frame, RichText, ScrollArea, Sense, Stroke, TextEdit};
+use egui::{RichText, ScrollArea, Sense, Stroke, TextEdit};
 use nada_core::rigs::{SoundCraftSpec, build_crafted_note, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
@@ -22,11 +22,11 @@ enum StartStep {
 pub(crate) struct ObsidianState {
     step: StartStep,
     pub(crate) story: String,
-    input: String,
     sculptor: Sculptor,
     sculptor_used: bool,
     family: usize,
-    pub(super) sculpt_tab: usize,
+    sounds_tab: bool,
+    sculpt_tab: usize,
     preview: StartPreview,
     pub pending_image: Option<PathBuf>,
     creating: bool,
@@ -91,16 +91,22 @@ impl Studio {
         }) {
             self.obsidian.pending_image = Some(path);
         }
-        const FILE_ROW_HEIGHT: f32 = 44.;
+        const FILE_ROW_HEIGHT: f32 = 36.;
         const INFO_HEIGHT: f32 = 132.;
-        const SOUND_ACTIONS_HEIGHT: f32 = 69.;
+        const SOUND_ACTIONS_HEIGHT: f32 = 34.;
 
         let bounds = ui.available_rect_before_wrap();
         let step = self.obsidian.step;
-        let max_width = if step == StartStep::Sound { 780. } else { 560. };
+        let max_width = if step == StartStep::Sound { 860. } else { 610. };
         let width = (bounds.width() - 48.).clamp(0., max_width);
         let compact = bounds.height() < 600.;
-        let info_height = if self.info_view { INFO_HEIGHT } else { 0. };
+        let info_height = if !self.info_view {
+            0.
+        } else if step == StartStep::Sound && !compact {
+            92.
+        } else {
+            INFO_HEIGHT
+        };
         let sound_actions_height = if step == StartStep::Sound {
             SOUND_ACTIONS_HEIGHT
         } else {
@@ -144,7 +150,7 @@ impl Studio {
                                     StartStep::Sound => self.sound_step(ui),
                                     StartStep::Workspace => self.workspace_step(ui),
                                 });
-                                ui.add_space(12.);
+                                ui.add_space(if step == StartStep::Sound { 3. } else { 12. });
                             });
 
                         if step == StartStep::Sound {
@@ -192,7 +198,11 @@ impl Studio {
                 } else {
                     small(name)
                 };
-                let control = ui.add(egui::Button::selectable(active, text).frame(false));
+                let control = ui.add(
+                    Keycap::selectable(active, text)
+                        .small()
+                        .min_size(vec2(0., 22.)),
+                );
                 self.note_hover(
                     &control,
                     name,
@@ -221,6 +231,13 @@ impl Studio {
             self.release_audition(&AuditionOwner::StartSketch);
             self.release_audition(&AuditionOwner::StartVoice);
             self.obsidian.preview.cancel();
+            if self.obsidian.step == StartStep::Story
+                && step == StartStep::Sound
+                && !self.obsidian.sculptor_used
+            {
+                self.obsidian.sculptor_used =
+                    self.obsidian.sculptor.seed_from_story(&self.obsidian.story);
+            }
             self.obsidian.step = step;
         }
     }
@@ -228,10 +245,16 @@ impl Studio {
     fn story_box(&mut self, ui: &mut Ui) {
         let heading = ui.label(strong("Waar begint je stuk?", 25.));
         ui.add_space(4.);
+        let story_id = egui::Id::unique("obsidian_story");
+        let send_story = ui.memory(|m| m.has_focus(story_id))
+            && ui.input_mut(|input| {
+                input.consume_key(Modifiers::COMMAND, Key::Enter)
+                    || input.consume_key(Modifiers::CTRL, Key::Enter)
+            });
         let story = ui
             .add(
                 TextEdit::multiline(&mut self.obsidian.story)
-                    .id(egui::Id::unique("obsidian_story"))
+                    .id(story_id)
                     .desired_width(f32::INFINITY)
                     .desired_rows(4)
                     .margin(egui::Margin::same(10))
@@ -241,7 +264,7 @@ impl Studio {
         self.note_hover(
             &story,
             "Verhaal",
-            "Je eigen woorden reizen mee met het stuk. Agent Nada kan er vragen over stellen.",
+            "Je verhaal reist mee met het stuk. Druk op Ctrl+Enter om het naar Agent Nada te sturen.",
             None,
         );
         self.voice_mic_button(
@@ -276,13 +299,24 @@ impl Studio {
         }
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
+            if cockpit_led_button(ui, strong("Vraag Agent Nada →", 12.), true, NEON_BRIGHT)
+                .clicked()
+                || send_story
+            {
+                self.open_agent_nada();
+                self.ask_agent_nada(ui.ctx(), self.obsidian.story.clone());
+            }
             if action(ui, "Verder naar eerste klank →", true).clicked() {
                 self.go_to_start_step(StartStep::Sound);
             }
-            if ui.link(small("Sla over naar werkplek →")).clicked() {
+            if cockpit_button(ui, small("Sla over naar werkplek →"), false).clicked() {
                 self.go_to_start_step(StartStep::Workspace);
             }
         });
+        if cockpit_button(ui, small("Verras me met een klank"), false).clicked() {
+            self.go_to_start_step(StartStep::Sound);
+            self.surprise_start();
+        }
     }
 
     fn sound_story_anchor(&mut self, ui: &mut Ui) {
@@ -296,16 +330,20 @@ impl Studio {
             excerpt
         });
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
             let back = ui.link(small("← Terug naar verhaal"));
             self.note_hover(&back, "Terug naar verhaal", "Ga terug om je woorden of opname te wijzigen. Je klank blijft klaarstaan om verder te beluisteren.", None);
             if back.clicked() {
                 self.go_to_start_step(StartStep::Story);
             }
             if let Some(excerpt) = preview {
+                ui.label(small("·"));
                 ui.label(small(excerpt).italics());
+                ui.label(small("·"));
                 let read = ui.link(small("Lees mijn verhaal"));
                 self.note_hover(&read, "Lees mijn verhaal", "Vraag Agent Nada welke klanken bij de woorden van je verhaal kunnen passen.", None);
                 if read.clicked() {
+                    self.open_agent_nada();
                     self.ask_agent_nada(ui.ctx(), "Wat zou goed klinken bij mijn verhaal?".into());
                 }
             }
@@ -346,36 +384,45 @@ impl Studio {
 
     fn workspace_step(&mut self, ui: &mut Ui) {
         ui.label(strong("Je begin staat klaar. Kies je werkplek", 25.));
+        let mut summary = self.obsidian.sculptor.telemetry();
+        if !self.obsidian.story.trim().is_empty() {
+            summary.push_str(" · verhaal");
+        }
+        if self.obsidian.voice_seed.is_some() {
+            summary.push_str(" · stemopname");
+        }
+        if !self.agent_nada.messages.is_empty() {
+            summary.push_str(" · gesprek");
+        }
+        cockpit_frame(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(label("DIT NEEM JE MEE"));
+            ui.label(small(summary));
+        });
         ui.add_space(4.);
-        Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1., SOFT_LINE))
-            .inner_margin(10)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for (glyph, title, description, mode) in [
-                    (
-                        Glyph::Guide,
-                        "Guide",
-                        "Stap voor stap opbouwen, van eerste idee tot compleet nummer.",
-                        LaunchMode::StoryGuide,
-                    ),
-                    (
-                        Glyph::Kweek,
-                        "Kweek",
-                        "Spelen en kruisen met ritmes, klanken en beelden.",
-                        LaunchMode::StoryKweek,
-                    ),
-                    (
-                        Glyph::Studio,
-                        "Studio",
-                        "Volledige DAW met tracks, mixer, devices en automatisering.",
-                        LaunchMode::StoryStudio,
-                    ),
-                ] {
-                    if mode != LaunchMode::StoryGuide {
-                        ui.separator();
-                    }
+        ui.columns(3, |columns| {
+            for (ui, (glyph, title, description, mode)) in columns.iter_mut().zip([
+                (
+                    Glyph::Guide,
+                    "Guide",
+                    "Bouw je nummer stap voor stap op.",
+                    LaunchMode::StoryGuide,
+                ),
+                (
+                    Glyph::Kweek,
+                    "Kweek",
+                    "Speel met klanken, ritmes en beelden.",
+                    LaunchMode::StoryKweek,
+                ),
+                (
+                    Glyph::Studio,
+                    "Studio",
+                    "Bewerk je sporen en maak de eindmix.",
+                    LaunchMode::StoryStudio,
+                ),
+            ]) {
+                cockpit_frame(false).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     let button = ui
                         .add_enabled_ui(self.can_launch_story(), |ui| {
                             glyphs::button(ui, glyph, title, false, 0.)
@@ -385,13 +432,16 @@ impl Studio {
                     if button.clicked() {
                         self.launch_start_workspace(mode);
                     }
-                }
-            });
+                });
+            }
+        });
         if ui.link(small("← Opnieuw kiezen")).clicked() {
             self.obsidian.sculptor = Sculptor::default();
+            self.obsidian.preview = StartPreview::default();
             self.obsidian.sculptor_used = false;
             self.obsidian.family = 0;
-            self.obsidian.input.clear();
+            self.obsidian.sounds_tab = false;
+            self.obsidian.sculpt_tab = 0;
             self.go_to_start_step(StartStep::Sound);
         }
     }
@@ -441,11 +491,11 @@ impl Studio {
 
     fn start_project_links(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.link("Open een project…").clicked() {
+            if ui.small_keycap("Open een project…").clicked() {
                 self.project_dialog(crate::panels::ProjectAction::Open);
             }
             ui.separator();
-            ui.menu_button(RichText::new("Recent").color(MUTED), |ui| {
+            ui.keycap_menu(RichText::new("Recent").color(MUTED), |ui| {
                 if self.prefs.recent.is_empty() {
                     ui.label(small("Nog geen projecten"));
                 }
@@ -461,7 +511,7 @@ impl Studio {
                 }
             });
             ui.separator();
-            ui.menu_button(RichText::new("Voorbeelden").color(MUTED), |ui| {
+            ui.keycap_menu(RichText::new("Voorbeelden").color(MUTED), |ui| {
                 for (label, command) in [
                     ("First Light", Command::Example),
                     ("Chimera", Command::SeedChimera(None)),
@@ -542,33 +592,12 @@ mod tests {
     }
 
     #[test]
-    fn submitting_own_words_updates_the_sculpted_sound_and_starts_preview() {
-        let mut ui = TestUi::new();
-        ui.size.y = 1080.;
-        let enter = |pressed, repeat| egui::Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed,
-            repeat,
-            modifiers: Modifiers::NONE,
-        };
-        click_text(&mut ui, "Verder naar eerste klank →");
-        ui.studio.obsidian.input = "Warmer en sneller".into();
-        ui.draw(vec![]);
-        ui.ctx
-            .memory_mut(|m| m.request_focus(egui::Id::unique("obsidian_answer")));
-        ui.draw(vec![enter(true, false)]);
-        assert!(ui.studio.obsidian.sculptor.spec.warmth > 0.85);
-        assert_eq!(ui.studio.obsidian.sculptor.tempo, 104.);
-        assert!(ui.studio.audition.is(&AuditionOwner::StartSketch));
-    }
-
-    #[test]
     fn hover_waits_for_voice_capture_and_leaves_the_selected_material_intact() {
         let mut ui = TestUi::new();
         click_text(&mut ui, "Neurie of spreek je begin");
         assert!(ui.studio.voice_mic.busy());
         click_text(&mut ui, "Verder naar eerste klank →");
+        click_text(&mut ui, "18 Klanken");
         let frame = ui.draw(vec![]);
         let choice = text_rect(&frame, "Warme buizengitaar").center();
         ui.draw(vec![egui::Event::PointerMoved(choice)]);
@@ -608,6 +637,7 @@ mod tests {
         ui.size.y = 1440.;
         ui.ctx.all_styles_mut(|style| style.animation_time = 0.);
         click_text(&mut ui, "2. Eerste klank");
+        click_text(&mut ui, "18 Klanken");
         let frame = ui.draw(vec![]);
         for base in &BASE_SOUNDS {
             text_rect(&frame, base.name);
@@ -618,22 +648,26 @@ mod tests {
             assert_eq!(ui.studio.obsidian.step, StartStep::Sound);
         }
         click_text(&mut ui, "Glas, Piano & Orgel");
-        assert!(text_rects(&ui.draw(vec![]), "Klank uit een ander heelal").is_empty());
+        assert_eq!(
+            text_rects(&ui.draw(vec![]), "Klank uit een ander heelal").len(),
+            1,
+            "the current timbre remains in the HUD after filtering out its tile"
+        );
         click_text(&mut ui, "Melancholische viltpiano");
         let choice = wait_for_audio(&mut ui, false);
         assert_eq!(choice.len(), (4 * nada_core::SAMPLE_RATE) as usize);
-        click_text(&mut ui, "Sfeer & laag");
-        click_text(&mut ui, "D groot");
+        click_text(&mut ui, "Beweging & FX");
+        let frame = ui.draw(vec![]);
+        ui.click(text_rects(&frame, "D groot").last().unwrap().center());
         click_text(&mut ui, "E frygisch");
         click_text(&mut ui, "Chimera-mist");
-        click_text(&mut ui, "Spinor-droom");
-        click_text(&mut ui, "Beweging & tempo");
+        click_text(&mut ui, "Mirror");
         click_text(&mut ui, "Voortstuwend");
         assert_eq!(
             ui.studio.obsidian.sculptor.spec.organic_layer,
             OrganicLayer::ChimeraFacesMist
         );
-        assert_eq!(ui.studio.obsidian.sculptor.spec.e8_root, Some(128));
+        assert!(ui.studio.obsidian.sculptor.spec.fx_mirror);
         assert_eq!(
             ui.studio.obsidian.sculptor.spec.rhythm,
             CraftRhythm::ForwardDrive
@@ -654,6 +688,7 @@ mod tests {
         let mut ui = TestUi::new();
         ui.size.y = 850.;
         click_text(&mut ui, "2. Eerste klank");
+        click_text(&mut ui, "18 Klanken");
         click_text(&mut ui, "Snaren & Hout");
         click_text(&mut ui, "Luister schets");
         let before = wait_for_audio(&mut ui, true);
@@ -801,6 +836,7 @@ mod tests {
         ui.studio.obsidian.story = "Een licht in de verte.".into();
         click_text(&mut ui, "2. Eerste klank");
         text_rect(&ui.draw(vec![]), "Lees mijn verhaal");
+        click_text(&mut ui, "18 Klanken");
         click_text(&mut ui, "Bamboe met hoorbare adem");
         click_text(&mut ui, "← Terug naar verhaal");
         assert_eq!(ui.studio.obsidian.step, StartStep::Story);
@@ -815,9 +851,9 @@ mod tests {
         let guide = text_rect(&frame, "Guide");
         let kweek = text_rect(&frame, "Kweek");
         let studio = text_rect(&frame, "Studio");
-        assert!((guide.left() - kweek.left()).abs() < 3.);
-        assert!((kweek.left() - studio.left()).abs() < 3.);
-        assert!(guide.bottom() < kweek.top() && kweek.bottom() < studio.top());
+        assert!(guide.right() < kweek.left() && kweek.right() < studio.left());
+        assert!((guide.top() - studio.top()).abs() < 3.);
+        text_rect(&frame, "DIT NEEM JE MEE");
         assert!(text_rects(&frame, "Pas toe →").is_empty());
         click_text(&mut ui, "← Opnieuw kiezen");
         assert_eq!(ui.studio.obsidian.step, StartStep::Sound);
@@ -847,6 +883,7 @@ mod tests {
                 ui.studio.obsidian.story = story.into();
             } else {
                 click_text(&mut ui, "2. Eerste klank");
+                click_text(&mut ui, "18 Klanken");
                 click_text(&mut ui, "Warme buizengitaar");
             }
             click_text(&mut ui, "3. Werkplek");

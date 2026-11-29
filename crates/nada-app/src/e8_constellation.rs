@@ -73,8 +73,8 @@ fn taxonomy(root: RootId) -> String {
         RootFamily::Spinor => "",
     };
     let shell = match h4_shell(root) {
-        H4Shell::Speaking => "Speaking",
-        H4Shell::Haunting => "Haunting",
+        H4Shell::Speaking => "Directe klank",
+        H4Shell::Haunting => "Nasleep",
     };
     let label = root.label();
     if family.is_empty() {
@@ -114,6 +114,7 @@ impl Studio {
                 state.motion = None;
             }
         }
+        let compact = ui.layout().is_horizontal();
         let side = ui.available_width().min(max_size);
         let (_, rect) = ui.allocate_space(vec2(side, side));
         let map = ui.interact(rect, Id::unique((id, "stars")), Sense::click());
@@ -134,7 +135,7 @@ impl Studio {
         self.note_hover(
             &map,
             "E8 Resonantie-kaart",
-            "Acht ringen van dertig wortels. De gouden draden volgen de 56 buren met inproduct +1.",
+            "Acht ringen van dertig sterren. De lichtdraden volgen de 56 naaste buren van de gekozen ster.",
             Some("Klik op een ster. Gebruik de pijltoetsen op de kaart om te stappen."),
         );
         let mut choice = None;
@@ -174,13 +175,20 @@ impl Studio {
             }
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0., OBSIDIAN);
+        painter.rect_filled(rect, 5., OBSIDIAN);
+        paint_neon_halo(
+            ui.painter(),
+            rect,
+            5.,
+            state.selected.is_some(),
+            map.hovered(),
+        );
         for ring in 0..8 {
             let r = roots().find(|&r| coxeter_ring(r) == (ring, 0)).unwrap();
             painter.circle_stroke(
                 rect.center(),
                 points(r).distance(rect.center()),
-                Stroke::new(0.6, LINE),
+                Stroke::new(0.65, if ring % 2 == 0 { LINE } else { NEON_SOFT }),
             );
         }
         let focus = hovered.or(state.selected);
@@ -189,7 +197,18 @@ impl Studio {
             for &r in adjacent {
                 painter.line_segment(
                     [points(focus), points(r)],
-                    Stroke::new(0.55, GOLD.gamma_multiply(0.14)),
+                    Stroke::new(2.2, NEON_GLOW.gamma_multiply(0.55)),
+                );
+                painter.line_segment(
+                    [points(focus), points(r)],
+                    Stroke::new(
+                        0.55,
+                        if Some(focus) == state.selected {
+                            GOLD.gamma_multiply(0.35)
+                        } else {
+                            NEON.gamma_multiply(0.40)
+                        },
+                    ),
                 );
             }
         }
@@ -225,12 +244,18 @@ impl Studio {
                     state.motion = None;
                 }
             }
-            for (radius, alpha) in [(9., 0.06), (6., 0.14), (3.1, 1.)] {
-                painter.circle_filled(p, radius, GOLD.gamma_multiply(alpha));
-            }
+            painter.circle_filled(p, 9., NEON_GLOW);
+            painter.circle_stroke(p, 5.4, Stroke::new(1.1, NEON_BRIGHT));
+            painter.circle_filled(p, 2.8, GOLD);
         }
         if let Some(r) = hovered {
-            painter.circle_stroke(points(r), 4., Stroke::new(0.8, BONE));
+            painter.circle_filled(points(r), 7., NEON_GLOW);
+            painter.circle_stroke(points(r), 4., Stroke::new(1., NEON_BRIGHT));
+            painter.circle_filled(points(r), 1.7, GOLD);
+        }
+        if compact && !rhythm {
+            ui.data_mut(|data| data.insert_temp(id, state));
+            return choice;
         }
         if let Some(r) = state.selected {
             ui.label(egui::RichText::new(taxonomy(r)).color(BONE));
@@ -241,14 +266,14 @@ impl Studio {
                     (Gesture::Mirror, "Spiegel (−r)", "Ga via neutraal naar de exacte tegenpool."),
                     (Gesture::Clock, "Klok verder (c)", "Draai één positie verder op dezelfde ring van dertig."),
                 ] {
-                    let link = ui.link(label);
+                    let link = ui.small_keycap(label);
                     self.note_hover(&link, label, help, None);
                     if link.clicked() {
                         choice = Some(Choice::Root(state.step(r, gesture, now)));
                     }
                 }
                 let label = "Quasikristal-ritme";
-                let link = ui.add_enabled(rhythm, egui::Link::new(label));
+                let link = ui.add_enabled(rhythm, Keycap::new(label).small());
                 self.note_hover(&link, label, "Schrijf een bewerkbare frase met twee exacte tussenruimtes op het gekozen spoor.", None);
                 if link.clicked() {
                     choice = Some(Choice::Rhythm(r));

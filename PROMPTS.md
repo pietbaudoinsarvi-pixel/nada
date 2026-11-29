@@ -1193,3 +1193,233 @@ je hebt dus WEER een tekstveld geplaatst wat niet agent nada is. ALLE PROMPT/TEK
 ### 165
 
 niet alleen stap 2 doe dat met alle knoppen in de hele app consistentie is belangrijk
+
+### 166
+
+missch kan sol echte knoppen animeren ipv die platte shit Je moet het VOELEN
+
+### 167
+
+Ik wil als vaste regel van dit programma vastleggen dat je op ieder klein taakje je maximale best doet en er echt iets moois van maakt niet het gewoon afraffeld zoals je nu meerdere keren hebt gedaan hoe kunnen we dat waarborgen hoe zou je dat verwoorden voor jezelf
+bij het maken van dit programma
+
+### 168
+
+ja en uitgebreid gerenderde of gecodeerde graphics in het interface niet simpele html achtige afgeraffelde shit
+
+### 169
+
+Ja en DENK NA OVER DE USER EXPERIENCE NIET IN CODE MAAR DENK ECHT hardop ok hier denkt de gebruiker waarschijnlijk dit en dit en doet hij misschien dit wat zou de gebruiker willen. Doe dat voor de hele app echt uitgebreid de hele user journey HELEMAAL uitgewerkt.
+
+### 170
+
+En dan pas coderen
+En doe dat dan 10 keer met totaal verschillende mensen voor alles dan heb je een goed beeld van hoe niet logisch alles voelt en oneffectief en niet met gevoel
+
+### 171
+
+Doe ook een estaffette over die userr journeys over wat we ervan gaan implementeren
+
+### 172
+
+Ja bedenk echt wat wil die gebruiker nou op dit moment hoe zit hij in zijn vel wat gaat er door hem heen want het moet voor mensen gemaakt zijn niet voor jullie ik snap dat jullie llms er goed mee kunnen werken want alles is gestructureerd op een manier waarop jullie het snappen maar mensen werken anders en die hebben een andere context
+
+### 173
+
+backend moet totaal machine readable en manipulable zijn want daar moeten jij en agent nada aan de slag
+frontend moet totaal Human focussed zijn
+
+### 174
+
+Ja en ik wou gewoon een cover maken ik wil dat als ik dat intyp in de eerste tekstveld dat ik dan direct een plan van aanpak krijg met stappen die oplichten zodat ik duidelijk heb van ok en misschien prompt ik dan om het plan te veranderen. We zouden iedere flow van de guide aanpassen aan de eerste prompt. Een cover heeft een bepaald proces nodig. Dat moet direct opgezet worden en daar moet een HELE COOLE denkanimatie bij direct nadat je de eerste prompt hebt ingevuld of er moet eerst 3+ keer gespard worden om zeker te zijn dat agent nada je goed begrepen heeft.
+
+### 175
+
+het is niet aleen hoe het eruit ziet he het is ook wat er voor opties staan. De inhoud is ook belangrijk.
+
+### 176
+
+Ok ik heb genoeg gezegd ga aan de slag en doe het deze keer echt Supergoed besteed extra aandacht aan het plannen. Besteed extra aandacht aan alles maar vooral het opzetten van het concept en de human experience in woorden. De code dat kunnen jullie wel dat geloof ik dat checken we later wel. Stel het helemaal samen
+
+### 177
+
+Het mag echt lang worden want dit gaat echt veel woorden (en misschien ook plaatjes en voorstellen) kosten. Doe de estaffete
+
+### 178
+
+plaatjes pas later want eerst woorden natuurlijk met plaatjes fucken jullie het steeds op dus we moeten eerst dat duidelijk krijgen voor jullie
+
+### 179
+
+je weet nog wat een estaffete was toch dat was heen en weer gaan tussen neon - sol - astra- opus en fable
+
+### 180
+
+multi model is belangrijk
+doe alles multi model
+
+### 181
+
+je hoeft het mij niet te laten lezen het gaat erom dat jullie het begrijpen niet ik. Ik beoordeel de app als ie klaar is
+
+### 182
+
+JA maar snap je dat het ook om logische handelingen die de mens gaat doen gaat? Stel me eens een paar multiple choice vragen om er zeker van te zijn dat je het snapt hoe je het moet schrijven
+
+**Vraag 1 (wat verwacht je na Enter):**
+> Je snapt niet wat ik bedoel ik bedoel dat je vragen stelt om te verduidelijken hoe je die inlevingsstukken moet schrijven.
+
+### 183
+
+niet mijn ervaring en wensen maar goed inleven hoe 10-30 totaal verschillende mensen met totaal verschillende intenties het doen
+
+**Vraag 1 (schrijfvorm van de inlevingsstukken):**
+> (Recommended) Eerste-persoon stroom van bewustzijn per klik/seconde: letterlijk wat iemand ziet, denkt, voelt, verkeerd begrijpt en impulsief aanklikt ('Huh, waar moet ik nu op drukken? Ik wil alleen een drumbeat...') zonder enige vak- of codetaal
+
+**Vraag 2 (breedte en diversiteit van de mensen):**
+> (Recommended) 20-30 radicaal uiteenlopende mensen uit het echte leven met totaal verschillende intenties (cover maken, verdriet uiten zonder muziekkennis, slaapliedje, YouTube-beat, karaoke/zang oefenen, techno-bas jatten, filmscore onder druk, gitaar-jam, gek geluid samplen, sceptische pro-producer, ongeduldige puber, oudere beginner zonder mic, etc.)
+
+**Vraag 3 (omgaan met vastlopen en onlogica):**
+> 1. maar doe er trouwens maar 50 want er kan zoveel gebeuren en maak ze echt uitgebreid en ga ervanuit dat ookal lopen ze vast enzo en klikken ze bijna weg ze maken alle 50 het hele proces af.
+
+### 184
+
+maar vraag me af: hoe weten de agents wat de mensen tegen gaan komen kennen ze de ui zo goed>
+
+### 185
+
+eh moeten de 50 dan niet overnieuw of gescrutinized worden op juistheid anders hebben we er niks aan ze moeten natuurlijk op basis van screenshots van eecht ieder scherm gemaakt worden
+
+### 174 — 29 november 2026
+
+Implement this exact architectural, UX, and visual upgrade cleanly across Nada Shesha (all plain Dutch UI, NEVER mention the painter's personal name anywhere, keep all tests green and 0 clippy warnings):
+
+### 1. WHOLE-APP HIGH-TECH NEON-VIOLET COCKPIT VISUAL LANGUAGE (EVERY BUTTON & SCREEN IN THE APP)
+The user explicitly requested:
+- "het is weer een stapeltje knopjes geworden ik wil dat het een high tech cockpit is. Met neon het liefst paarse eromheen"
+- "niet alleen stap 2 doe dat met alle knoppen in de hele app consistentie is belangrijk"
+
+Upgrade `crates/nada-app/src/theme.rs` into a unified **Obsidian-Void + Electric Neon-Violet Cockpit** design system used across ALL screens (Start, Guide, Kweek, Studio, Songkits, Field, Rack, Agent Nada, Info View, Dialogs):
+- Chassis palette in `crates/nada-app/src/theme.rs`:
+  - `OBSIDIAN`: `Color32::from_rgb(13, 10, 20)`
+  - `DARK`: `Color32::from_rgb(18, 14, 28)`
+  - `INK`: `Color32::from_rgb(23, 18, 36)`
+  - `FIELD`: `Color32::from_rgb(20, 16, 31)`
+  - `PANEL`: `Color32::from_rgb(29, 23, 45)`
+  - `RAISED`: `Color32::from_rgb(39, 31, 61)`
+  - `SOFT_LINE`: `Color32::from_rgb(66, 48, 102)`
+  - `LINE`: `Color32::from_rgb(92, 64, 144)`
+  - `BONE`: `Color32::from_rgb(243, 238, 250)`
+  - `MUTED`: `Color32::from_rgb(176, 164, 198)`
+  - `FAINT`: `Color32::from_rgb(132, 118, 158)`
+  - `SAFFRON`: `Color32::from_rgb(217, 164, 65)` (warm molten gold for musical active/playhead)
+  - `GOLD`: `Color32::from_rgb(238, 194, 110)`
+  - `CLIP`: `Color32::from_rgb(232, 102, 114)`
+- Export new Neon-Violet Cockpit constants from `theme.rs`:
+  - `pub const NEON: Color32 = Color32::from_rgb(168, 85, 247);` (`#A855F7` electric neon violet)
+  - `pub const NEON_BRIGHT: Color32 = Color32::from_rgb(216, 180, 254);` (`#D8B4FE` luminous lavender)
+  - `pub const NEON_DEEP: Color32 = Color32::from_rgb(56, 32, 92);` (`#38205C` active/hovered cockpit button fill)
+  - `pub const NEON_GLOW: Color32 = Color32::from_rgba_unmultiplied(168, 85, 247, 56);`
+  - `pub const NEON_SOFT: Color32 = Color32::from_rgba_unmultiplied(168, 85, 247, 130);`
+  - `pub const CYAN: Color32 = Color32::from_rgb(90, 212, 232);`
+- Add reusable cockpit paint helpers in `theme.rs`:
+  - `pub fn paint_neon_halo(painter: &egui::Painter, rect: egui::Rect, radius: f32, active: bool, hovered: bool)`: paints a crisp high-tech outer purple neon halo (soft expanded rect stroke in `NEON` at low alpha + crisp inner neon rim in `NEON_BRIGHT`/`NEON`/`NEON_SOFT`, using `StrokeKind::Outside` or `StrokeKind::Middle` cleanly).
+  - `pub fn cockpit_frame(active: bool) -> Frame`: sleek dark chassis `PANEL` with `Stroke::new(1.1, if active { NEON } else { LINE })`, `corner_radius(8)`, `inner_margin(10)`.
+  - `pub fn cockpit_button(ui: &mut Ui, text: impl Into<RichText>, active: bool) -> egui::Response`: button with `RAISED`/`NEON_DEEP` fill, crisp neon-violet border (`NEON` when active, `LINE` otherwise), and `paint_neon_halo` on hover/active!
+- In `theme::install(ctx)`:
+  - Make ALL global egui widgets/buttons/selectables/combos/textedits/modals inherit the Neon-Violet Cockpit look automatically:
+    - `window_stroke = Stroke::new(1.2, NEON_SOFT)`, purple-tinted shadow,
+    - `selection.bg_fill = NEON.gamma_multiply(0.38)`, `selection.stroke = Stroke::new(1.2, NEON_BRIGHT)`,
+    - `widgets.inactive`: fill `RAISED`, edge `LINE` (`#5C4090`), text `BONE`, `corner_radius = 6`,
+    - `widgets.hovered`: fill `NEON_DEEP` (`#38205C`), edge `NEON` (`#A855F7`, 1.2px), text `BONE`,
+    - `widgets.active`: fill `Color32::from_rgb(76, 42, 128)`, edge `NEON_BRIGHT` (`#D8B4FE`, 1.3px), text `BONE`,
+    - `widgets.open`: fill `NEON_DEEP`, edge `NEON` (1.2px).
+- Upgrade `theme::action()`, `theme::tab()`, `theme::glyph_button()`, and `glyphs::button()` / `glyphs::icon_button()` so EVERY button in transport, main navigation, status bar, Agent Nada drawer, Guide, Kweek, Studio, Songkits, and Start has crisp consistent Neon-Violet cockpit framing & subtle neon halo on hover/active!
+  - IMPORTANT: In `crates/nada-app/src/glyphs.rs`, preserve `mic_capsule_is_pixel_snapped_and_pulses_in_ember` and `all_glyphs_paint_and_tessellate_in_headless_egui` tests (keep `EMBER` strictly for active Mic recording; update `ASH` to cool silver-lavender `Color32::from_rgb(0x9B, 0x8F, 0xB8)` and `BONE` to `Color32::from_rgb(0xF3, 0xEE, 0xFA)`, and paint subtle neon rim/halo on hovered/active glyph buttons in `glyphs::widget`).
+- Replace hardcoded brown surface colors (`GUIDE_CARD`, `SONGKIT_CARD`, hardcoded `Color32::from_rgb(31, 27, 24)` / `(35, 31, 27)` / `(38, 33, 29)` / `(41, 36, 32)`) in `guide.rs`, `songkits_ui.rs`, `agent_nada.rs`, `info_view.rs`, `rack.rs`, `kweek.rs`, `panels.rs`, `e8_constellation.rs` with `theme` Neon-Violet Cockpit constants (`PANEL`, `DARK`, `FIELD`, `LINE`, `NEON`, `NEON_SOFT`, `NEON_BRIGHT`, `NEON_DEEP`, `paint_neon_halo`, `cockpit_frame`) so there are ZERO mismatched muddy brown cards/buttons left anywhere!
+- In `e8_constellation.rs`: render the 8 Coxeter rings in subtle `LINE`/`NEON_SOFT`, neighbor threads in glowing `NEON`/`GOLD`, and active/hovered star halo in luminous `NEON_BRIGHT` + `GOLD`!
+
+### 2. HARD RULE: ZERO DUPLICATE / FAKE PROMPT TEXT FIELDS ANYWHERE!
+The user explicitly commanded: "je hebt dus WEER een tekstveld geplaatst wat niet agent nada is. ALLE PROMPT/TEKSTVELDEN ZIJN DEZELFDE AGENT ALTIJD".
+- **DELETE `sculpt_words` / `obsidian_answer` (`Pas toe →`) completely** from `crates/nada-app/src/start_sculptor.rs`, `obsidian_page.rs`, and `info_view.rs`! Remove unused `obsidian.input` field if no longer used.
+- **DELETE `guide.quick_input` (`Open een tool of stel een vraag…` / `Open tool`) completely** from `crates/nada-app/src/guide.rs`! Replace Guide's bottom coach bar with a sleek Neon-Violet strip showing `self.preview_bar(ui)` (when active) + compact 1-click cockpit buttons: `Vraag Agent Nada →` (opens & focuses the ONE persistent Agent Nada drawer!) + quick detour pills (`Songkits`, `Field`, `Master`, `Studio`), with **ZERO** second text box!
+- **DELETE `guide.spark_input` text box from `guide_spark_card`** in `crates/nada-app/src/guide.rs` (keep `guide.spark_input` as internal state if needed by `apply_spark_vision` / blueprint presets, and replace the multiline text box in `guide_spark_card` with the clean 1-click blueprints + `Start met geneurie / stem-opname`, `Start vanuit Songkits`, `Start vanuit beeld (Paint)`, and a glowing `Beschrijf je eigen nummer aan Agent Nada →` button that opens/focuses the ONE Agent Nada drawer!). Keep all `guide::tests` green!
+- **On Start Step 1 (`obsidian_page.rs` `story_box`)**: wire the Step 1 story box directly to the **SAME Agent Nada** so it can NEVER feel like a dead local box:
+  - Keep `obsidian_story` as the song's story/prompt box, and make `Ctrl+Enter` OR a clear glowing cockpit button **`Vraag Agent Nada →`** send the text STRAIGHT to the ONE persistent Agent Nada drawer (while also keeping it as the piece's story!) AND keep `Verder naar eerste klank →` and `Sla over naar werkplek →` right beside it!
+- **Fix Step 2 top story anchor spacing** in `crates/nada-app/src/obsidian_page.rs` (`sound_story_anchor`): set `ui.spacing_mut().item_spacing.x = 8.;` and place crisp `·` separators between `← Terug naar verhaal`, the italicized story excerpt, and `Lees mijn verhaal` so text NEVER runs together!
+- Update affected tests in `crates/nada-app/src/agent_nada_tests.rs` so they test the new invariant: NO `obsidian_answer` and NO `guide_quick_input` exist, and Start / Guide questions go strictly to the ONE `AgentNada` (`agent_nada_input`)!
+
+### 3. FULL-CAPABILITY STEP 2 (`Bouw je eerste klank`) — ALL 15 MAIN SOULS + HIGH-TECH NEON-VIOLET COCKPIT
+The user explicitly requested: "Daarnaast wil ik trouwens dat de eerste klank word gemaakt vanuit onze VOLLE capabiliteiten dus ik wil echt alle main zielen zien en de volle capabiliteiten hebben daarnaast het is weer een stapeltje knopjes geworden ik wil dat het een high tech cockpit is. Met neon het liefst paarse eromheen".
+- **Extend `SoundCraftSpec` in `crates/nada-core/src/rigs.rs`** (keeping `Default` backward-compatible):
+  - `pub soul: Option<crate::songkits::SongKitId>` (default `None`)
+  - `pub fx_memory: bool` (default `false`)
+  - `pub fx_erosion: bool` (default `false`)
+  - `pub fx_mirror: bool` (default `false`)
+  - `pub fx_gravity: bool` (default `false`)
+  - In `build_crafted_part` (`crates/nada-core/src/rigs.rs`):
+    - When `spec.fx_memory`, add a valid `memory` FX device (`forgetting: 0.36, vividness: 0.72, drift_cents: 9.0, span_ms: 480.0, mix: 0.24`).
+    - When `spec.fx_erosion`, add a valid `erosion` FX device (`material: "rust"`, `age: 0.24 + 0.26 * grit`, `exposure: 0.48`, `mix: 0.22`).
+    - When `spec.fx_mirror`, add a valid `mirror` FX device (`fold_ms: 240.0, sensitivity: 0.58, antimatter: 0.24, mix: 0.20`).
+    - When `spec.fx_gravity`, add a valid `gravity` FX device using exact valid param names from `crates/nada-core/src/devices.rs` / `songkits.rs`!
+    - When `spec.soul` is `Some(kit_id)`: drape the real Songkit Essence onto the crafted track using `crate::songkits::drape_songkit_essence` (inspect its exact signature in `crates/nada-core/src/songkits/essence.rs` and make sure `project.validate()` passes with zero errors and finite audio!). Add a unit test in `nada-core` verifying `build_crafted_track` with `soul = Some(SongKitId::CannonsHurricane)` and all 4 Living FX enabled produces valid finite audio!
+- **Redesign Step 2 (`crates/nada-app/src/start_sculptor.rs`) into a cohesive High-Tech Neon-Violet Cockpit** (must fit cleanly at `1280x760` next to the open Agent Nada drawer, ZERO clipping, ZERO overlaps, ZERO missing glyphs — always use `glyphs::Glyph::Play` / `Glyph::Stop` / `Glyph::Mic`):
+  - **Live Rendered Waveform Telemetry**: in `StartPreview`, compute and store a 96-bin peak envelope `waveform: Vec<f32>` whenever `audition_render` delivers stereo `frames` (and draw a subtle harmonic stand-by wave before first render).
+  - **Top Telemetry HUD (`cockpit_frame(true)` with purple neon rim + subtle halo)**:
+    - Title `Bouw je eerste klank` + glowing telemetry badges: active Soul (`Cannons · Hurricane` or `Vrije klank`), timbre name, tempo BPM, key, and active E8 root (`E8 #15` if set).
+    - Controls row: `[Glyph::Play / Stop] Luister schets` (neon-gold primary), `Verras me`, `Herstel`, `[Glyph::Mic] Stem-DNA` (wires directly to `self.voice_mic_button(ui, VoiceTarget::StartSeed, "Stem-DNA", ...)`), AND on the right side of the HUD bar a **Live Neon-Violet Waveform Oscilloscope** (`OBSIDIAN` scope box with subtle violet gridlines, glowing `NEON_BRIGHT` + `GOLD` mirrored waveform bars, and live neon rim!).
+  - **Two-Bay Split Cockpit (`ui.columns(2, ...)` or balanced 48% / 52% split)**:
+    - **LEFT BAY — `15 Zielen` | `18 Klanken` (`cockpit_frame(false)` with purple neon rim)**:
+      - Two crisp Neon-Violet tabs: **`15 Zielen`** (DEFAULT active tab so ALL 15 Main Souls are immediately visible!) and **`18 Klanken`** (the 4 family filters + all 18 `CraftTimbre` base engines).
+      - In **`15 Zielen`**: clean 2-column grid of ALL **15 `SongKitId::ALL` Main Souls** with crisp Dutch/artist labels (`Cannons · Hurricane`, `Infected Mushroom`, `Shpongle · Star`, `Shpongle · Elation`, `Adagio · Bernstein`, `Hendrix · Little Wing`, `Miles Davis · Modal`, `Springsteen · Fire`, `Tears for Fears`, `Nirvana · Kurt`, `Avicii · Hooks`, `Bryan Adams · Run`, `Ghostkeeper`, `Thievery · La Femme`, `Thievery · Blonde`) + a compact `Vrij (geen ziel)` button. Clicking any Soul sets `spec.soul = Some(id)`, applies a curated signature preset for that Soul (matching timbre, tempo, key, warmth/grit/space, E8 home root from `songkit_essence(id).home_root.get()`, organic layer, and fitting Living FX), marks `sculptor_used = true`, and auditions live!
+      - In **`18 Klanken`**: 4 family filter chips + 2-column grid of all 18 living sound engines with Neon-Violet cockpit styling (keeping the Soul active so you can combine ANY Main Soul with ANY of the 18 engines!).
+    - **RIGHT BAY — Interactive Neon Synth Instrument (`cockpit_frame(false)` with purple neon rim)**:
+      - **6 Neon-Lit Playable Tone Pads (`1–6`)**: tactile high-tech pads (`D · E · F# · A · B · D5`) with purple neon rim glow (`paint_neon_halo`), luminous `GOLD` note names, clickable and playable via keys `1–6`!
+      - **3 Interactive Cockpit Tabs**:
+        1. **`Morph & Knoppen`** (default):
+           - **Interactive 2D Neon-Violet XY Morph Pad** (~108px tall, full bay width): dark void cockpit display with violet radar gridlines & subtle concentric glow rings, draggable glowing crosshair (`NEON_BRIGHT` + `GOLD` dot), X = `Warmte`, Y = `Ruwheid` (top = more grit, right = more warmth), live axis readouts, updates `spec.warmth` and `spec.grit` smoothly with live audition on drag/change!
+           - **4 Dual-Ring Neon Rotary Dials (`ui.columns(4, ...)`)**: `Warmte`, `Ruwheid`, `Hout & contact`, `Ruimte` — upgraded with glowing outer purple neon arc + crisp `NEON_BRIGHT`/`GOLD` active sweep + dark cockpit center cap!
+        2. **`E8 Sterrenkaart`**:
+           - Embed our REAL interactive 240-root E8 Coxeter Constellation (`self.constellation(ui, Id::unique("start_e8_constellation"), spec.e8_root.and_then(RootId::new), 205., false)`) right inside Step 2! Clicking any star sets `spec.e8_root = Some(root.get())` and auditions live, with a compact `E8 uit` toggle and active root label!
+        3. **`Beweging & FX`**:
+           - 6 living rhythms (`MOTIONS`), `Tempo (BPM)`, `Dichtheid`, `Loslaten`, 6 feelings (`FEELINGS`), `Toonsoort` combo, `Spanning`, **Organic Layer** (`Geen`, `Houtlichaam`, `Chimera-mist`), `Mutatie`, AND **4 Neon Living-FX Switches** (`Memory`, `Erosion`, `Mirror`, `Gravity`) with glowing purple active rims!
+  - **Bottom Action Row**:
+    - ONLY the glowing primary CTA **`Verder naar werkplek →`** + subtle clickable link **`Vraag akkoorden of tips aan Agent Nada →`** (which opens/focuses the ONE Agent Nada drawer). ZERO local text input box!
+
+After all edits: run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and verify `(! rg -il "lars" /home/piet/nada/crates)`. Report every modified file and exact test counts.
+
+
+### 4. TACTILE 3D ANIMATED HARDWARE COCKPIT BUTTONS & CONTROLS ("JE MOET HET VOELEN"!)
+The user just added: "missch kan sol echte knoppen animeren ipv die platte shit Je moet het VOELEN".
+Replace flat 2D rectangles with **physical, tactile, smoothly animated 3D hardware cockpit keycaps, pads, toggles, and dials** across the ENTIRE app (using egui's built-in `ctx.animate_bool_with_time` / `ctx.animate_value_with_time` + per-click pulse timestamp in `ctx.data_mut`, so animations are buttery 60fps during interaction and settle cleanly to 0 repaints at rest — never breaking headless tests!):
+
+Create reusable tactile hardware primitives in `crates/nada-app/src/theme.rs` and use them EVERYWHERE:
+1. **`pub fn paint_tactile_keycap(ui: &Ui, rect: egui::Rect, id: egui::Id, radius: f32, active: bool, hovered: bool, pressed: bool, clicked: bool, accent: Color32)`**:
+   - Computes smooth animated floats:
+     - `hover_t = ui.ctx().animate_bool_with_time(id.with("h"), hovered, 0.12)`
+     - `press_t = ui.ctx().animate_bool_with_time(id.with("p"), pressed, 0.055)` (fast crisp mechanical press-in!)
+     - `active_t = ui.ctx().animate_bool_with_time(id.with("a"), active, 0.16)`
+     - Click flash/shockwave `pulse_t`: when `clicked`, store `now` (`ui.input(|i| i.time)`) in `ctx.data_mut`, decay over `0.24s` (`(1.0 - (now - t) / 0.24).clamp(0.0, 1.0)`), calling `ctx.request_repaint()` ONLY while `pulse_t > 0.0`!
+   - Renders genuine 3D hardware depth:
+     - **Recessed Chassis Well**: dark `OBSIDIAN` shadow slot slightly below the button (`rect.translate(vec2(0., 2.2))`),
+     - **Outer Neon-Violet Halo**: 2 soft translucent expanded rect strokes (`rect.expand(2.5)` and `rect.expand(1.2)`) scaling smoothly with `hover_t`, `active_t`, and `pulse_t` in `NEON` / `accent`!
+     - **3D Lower Keycap Skirt (Bevel Wall)**: darker underside lip (`height = 2.6 * (1.0 - 0.72 * press_t)`) so the cap visibly has physical thickness that compresses down into the chassis when pressed!
+     - **Moving Keycap Face**: translates down by `press_t * 2.0` px when pressed, fills with rich deep-amethyst / `NEON_DEEP` blend (brightening subtly on `hover_t` / `active_t`),
+     - **Top Specular Rim Highlight**: crisp 1px luminous bevel line along the top inner edge of the keycap (`NEON_BRIGHT` / `BONE` at alpha `0.18 + 0.22 * hover_t * (1.0 - 0.6 * press_t)`), giving machined metallic/glass hardware sheen!
+     - **Crisp Outer Edge Stroke**: sharp `1.1..1.4px` stroke interpolating from `LINE` -> `NEON` -> `NEON_BRIGHT` / `accent`!
+     - **Click Shockwave Flash**: brief luminous inner flash & expanding neon ring fading out over `0.24s` on click!
+   - Returns the cap's `y_offset = press_t * 2.0` so labels/glyphs move physically downward WITH the keycap when pressed!
+2. **`pub fn cockpit_button(ui: &mut Ui, text: impl Into<String>, active: bool) -> egui::Response`** and **`pub fn cockpit_led_button(ui: &mut Ui, text: impl Into<String>, active: bool, accent: Color32) -> egui::Response`**:
+   - Allocates a real interactive button rect, paints `paint_tactile_keycap` underneath, draws a tiny glowing **Hardware LED indicator bar/pip** (lit with soft radial glow when `active`, dim recessed lens when off) + centered text shifted down by `y_offset` on press!
+3. **Upgrade `theme::action(...)`**, **`theme::tab(...)`**, **`theme::glyph_button(...)`**, AND **`glyphs::button(...)` / `glyphs::icon_button(...)`**:
+   - ALL of these now paint the real 3D tactile animated keycap (`paint_tactile_keycap`) with physical press-travel, specular top bevel, neon-violet outer bloom, and click flash!
+   - In `glyphs.rs`: make sure `glyphs::tests::mic_capsule_is_pixel_snapped_and_pulses_in_ember` and `all_glyphs_paint_and_tessellate_in_headless_egui` pass 100% (keep `paint_glyph` itself pixel-snapped with `EMBER` for active `Mic`, and wrap `glyphs::widget` in the tactile 3D cockpit cap when framed or active/hovered!).
+4. **Upgrade Tactile Controls Across ALL Key Surfaces**:
+   - **Start Step 2 Cockpit (`start_sculptor.rs`)**:
+     - **6 Tone Pads (`1–6`)**: full 3D glowing MPC/synth hardware pads with physical press sink, purple neon rim glow, LED corner pip, AND animated neon-gold shockwave ring on click or keyboard `1–6` press!
+     - **15 Main Soul & 18 Klank selector tiles**: tactile 3D cockpit keycaps with glowing LED pip (violet/gold when active)!
+     - **4 Dual-Ring Neon Rotary Dials (`sculpt_knob`)**: machined 3D metallic-obsidian knob cap with specular crescent highlight, deep drop shadow, animated hover/drag neon-violet halo, glowing outer arc + glowing pointer LED!
+     - **4 Living FX Switches (`Memory`, `Erosion`, `Mirror`, `Gravity`)**: tactile hardware toggle switches with glowing LED bar!
+     - **2D XY Morph Pad**: glowing animated radar pulse ring around the crosshair when dragging or auditioning!
+   - **Top Navigation, Transport, Toolbar (`panels.rs`)**, **Agent Nada chips & buttons (`agent_nada.rs`)**, **Start Step 1 & Step 3 workspace cards (`obsidian_page.rs`)**, **Guide action & detour buttons (`guide.rs`)**, **Songkit cards & toggles (`songkits_ui.rs`)**, **Kweek controls (`kweek.rs`)**, and **Studio Rack knobs (`rack.rs`)**:
+     - Use the shared tactile 3D Neon-Violet keycaps (`theme::action`, `theme::cockpit_button`, `theme::cockpit_led_button`, `glyphs::button`, `glyphs::icon_button`) and upgrade `rack.rs` rotary knobs with matching specular 3D cap + purple neon glow halo on hover/drag so EVERY button and knob in the ENTIRE app feels physically alive and 100% consistent!

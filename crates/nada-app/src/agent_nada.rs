@@ -42,6 +42,7 @@ pub(super) struct AgentNada {
     pub(super) conversation: Conversation,
     pub(super) messages: Vec<AgentTurn>,
     input: String,
+    chat_draft: Option<String>,
     pub(super) pinned_info: Option<HoverInfo>,
     pub(super) boldness: Boldness,
     job: Option<AgentJob>,
@@ -59,6 +60,7 @@ impl Default for AgentNada {
             conversation: Conversation::default(),
             messages: Vec::new(),
             input: String::new(),
+            chat_draft: None,
             pinned_info: None,
             boldness: Boldness::default(),
             job: None,
@@ -97,93 +99,6 @@ impl AgentNada {
             AssistantProvider::Auto => "Automatisch",
         }
     }
-}
-
-pub(crate) fn looks_like_agent_intent(text: &str) -> bool {
-    if text.contains('?') {
-        return true;
-    }
-    let text = text.to_lowercase();
-    let words = text
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let words = format!(" {words} ");
-    let question = [
-        "wat is",
-        "wat betekent",
-        "wat doet",
-        "hoe werkt",
-        "leg uit",
-        "waarom",
-        "kan je",
-        "kun je",
-        "kun jij",
-        "help",
-        "what does",
-        "how do",
-        "how does",
-        "what is",
-    ]
-    .iter()
-    .any(|phrase| words.contains(&format!(" {phrase} ")));
-    let command = ["graag ", "alsjeblieft ", "wil je ", "please "]
-        .into_iter()
-        .find_map(|prefix| words.trim_start().strip_prefix(prefix))
-        .unwrap_or_else(|| words.trim_start());
-    let command = command.trim_end();
-    let (verb, target) = command.split_once(' ').unwrap_or((command, ""));
-    let first_target = target.split_whitespace().next().unwrap_or_default();
-    question
-        || match verb {
-            "open" => {
-                matches!(
-                    first_target,
-                    "songkits"
-                        | "kweek"
-                        | "studio"
-                        | "guide"
-                        | "instellingen"
-                        | "klankbeeld"
-                        | "project"
-                ) || target.starts_with("een ")
-                    || target == "het project"
-                    || target == "de instellingen"
-            }
-            "zet" | "schakel" => {
-                first_target == "me" || target.ends_with(" aan") || target.ends_with(" uit")
-            }
-            "speel" => first_target == "af" || target.ends_with(" af"),
-            "maak" | "bouw" => {
-                matches!(first_target, "een" | "het" | "dit") && target.contains(' ')
-            }
-            "voeg" => target.ends_with(" toe"),
-            "mix" | "master" => {
-                let subject = ["dit ", "deze ", "het ", "de "]
-                    .iter()
-                    .find_map(|prefix| target.strip_prefix(prefix))
-                    .unwrap_or(target);
-                matches!(
-                    subject.split_whitespace().next(),
-                    Some(
-                        "stuk"
-                            | "nummer"
-                            | "track"
-                            | "spoor"
-                            | "mix"
-                            | "drums"
-                            | "bas"
-                            | "stem"
-                            | "zang"
-                    )
-                ) || target == "dit"
-            }
-            "exporteer" | "verander" => !target.is_empty(),
-            "neem" => target == "op" || target.ends_with(" op"),
-            "pas" => target == "aan" || target.ends_with(" aan"),
-            _ => false,
-        }
 }
 
 pub(super) fn agent_pulse(ctx: &Context) -> f32 {
@@ -280,6 +195,7 @@ impl Studio {
         self.agent_nada.conversation = Conversation::default();
         self.agent_nada.pinned_info = None;
         self.agent_nada.input.clear();
+        self.agent_nada.chat_draft = None;
     }
 
     pub(super) fn cancel_ask(&mut self) {
@@ -294,12 +210,31 @@ impl Studio {
         }
     }
 
+    pub(super) fn edit_sound_prompt(&mut self) {
+        if self.agent_nada.chat_draft.is_none() {
+            self.agent_nada.chat_draft = Some(std::mem::replace(
+                &mut self.agent_nada.input,
+                self.sound.prompt.clone(),
+            ));
+        }
+        self.agent_nada.open = true;
+        self.agent_nada.focus = true;
+    }
+
+    pub(super) fn return_to_agent_chat(&mut self) {
+        if let Some(draft) = self.agent_nada.chat_draft.take() {
+            self.agent_nada.input = draft;
+        }
+    }
+
     pub(super) fn open_agent_nada(&mut self) {
+        self.return_to_agent_chat();
         self.agent_nada.open = true;
         self.agent_nada.focus = true;
     }
 
     fn close_agent_nada(&mut self, ctx: &Context) {
+        self.return_to_agent_chat();
         self.agent_nada.open = false;
         self.agent_nada.focus = false;
         ctx.memory_mut(|m| m.surrender_focus(Id::unique(INPUT_ID)));
@@ -549,7 +484,7 @@ impl Studio {
             .min_size(280.)
             .max_size(520.)
             .default_size(336.)
-            .frame(frame(PANEL, 12, 10))
+            .frame(frame(PANEL, 12, 10).stroke(Stroke::new(1., NEON_SOFT)))
             .show(ui, |ui| self.agent_contents(ui));
     }
 
@@ -566,15 +501,17 @@ impl Studio {
                     ui.label(small(self.agent_nada.provider_label()).color(SAFFRON));
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("×").on_hover_text("Agent Nada sluiten").clicked() {
+                if ui.keycap("×").on_hover_text("Agent Nada sluiten").clicked() {
                     self.close_agent_nada(&ctx);
                 }
-                if ui.button("Nieuw").on_hover_text("Nieuw gesprek").clicked() {
+                if ui.keycap("Nieuw").on_hover_text("Nieuw gesprek").clicked() {
                     self.new_chat();
                 }
             });
         });
-        self.preview_bar(ui);
+        if self.main_mode != MainMode::Guide || self.doc.is_none() {
+            self.preview_bar(ui);
+        }
         ui.separator();
         Panel::bottom("agent_nada_composer")
             .show_separator_line(false)
@@ -793,7 +730,7 @@ impl Studio {
                         .on_hover_text(&context);
                 });
             if self.agent_nada.pinned_info.is_some()
-                && ui.small_button("×").on_hover_text("Losmaken").clicked()
+                && ui.small_keycap("×").on_hover_text("Losmaken").clicked()
             {
                 self.agent_nada.pinned_info = None;
             }
@@ -804,15 +741,29 @@ impl Studio {
                 ("Eigen", Boldness::Bold),
                 ("Vreemd", Boldness::Strange),
             ] {
-                ui.selectable_value(&mut self.agent_nada.boldness, value, label);
+                ui.select_keycap_value(&mut self.agent_nada.boldness, value, label);
             }
         });
+        let editing_sound = self.agent_nada.chat_draft.is_some();
+        if editing_sound {
+            ui.horizontal(|ui| {
+                ui.label(small("Klankmaker · Beschrijving voor je takes"));
+                if ui
+                    .small_keycap("×")
+                    .on_hover_text("Terug naar het gesprek")
+                    .clicked()
+                {
+                    self.open_agent_nada();
+                }
+            });
+        }
+        let editing_sound = self.agent_nada.chat_draft.is_some();
         let id = Id::unique(INPUT_ID);
         if std::mem::take(&mut self.agent_nada.focus) {
             ctx.memory_mut(|memory| memory.request_focus(id));
             self.text_owned_keys = true;
         }
-        let busy = self.agent_nada.busy();
+        let busy = self.agent_nada.busy() && !editing_sound;
         let send_key = !busy
             && ctx.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|i| {
@@ -845,11 +796,18 @@ impl Studio {
                         .id(id)
                         .desired_rows(2)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Vraag Agent Nada iets of geef een opdracht…"),
+                        .hint_text(if editing_sound {
+                            self.sound
+                                .hint
+                                .as_deref()
+                                .unwrap_or("Een zachte slag op een keramieken kom…")
+                        } else {
+                            "Vraag Agent Nada iets of geef een opdracht…"
+                        }),
                 );
             });
         ui.horizontal(|ui| {
-            if let Some(phase) = self.agent_nada.phase_label() {
+            if !editing_sound && let Some(phase) = self.agent_nada.phase_label() {
                 ui.label(
                     RichText::new("(·)")
                         .color(SAFFRON.gamma_multiply(0.55 + 0.45 * agent_pulse(&ctx))),
@@ -857,31 +815,45 @@ impl Studio {
                 let room = (ui.available_width() - 52.).max(1.);
                 ui.add_sized(vec2(room, 0.), egui::Label::new(small(&phase)).truncate())
                     .on_hover_text(phase);
-                if ui.button("Stop").clicked() {
+                if ui.keycap("Stop").clicked() {
                     self.cancel_ask();
                 }
             } else if (ui
                 .add_enabled(
-                    !self.agent_nada.input.trim().is_empty(),
-                    egui::Button::new(strong("Stuur", 13.).color(INK)).fill(SAFFRON),
+                    editing_sound || !self.agent_nada.input.trim().is_empty(),
+                    Keycap::selectable(
+                        true,
+                        strong(
+                            if editing_sound {
+                                "Gebruik beschrijving"
+                            } else {
+                                "Stuur"
+                            },
+                            13.,
+                        )
+                        .color(GOLD),
+                    )
+                    .accent(GOLD),
                 )
                 .clicked()
                 || send_key)
-                && !self.agent_nada.input.trim().is_empty()
+                && (editing_sound || !self.agent_nada.input.trim().is_empty())
             {
                 let prompt = std::mem::take(&mut self.agent_nada.input);
-                self.ask_agent_nada(&ctx, prompt);
+                if editing_sound {
+                    self.sound.prompt = prompt.trim().to_owned();
+                    self.return_to_agent_chat();
+                } else {
+                    self.ask_agent_nada(&ctx, prompt);
+                }
                 ctx.memory_mut(|memory| memory.request_focus(id));
             }
         });
     }
 }
 
-fn chip(label: &str) -> egui::Button<'_> {
-    egui::Button::new(small(label).color(BONE))
-        .fill(RAISED)
-        .stroke(Stroke::new(1., SOFT_LINE))
-        .corner_radius(10)
+fn chip(label: &str) -> Keycap<'_> {
+    Keycap::new(small(label).color(BONE)).corner_radius(10)
 }
 
 fn nonempty(value: &str) -> Option<&str> {

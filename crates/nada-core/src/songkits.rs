@@ -12,6 +12,7 @@ use crate::project::{Clip, Device, NoteClip, Project, Setting, TidePoint, Track,
 use std::collections::BTreeMap;
 
 mod essence;
+pub(crate) use essence::drape_crafted_essence;
 pub use essence::{
     BridgeProfile, EssencePlan, FormAlgo, ResonanceBlend, SONGKIT_ESSENCES, SongKitEssence,
     TrackRole, blend_essences, drape_songkit_essence, infer_track_role, songkit_essence,
@@ -761,7 +762,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
     &[
         CuratedBlend {
             title: "Thievery La Femme Parallel x Miles Davis x Shpongle",
-            subtitle: "Parisian dub-bossa lounge + Miles Harmon-mute trumpet space + Tabla Bayan & Bansuri Field Warp",
+            subtitle: "Parijse bossa en dub, gedempte trompet, tabla en glijdende bamboefluit.",
             slots: &[
                 (SongKitId::ThieveryLaFemme, InfluenceLayers::ALL),
                 (SongKitId::MilesDavisModal, InfluenceLayers::LEAD_AND_VOCAL),
@@ -773,7 +774,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
         },
         CuratedBlend {
             title: "Hendrix Little Wing x Miles Davis x Shpongle",
-            subtitle: "Neural Strat chime + Miles muted trumpet microtonal space + Tabla Bayan & Bansuri Field Warp",
+            subtitle: "Glanzende gitaar, gedempte trompet met fijne toonbuigingen, tabla en bamboefluit.",
             slots: &[
                 (SongKitId::HendrixLittleWing, InfluenceLayers::ALL),
                 (SongKitId::MilesDavisModal, InfluenceLayers::LEAD_AND_VOCAL),
@@ -785,7 +786,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
         },
         CuratedBlend {
             title: "Kurt Vocal DNA x Avicii Hook Theory x Cannons",
-            subtitle: "Nocturnal Hurricane groove + Avicii euphoric 3-3-2 hooks + Kurt's distilled vocal grit",
+            subtitle: "Nachtelijke groove, stijgende motieven op drie-drie-twee en een korrelige stem.",
             slots: &[
                 (SongKitId::CannonsHurricane, InfluenceLayers::ALL),
                 (SongKitId::AviciiHooks, InfluenceLayers::HOOKS_ONLY),
@@ -794,7 +795,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
         },
         CuratedBlend {
             title: "Adagio Strings x Infected Mushroom x Ghostkeeper",
-            subtitle: "Bernstein orchestral suspensions warping into acid psy-breaks & organic house pulse",
+            subtitle: "Uitgestelde strijkersakkoorden lopen over in gebroken acidritmes en een diepe housepols.",
             slots: &[
                 (SongKitId::KlangkarussellGhostkeeper, InfluenceLayers::ALL),
                 (SongKitId::BernsteinAdagio, InfluenceLayers::HOOKS_ONLY),
@@ -803,7 +804,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
         },
         CuratedBlend {
             title: "Springsteen On Fire x Tears for Fears x Bryan Adams",
-            subtitle: "Hypnotic muted pulse + 80s widescreen Juno shimmer + driving Run to You arena riff",
+            subtitle: "Een gedempte pols, breed jaren-tachtigglans en een voorwaarts gitaarriff.",
             slots: &[
                 (SongKitId::SpringsteenFire, InfluenceLayers::ALL),
                 (SongKitId::TearsForFears, InfluenceLayers::HOOKS_ONLY),

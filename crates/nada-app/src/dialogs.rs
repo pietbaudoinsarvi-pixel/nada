@@ -590,7 +590,7 @@ pub fn draw_export_dialog(
                             }
                             let browse = ui.add_enabled(
                                 state.browse.is_none(),
-                                egui::Button::new(strong("Browse…", 12.)),
+                                Keycap::new(strong("Bladeren…", 12.)),
                             );
                             if browse.clicked() {
                                 let at = PathBuf::from(state.path.trim());

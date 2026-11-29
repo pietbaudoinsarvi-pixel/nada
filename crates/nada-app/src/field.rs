@@ -13,9 +13,6 @@ use eframe::egui::{
 };
 use nada_core::project::WarpLink;
 
-const FIELD_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
-const FIELD_GOLD: Color32 = Color32::from_rgb(235, 190, 88);
-const FIELD_BG: Color32 = Color32::from_rgb(13, 15, 21);
 const GRAVITY_RADIUS: f64 = 0.42;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,14 +258,14 @@ impl Studio {
             |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let move_node = action(ui, "Move", !self.field.link_mode);
-                    self.note_hover(&move_node, "Move", "Schuif sporen naar elkaar toe om ze dichter in elkaars klankveld te brengen.", None);
+                    let move_node = action(ui, "Verplaats", !self.field.link_mode);
+                    self.note_hover(&move_node, "Verplaats", "Schuif sporen naar elkaar toe om ze dichter in elkaars klankveld te brengen.", None);
                     if move_node.clicked() {
                         self.field.link_mode = false;
                         self.field.drag_link_from = None;
                     }
-                    let link = action(ui, "Link A → B", self.field.link_mode);
-                    self.note_hover(&link, "Field Link", "Laat één spoor de klankkleur of timing van een ander spoor beïnvloeden.", Some("Sleep van A naar B. Shift-sleep werkt ook in Move."));
+                    let link = action(ui, "Verbind A → B", self.field.link_mode);
+                    self.note_hover(&link, "Verbind sporen", "Laat één spoor de klankkleur of timing van een ander spoor beïnvloeden.", Some("Sleep van A naar B. Sleep met Shift om vanuit elke stand te verbinden."));
                     if link.clicked() {
                         self.field.link_mode = true;
                         self.field.drag_node = None;
@@ -282,16 +279,14 @@ impl Studio {
                     let grav = held.map_or(doc.project.field_gravity, |(_, _, now)| now);
                     let gpct = (grav * 100.0).round() as u32;
                     let (gtext, gcol) = if gpct > 0 {
-                        (format!("Gravity {gpct}%"), FIELD_CYAN)
+                        (format!("Gravity {gpct}%"), CYAN)
                     } else {
                         ("Gravity".into(), FAINT)
                     };
                     let gr = ui
                         .add(
-                            egui::Button::new(strong(gtext, 12.0).color(gcol))
-                                .fill(if gpct > 0 { RAISED } else { FIELD })
-                                .stroke(Stroke::new(1.0, if gpct > 0 { FIELD_CYAN } else { LINE }))
-                                .sense(Sense::click_and_drag()),
+                            Keycap::new(strong(gtext, 12.0).color(gcol))
+                                .sense(Sense::click_and_drag()).selected(gpct > 0),
                         )
                         .on_hover_cursor(CursorIcon::ResizeHorizontal)
                         .on_hover_text(
@@ -334,7 +329,7 @@ impl Studio {
 
                     // Autonomous Orbit toggle across tracks
                     let any_orbit = doc.project.tracks.values().any(|t| t.field_orbit > 0.01);
-                    if action(ui, if any_orbit { "Orbits On" } else { "Orbits" }, any_orbit)
+                    if action(ui, if any_orbit { "Omloop aan" } else { "Omloop" }, any_orbit)
                         .on_hover_text("Let tracks drift on neural-attractor orbits so they organically meet, fuse and separate")
                         .clicked()
                     {
@@ -353,7 +348,7 @@ impl Studio {
                     if doc.project.order.len() >= 2
                         && doc.project.links.is_empty()
                         && ui
-                            .button(strong("Auto-Weave", 11.5).color(FIELD_GOLD))
+                            .keycap(strong("Verweef", 11.5).color(GOLD))
                             .on_hover_text(
                                 "One-click living weave: connects tracks with STFT Sound & Cadence warp, gentle orbits and proximity gravity",
                             )
@@ -384,7 +379,7 @@ impl Studio {
                     // One-click reversible Parallel Universe mutation (preserves notes & tracks)
                     if !doc.project.order.is_empty()
                         && ui
-                            .button(strong("Mutate", 11.5).color(FIELD_CYAN))
+                            .keycap(strong("Verander", 11.5).color(CYAN))
                             .on_hover_text(
                                 "Parallel Universum (1 undo-stap): kruisbestuift Chimera-DNA, Kala, neural_morph & STFT Field-links zonder noten te wissen",
                             )
@@ -421,15 +416,15 @@ impl Studio {
                             p.rect_stroke(rect, 3.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
                             ui.label(RichText::new(title).size(10.5).color(MUTED));
                         };
-                        mini_bar(ui, "Chaos", ft.chaos_pull, FIELD_CYAN);
+                        mini_bar(ui, "Chaos", ft.chaos_pull, CYAN);
                         mini_bar(ui, "Loop", ft.predictability, SAFFRON);
-                        mini_bar(ui, "Flux", ft.flux, FIELD_GOLD);
+                        mini_bar(ui, "Flux", ft.flux, GOLD);
                         if ft.pause_depth > 0.35 {
                             ui.label(
                                 RichText::new("PAUSE")
                                     .size(10.5)
                                     .strong()
-                                    .color(FIELD_GOLD),
+                                    .color(GOLD),
                             );
                         }
                         ui.label(
@@ -447,7 +442,7 @@ impl Studio {
 
         // --- Main Obsidian Cosmic Field Canvas ---
         let p = ui.painter_at(canvas);
-        p.rect_filled(canvas, 0.0, FIELD_BG);
+        p.rect_filled(canvas, 0.0, OBSIDIAN);
 
         let pad = 42.0;
         let inner = canvas.shrink(pad);
@@ -489,7 +484,7 @@ impl Studio {
         p.text(
             pos2(canvas.left() + 14.0, center.y),
             Align2::LEFT_CENTER,
-            "STRUCTURE",
+            "STRUCTUUR",
             axis_font.clone(),
             Color32::from_rgba_unmultiplied(SAFFRON.r(), SAFFRON.g(), SAFFRON.b(), 155),
         );
@@ -498,19 +493,19 @@ impl Studio {
             Align2::RIGHT_CENTER,
             "CHAOS",
             axis_font.clone(),
-            Color32::from_rgba_unmultiplied(FIELD_CYAN.r(), FIELD_CYAN.g(), FIELD_CYAN.b(), 165),
+            Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 165),
         );
         p.text(
             pos2(center.x, canvas.top() + 14.0),
             Align2::CENTER_TOP,
-            "ETHER · VOICE",
+            "LUCHT · STEM",
             axis_font.clone(),
             Color32::from_rgba_unmultiplied(200, 210, 225, 110),
         );
         p.text(
             pos2(center.x, canvas.bottom() - 14.0),
             Align2::CENTER_BOTTOM,
-            "GROUND · RHYTHM",
+            "BODEM · RITME",
             axis_font,
             Color32::from_rgba_unmultiplied(200, 210, 225, 110),
         );
@@ -588,7 +583,7 @@ impl Studio {
             let s = link.sound_warp as f32;
             let c = link.cadence_warp as f32;
             let total = (s + c).max(0.01);
-            let tint = lerp_color(FIELD_GOLD, FIELD_CYAN, c / total);
+            let tint = lerp_color(GOLD, CYAN, c / total);
             let selected = self.field.selected_link == Some(li);
             let width = if selected {
                 3.4
@@ -643,7 +638,7 @@ impl Studio {
             let mut prev = *a;
             for step in 1..=16 {
                 let pt = quad_bezier(*a, ctrl, ptr, step as f32 / 16.0);
-                p.line_segment([prev, pt], Stroke::new(2.2, FIELD_GOLD));
+                p.line_segment([prev, pt], Stroke::new(2.2, GOLD));
                 prev = pt;
             }
         }
@@ -662,7 +657,7 @@ impl Studio {
             };
             let selected = self.track.as_ref() == Some(&Channel::Track(name.clone()));
             let radius = 21.0 + peak.clamp(0.0, 1.0) * 10.0;
-            let base_col = lerp_color(SAFFRON, FIELD_CYAN, norm.0 as f32);
+            let base_col = lerp_color(SAFFRON, CYAN, norm.0 as f32);
 
             // Orbit halo ring when autonomous orbit is enabled
             if track.field_orbit > 0.01 {
@@ -671,12 +666,7 @@ impl Studio {
                     radius + 9.0,
                     Stroke::new(
                         1.2,
-                        Color32::from_rgba_unmultiplied(
-                            FIELD_CYAN.r(),
-                            FIELD_CYAN.g(),
-                            FIELD_CYAN.b(),
-                            110,
-                        ),
+                        Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 110),
                     ),
                 );
             }
@@ -804,12 +794,12 @@ impl Studio {
                     if other == name {
                         continue;
                     }
-                    if ui.button(format!("Sound Warp → {other}")).clicked() {
+                    if ui.keycap(format!("Vervorm klank met {other}")).clicked() {
                         pending_link = Some((name.clone(), other.clone(), 0.72, 0.15));
                         ui.close();
                     }
                     if ui
-                        .button(format!("Cadence / Pause Warp → {other}"))
+                        .keycap(format!("Volg ritme en stiltes van {other}"))
                         .clicked()
                     {
                         pending_link = Some((name.clone(), other.clone(), 0.20, 0.78));
@@ -819,17 +809,17 @@ impl Studio {
                 ui.separator();
                 ui.label(label("AUTONOMOUS ORBIT"));
                 for (lbl, orb) in [
-                    ("Orbit Off", 0.0),
-                    ("Gentle Orbit (35%)", 0.35),
-                    ("Wide Orbit (75%)", 0.75),
+                    ("Omloop uit", 0.0),
+                    ("Kleine omloop (35%)", 0.35),
+                    ("Grote omloop (75%)", 0.75),
                 ] {
-                    if ui.button(lbl).clicked() {
+                    if ui.keycap(lbl).clicked() {
                         pending_orbit = Some((name.clone(), orb));
                         ui.close();
                     }
                 }
                 ui.separator();
-                if ui.button("Reset position").clicked() {
+                if ui.keycap("Zet terug op beginplek").clicked() {
                     pending_reset = Some(name.clone());
                     ui.close();
                 }
@@ -918,12 +908,12 @@ impl Studio {
                                 ),
                                 12.5,
                             )
-                            .color(FIELD_GOLD),
+                            .color(GOLD),
                         );
                         ui.label(
                             RichText::new(if narrow_bot { "Sound" } else { "Sound Warp" })
                                 .size(11.5)
-                                .color(FIELD_GOLD),
+                                .color(GOLD),
                         );
                         ui.spacing_mut().slider_width = if narrow_bot { 72.0 } else { 110.0 };
                         let sw_act = live_slider(
@@ -939,7 +929,7 @@ impl Studio {
                         ui.label(
                             RichText::new(if narrow_bot { "Cadence" } else { "Cadence Warp" })
                                 .size(11.5)
-                                .color(FIELD_CYAN),
+                                .color(CYAN),
                         );
                         let cw_act = live_slider(
                             ui,
@@ -989,7 +979,7 @@ impl Studio {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .button(if narrow_bot { "Delete" } else { "Delete Link" })
+                                .keycap(if narrow_bot { "Wis" } else { "Verwijder verbinding" })
                                 .clicked()
                             {
                                 let mut p = doc.project.clone();
@@ -1005,7 +995,7 @@ impl Studio {
                     {
                         let name = name.clone();
                         ui.label(strong(&name, 12.5).color(BONE));
-                        ui.label(RichText::new("Orbit").size(11.5).color(FIELD_CYAN));
+                        ui.label(RichText::new("Omloop").size(11.5).color(CYAN));
                         ui.spacing_mut().slider_width = if narrow_bot { 76.0 } else { 100.0 };
                         let orb_act = live_slider(
                             ui,
@@ -1029,12 +1019,12 @@ impl Studio {
                             SliderAct::Commit(v) => self.edit(doc, apply_orb(v)),
                             SliderAct::None => {}
                         }
-                        ui.menu_button("+ Warp Link →", |ui| {
+                        ui.keycap_menu("+ Verbind sporen →", |ui| {
                             for other in &doc.project.order {
                                 if other == &name {
                                     continue;
                                 }
-                                if ui.button(format!("{name} → {other}")).clicked() {
+                                if ui.keycap(format!("{name} → {other}")).clicked() {
                                     let mut p = doc.project.clone();
                                     if let Some(idx) = p
                                         .links
@@ -1060,13 +1050,13 @@ impl Studio {
                             }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Open in Canvas").clicked() {
+                            if ui.keycap("Open in tijdlijn").clicked() {
                                 self.view = View::Arrangement;
                             }
                         });
                     } else {
                         ui.label(small(
-                            "Drag nodes to shape proximity gravity · Switch to Link A → B (or Shift+drag) to wire live STFT Sound & Cadence warps between tracks · Canvas timeline stays 1 click away",
+                            "Sleep sporen dichter naar elkaar toe. Kies Verbind A → B of sleep met Shift om hun klank of ritme aan elkaar te koppelen.",
                         ));
                     }
                 });

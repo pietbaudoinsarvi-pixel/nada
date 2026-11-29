@@ -308,7 +308,7 @@ impl Studio {
                             glyphs::button(
                                 ui,
                                 Glyph::Mic,
-                                &format!("● Stop ({seconds:.1}s)"),
+                                &format!("Stop ({seconds:.1}s)"),
                                 true,
                                 pulse,
                             )
@@ -904,7 +904,7 @@ mod tests {
         );
 
         let active = ui.draw(vec![]);
-        let stop = text_with_color(&active, "● Stop (", EMBER);
+        let stop = text_with_color(&active, "Stop (", EMBER);
         ui.click(stop);
         assert!(
             ui.audio
@@ -1086,16 +1086,20 @@ mod tests {
         }
         assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
         for label in [
+            "18 Klanken",
             "Adem & Stem",
             "Bamboe met hoorbare adem",
-            "Beweging & tempo",
+            "Beweging & FX",
             "3-3-2 tred",
-            "Sfeer & laag",
             "Warme herinnering",
-            "D groot",
-            "D klein",
-            "Houtlichaam",
         ] {
+            let out = ui.draw(vec![]);
+            ui.click(text_rect(&out, label).center());
+        }
+        let out = ui.draw(vec![]);
+        let key = crate::test_ui::text_rects(&out, "D groot");
+        ui.click(key.last().unwrap().center());
+        for label in ["D klein", "Houtlichaam"] {
             let out = ui.draw(vec![]);
             ui.click(text_rect(&out, label).center());
         }

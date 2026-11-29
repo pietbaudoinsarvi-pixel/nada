@@ -1,5 +1,5 @@
 use super::*;
-use egui::{Align2, Area, Frame, Order, Response, RichText, Stroke};
+use egui::{Align2, Area, Order, Response, RichText, Stroke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardSide {
@@ -160,47 +160,77 @@ impl Studio {
         };
         workspace.max.y = workspace.max.y.min(bottom_bar_top);
         let workspace = workspace.shrink2(vec2(12., 7.));
-        if workspace.width() < 160. || workspace.height() < 90. {
+        if workspace.width() < 160. || workspace.height() < 78. {
             return;
         }
         let corner = match info.side {
             CardSide::Left => Align2::LEFT_BOTTOM,
             CardSide::Right => Align2::RIGHT_BOTTOM,
         };
-        let width = workspace.width().min(300.);
-        let ask = Area::new(egui::Id::unique("nada_info_view"))
-            .anchor(corner, Vec2::ZERO)
+        let start = self.doc.is_none() && self.main_mode != MainMode::Kweek;
+        let width = workspace.width().min(if start { 368. } else { 300. });
+        let height = workspace.height().min(94.);
+        let area = Area::new(egui::Id::unique("nada_info_view"))
             .constrain_to(workspace)
             .default_width(width)
             .order(Order::Foreground)
-            .movable(false)
+            .movable(false);
+        let area = if start {
+            let x = match info.side {
+                CardSide::Left => workspace.left(),
+                CardSide::Right => workspace.right() - width,
+            };
+            area.fixed_pos(egui::pos2(x, workspace.bottom() - height))
+                .default_height(height)
+        } else {
+            area.anchor(corner, Vec2::ZERO)
+        };
+        let ask = area
             .show(ctx, |ui| {
-                Frame::new()
+                cockpit_frame(false)
                     .fill(OBSIDIAN)
-                    .stroke(Stroke::new(1., LINE))
-                    .inner_margin(12)
+                    .stroke(Stroke::new(1., NEON_SOFT))
+                    .inner_margin(if start { 8 } else { 12 })
                     .show(ui, |ui| {
-                        ui.set_width(width - 26.);
-                        let contents = |ui: &mut Ui| {
-                            ui.label(strong(&info.title, 14.));
+                        ui.set_width(width - if start { 18. } else { 26. });
+                        let ask = |ui: &mut Ui| {
+                            ui.add_enabled(
+                                !self.agent_nada.busy(),
+                                Keycap::new("Vraag Agent Nada →").small(),
+                            )
+                            .clicked()
+                        };
+                        let details = |ui: &mut Ui| {
                             ui.label(RichText::new(&info.body).color(MUTED));
                             if let Some(tip) = &info.tip {
                                 ui.label(small(tip));
                             }
-                            ui.add_enabled(
-                                !self.agent_nada.busy(),
-                                egui::Link::new("Vraag Agent Nada →"),
-                            )
-                            .clicked()
                         };
-                        if self.doc.is_none() && self.main_mode != MainMode::Kweek {
+                        if start {
+                            ui.set_height(height - 18.);
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.spacing_mut().interact_size.y = 18.;
+                            let header = ui.horizontal_top(|ui| {
+                                let max_title = (ui.available_width() - 145.).max(55.);
+                                ui.add_sized(
+                                    [max_title, 0.],
+                                    egui::Label::new(strong(&info.title, 14.)).truncate(),
+                                )
+                                .on_hover_text(&info.title);
+                                ask(ui)
+                            });
+                            // Leave room for the measured header, frame margins and the button's lower bevel.
+                            let room = height - header.response.rect.height() - 26.;
                             egui::ScrollArea::vertical()
                                 .id_salt(&info.title)
-                                .max_height(workspace.height() - 26.)
-                                .show(ui, contents)
-                                .inner
+                                .auto_shrink([false, true])
+                                .max_height(room.max(14.))
+                                .show(ui, details);
+                            header.inner
                         } else {
-                            contents(ui)
+                            ui.label(strong(&info.title, 14.));
+                            details(ui);
+                            ask(ui)
                         }
                     })
                     .inner
@@ -367,8 +397,8 @@ mod tests {
                 "Luister schets",
                 "Verras me",
                 "Herstel",
-                "Alles (18)",
-                "Hout en snaren dichtbij",
+                "15 Zielen",
+                "18 Klanken",
             ],
             &["Guide", "Kweek", "Studio", "← Opnieuw kiezen"],
         ];
@@ -415,12 +445,11 @@ mod tests {
                                 assert!(card.top() > control.bottom(), "{step}: {file}");
                             }
                         }
-                        for id in ["obsidian_story", "obsidian_answer"] {
-                            if let Some(response) = ui.ctx.read_response(egui::Id::unique(id))
-                                && response.interact_rect.is_positive()
-                            {
-                                assert!(!card.intersects(response.interact_rect), "{step}: {id}");
-                            }
+                        if let Some(response) =
+                            ui.ctx.read_response(egui::Id::unique("obsidian_story"))
+                            && response.interact_rect.is_positive()
+                        {
+                            assert!(!card.intersects(response.interact_rect), "{step}: verhaal");
                         }
                     }
                 }
@@ -437,6 +466,8 @@ mod tests {
             let first = ui.draw(vec![]);
             ui.click(text_rect(&first, "2. Eerste klank").center());
             let frame = ui.draw(vec![]);
+            ui.click(text_rect(&frame, "18 Klanken").center());
+            let frame = ui.draw(vec![]);
             ui.click(text_rect(&frame, "Glas, Piano & Orgel").center());
             let frame = ui.draw(vec![]);
             let start = text_rect(&frame, "Glas dat zacht oplicht").center();
@@ -448,12 +479,8 @@ mod tests {
             let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
                 .unwrap()
                 .rect();
-            let words = ui
-                .ctx
-                .read_response(egui::Id::unique("obsidian_answer"))
-                .unwrap();
-            assert!(words.interact_rect.is_positive());
-            assert!(!card.intersects(words.interact_rect));
+            let question = text_rect(&frame, "Vraag akkoorden of tips aan Agent Nada →");
+            assert!(!card.intersects(question));
             assert!(next.bottom() < card.top());
             ui.click(next.center());
             text_rect(&ui.draw(vec![]), "Kweek");

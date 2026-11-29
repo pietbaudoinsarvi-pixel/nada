@@ -367,37 +367,46 @@ fn starter_chips_follow_the_surface_and_navigation_stays_local() {
 }
 
 #[test]
-fn musical_words_sculpt_the_start_sound_and_commands_reach_agent_nada() {
-    assert!(!looks_like_agent_intent("Open en licht"));
-    assert!(!looks_like_agent_intent("Openlijk en licht"));
-    assert!(!looks_like_agent_intent("Open het licht"));
-    assert!(!looks_like_agent_intent("Speel en vrij"));
-    for prompt in [
-        "Wat betekent dit?",
-        "Open Songkits",
-        "Zet me in studio mode",
-        "Zet Loop aan",
-        "Speel dit af",
-        "Maak een klank",
-        "Voeg Reverb toe",
-        "Mix de drums",
-    ] {
-        assert!(looks_like_agent_intent(prompt), "{prompt}");
-    }
+fn story_button_sends_musical_words_to_one_agent_and_keeps_the_story() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);
+    ui.studio.agent_nada.open = false;
     let requests = mock_worker(&mut ui.studio);
+    let story = "Piano, warmer en sneller";
+    type_in(&mut ui, "obsidian_story", story);
+    click_text(&mut ui, "Vraag Agent Nada →");
+    assert_eq!(ui.studio.obsidian.story, story);
+    let request = requests.try_recv().unwrap();
+    assert_eq!(request.0.prompt, story);
+    let AskProject::Sketch(ref sketch) = request.0.project else {
+        panic!("Start sends the sketch")
+    };
+    assert_eq!(sketch.story.as_deref(), Some(story));
+    finish(request, "Begin bij de aanslag.");
+    ui.draw(vec![]);
+    assert!(
+        ui.ctx
+            .memory(|memory| memory.has_focus(Id::unique(INPUT_ID)))
+    );
     click_text(&mut ui, "Verder naar eerste klank →");
-    type_in(&mut ui, "obsidian_answer", "Piano, warmer en sneller");
-    click_text(&mut ui, "Pas toe →");
     let frame = ui.draw(vec![]);
     text_rect(&frame, "Bouw je eerste klank");
-    let sketch = ui.studio.obsidian.project();
-    let spec = ui.studio.obsidian.crafted_spec(&sketch);
-    assert_eq!(spec.timbre, nada_core::rigs::CraftTimbre::FeltPiano);
-    assert!(spec.warmth > 0.8);
-    assert_eq!(sketch.tempo_bpm, 104.);
-    assert!(requests.try_recv().is_err());
+    assert!(
+        ui.ctx
+            .read_response(Id::unique("obsidian_answer"))
+            .is_none()
+    );
+}
+
+#[test]
+fn ctrl_enter_sends_the_story_without_adding_a_newline() {
+    let mut ui = TestUi::new();
+    let requests = mock_worker(&mut ui.studio);
+    type_in(&mut ui, "obsidian_story", "Een nachtelijke bas");
+    ui.draw(tap(Key::Enter, Modifiers::CTRL));
+    let (request, _) = requests.try_recv().unwrap();
+    assert_eq!(request.prompt, "Een nachtelijke bas");
+    assert_eq!(ui.studio.obsidian.story, request.prompt);
 }
 
 #[test]
@@ -441,7 +450,8 @@ fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
     let requests = mock_worker(&mut ui.studio);
     ui.studio.agent_nada.open = false;
     click_text(&mut ui, "Verder naar eerste klank →");
-    type_in(&mut ui, "obsidian_answer", "wat betekent dit?");
+    click_text(&mut ui, "Vraag akkoorden of tips aan Agent Nada →");
+    type_in(&mut ui, INPUT_ID, "wat betekent dit?");
     ui.draw(tap(Key::Enter, Modifiers::NONE));
     assert!(ui.studio.agent_nada.open);
     assert_eq!(ui.studio.agent_nada.messages[0].prompt, "wat betekent dit?");
@@ -460,10 +470,6 @@ fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
     );
     click_text(&mut ui, "Instellingen openen");
     assert!(ui.studio.settings);
-    assert!(looks_like_agent_intent("Voeg Reverb toe"));
-    assert!(looks_like_agent_intent("How do I hear the difference"));
-    assert!(!looks_like_agent_intent("Een open klank met veel lucht"));
-    assert!(!looks_like_agent_intent("Bamboe in mist"));
 }
 
 #[test]
@@ -507,24 +513,32 @@ fn option_sends_its_prompt_and_action_controls_the_project_without_switching_edi
 }
 
 #[test]
-fn guide_quick_input_opens_local_tools_and_sends_questions_unchanged() {
+fn guide_detours_are_clickable_and_questions_use_the_shared_agent() {
     let mut ui = TestUi::new();
     let temp = TempProject::new();
     ui.studio.doc = Some(temp.write_doc(Project::default()));
     ui.studio.main_mode = MainMode::Guide;
+    ui.studio.agent_nada.open = false;
     let requests = mock_worker(&mut ui.studio);
-    type_in(&mut ui, "guide_quick_input", "Open Delay");
-    ui.draw(tap(Key::Enter, Modifiers::NONE));
-    assert!(!ui.studio.agent_nada.busy());
-    assert!(
-        ui.studio
-            .guide_current_step_label()
-            .unwrap()
-            .contains("Delay")
+    click_text(&mut ui, "Field");
+    ui.draw(vec![]);
+    assert_eq!(
+        ui.studio.guide_current_step_label().as_deref(),
+        Some("Uitstapje · Field")
     );
+    assert!(requests.try_recv().is_err());
 
+    click_text(&mut ui, "Vraag Agent Nada →");
+    ui.draw(vec![]);
+    assert!(
+        ui.ctx
+            .memory(|memory| memory.has_focus(Id::unique(INPUT_ID)))
+    );
+    for id in ["guide_quick_input", "guide_spark_input", "obsidian_answer"] {
+        assert!(ui.ctx.read_response(Id::unique(id)).is_none(), "{id}");
+    }
     let question = "Wat doet Delay?";
-    type_in(&mut ui, "guide_quick_input", question);
+    type_in(&mut ui, INPUT_ID, question);
     ui.draw(tap(Key::Enter, Modifiers::NONE));
     assert_eq!(
         ui.studio.agent_nada.messages.last().unwrap().prompt,
@@ -534,18 +548,28 @@ fn guide_quick_input_opens_local_tools_and_sends_questions_unchanged() {
     assert_eq!(request.0.prompt, question);
     assert_eq!(request.0.direction.studio.surface.as_deref(), Some("Guide"));
     assert!(request.0.direction.studio.mentor_level.is_some());
-    assert!(
-        request
-            .0
-            .direction
-            .studio
-            .guide_step
-            .as_deref()
-            .unwrap()
-            .contains("Delay")
+    assert_eq!(
+        request.0.direction.studio.guide_step.as_deref(),
+        Some("Uitstapje · Field")
     );
     finish(request, "Draai Feedback naar links.");
     text_rect(&ui.draw(vec![]), "Draai Feedback naar links.");
+}
+
+#[test]
+fn studio_sound_description_uses_the_agent_composer_and_restores_the_chat_draft() {
+    let mut ui = TestUi::new();
+    ui.open_empty_project();
+    ui.studio.main_mode = MainMode::Studio;
+    ui.studio.sounds_open = true;
+    ui.studio.agent_nada.input = "Mijn onafgemaakte vraag".into();
+    ui.studio.edit_sound_prompt();
+    type_in(&mut ui, INPUT_ID, "Drie zachte slagen op glas");
+    ui.draw(tap(Key::Enter, Modifiers::NONE));
+    assert_eq!(ui.studio.sound.prompt, "Drie zachte slagen op glas");
+    assert_eq!(ui.studio.agent_nada.input, "Mijn onafgemaakte vraag");
+    assert!(ui.ctx.read_response(Id::unique("sound_prompt")).is_none());
+    assert!(ui.studio.agent_nada.messages.is_empty());
 }
 
 #[test]

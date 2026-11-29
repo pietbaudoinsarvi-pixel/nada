@@ -1,6 +1,11 @@
 //! Stillness: every panel dissolves into obsidian and one golden Shesha breathes with the master,
 //! so the eyes rest and the attention returns to the ears.
-use crate::{Studio, audio::AudioCommand, model::Channel, theme::GOLD};
+use crate::{
+    Studio,
+    audio::AudioCommand,
+    model::Channel,
+    theme::{GOLD, Keycap},
+};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, Painter, Pos2, Rect, Sense, Shape,
     Stroke, Ui, Vec2, pos2, vec2,
@@ -541,7 +546,7 @@ fn paint_pad(painter: &Painter, area: Rect, pad: &ChimeraPad, at: [f32; 2], held
 /// The transport's door into the stillness: a small crescent moon.
 pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
-        let response = ui.add(egui::Button::new("").min_size(vec2(26., 25.)));
+        let response = ui.add(Keycap::new("").min_size(vec2(26., 25.)));
         let (center, shade) = (
             response.rect.center(),
             ui.style().interact(&response).weak_bg_fill,

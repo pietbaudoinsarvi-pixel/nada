@@ -400,11 +400,10 @@ const PALETTES: [(&str, SpectralPalette); 3] = [
 
 fn pill(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
     ui.add(
-        egui::Button::new(strong(text, 11.5).color(if active { OBSIDIAN } else { MUTED }))
-            .fill(if active { MOLTEN } else { DARK })
-            .stroke(Stroke::new(1., if active { MOLTEN } else { SOFT_LINE }))
+        Keycap::new(strong(text, 11.5).color(if active { GOLD } else { MUTED }))
             .corner_radius(10)
-            .min_size(vec2(0., 22.)),
+            .min_size(vec2(0., 22.))
+            .selected(active),
     )
 }
 
@@ -619,6 +618,7 @@ impl Studio {
                 self.edit(&doc, project);
                 self.alchemy(panels::Mode::Transform, [name.clone(), String::new()]);
                 self.sound.hint = Some(REIMAGINE_HINT.into());
+                self.edit_sound_prompt();
                 self.notice(format!(
                     "{name} bewaard · beschrijf hoe de klank mag worden"
                 ));
@@ -658,9 +658,9 @@ impl Studio {
     fn paint_actions(&mut self, ui: &mut Ui) {
         let has_canvas = self.paint.canvas.is_some();
         ui.horizontal(|ui| {
-            ui.menu_button(strong("Nieuw", 12.).color(BONE), |ui| {
+            ui.keycap_menu(strong("Nieuw", 12.).color(BONE), |ui| {
                 for seconds in DURATIONS {
-                    if ui.button(format!("Leeg canvas van {seconds:.0} s")).clicked() {
+                    if ui.keycap(format!("Leeg canvas van {seconds:.0} s")).clicked() {
                         self.release_audition(&AuditionOwner::Paint);
                         self.paint.blank(seconds);
                         ui.close();
@@ -670,7 +670,7 @@ impl Studio {
             .response
             .on_hover_text("Begin op een stil canvas");
             if ui
-                .add_enabled(self.paint.picker.is_none(), egui::Button::new("Laad beeld…"))
+                .add_enabled(self.paint.picker.is_none(), Keycap::new("Laad beeld…"))
                 .on_hover_text("Hoor een PNG of JPEG · je kunt het beeld ook hierheen slepen")
                 .clicked()
             {
@@ -716,14 +716,14 @@ impl Studio {
             }
             ui.separator();
             if ui
-                .add_enabled(self.paint.history.can_undo(), egui::Button::new("Ongedaan"))
+                .add_enabled(self.paint.history.can_undo(), Keycap::new("Ongedaan"))
                 .on_hover_text("Maak de laatste streek ongedaan · Ctrl+Z")
                 .clicked()
             {
                 self.paint.history_step(false);
             }
             if ui
-                .add_enabled(self.paint.history.can_redo(), egui::Button::new("Opnieuw"))
+                .add_enabled(self.paint.history.can_redo(), Keycap::new("Opnieuw"))
                 .on_hover_text("Herstel de streek · Ctrl+Shift+Z")
                 .clicked()
             {
@@ -743,7 +743,7 @@ impl Studio {
                 let busy = self.paint.then.is_some_and(|then| then != Then::Play);
                 ui.add_enabled_ui(!busy, |ui| {
                     if ui
-                        .button("Vorm om met AI")
+                        .keycap("Vorm om met AI")
                         .on_hover_text("Bewaar de klank en vorm die om in de klankmaker")
                         .clicked()
                     {
@@ -751,9 +751,7 @@ impl Studio {
                     }
                     if ui
                         .add(
-                            egui::Button::new(strong("→ Chimera", 12.).color(GOLD))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0_f32, SAFFRON)),
+                            Keycap::new(strong("→ Chimera", 12.).color(GOLD)).accent(GOLD).selected(true),
                         )
                         .on_hover_text(
                             "Bewaar de klank en laad die in een hoek van Chimera om te spelen en te vervormen",
@@ -763,7 +761,7 @@ impl Studio {
                         self.paint.then = Some(Then::Chimera);
                     }
                     if ui
-                        .button("Zet op spoor")
+                        .keycap("Zet op spoor")
                         .on_hover_text(
                             "Bewaar de klank en plaats die bij de afspeelkop op het gekozen audiospoor",
                         )
@@ -1058,7 +1056,7 @@ impl Studio {
                     if action(ui, "Nieuw leeg canvas", true).clicked() {
                         self.paint.blank(self.paint.duration);
                     }
-                    if ui.button("Laad beeld…").clicked() {
+                    if ui.keycap("Laad beeld…").clicked() {
                         self.paint_pick_image(ui.ctx());
                     }
                 });

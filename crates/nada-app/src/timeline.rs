@@ -208,13 +208,13 @@ impl Studio {
                         "Field".into()
                     };
                     for (text, view) in [
-                        ("Canvas", View::Arrangement),
+                        ("Tijdlijn", View::Arrangement),
                         (field_label.as_str(), View::Field),
                         ("Mixer", View::Mixer),
                     ] {
                         let response = tab(ui, text, self.view == view);
                         let (title, body) = match view {
-                            View::Arrangement => ("Canvas", "Plaats en verplaats noten- en audioclips in de tijd."),
+                            View::Arrangement => ("Tijdlijn", "Plaats en verplaats noten- en audioclips in de tijd."),
                             View::Field => ("Field", "Laat sporen elkaars klank en ritme beïnvloeden door ze te verbinden of dichter bij elkaar te brengen."),
                             View::Mixer => ("Mixer", "Geef elk spoor zijn plek met niveau, plaats in stereo en de hoeveelheid gedeeld effect."),
                         };
@@ -226,12 +226,10 @@ impl Studio {
                     ui.add_space(4.);
                     let songkits = ui
                         .add(
-                            egui::Button::new(
+                            Keycap::new(
                                 strong("Songkits", 12.)
                                     .color(if self.songkits_open { INK } else { GOLD }),
-                            )
-                            .fill(if self.songkits_open { SAFFRON } else { RAISED })
-                            .stroke(Stroke::new(1., SAFFRON)),
+                            ).selected(self.songkits_open).accent(GOLD),
                         );
                     self.note_hover(&songkits, "Songkits", "Combineer muzikale bouwstenen uit maximaal drie kits. Kies welke lagen hun ritme, klank en beweging bijdragen.", None);
                     if songkits.clicked() {
@@ -240,7 +238,7 @@ impl Studio {
                     ui.add_space(4.);
                     let mastering = self.master_job.is_some();
                     ui.add_enabled_ui(!mastering, |ui| {
-                        ui.menu_button(
+                        ui.keycap_menu(
                             strong(
                                 if mastering { "Mastering…" } else { "AI Master" },
                                 12.5,
@@ -250,7 +248,7 @@ impl Studio {
                                 ui.label(label("ADAPTIVE MASTERING"));
                                 for style in nada_core::master::MasterStyle::ALL {
                                     let text = format!("{}  ({})", style.label(), style.subtitle());
-                                    if ui.button(text).clicked() {
+                                    if ui.keycap(text).clicked() {
                                         self.run_ai_master(ui.ctx(), doc, style);
                                         ui.close();
                                     }
@@ -278,14 +276,14 @@ impl Studio {
                         self.alive_pill(ui, doc);
                         self.tide_pill(ui, doc);
                         self.warp_pill(ui, doc);
-                        if action(ui, "Follow", self.follow && !self.follow_suspended)
+                        if action(ui, "Volg", self.follow && !self.follow_suspended)
                             .on_hover_text("Follow playback by pages · Ctrl+Shift+F")
                             .clicked()
                         {
                             self.follow = !self.follow || self.follow_suspended;
                             self.follow_suspended = false;
                         }
-                        let add = ui.menu_button("+ Track", |ui| {
+                        let add = ui.keycap_menu("+ Spoor", |ui| {
                             for (label, base, instrument) in [
                                 (
                                     "Guitar (Midwest Emo / Shamisen)",
@@ -319,7 +317,7 @@ impl Studio {
                                 ),
                                 ("Audio track", "audio", None),
                             ] {
-                                if ui.button(label).clicked() {
+                                if ui.keycap(label).clicked() {
                                     let mut project = doc.project.clone();
                                     let name = add_track(&mut project, base, instrument);
                                     self.select(Channel::Track(name), None);
@@ -328,7 +326,7 @@ impl Studio {
                                 }
                             }
                             ui.separator();
-                            ui.menu_button("Math Rock / Midwest Emo Rigs", |ui| {
+                            ui.keycap_menu("Math Rock / Midwest Emo Rigs", |ui| {
                                 for (lbl, tip, style) in [
                                     (
                                         "Emo Cluster Wall (FACGCE Bite → Neural Amp)",
@@ -346,7 +344,7 @@ impl Studio {
                                         nada_core::rigs::EmoRigStyle::AnalogOvertoneNeural,
                                     ),
                                 ] {
-                                    if ui.button(lbl).on_hover_text(tip).clicked() {
+                                    if ui.keycap(lbl).on_hover_text(tip).clicked() {
                                         let mut project = doc.project.clone();
                                         let name = nada_core::rigs::add_emo_rig(&mut project, style);
                                         self.select(Channel::Track(name), None);
@@ -355,9 +353,9 @@ impl Studio {
                                     }
                                 }
                             });
-                            ui.menu_button("Rhythm & Chaos", |ui| {
+                            ui.keycap_menu("Ritme en chaos", |ui| {
                                 if ui
-                                    .button("Indian Sacred Tabla & Kala")
+                                    .keycap("Indian Sacred Tabla & Kala")
                                     .on_hover_text(
                                         "Layered Tabla Bayan (heel-bend Ge), Syahi Dayan, Ghatam, Mridangam, Dhol + autonomous Tala Kala wired via Field Cross-Warp",
                                     )
@@ -376,7 +374,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Neural Percussion Swarm")
+                                    .keycap("Neural Percussion Swarm")
                                     .on_hover_text(
                                         "6-neuron Echo-State transforming NeuralRitual kit + obsidian mycelium Kala + Mirror antimatter + Field Cross-Warp",
                                     )
@@ -395,7 +393,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Western Studio Kit (Kick/Snare/Hats + Room)")
+                                    .keycap("Western Studio Kit (Kick/Snare/Hats + Room)")
                                     .on_hover_text(
                                         "Punchy physical-modeled Western studio drum kit + overheads/room Field-linked pair",
                                     )
@@ -414,7 +412,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Alien Percussion Shots (Mercury Drop + Glass Implosion)")
+                                    .keycap("Alien Percussion Shots (Mercury Drop + Glass Implosion)")
                                     .on_hover_text(
                                         "Never-existed otherworldly percussion shots (Liquid Mercury, Glass Implosion, Sub Quake, Quantum Rim) + Reservoir Swarm",
                                     )
@@ -433,9 +431,9 @@ impl Studio {
                                     ui.close();
                                 }
                             });
-                            ui.menu_button("Organic Underlayers", |ui| {
+                            ui.keycap_menu("Organische onderlagen", |ui| {
                                 if ui
-                                    .button("Organic Bed (Chimera + Moss + Resonator)")
+                                    .keycap("Organic Bed (Chimera + Moss + Resonator)")
                                     .on_hover_text(
                                         "Living organic harmonic bed (chaos 58%) that keeps structured sections alive and unique",
                                     )
@@ -451,7 +449,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Ghost Kala (Organic Rhythm Bed)")
+                                    .keycap("Ghost Kala (Organic Rhythm Bed)")
                                     .on_hover_text(
                                         "Whisper-quiet living wood/mycelium Kala pulse underneath structured drums",
                                     )
@@ -467,12 +465,12 @@ impl Studio {
                                     ui.close();
                                 }
                             });
-                            ui.menu_button("Speech Cadence (Osho / SG / Maharishi)", |ui| {
+                            ui.keycap_menu("Speech Cadence (Osho / SG / Maharishi)", |ui| {
                                 let bars = ((doc.end / bar_beats(&doc.project)).ceil() as usize)
                                     .clamp(8, 32);
                                 let bpb = bar_beats(&doc.project);
                                 if ui
-                                    .button("Osho Pauses → Tide Wave")
+                                    .keycap("Osho Pauses → Tide Wave")
                                     .on_hover_text(
                                         "Map Osho's dramatic silences onto the global Order ↔ Chaos Tide wave",
                                     )
@@ -491,7 +489,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Sadhguru Cadence → Organic Kala")
+                                    .keycap("Sadhguru Cadence → Organic Kala")
                                     .on_hover_text(
                                         "Grounded resonant baritone syllable pulse as a living Kala layer",
                                     )
@@ -514,7 +512,7 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .button("Maharishi Wave → Bansuri Melody")
+                                    .keycap("Maharishi Wave → Bansuri Melody")
                                     .on_hover_text(
                                         "Lilting melodic speech cadence translated into legato Bansuri meend glides",
                                     )
@@ -538,7 +536,7 @@ impl Studio {
                                 }
                             });
                             ui.separator();
-                            if ui.button("Return track").clicked() {
+                            if ui.keycap("Return track").clicked() {
                                 let mut project = doc.project.clone();
                                 let name = unique("return", |n| project.returns.contains_key(n));
                                 project.returns.insert(name.clone(), Bus::default());
@@ -573,10 +571,8 @@ impl Studio {
         };
         let r = ui
             .add(
-                egui::Button::new(strong(text, 12.).color(color))
-                    .fill(if pct > 0 { RAISED } else { PANEL })
-                    .stroke(Stroke::new(1., if pct > 0 { TIDE_ALIEN } else { LINE }))
-                    .sense(Sense::click_and_drag()),
+                Keycap::new(strong(text, 12.).color(color))
+                    .sense(Sense::click_and_drag()).selected(pct > 0),
             )
             .on_hover_cursor(CursorIcon::ResizeHorizontal)
             .on_hover_text(
@@ -604,7 +600,7 @@ impl Studio {
                 } else {
                     title.to_owned()
                 };
-                if ui.button(text).clicked() {
+                if ui.keycap(text).clicked() {
                     let w = if doc.project.warp > 0.0 {
                         doc.project.warp
                     } else {
@@ -617,7 +613,7 @@ impl Studio {
             }
             if doc.project.warp > 0.0 {
                 ui.separator();
-                if ui.button("Turn Warp Off (0%)").clicked() {
+                if ui.keycap("Turn Warp Off (0%)").clicked() {
                     self.edit(doc, with(0.0, None));
                     ui.close();
                 }
@@ -674,9 +670,7 @@ impl Studio {
         };
         let r = ui
             .add(
-                egui::Button::new(strong(label, 12.).color(color))
-                    .fill(if shown { RAISED } else { PANEL })
-                    .stroke(Stroke::new(1., if active { TIDE_ALIEN } else { LINE })),
+                Keycap::new(strong(label, 12.).color(color)).selected(shown),
             )
             .on_hover_text(
                 "Order ↔ Chaos Tide wave · fluctuate between grounded structure (0%) and Nada Shesha chaos (100%)",
@@ -756,7 +750,7 @@ impl Studio {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if doc.project.has_tide_or_warp()
                             && ui
-                                .small_button("×")
+                                .small_keycap("×")
                                 .on_hover_text("Clear Tide wave and turn Warp off")
                                 .clicked()
                         {
@@ -929,11 +923,11 @@ impl Studio {
                 } else {
                     "Switch to Threshold Snap"
                 };
-                if ui.button(text).clicked() {
+                if ui.keycap(text).clicked() {
                     toggle_snap = Some(i);
                     ui.close();
                 }
-                if ui.button("Delete point").clicked() {
+                if ui.keycap("Delete point").clicked() {
                     delete_idx = Some(i);
                     ui.close();
                 }
@@ -986,13 +980,11 @@ impl Studio {
         let (text, color) = if percent > 0. {
             (format!("Alive {percent}%"), GOLD)
         } else {
-            ("Alive".into(), FAINT)
+            ("Levend".into(), FAINT)
         };
         let r = ui
             .add(
-                egui::Button::new(strong(text, 12.).color(color))
-                    .fill(RAISED)
-                    .stroke(Stroke::new(1., LINE))
+                Keycap::new(strong(text, 12.).color(color))
                     .sense(Sense::click_and_drag()),
             )
             .on_hover_cursor(CursorIcon::ResizeHorizontal)
@@ -1285,7 +1277,7 @@ impl Studio {
                         self.new_note_clip(doc, channel, self.beat(clicked_beat).max(0.));
                     }
                     resp.context_menu(|ui| {
-                        if ui.button("New note clip here").clicked() {
+                        if ui.keycap("New note clip here").clicked() {
                             self.new_note_clip(
                                 doc,
                                 channel,
@@ -1845,7 +1837,7 @@ impl Studio {
             UiBuilder::new().max_rect(corner.shrink2(vec2(12., 4.))),
             |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(label("TRACKS"));
+                    ui.label(label("SPOREN"));
                 });
             },
         );
@@ -1875,14 +1867,14 @@ impl Studio {
                 ui.horizontal(|ui| {
                     ui.label(label("SECTIONS"));
                     if ui
-                        .small_button("+")
+                        .small_keycap("+")
                         .on_hover_text("Add a named section at the playhead")
                         .clicked()
                     {
                         self.add_section(doc, self.position.beat);
                     }
                 });
-                ui.label(label("TRACKS"));
+                ui.label(label("SPOREN"));
             },
         );
         let response = ui.interact(band, Id::unique("sections_band"), Sense::click());
@@ -2002,7 +1994,7 @@ impl Studio {
                         self.update_section(doc, name, name, s);
                         ui.close();
                     }
-                    if ui.button("Delete section").clicked() {
+                    if ui.keycap("Delete section").clicked() {
                         let mut project = doc.project.clone();
                         project.sections.remove(name);
                         self.edit(doc, project);
@@ -2060,8 +2052,8 @@ impl Studio {
                 .instrument
                 .as_ref()
                 .map_or("Audio", |d| d.kind.as_str()),
-            Channel::Return(_) => "Return",
-            Channel::Master => "Output",
+            Channel::Return(_) => "Retour",
+            Channel::Master => "Uitvoer",
         };
         let id = Id::unique(("track_header", channel));
         let response = ui.interact(rect.intersect(ui.clip_rect()), id, Sense::click_and_drag());
@@ -2185,11 +2177,9 @@ impl Studio {
                                 let held = ui.data(|d| d.get_temp::<[f64; 2]>(cid));
                                 let cr = ui
                                     .add(
-                                        egui::Button::new(
+                                        Keycap::new(
                                             RichText::new(text).size(10.).color(pill_color),
                                         )
-                                        .fill(FIELD)
-                                        .stroke(Stroke::new(1., LINE))
                                         .sense(Sense::click_and_drag()),
                                     )
                                     .on_hover_cursor(CursorIcon::ResizeHorizontal)
@@ -2204,7 +2194,7 @@ impl Studio {
                                         ("Subtle Counter-Warp (−50%)", -0.5),
                                         ("Pin at current Chaos (0%)", 0.0),
                                     ] {
-                                        if ui.button(lbl).clicked() {
+                                        if ui.keycap(lbl).clicked() {
                                             let mut project = doc.project.clone();
                                             if let Some(t) = project.tracks.get_mut(name) {
                                                 t.tide_follow = Some(follow);
@@ -2321,7 +2311,7 @@ impl Studio {
             }
         }
         response.context_menu(|ui| {
-            if *channel != Channel::Master && ui.button("Rename").clicked() {
+            if *channel != Channel::Master && ui.keycap("Rename").clicked() {
                 self.rename = Some(channel.clone());
                 ui.data_mut(|d| d.remove::<bool>(id.with("rename").with("focused")));
                 ui.close();
@@ -2341,7 +2331,7 @@ impl Studio {
                     ("Move track down", (i + 1 < order.len()).then_some(i + 1)),
                 ] {
                     if let Some(target) = target
-                        && ui.button(label).clicked()
+                        && ui.keycap(label).clicked()
                     {
                         let mut project = doc.project.clone();
                         match channel {
@@ -2357,7 +2347,7 @@ impl Studio {
                     }
                 }
             }
-            ui.menu_button("Automation", |ui| {
+            ui.keycap_menu("Automatisering", |ui| {
                 ui.label(small("Open lanes side by side"));
                 for path in ["gain_db", "pan", "mute", "solo"]
                     .into_iter()
@@ -2374,13 +2364,13 @@ impl Studio {
                         .automation
                         .iter()
                         .any(|(c, p)| c == channel && p == path);
-                    if ui.selectable_label(open, path).clicked() {
+                    if ui.select_keycap(open, path).clicked() {
                         self.toggle_lane(channel.clone(), path.into());
                         ui.close();
                     }
                 }
             });
-            if *channel != Channel::Master && ui.button("Remove track").clicked() {
+            if *channel != Channel::Master && ui.keycap("Remove track").clicked() {
                 let mut project = doc.project.clone();
                 remove_channel(&mut project, channel);
                 self.edit(doc, project);
@@ -2588,7 +2578,7 @@ impl Studio {
             );
         }
         response.context_menu(|ui| {
-            if matches!(clip, Clip::Notes(_)) && ui.button("Open piano roll").clicked() {
+            if matches!(clip, Clip::Notes(_)) && ui.keycap("Open piano roll").clicked() {
                 self.editor = Editor::Notes;
                 ui.close();
             }
@@ -2603,29 +2593,29 @@ impl Studio {
                     })
                     .collect();
                 if let [other] = others.as_slice() {
-                    if ui.button("Blend these two…").clicked() {
+                    if ui.keycap("Blend these two…").clicked() {
                         self.alchemy(panels::Mode::Blend, [audio.sound.clone(), other.clone()]);
                         ui.close();
                     }
-                } else if ui.button("Transform sound…").clicked() {
+                } else if ui.keycap("Transform sound…").clicked() {
                     self.alchemy(
                         panels::Mode::Transform,
                         [audio.sound.clone(), String::new()],
                     );
                     ui.close();
                 }
-                if ui.button("Variations / Family").clicked() {
+                if ui.keycap("Variations / Family").clicked() {
                     self.alchemy(
                         panels::Mode::Variations,
                         [audio.sound.clone(), String::new()],
                     );
                     ui.close();
                 }
-                if ui.button("Edit in Paint").clicked() {
+                if ui.keycap("Edit in Paint").clicked() {
                     self.paint_sound(doc, &audio.sound);
                     ui.close();
                 }
-                if ui.button("Morph in Chimera").clicked() {
+                if ui.keycap("Morph in Chimera").clicked() {
                     self.assign_to_chimera(doc, doc.project.clone(), &audio.sound);
                     ui.close();
                 }
@@ -2636,7 +2626,7 @@ impl Studio {
                 ("Split at playhead", ClipAction::Split),
                 ("Delete clip", ClipAction::Delete),
             ] {
-                if ui.button(text).clicked() {
+                if ui.keycap(text).clicked() {
                     self.clip_action(doc, name, index, action);
                     ui.close();
                 }
@@ -3400,7 +3390,7 @@ impl Studio {
                 .max_rect(header.shrink2(vec2(10., 8.))),
             |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("Close lane").clicked() {
+                    if ui.small_keycap("×").on_hover_text("Close lane").clicked() {
                         self.automation.retain(|lane| *lane != lane_key);
                     }
                     ui.add(
@@ -3409,7 +3399,7 @@ impl Studio {
                 });
             },
         );
-        p.rect_filled(rect, 0., Color32::from_rgb(34, 28, 23));
+        p.rect_filled(rect, 0., PANEL);
         p.hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, SOFT_LINE));
         let plot = rect.shrink2(vec2(0., 8.));
         let points = channel

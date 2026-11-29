@@ -652,6 +652,36 @@ pub fn drape_songkit_essence(
     strength: f64,
     overrides: &BTreeMap<String, TrackRole>,
 ) -> Result<Project, String> {
+    drape_essence(project, plan, strength, overrides, None)
+}
+
+pub(crate) fn drape_crafted_essence(
+    project: &Project,
+    track: &str,
+    kit: SongKitId,
+    role: TrackRole,
+    root: Option<RootId>,
+) -> Result<Project, String> {
+    let mut plan = blend_essences(&[(kit, 1.0)])?;
+    if let Some(root) = root {
+        plan.genome = ResonanceBlend::Root(root);
+    }
+    drape_essence(
+        project,
+        &plan,
+        0.72,
+        &BTreeMap::from([(track.to_owned(), role)]),
+        Some((track, root.is_some())),
+    )
+}
+
+fn drape_essence(
+    project: &Project,
+    plan: &EssencePlan,
+    strength: f64,
+    overrides: &BTreeMap<String, TrackRole>,
+    crafted: Option<(&str, bool)>,
+) -> Result<Project, String> {
     if !(0.0..=1.0).contains(&strength) {
         return Err("Essence strength must be between 0 and 1".into());
     }
@@ -670,15 +700,18 @@ pub fn drape_songkit_essence(
         tempo: project.tempo_bpm,
     };
     let exchange = matches!(plan.genome, ResonanceBlend::Exchange { .. });
-    let root_lane = if form.algo == FormAlgo::Coxeter || exchange {
+    let resonance = crafted.is_none_or(|(_, enabled)| enabled);
+    let root_lane = if resonance && (form.algo == FormAlgo::Coxeter || exchange) {
         let end = project
             .tracks
-            .values()
-            .map(clip_end)
+            .iter()
+            .filter(|(name, _)| crafted.is_none_or(|(target, _)| name.as_str() == target))
+            .map(|(_, track)| clip_end(track))
             .chain(
                 project
                     .sections
                     .values()
+                    .filter(|_| crafted.is_none())
                     .map(|s| s.start_beats + s.length_beats),
             )
             .fold(0.0, f64::max);
@@ -706,28 +739,37 @@ pub fn drape_songkit_essence(
         None
     };
     let toward = |before, target| before * (1.0 - strength) + target * strength;
-    out.light = toward(out.light, plan.target_light);
-    for (i, name) in out.order.iter().enumerate() {
+    if crafted.is_none() || out.order.len() == 1 {
+        out.light = toward(out.light, plan.target_light);
+    }
+    for (i, name) in out
+        .order
+        .iter()
+        .filter(|name| crafted.is_none_or(|(target, _)| name.as_str() == target))
+        .enumerate()
+    {
         let track = out.tracks.get_mut(name).expect("validated track order");
         let role = infer_track_role(track, overrides.get(name).copied());
         let depth = track.depth.unwrap_or(0.0);
         track.depth = Some(toward(depth, plan.role_depths[role as usize]));
-        let mut e8 = e8_device(plan.genome.root(), plan.turing, plan.chimera);
-        e8.params.insert("mix".into(), number(0.55 * strength));
-        e8.params.insert("drift".into(), number(0.0));
-        if let ResonanceBlend::Neighbor {
-            target_root, morph, ..
-        } = plan.genome
-        {
-            e8.params
-                .insert("target_root".into(), number(f64::from(target_root.get())));
-            e8.params.insert("morph".into(), number(morph));
-        }
-        let e8_name = append_named_fx(&mut track.fx, e8);
-        if let Some(lane) = &root_lane {
-            track
-                .automation
-                .insert(format!("fx.{e8_name}.root"), lane.clone());
+        if resonance {
+            let mut e8 = e8_device(plan.genome.root(), plan.turing, plan.chimera);
+            e8.params.insert("mix".into(), number(0.55 * strength));
+            e8.params.insert("drift".into(), number(0.0));
+            if let ResonanceBlend::Neighbor {
+                target_root, morph, ..
+            } = plan.genome
+            {
+                e8.params
+                    .insert("target_root".into(), number(f64::from(target_root.get())));
+                e8.params.insert("morph".into(), number(morph));
+            }
+            let e8_name = append_named_fx(&mut track.fx, e8);
+            if let Some(lane) = &root_lane {
+                track
+                    .automation
+                    .insert(format!("fx.{e8_name}.root"), lane.clone());
+            }
         }
         let bridge = plan.bridge;
         append_named_fx(
@@ -747,7 +789,7 @@ pub fn drape_songkit_essence(
         form.apply(track, role, i);
     }
     match form.algo {
-        FormAlgo::Handoff => {
+        FormAlgo::Handoff if crafted.is_none() => {
             if let [from, to, ..] = out.order.as_slice() {
                 if let Some(link) = out
                     .links
@@ -765,13 +807,13 @@ pub fn drape_songkit_essence(
                 }
             }
         }
-        FormAlgo::Arch => overlay_tide(
+        FormAlgo::Arch if crafted.is_none() || out.order.len() == 1 => overlay_tide(
             &mut out,
             &[(0.0, 0.0, false), (form.beat(9.92), 1.0, false)],
             strength,
             beat_per_frame,
         ),
-        FormAlgo::Cliff => overlay_tide(
+        FormAlgo::Cliff if crafted.is_none() || out.order.len() == 1 => overlay_tide(
             &mut out,
             &[(0.0, 0.2, false), (form.beat(8.0), 0.9, true)],
             strength,
@@ -808,7 +850,11 @@ pub fn drape_songkit_essence(
                     ..Default::default()
                 },
             );
-            for track in out.tracks.values_mut() {
+            for (_, track) in out
+                .tracks
+                .iter_mut()
+                .filter(|(name, _)| crafted.is_none_or(|(target, _)| name.as_str() == target))
+            {
                 track
                     .sends
                     .insert(name.clone(), (-12.0 + 20.0 * strength.log10()).max(-96.0));

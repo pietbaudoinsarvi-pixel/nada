@@ -4,20 +4,28 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const OBSIDIAN: Color32 = Color32::from_rgb(22, 20, 19);
-pub const INK: Color32 = Color32::from_rgb(34, 30, 27);
-pub const DARK: Color32 = Color32::from_rgb(26, 23, 21);
-pub const PANEL: Color32 = Color32::from_rgb(41, 36, 32);
-pub const RAISED: Color32 = Color32::from_rgb(51, 45, 40);
-pub const LINE: Color32 = Color32::from_rgb(65, 57, 50);
-pub const SOFT_LINE: Color32 = Color32::from_rgb(53, 46, 41);
-pub const BONE: Color32 = Color32::from_rgb(242, 234, 218);
-pub const MUTED: Color32 = Color32::from_rgb(177, 163, 146);
-pub const FAINT: Color32 = Color32::from_rgb(143, 129, 114);
-pub const SAFFRON: Color32 = Color32::from_rgb(192, 138, 55);
-pub const GOLD: Color32 = Color32::from_rgb(220, 172, 103);
-pub const CLIP: Color32 = Color32::from_rgb(219, 118, 100);
-pub const FIELD: Color32 = Color32::from_rgb(29, 25, 22);
+pub const OBSIDIAN: Color32 = Color32::from_rgb(13, 10, 20);
+pub const DARK: Color32 = Color32::from_rgb(18, 14, 28);
+pub const INK: Color32 = Color32::from_rgb(23, 18, 36);
+pub const FIELD: Color32 = Color32::from_rgb(20, 16, 31);
+pub const PANEL: Color32 = Color32::from_rgb(29, 23, 45);
+pub const RAISED: Color32 = Color32::from_rgb(39, 31, 61);
+pub const SOFT_LINE: Color32 = Color32::from_rgb(66, 48, 102);
+pub const LINE: Color32 = Color32::from_rgb(92, 64, 144);
+pub const BONE: Color32 = Color32::from_rgb(243, 238, 250);
+pub const MUTED: Color32 = Color32::from_rgb(176, 164, 198);
+pub const FAINT: Color32 = Color32::from_rgb(132, 118, 158);
+pub const SAFFRON: Color32 = Color32::from_rgb(217, 164, 65);
+pub const GOLD: Color32 = Color32::from_rgb(238, 194, 110);
+pub const CLIP: Color32 = Color32::from_rgb(232, 102, 114);
+pub const NEON: Color32 = Color32::from_rgb(168, 85, 247);
+pub const NEON_BRIGHT: Color32 = Color32::from_rgb(216, 180, 254);
+pub const NEON_DEEP: Color32 = Color32::from_rgb(56, 32, 92);
+pub const NEON_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 56);
+pub const NEON_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 130);
+pub const CYAN: Color32 = Color32::from_rgb(90, 212, 232);
+const PRESSED: Color32 = Color32::from_rgb(76, 42, 128);
+
 pub const COLORS: [Color32; 6] = [
     Color32::from_rgb(190, 153, 100),
     Color32::from_rgb(153, 167, 141),
@@ -93,55 +101,43 @@ pub fn install(ctx: &egui::Context) {
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = RAISED;
     v.code_bg_color = DARK;
-    v.window_stroke = Stroke::new(1.0_f32, LINE);
+    v.window_stroke = Stroke::new(1.2, NEON_SOFT);
     // Soft elevation shadows for floating modals & popups; crisp 1px strokes for structure.
     v.window_shadow = egui::epaint::Shadow {
         offset: [0, 12],
         blur: 32,
         spread: 0,
-        color: Color32::from_black_alpha(150),
+        color: Color32::from_rgba_unmultiplied(39, 17, 73, 170),
     };
     v.popup_shadow = egui::epaint::Shadow {
         offset: [0, 6],
         blur: 18,
         spread: 0,
-        color: Color32::from_black_alpha(130),
+        color: Color32::from_rgba_unmultiplied(39, 17, 73, 150),
     };
     // Concentric radii: 12px outer windows/cards -> 7px menus -> 5px inner controls.
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(7);
     v.override_text_color = Some(BONE);
-    v.selection.bg_fill = SAFFRON.gamma_multiply(0.43);
-    v.selection.stroke = Stroke::new(1.0_f32, GOLD);
-    v.hyperlink_color = GOLD;
+    v.selection.bg_fill = NEON.gamma_multiply(0.38);
+    v.selection.stroke = Stroke::new(1.2, NEON_BRIGHT);
+    v.hyperlink_color = NEON_BRIGHT;
     v.warn_fg_color = GOLD;
-    v.error_fg_color = GOLD;
-    for (widget, background, edge, foreground) in [
-        (&mut v.widgets.noninteractive, INK, LINE, MUTED),
-        (&mut v.widgets.inactive, RAISED, LINE, BONE),
-        (
-            &mut v.widgets.hovered,
-            Color32::from_rgb(67, 57, 45),
-            SAFFRON,
-            BONE,
-        ),
-        (
-            &mut v.widgets.active,
-            Color32::from_rgb(78, 61, 42),
-            SAFFRON,
-            BONE,
-        ),
-        (&mut v.widgets.open, RAISED, SAFFRON, BONE),
+    v.error_fg_color = CLIP;
+    for (widget, background, edge, border, foreground) in [
+        (&mut v.widgets.noninteractive, INK, LINE, 1.0, MUTED),
+        (&mut v.widgets.inactive, RAISED, LINE, 1.0, BONE),
+        (&mut v.widgets.hovered, NEON_DEEP, NEON, 1.2, BONE),
+        (&mut v.widgets.active, PRESSED, NEON_BRIGHT, 1.3, BONE),
+        (&mut v.widgets.open, NEON_DEEP, NEON, 1.2, BONE),
     ] {
         widget.weak_bg_fill = background;
         widget.bg_fill = background;
-        widget.bg_stroke = Stroke::new(1.0_f32, edge);
-        widget.fg_stroke = Stroke::new(1.0_f32, foreground);
-        widget.corner_radius = CornerRadius::same(5);
+        widget.bg_stroke = Stroke::new(border, edge);
+        widget.fg_stroke = Stroke::new(1.0, foreground);
+        widget.corner_radius = CornerRadius::same(6);
         widget.expansion = 0.;
     }
-    // Subtle physical press-in on active controls (tactile feedback without hover jitter).
-    v.widgets.active.expansion = -0.6;
     ctx.set_global_style(style);
 }
 
@@ -159,31 +155,501 @@ pub fn frame(color: Color32, x: i8, y: i8) -> Frame {
         .fill(color)
         .inner_margin(Margin::symmetric(x, y))
 }
-pub fn action(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
-    let text = strong(text, 12.).color(if active { INK } else { BONE });
-    ui.add(
-        egui::Button::new(text)
-            .fill(if active { SAFFRON } else { RAISED })
-            .stroke(Stroke::new(1.0_f32, if active { SAFFRON } else { LINE })),
-    )
+pub fn cockpit_frame(active: bool) -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.1, if active { NEON } else { LINE }))
+        .corner_radius(8)
+        .inner_margin(10)
 }
-pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new(strong(text, 13.).color(if selected { GOLD } else { MUTED }))
-            .frame(false)
-            .min_size(vec2(76., 30.)),
-    );
-    if selected {
-        let r = response.rect;
-        ui.painter().line_segment(
-            [
-                pos2(r.left() + 8., r.bottom()),
-                pos2(r.right() - 8., r.bottom()),
-            ],
-            Stroke::new(2.0_f32, SAFFRON),
+
+pub fn paint_neon_halo(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    active: bool,
+    hovered: bool,
+) {
+    use egui::StrokeKind::Outside;
+
+    if active || hovered {
+        painter.rect_stroke(
+            rect.expand(2.5),
+            radius + 2.5,
+            Stroke::new(2., NEON_GLOW),
+            Outside,
         );
     }
-    response
+    let edge = if hovered {
+        NEON_BRIGHT
+    } else if active {
+        NEON
+    } else {
+        NEON_SOFT
+    };
+    painter.rect_stroke(rect, radius, Stroke::new(1.1, edge), Outside);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shared hardware paint API takes the four input states explicitly"
+)]
+pub fn paint_tactile_keycap(
+    ui: &Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    radius: f32,
+    active: bool,
+    hovered: bool,
+    pressed: bool,
+    clicked: bool,
+    accent: Color32,
+) -> f32 {
+    use egui::StrokeKind::{Inside, Outside};
+
+    let ctx = ui.ctx();
+    let hover = ctx.animate_bool_with_time(id.with("h"), hovered, 0.12);
+    let press = ctx.animate_bool_with_time(id.with("p"), pressed, 0.055);
+    let active = ctx.animate_bool_with_time(id.with("a"), active, 0.16);
+    let now = ui.input(|i| i.time);
+    let pulse = ctx.data_mut(|data| {
+        let key = id.with("click");
+        if clicked {
+            data.insert_temp(key, now);
+        }
+        let Some(at) = data.get_temp::<f64>(key) else {
+            return 0.;
+        };
+        let remaining = (1.0 - (now - at) / 0.24).clamp(0., 1.) as f32;
+        if remaining == 0. {
+            data.remove::<f64>(key);
+        }
+        remaining
+    });
+    if pulse > 0. {
+        ctx.request_repaint();
+    }
+
+    let p = ui.painter();
+    let face = rect.translate(vec2(0., press * 2.));
+    let lift = 2.6 * (1. - 0.72 * press);
+    p.rect_filled(rect.translate(vec2(0., 2.2)), radius, OBSIDIAN);
+    let glow = (0.55 * hover + 0.46 * active + 0.45 * pulse).min(1.);
+    if glow > 0. {
+        p.rect_stroke(
+            rect.expand(2.5),
+            radius + 2.,
+            Stroke::new(1.8, NEON_GLOW.gamma_multiply(glow)),
+            Outside,
+        );
+        p.rect_stroke(
+            rect.expand(1.2),
+            radius + 1.,
+            Stroke::new(1.3, accent.gamma_multiply(glow * 0.29)),
+            Outside,
+        );
+    }
+    p.rect_filled(
+        face.translate(vec2(0., lift)),
+        radius,
+        SOFT_LINE.lerp_to_gamma(NEON_DEEP, active),
+    );
+    let fill = RAISED
+        .lerp_to_gamma(NEON_DEEP, (0.83 * hover + active).min(1.))
+        .lerp_to_gamma(PRESSED, press * 0.76);
+    let edge = LINE
+        .lerp_to_gamma(NEON, hover.max(active))
+        .lerp_to_gamma(accent, (active * 0.68 + press * 0.38).min(1.));
+    p.rect_filled(face, radius, fill);
+    p.rect_stroke(face, radius, Stroke::new(1.1 + 0.3 * glow, edge), Inside);
+    let inset = (radius + 1.).min(face.width() * 0.38);
+    p.line_segment(
+        [
+            pos2(face.left() + inset, face.top() + 1.6),
+            pos2(face.right() - inset, face.top() + 1.6),
+        ],
+        Stroke::new(
+            1.,
+            NEON_BRIGHT.gamma_multiply(0.18 + 0.22 * hover * (1. - 0.6 * press)),
+        ),
+    );
+    if pulse > 0. {
+        p.rect_filled(
+            face.shrink(1.6),
+            radius,
+            accent.gamma_multiply(pulse * 0.17),
+        );
+        let spread = 1. + 5. * (1. - pulse);
+        p.rect_stroke(
+            face.expand(spread),
+            radius + spread,
+            Stroke::new(1.1, accent.gamma_multiply(pulse * 0.64)),
+            Outside,
+        );
+    }
+    press * 2.
+}
+
+/// An egui atom layout keeps tab focus, accessibility and stable hit targets as the face moves.
+pub(crate) struct Keycap<'a> {
+    layout: egui::WidgetAtom<'a>,
+    selected: Option<bool>,
+    led: bool,
+    accent: Color32,
+    radius: f32,
+    compact: bool,
+    keyboard: Option<(bool, bool)>,
+    align: egui::Align2,
+    min_size: Vec2,
+}
+
+impl<'a> Keycap<'a> {
+    pub(crate) fn new(text: impl egui::IntoAtoms<'a>) -> Self {
+        Self {
+            layout: egui::WidgetAtom::new(text)
+                .sense(Sense::click())
+                .fallback_font(TextStyle::Button),
+            selected: None,
+            led: false,
+            accent: NEON_BRIGHT,
+            radius: 6.,
+            compact: false,
+            keyboard: None,
+            align: egui::Align2::CENTER_CENTER,
+            min_size: Vec2::ZERO,
+        }
+    }
+
+    pub(crate) fn selectable(selected: bool, text: impl egui::IntoAtoms<'a>) -> Self {
+        Self::new(text).selected(selected)
+    }
+
+    pub(crate) fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+
+    pub(crate) fn led(mut self, accent: Color32) -> Self {
+        self.led = true;
+        self.accent(accent)
+    }
+
+    pub(crate) fn accent(mut self, accent: Color32) -> Self {
+        self.accent = accent;
+        self
+    }
+
+    pub(crate) fn keyboard(mut self, held: bool, tapped: bool) -> Self {
+        self.keyboard = Some((held, tapped));
+        self
+    }
+
+    pub(crate) fn small(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    pub(crate) fn min_size(mut self, size: Vec2) -> Self {
+        self.min_size = size;
+        self
+    }
+
+    pub(crate) fn corner_radius(mut self, radius: u8) -> Self {
+        self.radius = f32::from(radius);
+        self
+    }
+
+    pub(crate) fn gap(mut self, gap: f32) -> Self {
+        self.layout = self.layout.gap(gap);
+        self
+    }
+
+    pub(crate) fn truncate(mut self) -> Self {
+        self.layout = self.layout.wrap_mode(egui::TextWrapMode::Truncate);
+        self
+    }
+
+    pub(crate) fn sense(mut self, sense: Sense) -> Self {
+        self.layout = self.layout.sense(sense);
+        self
+    }
+
+    pub(crate) fn left(mut self) -> Self {
+        self.align = egui::Align2::LEFT_CENTER;
+        self
+    }
+
+    pub(crate) fn atom_ui(self, ui: &mut Ui) -> egui::WidgetAtomResponse {
+        let text = self.layout.text().map(std::borrow::Cow::into_owned);
+        let spacing = ui.spacing();
+        let y_pad = if self.compact {
+            1
+        } else {
+            spacing.button_padding.y as i8
+        };
+        let x_pad = spacing.button_padding.x as i8;
+        let pad_led = self.keyboard.is_some();
+        let min_height = if self.compact {
+            16.
+        } else {
+            spacing.interact_size.y
+        };
+        let mut prepared = self
+            .layout
+            .frame(Frame::new().inner_margin(Margin {
+                left: x_pad + if self.led && !pad_led { 7 } else { 0 },
+                right: x_pad,
+                top: y_pad,
+                bottom: y_pad,
+            }))
+            .align2(self.align)
+            .min_size(vec2(self.min_size.x, self.min_size.y.max(min_height)))
+            .fallback_text_color(BONE)
+            .allocate(ui);
+        let mut response = prepared.response.clone();
+        response.widget_info(|| match (self.selected, &text) {
+            (Some(selected), Some(text)) => {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, text)
+            }
+            (_, Some(text)) => egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text),
+            _ => egui::WidgetInfo::new(egui::Role::Button),
+        });
+        if !ui.is_rect_visible(response.rect) {
+            return egui::WidgetAtomResponse::empty(response);
+        }
+        let active = self.selected.unwrap_or(false);
+        let hovered = ui.is_enabled() && (response.hovered() || response.has_focus());
+        let (key_down, key_hit) = self.keyboard.unwrap_or_default();
+        let pressed = ui.is_enabled() && (response.is_pointer_button_down_on() || key_down);
+        let clicked = response.clicked() || key_hit;
+        let offset = paint_tactile_keycap(
+            ui,
+            response.rect,
+            response.id,
+            self.radius,
+            active,
+            hovered,
+            pressed,
+            clicked,
+            self.accent,
+        );
+        if response.hovered() {
+            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        let face = response.rect.translate(vec2(0., offset));
+        if self.led {
+            let lens = if pad_led {
+                egui::Rect::from_center_size(face.min + vec2(7., 7.), vec2(3., 3.))
+            } else {
+                egui::Rect::from_center_size(pos2(face.left() + 8., face.center().y), vec2(3., 7.))
+            };
+            let p = ui.painter();
+            let light =
+                ui.ctx()
+                    .animate_bool_with_time(response.id.with("led"), active || pressed, 0.13);
+            p.rect_filled(lens.expand(1.), 2., OBSIDIAN);
+            if light > 0. {
+                p.rect_filled(
+                    lens.expand(3.),
+                    4.,
+                    self.accent.gamma_multiply(light * 0.21),
+                );
+            }
+            p.rect_filled(lens, 1.5, LINE.lerp_to_gamma(self.accent, light));
+        }
+        prepared.response = response;
+        let stable_rect = prepared.response.rect;
+        prepared.response.rect = face;
+        let mut result = prepared.paint(ui);
+        result.response.rect = stable_rect;
+        result
+    }
+}
+
+impl egui::Widget for Keycap<'_> {
+    fn ui(self, ui: &mut Ui) -> egui::Response {
+        self.atom_ui(ui).response
+    }
+}
+
+pub fn cockpit_button(ui: &mut Ui, text: impl Into<RichText>, active: bool) -> egui::Response {
+    ui.add(Keycap::selectable(active, text.into()))
+}
+
+pub fn cockpit_led_button(
+    ui: &mut Ui,
+    text: impl Into<RichText>,
+    active: bool,
+    accent: Color32,
+) -> egui::Response {
+    ui.add(Keycap::selectable(active, text.into()).led(accent))
+}
+
+pub fn action(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
+    ui.add(
+        Keycap::selectable(
+            active,
+            strong(text, 12.).color(if active { GOLD } else { BONE }),
+        )
+        .accent(if active { GOLD } else { NEON_BRIGHT }),
+    )
+}
+
+pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    ui.add(
+        Keycap::selectable(
+            selected,
+            strong(text, 13.).color(if selected { NEON_BRIGHT } else { BONE }),
+        )
+        .min_size(vec2(76., 30.)),
+    )
+}
+
+pub(crate) trait CockpitUi {
+    fn keycap_menu<'a, R>(
+        &mut self,
+        text: impl egui::IntoAtoms<'a>,
+        contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>>;
+    fn keycap<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response;
+    fn small_keycap<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response;
+    fn select_keycap<'a>(
+        &mut self,
+        selected: bool,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response;
+    fn select_keycap_value<'a, T: PartialEq>(
+        &mut self,
+        value: &mut T,
+        choice: T,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response;
+    fn keycap_toggle<'a>(
+        &mut self,
+        active: &mut bool,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response;
+}
+
+impl CockpitUi for Ui {
+    fn keycap_menu<'a, R>(
+        &mut self,
+        text: impl egui::IntoAtoms<'a>,
+        contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        // Keep egui's submenu stack and pointer corridors for nested menus.
+        if self.stack().contained_in(egui::UiKind::Menu) {
+            return self.menu_button(text, contents);
+        }
+        let active = egui::Popup::is_id_open(self.ctx(), self.next_auto_id().with("popup"));
+        let response = self.add(Keycap::selectable(active, text));
+        let result = egui::Popup::menu(&response).gap(4.).show(contents);
+        egui::InnerResponse::new(result.map(|inner| inner.inner), response)
+    }
+
+    fn keycap<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response {
+        self.add(Keycap::new(text))
+    }
+
+    fn small_keycap<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response {
+        self.add(Keycap::new(text).small())
+    }
+
+    fn select_keycap<'a>(
+        &mut self,
+        selected: bool,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response {
+        self.add(Keycap::selectable(selected, text).left())
+    }
+
+    fn select_keycap_value<'a, T: PartialEq>(
+        &mut self,
+        value: &mut T,
+        choice: T,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response {
+        let mut response = self.select_keycap(*value == choice, text);
+        if response.clicked() && *value != choice {
+            *value = choice;
+            response.mark_changed();
+        }
+        response
+    }
+
+    fn keycap_toggle<'a>(
+        &mut self,
+        active: &mut bool,
+        text: impl egui::IntoAtoms<'a>,
+    ) -> egui::Response {
+        let mut response = self.add(Keycap::selectable(*active, text).led(NEON_BRIGHT));
+        if response.clicked() {
+            *active = !*active;
+            response.mark_changed();
+        }
+        response
+    }
+}
+
+pub fn paint_rotary(
+    ui: &Ui,
+    response: &egui::Response,
+    center: egui::Pos2,
+    radius: f32,
+    value: f32,
+) {
+    let p = ui.painter();
+    let engaged = response.hovered() || response.dragged() || response.has_focus();
+    let glow = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("dial"), engaged, 0.14);
+    let lift = 1.4
+        * ui.ctx()
+            .animate_bool_with_time(response.id.with("sink"), response.dragged(), 0.07);
+    let value = ui.ctx().animate_value_with_time(
+        response.id.with("dial_angle"),
+        value,
+        if response.dragged() { 0.045 } else { 0.12 },
+    );
+    let cap = center + vec2(0., lift);
+    let point = |center: egui::Pos2, position: f32, r: f32| {
+        let angle = std::f32::consts::TAU * (0.375 + 0.75 * position);
+        center + vec2(angle.cos(), angle.sin()) * r
+    };
+    let arc = |center, start, length, radius| -> Vec<_> {
+        (0..=28)
+            .map(|i| point(center, start + length * i as f32 / 28., radius))
+            .collect()
+    };
+    p.circle_filled(cap + vec2(0., 2.7 - lift), radius * 0.81 + 1., OBSIDIAN);
+    p.circle_filled(cap, radius * 0.79, DARK.lerp_to_gamma(RAISED, glow));
+    p.circle_stroke(
+        cap,
+        radius * 0.80,
+        Stroke::new(1.2, LINE.lerp_to_gamma(NEON, glow)),
+    );
+    p.add(egui::Shape::line(
+        arc(cap, 0.20, 0.34, radius * 0.69),
+        Stroke::new(1.15, NEON_BRIGHT.gamma_multiply(0.30 + 0.36 * glow)),
+    ));
+    p.add(egui::Shape::line(
+        arc(center, 0., 1., radius),
+        Stroke::new(1.2, SOFT_LINE),
+    ));
+    if value > 0. {
+        let sweep = arc(center, 0., value, radius);
+        p.add(egui::Shape::line(
+            sweep.clone(),
+            Stroke::new(4., NEON_GLOW.gamma_multiply(0.58 + 0.42 * glow)),
+        ));
+        p.add(egui::Shape::line(
+            sweep,
+            Stroke::new(1.5, NEON_BRIGHT.lerp_to_gamma(GOLD, glow)),
+        ));
+    }
+    let tip = point(cap, value, radius * 0.55);
+    p.circle_filled(tip, 3.4, NEON_GLOW.gamma_multiply(0.56 + 0.44 * glow));
+    p.circle_filled(tip, 1.45, GOLD);
 }
 
 #[derive(Clone, Copy)]
@@ -192,24 +658,21 @@ pub enum Glyph {
 }
 
 pub fn glyph_button(ui: &mut Ui, glyph: Glyph, active: bool, name: &str) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new("")
-            .min_size(vec2(28., 25.))
-            .fill(if active { SAFFRON } else { RAISED }),
-    );
-    paint_glyph(
-        ui,
-        response.rect.center(),
-        glyph,
-        if active { INK } else { BONE },
-    );
-    response.on_hover_text(name)
+    let id = egui::IdSalt::new("record");
+    let result = Keycap::selectable(active, egui::Atom::custom(id, vec2(16., 16.)))
+        .min_size(vec2(28., 25.))
+        .accent(if active { CLIP } else { NEON_BRIGHT })
+        .small()
+        .atom_ui(ui);
+    if let Some(rect) = result.rect(id) {
+        paint_glyph(ui, rect.center(), glyph, if active { CLIP } else { BONE });
+    }
+    result.response.on_hover_text(name)
 }
 
 pub fn paint_glyph(ui: &Ui, center: egui::Pos2, glyph: Glyph, color: Color32) {
-    let p = ui.painter();
     match glyph {
-        Glyph::Record => p.circle_filled(center, 4.3, color),
+        Glyph::Record => ui.painter().circle_filled(center, 4.3, color),
     };
 }
 

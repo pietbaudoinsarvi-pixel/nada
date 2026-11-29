@@ -986,7 +986,12 @@ impl Studio {
                 } else {
                     MUTED
                 };
-                let tab = ui.link(egui::RichText::new(ground.label()).size(16.).color(color));
+                let tab = cockpit_led_button(
+                    ui,
+                    strong(ground.label(), 15.).color(color),
+                    ground == self.kweek.ground,
+                    NEON_BRIGHT,
+                );
                 self.note_hover(&tab, ground.label(), ground.help(), None);
                 if tab.clicked() || tab.dnd_hover_payload::<Specimen>().is_some() {
                     self.kweek.select(ground);
@@ -1099,7 +1104,7 @@ impl Studio {
                 };
                 ui.horizontal_wrapped(|ui| {
                     for &(label, next, help) in methods {
-                        let link = ui.link(label);
+                        let link = cockpit_button(ui, label, false);
                         self.note_hover(&link, label, help, None);
                         if link.clicked() {
                             action = Some(next);
@@ -1277,18 +1282,18 @@ impl Studio {
     fn kweek_tone(&mut self, ui: &mut Ui, action: &mut Option<SeedAction>) {
         let original = self.kweek.tone;
         ui.horizontal_wrapped(|ui| {
-            let faces = ui.link(if self.kweek.tone.faces == 2 { "Faces A · 2 banden" } else { "Faces B · 8 banden" });
+            let faces = cockpit_button(ui, if self.kweek.tone.faces == 2 { "Faces A · 2 banden" } else { "Faces B · 8 banden" }, self.kweek.tone.faces == 8);
             self.note_hover(&faces, "Chimera Faces", "Twee banden geven hout en ritme voorrang. Acht laten stemenveloppen beter doorkomen.", None);
             if faces.clicked() {
                 self.kweek.tone.faces = if self.kweek.tone.faces == 2 { 8 } else { 2 };
             }
             let available = self.doc.as_ref().is_some_and(|doc| doc.project.sounds.keys().any(|name| doc.assets.sound_frames(name).is_some()));
-            let neural = ui.add_enabled(available, egui::Link::new(if self.kweek.tone.neural { "✓ Neurale opname-laag" } else { "Neurale opname-laag" }));
+            let neural = ui.add_enabled(available, Keycap::selectable(self.kweek.tone.neural, "Neurale opname-laag").led(NEON_BRIGHT));
             self.note_hover(&neural, "Neurale opname-laag", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Sounds om deze laag te gebruiken."));
             if neural.clicked() {
                 self.kweek.tone.neural = !self.kweek.tone.neural;
             }
-            let stage = ui.link("Kweek deze klank");
+            let stage = crate::theme::action(ui, "Kweek deze klank", true);
             if stage.clicked() {
                 *action = Some(SeedAction::Tone);
             }
@@ -1387,10 +1392,10 @@ impl Studio {
                 }
             }
             ui.separator();
-            if ui.link("Voor").clicked() {
+            if cockpit_button(ui, "Voor", false).clicked() {
                 audition = Some(tray.source.clone());
             }
-            if ui.link("Na").clicked() {
+            if cockpit_button(ui, "Na", false).clicked() {
                 audition = Some(tray.offspring[tray.choice].project.clone());
             }
             let label = if tray.painting {

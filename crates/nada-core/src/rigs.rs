@@ -456,6 +456,11 @@ pub struct SoundCraftSpec {
     /// A captured voice follows the part independently of the selected organic layer.
     pub voice_sample_name: Option<String>,
     pub e8_root: Option<u8>,
+    pub soul: Option<crate::songkits::SongKitId>,
+    pub fx_memory: bool,
+    pub fx_erosion: bool,
+    pub fx_mirror: bool,
+    pub fx_gravity: bool,
     pub vocal_rhythm: Vec<SpeechOnset>,
     pub vocal_melody: Vec<TunedNote>,
 }
@@ -480,6 +485,11 @@ impl Default for SoundCraftSpec {
             sample_name: None,
             voice_sample_name: None,
             e8_root: None,
+            soul: None,
+            fx_memory: false,
+            fx_erosion: false,
+            fx_mirror: false,
+            fx_gravity: false,
             vocal_rhythm: Vec::new(),
             vocal_melody: Vec::new(),
         }
@@ -1099,6 +1109,8 @@ fn crafted_scale(key: &str) -> [u8; 7] {
         [0, 2, 3, 5, 7, 9, 10]
     } else if key.contains("phrygian") {
         [0, 1, 3, 5, 7, 8, 10]
+    } else if key.contains("mixolydian") {
+        [0, 2, 4, 5, 7, 9, 10]
     } else if key.contains("minor") || key.contains("aeolian") {
         [0, 2, 3, 5, 7, 8, 10]
     } else {
@@ -1647,6 +1659,55 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
         ],
         &[],
     ));
+    if spec.fx_memory {
+        fx.push(device(
+            "memory",
+            &[
+                ("forgetting", 0.36),
+                ("vividness", 0.72),
+                ("drift_cents", 9.0),
+                ("span_ms", 480.0),
+                ("mix", 0.24),
+            ],
+            &[],
+        ));
+    }
+    if spec.fx_erosion {
+        fx.push(device(
+            "erosion",
+            &[
+                ("age", 0.24 + 0.26 * grit),
+                ("exposure", 0.48),
+                ("mix", 0.22),
+            ],
+            &[("material", "rust")],
+        ));
+    }
+    if spec.fx_mirror {
+        fx.push(device(
+            "mirror",
+            &[
+                ("fold_ms", 240.0),
+                ("sensitivity", 0.58),
+                ("antimatter", 0.24),
+                ("mix", 0.20),
+            ],
+            &[],
+        ));
+    }
+    if spec.fx_gravity {
+        fx.push(device(
+            "gravity",
+            &[
+                ("mass", 0.52),
+                ("orbit", 0.46),
+                ("doppler", 0.28),
+                ("damping", 0.30),
+                ("mix", 0.22),
+            ],
+            &[],
+        ));
+    }
     let clip = match note {
         Some(pitch) => {
             let pitch = pitch.saturating_sub(root - pitch_root);
@@ -1694,8 +1755,31 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
             apply_organic_neural_layer(project, &name, Some(voice), 0.83, spec.mutation, None)
                 .expect("crafted part and recorded source were prepared together");
         }
-    } else if let Some(root) = e8_root {
+    } else if spec.soul.is_none()
+        && let Some(root) = e8_root
+    {
         apply_e8_world(project, &name, root, 0.30, 0.35).expect("crafted track exists");
+    }
+    if let Some(kit) = spec.soul {
+        use crate::songkits::TrackRole;
+
+        // Pad triggers and the full phrase use the same role, regardless of pitch.
+        let role = match spec.timbre {
+            WarmBass | SubOrgan => TrackRole::Bass,
+            KalaTabla | KalaBronze | KalaWaterIce => TrackRole::Drums,
+            AnalogBody | ElectricBow | OrganicVoice | ThroatChoir => TrackRole::Pad,
+            AlienShesha | GlassBell => TrackRole::Texture,
+            _ => TrackRole::Lead,
+        };
+        if let Ok(draped) = crate::songkits::drape_crafted_essence(
+            project,
+            &name,
+            kit,
+            role,
+            e8_root.and_then(RootId::new),
+        ) {
+            *project = draped;
+        }
     }
     name
 }
@@ -2227,6 +2311,70 @@ mod tests {
             engine.render_transport(&mut block, false);
             let peak = block.iter().flatten().map(|x| x.abs()).fold(0.0, f32::max);
             assert!(peak < 1e-3, "{style:?} tail peak {peak}");
+        }
+    }
+
+    #[test]
+    fn crafted_souls_drape_only_the_new_track_and_living_fx_render_finite_audio() {
+        use crate::songkits::{SongKitId, songkit_essence};
+
+        for soul in SongKitId::ALL {
+            let mut project = Project::default();
+            let existing = build_crafted_track(&mut project, &SoundCraftSpec::default());
+            let original = project.tracks[&existing].clone();
+            let root = songkit_essence(soul).home_root;
+            let spec = SoundCraftSpec {
+                timbre: if soul == SongKitId::CannonsHurricane {
+                    CraftTimbre::AnalogBody
+                } else {
+                    CraftTimbre::WoodStrings
+                },
+                soul: Some(soul),
+                e8_root: Some(root.get()),
+                fx_memory: true,
+                fx_erosion: true,
+                fx_mirror: true,
+                fx_gravity: true,
+                ..SoundCraftSpec::default()
+            };
+            let name = build_crafted_track(&mut project, &spec);
+            project
+                .validate()
+                .unwrap_or_else(|e| panic!("{soul:?}: {e}"));
+            assert_eq!(project.tracks[&existing], original);
+            let fx = &project.tracks[&name].fx;
+            for kind in ["memory", "erosion", "mirror", "gravity", "bridge", "e8"] {
+                assert!(fx.iter().any(|fx| fx.kind == kind), "{soul:?}: {kind}");
+            }
+            let mut note = Project::default();
+            let pad = build_crafted_note(&mut note, &spec, 62);
+            note.validate().unwrap();
+            assert_eq!(&note.tracks[&pad].fx, fx);
+            if soul == SongKitId::CannonsHurricane {
+                let mut engine =
+                    crate::Engine::prepare(&note, std::path::Path::new("."), None).unwrap();
+                let mut frames = vec![[0.0; 2]; crate::SAMPLE_RATE as usize];
+                engine.render(&mut frames);
+                assert!(frames.iter().flatten().all(|x| x.is_finite()));
+                assert!(frames.iter().flatten().any(|x| x.abs() > 0.01));
+                project.tracks.get_mut(&existing).unwrap().mute = true;
+                let mut engine =
+                    crate::Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+                engine.render(&mut frames);
+                assert!(frames.iter().flatten().all(|x| x.is_finite()));
+                assert!(frames.iter().flatten().any(|x| x.abs() > 0.01));
+
+                let mut free_root = Project::default();
+                let track = build_crafted_track(
+                    &mut free_root,
+                    &SoundCraftSpec {
+                        e8_root: None,
+                        ..spec
+                    },
+                );
+                free_root.validate().unwrap();
+                assert!(!free_root.tracks[&track].fx.iter().any(|fx| fx.kind == "e8"));
+            }
         }
     }
 
