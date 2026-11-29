@@ -1521,11 +1521,7 @@ mod tests {
                 Shape::Text(text) => {
                     let label = text.galley.text();
                     let center = text.visual_bounding_rect().center();
-                    let at = entries.entry(label.to_owned()).or_insert(center);
-                    // The drawer also shows “Naar Kweek”; click the Start link to its left.
-                    if label == "Naar Kweek" && center.x < at.x {
-                        *at = center;
-                    }
+                    entries.entry(label.to_owned()).or_insert(center);
                 }
                 Shape::Vec(shapes) => shapes.iter().for_each(|shape| positions(shape, entries)),
                 _ => {}
@@ -1569,10 +1565,12 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        let at = render(&mut studio, vec![])["Naar Kweek"];
-        render(&mut studio, vec![Event::PointerMoved(at)]);
-        render(&mut studio, vec![button(at, true)]);
-        render(&mut studio, vec![button(at, false)]);
+        for label in ["Sla over naar werkplek →", "Kweek"] {
+            let at = render(&mut studio, vec![])[label];
+            render(&mut studio, vec![Event::PointerMoved(at)]);
+            render(&mut studio, vec![button(at, true)]);
+            render(&mut studio, vec![button(at, false)]);
+        }
         assert_eq!(studio.main_mode, crate::MainMode::Kweek);
 
         let at = render(&mut studio, vec![])["Klankbeeld"];

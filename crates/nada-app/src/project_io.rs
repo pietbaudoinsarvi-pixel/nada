@@ -192,6 +192,7 @@ pub enum LaunchMode {
     Paint,
     Void,
     StoryGuide,
+    StoryKweek,
     StoryStudio,
     Kweek,
 }

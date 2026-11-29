@@ -1040,3 +1040,49 @@ Fix ALL 8 high-impact real-user-flow & visual-layout findings from our Final Adv
    - Move `Organism Keys` and `Day/Night` cleanly out of the crowded top `transport` bar into the spacious `main_navigation` bar (right beside `Klankbeeld`, where there is 900px of free width!), so `transport` (`Play`, `Stop`, `Stilte`, `Record`, `Input`, `Loop`, `Remainder`, `Monitor`, `POSITION`, `Undo/Redo`, `MASTER`, `Sounds`, `Instellingen`) NEVER overlaps at `1280px`!
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app -p nada-agent` (focused non-network tests or full workspace)!
+
+### 157
+
+waarom staat guide en studio rechts en kweek onder het prompt vakje ik vind dat je 1 voor 1 duidelijk moet hebben wat op dat moment je aandacht vraagt nu staat alles weer door elkaar
+
+Redesign the Start Page (`crates/nada-app/src/obsidian_page.rs`, plus tiny matching hooks in `lib.rs`, `project_io.rs`, `agent_nada.rs`, and tests) so it has **ONE clear focus at a time** (strictly 1-by-1 linear attention — NEVER two competing columns, NEVER `Guide`/`Studio` on the right while `Kweek` is buried under the prompt box!). NEVER mention any painter's personal name anywhere!
+
+### Exact UX Architecture (Led by Neon, Direct User Request #157)
+1. **Single Calm Centered Column on Start (`obsidian_page.rs`)** (max width ~560px, generous obsidian breathing room):
+   - **Gentle top warm-up**: Compact **Inktstreek** (*"Houd ingedrukt en laat los — zo klinkt je eerste toon."*)
+   - **Quiet 3-step breadcrumb right below**:
+     `1. Verhaal` · `2. Eerste klank` · `3. Werkplek`
+     (Current step highlighted in Gold/Bone, others muted; clicking any step lets the musician jump directly back or forward at any time — full flexibility without visual clutter!)
+   - **Active Step — STRICTLY ONE AT A TIME (`StartStep::Story | StartStep::Sound | StartStep::Workspace`)**:
+     - **Step 1 (`StartStep::Story`) — "Waar begint je stuk?"**:
+       - The **Verhaal** multiline box (`obsidian_story`),
+       - Right below it: 1-click **`[Mic] Neurie of spreek je begin`** (plus voice preview/clear chip if recorded, and pending Painting Walk image chip if dropped),
+       - Primary Saffron button: **`Verder naar eerste klank →`** (advances to Step 2) + quiet link **`Sla over naar werkplek →`** (jumps straight to Step 3!).
+       - *Nothing from Step 2 or Step 3 competes for attention here!*
+     - **Step 2 (`StartStep::Sound`) — "Eerste klank · vraag {turn+1} van 3"**:
+       - Quiet 1-line anchor above: `← Terug naar verhaal` (plus muted preview of story/voice if present, and quiet `Lees mijn verhaal` link if story is non-empty),
+       - Shows ONE question at a time (`QUESTIONS[turn]`) with its 3 hover-auditionable choices (`SUGGESTIONS[turn]`) + intent-aware `"Of antwoord in je eigen woorden…"` + `Kies →`.
+       - Completing turn 3 automatically advances to **Step 3 (`StartStep::Workspace`)**!
+     - **Step 3 (`StartStep::Workspace`) — "Je begin staat klaar. Kies je werkplek"**:
+       - **ALL THREE modes grouped cleanly together in ONE unified block** — equal visual weight, each with its crisp `Glyph` (`Glyph::Guide`, `Glyph::Kweek`, `Glyph::Studio`), clear title, and 1 plain-Dutch sentence:
+         1. **`Guide`** — *"Stap voor stap opbouwen, van eerste idee tot compleet nummer."*
+         2. **`Kweek`** — *"Spelen en kruisen met ritmes, klanken en beelden."*
+         3. **`Studio`** — *"Volledige DAW met tracks, mixer, devices en automatisering."*
+       - Clicking **`Guide`** launches `NewStory(..., LaunchMode::StoryGuide, voice)`.
+       - Clicking **`Kweek`**: if the musician entered a story, voice seed, or sound choices, launches `NewStory(..., LaunchMode::StoryKweek, voice)` (preserving Start story + crafted sound + voice + Agent Nada conversation AND opening directly in `MainMode::Kweek`!); if they skipped straight here with nothing entered, switches straight into `MainMode::Kweek` cleanly!
+       - Clicking **`Studio`** launches `NewStory(..., LaunchMode::StoryStudio, voice)`.
+       - Quiet `← Opnieuw kiezen` link below (resets `StartConversation` and returns to Step 2).
+   - **Quiet Bottom File Row (ONLY existing projects — NEVER a lone `Naar Kweek` button!)**:
+     - Subtle hairline divider + `Open een project…` | `Recent` | `Voorbeelden` (`First Light`, `Chimera`).
+     - Keep Info View anchoring cleanly below this row when space allows (and above it on compact 1080×620 screens) so Info View NEVER overlaps any control!
+2. **Add `LaunchMode::StoryKweek` (`project_io.rs`, `lib.rs`)**:
+   - Behaves just like `StoryGuide` / `StoryStudio`: preserves ongoing Start Agent Nada conversation (`save_agent_chat(&doc.dir)`), sets `self.main_mode = MainMode::Kweek`, and keeps the Start story/voice/first sound ready to cross in Kweek!
+3. **Harmonize Start Starter Chips in Agent Nada Drawer (`agent_nada.rs`)**:
+   - On Start (`doc.is_none()` and not in Kweek), replace the lone `"Naar Kweek"` chip with `"Wat doet elk scherm?"` (asks Agent Nada to briefly explain Guide vs Kweek vs Studio in 3 plain Dutch lines!), keeping `"Wat doet de inktstreek?"` and `"Geef een startidee"` — so the drawer no longer singles out Kweek separately from Guide & Studio!
+4. **Update & Add Focused Headless Tests (`obsidian_page.rs`, `info_view.rs`, `agent_nada_tests.rs`, `voice_mic.rs`)**:
+   - Update existing Start page tests cleanly to walk the new 1-by-1 flow (`Step 1 -> Step 2 -> Step 3`),
+   - Assert that Step 1 shows ONLY Verhaal + Mic + Verder (NOT Eerste klank or Guide/Kweek/Studio simultaneously!),
+   - Assert that Step 3 shows ALL THREE workspaces (`Guide`, `Kweek`, `Studio`) grouped cleanly together, and clicking `Kweek` with a Start story/voice preserves the Start chat & voice into `MainMode::Kweek`!
+   - Assert Info View clears all controls on Start at both `1080x620` and `1280x760`.
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-app`!

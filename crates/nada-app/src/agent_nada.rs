@@ -619,6 +619,10 @@ impl Studio {
                                 "Geef een startidee",
                                 "Geef me drie korte, verschillende muzikale startideeën om vandaag mee te beginnen.",
                             ),
+                            (
+                                "Wat doet elk scherm?",
+                                "Leg in drie korte regels in gewoon Nederlands uit wat ik kan doen in Guide, Kweek en Studio. Geef elk scherm één regel.",
+                            ),
                         ]
                     } else {
                         &[
@@ -642,12 +646,14 @@ impl Studio {
                                 send = Some(prompt.to_owned());
                             }
                         }
-                        let (label, mode) = match (in_kweek, self.doc.is_none()) {
-                            (true, true) => ("Naar Start", Some(MainMode::Studio)),
-                            (false, true) => ("Naar Kweek", Some(MainMode::Kweek)),
-                            (_, false) => ("Open Songkits", None),
+                        let navigation = match (in_kweek, self.doc.is_none()) {
+                            (true, true) => Some(("Naar Start", Some(MainMode::Studio))),
+                            (_, false) => Some(("Open Songkits", None)),
+                            (false, true) => None,
                         };
-                        if ui.add(chip(label)).clicked() {
+                        if let Some((label, mode)) = navigation
+                            && ui.add(chip(label)).clicked()
+                        {
                             switch_mode = mode;
                             open_songkits = mode.is_none();
                         }

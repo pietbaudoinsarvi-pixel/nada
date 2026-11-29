@@ -523,11 +523,11 @@ impl Studio {
                     self.editor = Editor::Devices;
                     self.notice("Leeg stuk geopend");
                 }
-                LaunchMode::StoryGuide | LaunchMode::StoryStudio => {
-                    self.main_mode = if mode == LaunchMode::StoryGuide {
-                        MainMode::Guide
-                    } else {
-                        MainMode::Studio
+                LaunchMode::StoryGuide | LaunchMode::StoryKweek | LaunchMode::StoryStudio => {
+                    self.main_mode = match mode {
+                        LaunchMode::StoryGuide => MainMode::Guide,
+                        LaunchMode::StoryKweek => MainMode::Kweek,
+                        _ => MainMode::Studio,
                     };
                     self.pulse = false;
                     self.snap = false;
@@ -3697,17 +3697,8 @@ impl eframe::App for Studio {
             let start = egui::CentralPanel::default()
                 .frame(frame(OBSIDIAN, 0, 0))
                 .show(ui, |ui| self.obsidian_page(ui));
-            let status_top = status_bar.response.rect.top();
-            if let Some(links) = start.inner {
-                if status_top - links.bottom() >= 132. {
-                    workspace.min.y = links.bottom();
-                    status_top
-                } else {
-                    links.top().min(status_top)
-                }
-            } else {
-                status_top
-            }
+            workspace = start.inner.unwrap_or(egui::Rect::NOTHING);
+            status_bar.response.rect.top()
         };
         self.dialogs(&ctx);
         self.songkits_window(&ctx);

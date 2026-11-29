@@ -110,6 +110,7 @@ fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
     let temp = TempProject::new();
     let requests = mock_worker(&mut ui.studio);
     let answer = r#"Laat de toon uitklinken. <nada-optie label="Meer ruimte">Voeg meer ruimte toe</nada-optie>"#;
+    click_text(&mut ui, "Verder naar eerste klank →");
     click_text(&mut ui, "Hout en snaren, dichtbij");
     click_text(&mut ui, "Een pols die vrij ademt");
     click_text(&mut ui, "Hoop die langzaam stijgt");
@@ -148,7 +149,7 @@ fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
             .starts_with("Agent Nada denkt na")
     );
 
-    click_text(&mut ui, "Naar Studio →");
+    click_text(&mut ui, "Studio");
     let (project, mode) = ui
         .commands
         .try_iter()
@@ -306,19 +307,30 @@ fn creating_a_kweek_piece_saves_start_chat_and_keeps_its_in_flight_turn() {
 }
 
 #[test]
-fn starter_chips_follow_the_surface_and_navigation_stays_local() {
+fn start_starter_asks_for_a_plain_dutch_line_about_each_workspace() {
     let mut ui = TestUi::new();
     let requests = mock_worker(&mut ui.studio);
     let frame = ui.draw(vec![]);
     text_rect(&frame, "Wat doet de inktstreek?");
     text_rect(&frame, "Geef een startidee");
-    // The Start page also has a Kweek link. Target the drawer chip by its position.
-    let drawer = text_rect(&frame, "(·) Agent Nada").left();
-    let chip = crate::test_ui::text_rects(&frame, "Naar Kweek")
-        .into_iter()
-        .find(|rect| rect.left() >= drawer)
-        .unwrap();
-    ui.click(chip.center());
+    assert!(crate::test_ui::text_rects(&frame, "Naar Kweek").is_empty());
+    ui.click(text_rect(&frame, "Wat doet elk scherm?").center());
+    let (request, _) = requests.try_recv().unwrap();
+    assert_eq!(
+        request.prompt,
+        "Leg in drie korte regels in gewoon Nederlands uit wat ik kan doen in Guide, Kweek en Studio. Geef elk scherm één regel."
+    );
+    assert_eq!(request.direction.studio.surface.as_deref(), Some("Start"));
+    assert_eq!(ui.studio.main_mode, MainMode::Studio);
+    assert!(ui.studio.doc.is_none());
+}
+
+#[test]
+fn starter_chips_follow_the_surface_and_navigation_stays_local() {
+    let mut ui = TestUi::new();
+    let requests = mock_worker(&mut ui.studio);
+    click_text(&mut ui, "Sla over naar werkplek →");
+    click_text(&mut ui, "Kweek");
     assert_eq!(ui.studio.main_mode, MainMode::Kweek);
     assert!(requests.try_recv().is_err());
     let frame = ui.draw(vec![]);
@@ -375,13 +387,14 @@ fn open_en_licht_advances_the_start_picker_and_commands_reach_agent_nada() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);
     let requests = mock_worker(&mut ui.studio);
+    click_text(&mut ui, "Verder naar eerste klank →");
     click_text(&mut ui, "Hout en snaren, dichtbij");
     click_text(&mut ui, "Een pols die vrij ademt");
     text_rect(&ui.draw(vec![]), "Hoop die langzaam stijgt");
     type_in(&mut ui, "obsidian_answer", "Open en licht");
     click_text(&mut ui, "Kies →");
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Naar Guide →");
+    text_rect(&frame, "Guide");
     assert!(requests.try_recv().is_err());
 }
 
@@ -425,6 +438,7 @@ fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
     let mut ui = TestUi::new();
     let requests = mock_worker(&mut ui.studio);
     ui.studio.agent_nada.open = false;
+    click_text(&mut ui, "Verder naar eerste klank →");
     type_in(&mut ui, "obsidian_answer", "wat betekent dit?");
     ui.draw(tap(Key::Enter, Modifiers::NONE));
     assert!(ui.studio.agent_nada.open);

@@ -1016,33 +1016,85 @@ mod tests {
     }
 
     #[test]
-    fn start_hum_is_auditionable_and_new_story_carries_the_trimmed_wave_and_part() {
+    fn start_hum_and_story_carry_the_trimmed_wave_crafted_part_and_chat_into_kweek() {
         let mut ui = TestUi::new();
+        let story = "Wind door het lege huis.";
+        ui.studio.obsidian.story = story.into();
         route(&mut ui, VoiceTarget::StartSeed);
         let seed = ui.studio.obsidian.voice_seed.as_ref().unwrap();
         let wav = hound::WavReader::new(Cursor::new(&seed.wav)).unwrap();
         assert_eq!(wav.spec().sample_rate, RATE);
         assert!(seed.seconds > 1.04 && seed.seconds < 1.14);
         assert!(seed.phrase.melody(120.).iter().any(|note| note.pitch == 69));
+        let voice_link = format!("Stem · {:.1}s", seed.seconds);
         let heard = seed.playback.clone();
         let out = ui.draw(vec![]);
         ui.click(text_rect(&out, "Luister naar je stem").center());
         assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
 
-        let out = ui.draw(vec![]);
-        ui.click(text_rect(&out, "Naar Guide →").center());
-        let (project, wave) = ui
+        let requests = crate::agent_nada::mock_worker(&mut ui.studio);
+        let prompt = "Hoe kan ik het ritme kruisen?";
+        let answer = "Voeg een tweede puls toe.";
+        assert!(ui.studio.ask_agent_nada(&ui.ctx, prompt.into()));
+        let (mut request, reply) = requests.try_recv().unwrap();
+        let chat_id = request.conversation.session_id();
+        request.conversation.record_local_reply(prompt, answer);
+        reply
+            .send(crate::cloud::Reply::Done(Ok(crate::cloud::Completed::new(
+                request.conversation,
+                nada_agent::Outcome {
+                    answer: answer.into(),
+                    committed: false,
+                    usage: Default::default(),
+                    pending: None,
+                    studio_actions: Vec::new(),
+                },
+            ))))
+            .unwrap();
+        for label in [
+            "Verder naar eerste klank →",
+            &voice_link,
+            "Bamboe, met hoorbare adem",
+            "Een ongelijke tred, drie-drie-twee",
+            "Een warme, dalende herinnering",
+            "Kweek",
+        ] {
+            let out = ui.draw(vec![]);
+            ui.click(text_rect(&out, label).center());
+        }
+        assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
+        let (project, mode, wave) = ui
             .commands
             .try_iter()
             .find_map(|cmd| match cmd {
-                Command::NewStory(project, LaunchMode::StoryGuide, Some(wave)) => {
-                    Some((project, wave))
-                }
+                Command::NewStory(project, mode, Some(wave)) => Some((project, mode, wave)),
                 _ => None,
             })
-            .expect("voice can open a story directly");
+            .expect("Kweek opens a new project with the Start voice");
+        assert_eq!(mode, LaunchMode::StoryKweek);
+        assert_eq!(project.story.as_deref(), Some(story));
+        assert_eq!(project.tempo_bpm, 119.);
+        assert_eq!(project.key, "D minor");
         let dir = TestProject::new();
         project_io::new_story(&dir.0, &project, Some(&wave)).unwrap();
+        let text = project.to_text().unwrap();
+        let session = Session::for_studio(&dir.0, &text).unwrap();
+        let doc = Arc::new(Document::new(dir.0.clone(), text, &session));
+        ui.replies
+            .send(project_io::Event::Loaded(doc, true, mode))
+            .unwrap();
+        let out = ui.draw(vec![]);
+        assert_eq!(ui.studio.main_mode, MainMode::Kweek);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, *project);
+        assert_eq!(ui.studio.agent_nada.conversation.session_id(), chat_id);
+        text_rect(&out, answer);
+        text_rect(&out, &format!("van: {}", project.order[0]));
+        assert_eq!(
+            nada_agent::Conversation::load(&dir.0)
+                .unwrap()
+                .visible_turns(),
+            [(prompt.into(), answer.into())]
+        );
         assert_eq!(
             fs::read(dir.0.join(&project.sounds[START_SOUND].file)).unwrap(),
             &*wave

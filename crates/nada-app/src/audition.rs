@@ -394,17 +394,22 @@ mod tests {
 
     #[test]
     fn panic_during_a_start_ink_press_stays_silent_until_the_next_press() {
-        use eframe::egui::{Event, Modifiers, PointerButton, pos2};
+        use eframe::egui::{Event, Id, Modifiers, PointerButton};
 
         let mut ui = TestUi::new();
-        let pos = pos2(205., 125.);
+        ui.draw(vec![]);
+        let pos = ui
+            .ctx
+            .read_response(Id::unique("start_ink"))
+            .unwrap()
+            .rect
+            .center();
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
         };
-        ui.draw(vec![]);
         ui.draw(vec![Event::PointerMoved(pos)]);
         ui.draw(vec![button(true)]);
         assert!(ui.studio.audition.is(&AuditionOwner::StartInk));
