@@ -170,7 +170,12 @@ impl Studio {
         ));
         ui.add_space(6.0);
 
-        let col_h = (body_h - 32.0).max(280.0);
+        self.voice_mic_button(
+            ui, crate::voice_mic::VoiceTarget::SongkitsVoiceDna, "Eigen stem-DNA", "Eigen stem-DNA",
+            "Neem je stem op. Chimera weeft haar klank door je stuk en neemt haar mee in de combinatie.",
+        );
+
+        let col_h = (body_h - 58.0).max(280.0);
         ui.columns(2, |cols| {
             // --- Left column: All 15 Songkits catalog ---
             cols[0].with_layout(Layout::top_down(Align::Min), |ui| {

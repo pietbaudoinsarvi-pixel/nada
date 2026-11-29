@@ -152,7 +152,7 @@ fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
         .commands
         .try_iter()
         .find_map(|command| match command {
-            Command::NewStory(project, mode) => Some((project, mode)),
+            Command::NewStory(project, mode, _) => Some((project, mode)),
             _ => None,
         })
         .expect("the finished Start picker opens a new project");

@@ -7,7 +7,7 @@
 
 use crate::{
     Frame, Project, SAMPLE_RATE,
-    project::{Clip, Device, NoteClip, Setting, TidePoint, Track},
+    project::{Clip, Device, NoteClip, Setting, TidePoint, Track, TunedNote},
 };
 use std::collections::BTreeMap;
 
@@ -75,7 +75,7 @@ pub struct SpeechOnset {
     pub beat: f64,
     pub length_beats: f64,
     pub strength: f32,
-    /// Estimated fundamental pitch in Hz when voiced (`75..=380 Hz`).
+    /// Estimated fundamental pitch in Hz when voiced (`75..=1000 Hz`).
     pub pitch_hz: Option<f32>,
 }
 
@@ -234,27 +234,87 @@ pub fn analyse_audio(frames: &[Frame], tempo_bpm: f64) -> SpeechAnalysis {
     }
 }
 
-/// Autocorrelation voice pitch tracker in human fundamental range (`75..=380 Hz`).
-/// Subtracts DC mean and selects the first local peak `>= 0.85 * best_corr` to avoid octave-down errors.
+/// Follow sustained and legato humming between syllable onsets. Keep its timing and cents.
+pub fn analyse_melody(frames: &[Frame], tempo_bpm: f64) -> Vec<TunedNote> {
+    let hop = (SAMPLE_RATE / 50) as usize;
+    let win = (SAMPLE_RATE * 3 / 100) as usize;
+    let beat = |frames: usize| frames as f64 * tempo_bpm / (60. * f64::from(SAMPLE_RATE));
+    let mono: Vec<_> = frames.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
+    let mut notes: Vec<TunedNote> = Vec::new();
+    let mut voiced_until = 0;
+    for start in (0..mono.len()).step_by(hop) {
+        let left = start.saturating_sub((win - hop) / 2);
+        let end = (start + hop).min(mono.len());
+        if let Some(hz) = estimate_voice_pitch(&mono, left) {
+            let midi = (69. + 12. * (hz / 440.).log2()).clamp(0., 127.);
+            let pitch = midi.round() as u8;
+            let cents = (midi - f32::from(pitch)) * 100.;
+            if let Some(previous) = notes.last_mut()
+                && voiced_until == start
+                && previous.pitch == pitch
+            {
+                let duration = beat(end) - previous.start_beats;
+                previous.cents += (cents - previous.cents) * (beat(end - start) / duration) as f32;
+                previous.length_beats = duration;
+            } else {
+                notes.push(TunedNote {
+                    start_beats: beat(start),
+                    length_beats: beat(end - start),
+                    pitch,
+                    cents,
+                    velocity: 0.75,
+                });
+            }
+            voiced_until = end;
+        }
+    }
+    notes
+}
+
+/// Place an extracted phrase as an editable note clip with its original spacing.
+pub fn melody_clip(notes: &[TunedNote], start_beats: f64) -> NoteClip {
+    use std::fmt::Write as _;
+    let mut clip = NoteClip {
+        start_beats,
+        ..Default::default()
+    };
+    for note in notes {
+        clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
+        let _ = writeln!(
+            clip.notes,
+            "{} {}{:+.3}c {} {}",
+            note.start_beats, note.pitch, note.cents, note.length_beats, note.velocity
+        );
+    }
+    clip
+}
+
+/// Pick the first strong autocorrelation peak after removing DC.
 fn estimate_voice_pitch(mono: &[f32], start: usize) -> Option<f32> {
-    const WIN: usize = 1440; // 30 ms at 48 kHz
-    if start + WIN > mono.len() {
+    const STRIDE: usize = 4;
+    const RATE: usize = SAMPLE_RATE as usize / STRIDE;
+    const WIN: usize = RATE * 3 / 100;
+    let slice = mono.get(start..(start + WIN * STRIDE).min(mono.len()))?;
+    let len = slice.len() / STRIDE;
+    if len < RATE / 75 + RATE / 200 {
         return None;
     }
-    let slice = &mono[start..start + WIN];
-    let mean = slice.iter().copied().sum::<f32>() / WIN as f32;
     let mut centered = [0.0f32; WIN];
-    let mut energy = 0.0f32;
-    for (dst, &x) in centered.iter_mut().zip(slice) {
-        let c = x - mean;
-        *dst = c;
-        energy += c * c;
+    for (dst, block) in centered.iter_mut().zip(slice.as_chunks::<STRIDE>().0) {
+        *dst = block.iter().sum::<f32>() / STRIDE as f32;
     }
-    if energy < 1e-4 {
+    let centered = &mut centered[..len];
+    let mean = centered.iter().copied().sum::<f32>() / len as f32;
+    let mut energy = 0.0f32;
+    for value in centered.iter_mut() {
+        *value -= mean;
+        energy += *value * *value;
+    }
+    if energy < len as f32 * 1e-10 {
         return None;
     }
-    let min_lag = (SAMPLE_RATE as usize) / 380;
-    let max_lag = ((SAMPLE_RATE as usize) / 75).min(WIN / 2);
+    let min_lag = RATE / 1000;
+    let max_lag = (RATE / 75).min(len / 2);
     let span = max_lag - min_lag + 1;
     let mut corrs = [0.0f32; WIN / 2 + 1];
     let mut best_lag = 0usize;
@@ -263,7 +323,7 @@ fn estimate_voice_pitch(mono: &[f32], start: usize) -> Option<f32> {
         let mut dot = 0.0f32;
         let mut e1 = 0.0f32;
         let mut e2 = 0.0f32;
-        let n = WIN - lag;
+        let n = len - lag;
         for i in 0..n {
             let a = centered[i];
             let b = centered[i + lag];
@@ -296,7 +356,14 @@ fn estimate_voice_pitch(mono: &[f32], start: usize) -> Option<f32> {
             }
         }
     }
-    Some(SAMPLE_RATE as f32 / chosen_lag as f32)
+    let idx = chosen_lag - min_lag;
+    let sub_sample = if (1..span - 1).contains(&idx) {
+        let (a, b, c) = (corrs[idx - 1], corrs[idx], corrs[idx + 1]);
+        (0.5 * (a - c) / (a - 2. * b + c).min(-1e-7)).clamp(-0.5, 0.5)
+    } else {
+        0.
+    };
+    Some(RATE as f32 / (chosen_lag as f32 + sub_sample))
 }
 
 /// Generate an archetypal speech cadence & pause structure (Osho, Sadhguru, or Maharishi)

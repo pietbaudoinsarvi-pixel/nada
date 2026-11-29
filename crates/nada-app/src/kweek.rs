@@ -9,10 +9,11 @@ use crate::{
     painting_walk::PaintingWalk,
     project_io::Command,
     theme::*,
+    voice_mic::{VoicePhrase, VoiceTarget},
 };
 use eframe::egui::{self, Context, Id, Sense, Ui, vec2};
 use nada_core::{
-    Assets, Project, SAMPLE_RATE, TunedNote,
+    Assets, Frame, Project, SAMPLE_RATE, TunedNote,
     devices::chimera::{Archetype, detect_root_hz},
     e8_ontology::{E8NcaField, RootEcosystem, RootId, antipode, neighbors},
     project::{AudioClip, Clip, NoteClip, Setting, parse_tuned_notes},
@@ -24,10 +25,15 @@ use nada_core::{
         SongKitId, apply_manners_swap_chairs, apply_missed_appointment, extract_songkit_manners,
     },
 };
-use std::{fmt::Write as _, path::PathBuf, sync::mpsc::TryRecvError};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    path::PathBuf,
+    sync::{Arc, mpsc::TryRecvError},
+};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Ground {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ground {
     #[default]
     Rhythm,
     Tone,
@@ -145,6 +151,21 @@ struct Habitat<'a> {
     selected: Option<&'a str>,
     selected_clip: Option<usize>,
     tone: Tone,
+    voices: Option<&'a BTreeMap<Ground, VoiceSpecimen>>,
+}
+
+struct VoiceSpecimen {
+    sound: Option<String>,
+    phrase: VoicePhrase,
+    playback: Option<Arc<[Frame]>>,
+}
+
+impl VoiceSpecimen {
+    fn frames(&self, assets: Option<&Assets>) -> Option<Arc<[Frame]>> {
+        self.playback
+            .clone()
+            .or_else(|| assets?.sound_frames(self.sound.as_deref()?))
+    }
 }
 
 struct Seed {
@@ -155,6 +176,24 @@ struct Seed {
 
 fn seed(habitat: Habitat<'_>, Specimen(ground, line): Specimen) -> Seed {
     let project = habitat.source;
+    if line == Line::Own
+        && let Some(voice) = habitat.voices.and_then(|voices| voices.get(&ground))
+        && let Some(frames) = voice.frames(habitat.assets)
+    {
+        let pitch = crate::organism_keys::piece_pitches(project, 0.)[0].note;
+        return Seed {
+            notes: voice
+                .phrase
+                .notes(project.tempo_bpm, pitch, ground == Ground::Rhythm),
+            recording: voice.sound.as_ref().map(|name| AudioClip {
+                sound: name.clone(),
+                length_beats: frames.len() as f64 * project.tempo_bpm
+                    / (60. * f64::from(SAMPLE_RATE)),
+                ..Default::default()
+            }),
+            sample: voice.sound.clone(),
+        };
+    }
     let own = habitat.selected.and_then(|name| project.tracks.get(name));
     let piece = project
         .order
@@ -730,9 +769,27 @@ pub(crate) struct Kweek {
     tray: Option<Tray>,
     request: Option<Project>,
     job: Option<SketchJob>,
+    voices: BTreeMap<Ground, VoiceSpecimen>,
 }
 
 impl Kweek {
+    pub(crate) fn keep_voice(
+        &mut self,
+        ground: Ground,
+        sound: Option<String>,
+        phrase: VoicePhrase,
+        playback: Option<Arc<[Frame]>>,
+    ) {
+        self.voices.insert(
+            ground,
+            VoiceSpecimen {
+                sound,
+                phrase,
+                playback,
+            },
+        );
+    }
+
     pub(crate) fn ground_label(&self) -> &'static str {
         self.ground.label()
     }
@@ -811,6 +868,7 @@ impl Studio {
             selected_clip: self.clip,
             assets: self.doc.as_ref().map(|doc| &doc.assets),
             tone: self.kweek.tone,
+            voices: Some(&self.kweek.voices),
         }
     }
 
@@ -939,14 +997,31 @@ impl Studio {
 
     fn kweek_ground(&mut self, ui: &mut Ui) {
         let ground = self.kweek.ground;
-        let own_source = self
-            .doc
-            .as_ref()
-            .and_then(|doc| match self.track.as_ref() {
-                Some(Channel::Track(name)) if doc.project.tracks.contains_key(name) => Some(name),
-                _ => doc.project.order.first(),
-            })
-            .map_or_else(|| "nieuwe schets".into(), Clone::clone);
+        let has_voice = self
+            .kweek
+            .voices
+            .get(&ground)
+            .and_then(|voice| voice.frames(self.doc.as_ref().map(|doc| &doc.assets)))
+            .is_some();
+        let own_source = if has_voice {
+            "je stem".into()
+        } else {
+            self.doc
+                .as_ref()
+                .and_then(|doc| match self.track.as_ref() {
+                    Some(Channel::Track(name)) if doc.project.tracks.contains_key(name) => {
+                        Some(name)
+                    }
+                    _ => doc.project.order.first(),
+                })
+                .map_or_else(|| "nieuwe schets".into(), Clone::clone)
+        };
+        if ground != Ground::Form {
+            self.voice_mic_button(
+                ui, VoiceTarget::KweekSpecimen(ground), "Neem je lijn op", "Jouw lijn",
+                "Neurie, beatbox of spreek voor dit veld. Luister naar Jouw lijn of sleep die om te kruisen.",
+            );
+        }
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             for line in Line::ALL {
@@ -1153,6 +1228,21 @@ impl Studio {
     fn audition_specimen_from(&mut self, specimen: Specimen, from: Option<RootId>) {
         let source = self.kweek_source();
         let habitat = self.habitat(&source);
+        if specimen.1 == Line::Own
+            && from.is_none()
+            && let Some(frames) = self
+                .kweek
+                .voices
+                .get(&specimen.0)
+                .and_then(|voice| voice.frames(habitat.assets))
+        {
+            self.stop_all_auditions();
+            if self.running {
+                self.set_transport(false);
+            }
+            self.audition_oneshot(AuditionOwner::Kweek, frames);
+            return;
+        }
         let mut sketch = Project {
             key: source.key_at(0.).into(),
             tempo_bpm: source.tempo_bpm,
@@ -1352,6 +1442,7 @@ impl Studio {
 
     pub(crate) fn reset_kweek_document(&mut self, keep_painting: bool) {
         self.kweek.tray = None;
+        self.kweek.voices.retain(|_, voice| voice.sound.is_none());
         self.kweek.tone.light = None;
         self.ear = Default::default();
         if !keep_painting {
@@ -1379,6 +1470,7 @@ mod tests {
             selected: None,
             selected_clip: None,
             tone: Tone::default(),
+            voices: None,
         }
     }
 

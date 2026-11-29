@@ -827,6 +827,10 @@ impl Studio {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(strong("Sounds", 21.));
+                self.voice_mic_button(
+                    ui, crate::voice_mic::VoiceTarget::Sounds, "Neem stem op", "Stem in Sounds",
+                    "Zing, spreek of beatbox. Je opname staat direct klaar om te beluisteren of naar een spoor te slepen.",
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if action(ui, if self.sound.composer { "−" } else { "+ Make" }, false)
                         .on_hover_text("Show or hide sound maker")

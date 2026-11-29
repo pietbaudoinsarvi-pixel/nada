@@ -20,6 +20,7 @@ pub(crate) enum Glyph {
     DayNight,
     OrganismKeys,
     Ear,
+    Mic,
     PaintingWalk,
     AgentNada,
     Info,
@@ -200,6 +201,48 @@ pub(crate) fn paint_glyph(p: &Painter, rect: Rect, glyph: Glyph, state: GlyphSta
             }
             seed(11., 5.5 - live);
         }
+        Glyph::Mic => {
+            let lo = grid(6., 2.);
+            let hi = grid(10., 9.);
+            let capsule = Rect::from_min_max(
+                pos2(
+                    (lo.x * dpi - bias).round() / dpi,
+                    (lo.y * dpi - bias).round() / dpi,
+                ),
+                pos2(
+                    (hi.x * dpi + bias).round() / dpi,
+                    (hi.y * dpi + bias).round() / dpi,
+                ),
+            );
+            if matches!(state, GlyphState::Active) {
+                p.rect_filled(
+                    capsule.expand(1.),
+                    3,
+                    EMBER.gamma_multiply(0.14 + 0.18 * live),
+                );
+            }
+            p.rect_filled(
+                capsule,
+                2,
+                if matches!(state, GlyphState::Active) {
+                    EMBER
+                } else {
+                    ink
+                },
+            );
+            curve(vec![
+                grid(4., 7.),
+                grid(4., 9.),
+                grid(5., 11.),
+                grid(7., 12.),
+                grid(9., 12.),
+                grid(11., 11.),
+                grid(12., 9.),
+                grid(12., 7.),
+            ]);
+            line(8., 12., 8., 15.);
+            line(6., 15., 10., 15.);
+        }
         Glyph::PaintingWalk => {
             let point = |t: f32| {
                 let u = 1.0 - t;
@@ -262,7 +305,11 @@ fn widget(
     let layout = if text.is_empty() {
         egui::Button::new(atoms).min_size(vec2(28., 25.))
     } else {
-        let label = egui::RichText::new(text).color(if active { SAFFRON } else { BONE });
+        let label = egui::RichText::new(text).color(match (active, glyph) {
+            (true, Glyph::Mic) => EMBER,
+            (true, _) => SAFFRON,
+            _ => BONE,
+        });
         egui::Button::new((atoms, label)).gap(4.).small()
     };
     let result = layout.frame(framed).atom_ui(ui);
@@ -285,7 +332,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_fifteen_paint_and_tessellate_in_headless_egui() {
+    fn mic_capsule_is_pixel_snapped_and_pulses_in_ember() {
+        for (dpi, state, ink) in [
+            (1.0, GlyphState::Idle, ASH),
+            (1.5, GlyphState::Hover, BONE),
+            (2.0, GlyphState::Active, EMBER),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(dpi);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
+                paint_glyph(ui.painter(), rect, Glyph::Mic, state, 0.75);
+            });
+            out.textures_delta.clear();
+            let capsule = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Rect(rect) if rect.fill == ink => Some(rect.rect),
+                    _ => None,
+                })
+                .expect("visible microphone capsule");
+            for edge in [
+                capsule.left(),
+                capsule.right(),
+                capsule.top(),
+                capsule.bottom(),
+            ] {
+                let pixel = edge * out.pixels_per_point;
+                assert!((pixel - pixel.round()).abs() < 1e-5);
+            }
+            assert_eq!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(rect) if rect.fill == EMBER.gamma_multiply(0.14 + 0.18 * 0.75))), matches!(state, GlyphState::Active));
+            assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+        }
+    }
+
+    #[test]
+    fn all_glyphs_paint_and_tessellate_in_headless_egui() {
         use Glyph::*;
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -302,6 +385,7 @@ mod tests {
                 DayNight,
                 OrganismKeys,
                 Ear,
+                Mic,
                 PaintingWalk,
                 AgentNada,
                 Info,

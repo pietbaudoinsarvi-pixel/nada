@@ -936,3 +936,63 @@ Create `crates/nada-core/tests/dsp_safety.rs` that programmatically sweeps **EVE
    - If the universal sweep catches ANY genuine NaN, Inf, runaway oscillation, or stuck tail after `panic_silence()` in ANY instrument or effect in `crates/nada-core/src/devices/`, fix the root cause cleanly!
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core --test dsp_safety`, and `cargo test -p nada-core -p nada-app`!
+
+Build **PILLAR 3: 1-Click Voice Mic Everywhere (`Glyph::Mic` + `crates/nada-app/src/voice_mic.rs`)** cleanly, frictionlessly, and thoroughly! Focus 100% on Pillar 3. NEVER mention any painter's personal name anywhere!
+
+### Goal
+Make recording your voice / humming / beatboxing / speaking dead-simple (1 click to record, 2nd click or Esc to stop, auto-trim silence, route straight to the exact musical target in 1 undoable edit — zero dialogs, zero track-arming ceremony!) on **EVERY** surface where voice belongs!
+
+### 1. Pixel-Snapped `Glyph::Mic` (`crates/nada-app/src/glyphs.rs`)
+- Add `Glyph::Mic` to `Glyph` (crisp 16x16 minimalist mic capsule + U-cradle + stem on the exact pixel-snapped grid).
+- When active (`GlyphState::Active`), accent glows **EMBER** (`EMBER`) with subtle pulse driven by `live`.
+- Update `glyphs.rs` unit tests to cover `Glyph::Mic`.
+
+### 2. Support Frictionless Pre-Project & Project Capture (`crates/nada-app/src/audio.rs`)
+- Check `AudioCommand::Capture(...)` in `audio.rs`: allow capturing cleanly even when no project `Document` is open yet (e.g. `Option<Arc<Document>>` — when `None`, open input directly without count-in or playback, record native frames, and emit `AudioEvent::Captured(take)` cleanly!).
+- Ensure when `NADA_OUTPUT=null` or no audio input device is available, capture fails immediately with a clean Dutch-friendly error event and NEVER hangs!
+
+### 3. Unified 1-Click Controller (`crates/nada-app/src/voice_mic.rs`)
+Create `crates/nada-app/src/voice_mic.rs` owned by `Studio` as `voice_mic: voice_mic::VoiceMicState`:
+- Define `VoiceTarget`:
+  - `StartSeed` — hum/speak your opening idea on the **Start Page** (trims silence, analyzes pitch/cadence via `nada_core::cadence`, stores trimmed WAV + vocal seed in `ObsidianState` so you can immediately audition it AND it carries straight into `[sounds]` + crafted track when creating the project via `NewStory`!).
+  - `GuideCrafterRhythm` — Guide Crafter Substep 2 (*Ritme & Adem*): hum/beatbox rhythm → extracts onset groove/tempo feel & applies directly to Crafter!
+  - `GuideCrafterMelody` — Guide Crafter Substep 3 (*Melodie & Frasering*): hum melody → extracts pitch-tracked notes via `nada_core::cadence` & applies directly to Crafter!
+  - `GuideCrafterLayer` — Guide Crafter Substep 5 (*Neuraal Layeren*): hum/sing/speak texture → trims silence, saves WAV to `project/sounds/`, attaches as `sample_name` (`OrganicLayer::NeuralSampleWeave`)!
+  - `KweekSpecimen(kweek::Ground)` — Kweek (`Rhythm`, `Tone`, `Melody`, `Hook`): hum/beatbox/speak directly into the active ground → trims silence, saves WAV into `project/sounds/` (or holds in-memory if pre-project!), updates *Jouw lijn* (`Line::Own`) ready to audition & cross!
+  - `EarHum` — Kweek **`Ear`** strip (*"Tik óf Neurie → Til op"*): 1-click Mic right next to `Tik mee (T)` → hum a line → extracts pitch/onset notes via `nada_core::cadence` and lifts them straight into a new playable `Ear` track in 1 undoable edit!
+  - `StudioTrack(String)` — **Studio / Rack / Track Header**: 1-click Mic right on `sampler`, `texture`, `chimera`, `drums`, or audio tracks → trims silence, saves WAV into `project/sounds/`, and binds it directly (`sampler`/`texture` sound, `chimera` corner/source, or inserts an audio clip on an audio track) in 1 undoable edit!
+  - `SongkitsVoiceDna` — **Songkits Blender** (*"Eigen stem-DNA"*): 1-click Mic inside the Songkits modal/card → trims silence, saves WAV into `project/sounds/`, and weaves your vocal DNA into the piece (Chimera vocal layer / project sound) in 1 undoable edit!
+  - `PaintCanvas` — **Paint** view (*"Zing op het canvas"*): 1-click Mic right in the Paint toolbar → trims silence, saves WAV into `project/sounds/`, and immediately loads its spectrogram onto the Paint canvas!
+- Provide ONE clean reusable UI widget helper:
+  `Studio::voice_mic_button(&mut self, ui: &mut Ui, target: VoiceTarget, idle_label: &str, hover_title: &str, hover_body: &str)`
+  - Idle: crisp `Glyph::Mic` button with plain-Dutch Info View tooltip (*wat je doet → wat je hoort*).
+  - 1st click: calls `self.stop_all_auditions()`, starts capture immediately (`AudioCommand::Capture`), records `voice_mic.active = Some(ActiveVoiceCapture { target, started_at })`, triggers repaint (`50ms`) while recording!
+  - While recording: active button glows **EMBER** with live elapsed seconds (`"● Stop (2.1s)"` or `"● Opnemen… 2.1s"`) + compact level bar; other Mic buttons stay cleanly disabled while one take is active.
+  - 2nd click (or `Esc` / panic): calls `AudioCommand::FinishCapture`.
+  - When `AudioEvent::Captured(take)` arrives and `voice_mic.pending_target` is set:
+    - Trims leading/trailing silence cleanly (preserving attack & short quiet hums — never throwing away valid voiced takes!).
+    - Routes straight to `complete_voice_mic_take(...)` for that exact `VoiceTarget`!
+    - Shows a crisp plain-Dutch confirmation status notice!
+  - On capture error or empty/silent take: resets `voice_mic` state cleanly and shows a friendly Dutch status message (`"Geen geluid opgenomen — controleer je microfoon bij Instellingen."` / `"Geen microfoon gevonden — kies een invoerapparaat bij Instellingen."`) without touching the project!
+
+### 4. Wire 1-Click Voice Mic Cleanly Onto ALL 6 Surfaces
+1. **Start Page** (`obsidian_page.rs`): crisp `"Neurie of spreek je begin"` 1-click Mic button right below/next to the story box (shows recorded vocal seed chip with audition/clear, carries into `NewStory`!).
+2. **Guide Crafter** (`guide/crafter.rs`): 1-click Mic on Substep 2 (`Ritme`), Substep 3 (`Melodie`), and Substep 5 (`Neuraal Layeren` — replacing/upgrading the old clunky record flow into the unified 1-click Mic!).
+3. **Kweek** (`kweek.rs` + `ear.rs`): 1-click Mic on `Rhythm`, `Tone`, `Melody`, `Hook` (populates *Jouw lijn*) AND 1-click Mic `"Neurie"` right inside `ear.rs` next to `Tik mee (T)`!
+4. **Studio / Rack / Sounds** (`rack.rs` + `panels.rs`): 1-click Mic on `sampler`/`texture`/`chimera`/audio tracks in Rack AND in the Sounds drawer header (`"Neem stem op"`).
+5. **Songkits** (`songkits_ui.rs`): 1-click Mic `"Eigen stem-DNA"` right inside Songkits!
+6. **Paint Canvas** (`paint.rs`): 1-click Mic `"Zing op het canvas"` right in the Paint toolbar!
+
+### 5. Thorough Unit & Headless UI Tests (`crates/nada-app/src/voice_mic.rs`)
+Add focused tests proving:
+1. `Glyph::Mic` paints cleanly across Idle/Hover/Active states.
+2. Clicking a Mic button stops any active `AuditionCoordinator` owner, enters recording state with glowing Ember label, and clicking again finishes capture.
+3. End-to-end synthetic vocal hum capture (440 Hz voiced phrase surrounded by silence) trims silence cleanly and routes properly for:
+   - `StartSeed` (auditionable + carried into `NewStory` project `[sounds]`),
+   - `GuideCrafterRhythm`, `GuideCrafterMelody`, `GuideCrafterLayer`,
+   - `KweekSpecimen(Ground::Melody)` and `EarHum` (creates a real playable `Ear` note track!),
+   - `StudioTrack` (`sampler`/`chimera` + audio track clip),
+   - `SongkitsVoiceDna` and `PaintCanvas` (loads spectrogram!).
+4. Silent take or capture error resets cleanly without corrupting the project.
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app`!

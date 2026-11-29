@@ -1,10 +1,15 @@
-use crate::{audio::AudioCommand, model::clip_range};
+use crate::{
+    audio::AudioCommand,
+    model::clip_range,
+    voice_mic::{START_SOUND, VoicePhrase, VoiceTake, VoiceTarget, voice_sound},
+};
 use eframe::egui::Context;
 use nada_core::project::{Clip, Note, Sound};
 use nada_core::{Assets, Frame, PROJECT_FILE, Project, Session};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufWriter, Cursor, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -193,7 +198,7 @@ pub enum LaunchMode {
 pub enum Command {
     Open(PathBuf),
     New(PathBuf),
-    NewStory(Box<Project>, LaunchMode),
+    NewStory(Box<Project>, LaunchMode, Option<Arc<[u8]>>),
     NewKweek(Box<Project>),
     Example,
     SeedChimera(Option<String>),
@@ -215,11 +220,12 @@ pub enum Command {
     Refresh,
     Barrier(u64, Box<Command>),
     Record(Capture),
+    RecordVoice(Arc<Document>, Box<Project>, VoiceTarget, String, VoiceTake),
     SavePreferences(crate::preferences::Preferences),
 }
 
 pub struct Capture {
-    pub base: Arc<Document>,
+    pub base: Option<Arc<Document>>,
     pub track: Option<String>,
     pub beat: f64,
     pub rate: u32,
@@ -234,6 +240,7 @@ pub enum Event {
     Barrier(u64, Result<(), String>),
     Sketch(String),
     CraftSound(String),
+    VoiceSaved(VoiceTarget, PathBuf, String, Option<VoicePhrase>),
     Preferences(crate::preferences::Preferences),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
@@ -289,7 +296,7 @@ pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Rec
     (send, replies)
 }
 
-struct Worker {
+pub(super) struct Worker {
     audio: Sender<AudioCommand>,
     current: Option<(Arc<Document>, Session)>,
     previewed: bool,
@@ -297,6 +304,16 @@ struct Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
+    pub(super) fn for_test(audio: Sender<AudioCommand>) -> Self {
+        Self {
+            audio,
+            current: None,
+            previewed: false,
+            rejected: None,
+        }
+    }
+
     fn publish(
         &mut self,
         dir: PathBuf,
@@ -432,7 +449,7 @@ impl Worker {
             .ok_or_else(|| "The project changed during this edit. Try again.".into())
     }
 
-    fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
+    pub(super) fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
         match command {
             Command::Open(path) => self.open(path, LaunchMode::Normal, emit),
             Command::New(path) => {
@@ -448,9 +465,9 @@ impl Worker {
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Normal, emit)
             }
-            Command::NewStory(project, mode) => {
+            Command::NewStory(project, mode, voice) => {
                 let path = unique_studio_folder("Obsidian")?;
-                nada_core::new_project_from_text(&path, &project.to_text()?)?;
+                new_story(&path, &project, voice.as_deref())?;
                 self.open(path, mode, emit)
             }
             Command::NewKweek(project) => {
@@ -545,6 +562,26 @@ impl Worker {
                 Ok(())
             }
             Command::Record(capture) => self.record(capture, emit),
+            Command::RecordVoice(base, project, target, name, take) => {
+                self.active(&base)?;
+                let text = edited_text(&base, &project)?;
+                let path = write_voice(&base.dir, &name, &take)?;
+                if let Err(error) = nada_core::commit_if_current(&base.dir, &base.text, &text) {
+                    let _ = fs::remove_file(path);
+                    return Err(error);
+                }
+                self.reload(emit)?;
+                let phrase = match target {
+                    VoiceTarget::KweekSpecimen(_) => self
+                        .current
+                        .as_ref()
+                        .and_then(|(doc, _)| doc.assets.sound_frames(&name))
+                        .map(|frames| VoicePhrase::analyse(&frames)),
+                    _ => None,
+                };
+                emit(Event::VoiceSaved(target, base.dir.clone(), name, phrase));
+                Ok(())
+            }
             Command::SavePreferences(prefs) => prefs.save(),
         }
     }
@@ -655,6 +692,7 @@ impl Worker {
         if frames.is_empty() {
             return Err("There was no input to save.".into());
         }
+        let base = base.ok_or("The recording has no project.")?;
         // A generation or edit may have completed during a take. Add to the current file.
         self.reload(emit)?;
         let (current, _) = self
@@ -691,7 +729,7 @@ impl Worker {
         let path = format!("sounds/{name}.wav");
         let mut published = false;
         let result = (|| {
-            write_wave(file, rate, channels, frames.into_iter())?;
+            write_wave(BufWriter::new(file), rate, channels, frames.into_iter())?;
             project.sounds.insert(
                 name.clone(),
                 Sound {
@@ -893,8 +931,70 @@ fn example() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+pub(super) fn new_story(dir: &Path, project: &Project, voice: Option<&[u8]>) -> Result<(), String> {
+    let text = project.to_text()?;
+    let path = if let Some(wav) = voice {
+        fs::create_dir_all(dir).map_err(io_error)?;
+        Some(create_voice_file(
+            &dir.canonicalize().map_err(io_error)?,
+            START_SOUND,
+            |mut file| file.write_all(wav).map_err(io_error),
+        )?)
+    } else {
+        None
+    };
+    let result = nada_core::new_project_from_text(dir, &text);
+    if result.is_err()
+        && let Some(path) = path
+    {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn write_voice(dir: &Path, name: &str, take: &VoiceTake) -> Result<PathBuf, String> {
+    create_voice_file(dir, name, |file| {
+        write_wave(
+            BufWriter::new(file),
+            take.rate,
+            take.channels,
+            take.frames.iter().copied(),
+        )
+    })
+}
+
+fn create_voice_file(
+    dir: &Path,
+    name: &str,
+    write: impl FnOnce(fs::File) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let folder = dir.join("sounds");
+    fs::create_dir_all(&folder).map_err(io_error)?;
+    if !folder.canonicalize().map_err(io_error)?.starts_with(dir) {
+        return Err("De map sounds moet binnen het stuk staan.".into());
+    }
+    let path = dir.join(voice_sound(name).file);
+    let file = fs::File::create_new(&path).map_err(io_error)?;
+    if let Err(error) = write(file) {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+pub(crate) fn voice_wave(take: &VoiceTake) -> Result<Arc<[u8]>, String> {
+    let mut wav = Vec::new();
+    write_wave(
+        Cursor::new(&mut wav),
+        take.rate,
+        take.channels,
+        take.frames.iter().copied(),
+    )?;
+    Ok(wav.into())
+}
+
 fn write_wave(
-    file: fs::File,
+    writer: impl Write + Seek,
     rate: u32,
     channels: u16,
     samples: impl Iterator<Item = Frame>,
@@ -905,8 +1005,7 @@ fn write_wave(
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut wav =
-        hound::WavWriter::new(std::io::BufWriter::new(file), spec).map_err(|e| e.to_string())?;
+    let mut wav = hound::WavWriter::new(writer, spec).map_err(|e| e.to_string())?;
     for frame in samples {
         for sample in &frame[..channels as usize] {
             wav.write_sample(*sample).map_err(|e| e.to_string())?;

@@ -1,5 +1,8 @@
 use super::*;
-use crate::creative_preview::{SketchJob, sketch};
+use crate::{
+    creative_preview::{SketchJob, sketch},
+    voice_mic::{START_SOUND, VoiceSeed, VoiceTarget, apply_start_voice, voice_sound},
+};
 use egui::{Color32, Frame, RichText, ScrollArea, Sense, Stroke, TextEdit, pos2};
 use nada_core::{
     devices::bridge::render_knock_release_preview,
@@ -91,6 +94,15 @@ impl StartConversation {
     }
 
     fn project(&self, story: &str, next: Option<usize>) -> Project {
+        self.project_with_voice(story, next, None)
+    }
+
+    fn project_with_voice(
+        &self,
+        story: &str,
+        next: Option<usize>,
+        voice: Option<&VoiceSeed>,
+    ) -> Project {
         let motion = self.choice(1, next);
         let feeling = self.choice(2, next);
         let mut project = Project {
@@ -107,7 +119,14 @@ impl StartConversation {
             key: ["D major", "D minor", "D dorian"][feeling].into(),
             ..Project::default()
         };
-        build_crafted_track(&mut project, &self.spec(next));
+        let mut spec = self.spec(next);
+        if let Some(seed) = voice {
+            project
+                .sounds
+                .insert(START_SOUND.into(), voice_sound(START_SOUND));
+            apply_start_voice(project.tempo_bpm, seed, &mut spec);
+        }
+        build_crafted_track(&mut project, &spec);
         project
     }
 }
@@ -157,11 +176,18 @@ pub(crate) struct ObsidianState {
     requested: Option<usize>,
     sketch: Option<(usize, SketchJob)>,
     creating: bool,
+    pub(crate) voice_seed: Option<VoiceSeed>,
 }
 
 impl ObsidianState {
-    pub fn crafted_spec(&self) -> SoundCraftSpec {
-        self.conversation.spec(None)
+    pub fn crafted_spec(&self, project: &Project) -> SoundCraftSpec {
+        let mut spec = self.conversation.spec(None);
+        if project.sounds.contains_key(START_SOUND)
+            && let Some(seed) = &self.voice_seed
+        {
+            apply_start_voice(project.tempo_bpm, seed, &mut spec);
+        }
+        spec
     }
 
     pub(crate) fn project(&self) -> Project {
@@ -327,6 +353,40 @@ impl Studio {
                     .hint_text("Een gevoel, een scène, een herinnering, iets dat wringt. Schrijf zo kort of zo lang als je wilt."));
                 self.note_hover(&story, "Verhaal", "Je eigen woorden reizen mee met het stuk. Agent Nada kan er vragen over stellen.", None);
             });
+        self.voice_mic_button(
+            ui,
+            VoiceTarget::StartSeed,
+            "Neurie of spreek je begin",
+            "Je eerste stem",
+            "Neem een gedachte of melodie op en hoor hoe die de eerste partij van je stuk vormt.",
+        );
+        if let Some(seed) = &self.obsidian.voice_seed {
+            let frames = seed.playback.clone();
+            let seconds = seed.seconds;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(small(format!("Stem · {seconds:.1}s")));
+                let owner = audition::AuditionOwner::StartVoice;
+                let playing = self.audition.is(&owner);
+                if ui
+                    .link(if playing {
+                        "Stop stem"
+                    } else {
+                        "Luister naar je stem"
+                    })
+                    .clicked()
+                {
+                    if playing {
+                        self.release_audition(&owner);
+                    } else {
+                        self.audition_oneshot(owner.clone(), frames);
+                    }
+                }
+                if ui.link("Wis stem").clicked() {
+                    self.release_audition(&owner);
+                    self.obsidian.voice_seed = None;
+                }
+            });
+        }
         if let Some(path) = &self.obsidian.pending_image {
             ui.label(small(format!(
                 "Beeld voor Painting Walk · {}",
@@ -342,29 +402,13 @@ impl Studio {
         let heading = ui.label(strong("Eerste klank", 21.));
         self.note_hover(&heading, "Eerste klank", "Kies drie klankrichtingen of antwoord in je eigen woorden. Je krijgt een speelbaar begin voor je stuk.", Some("Wijs een voorstel aan om vier seconden te luisteren."));
         let turn = self.obsidian.conversation.turn();
-        if turn == QUESTIONS.len() {
+        if turn == QUESTIONS.len() || self.obsidian.voice_seed.is_some() {
             ui.label(
                 RichText::new("Je eerste klank staat klaar. Waar wil je verder?").color(MUTED),
             );
-            ui.horizontal_wrapped(|ui| {
-                for (label, mode) in [
-                    ("Naar Guide →", LaunchMode::StoryGuide),
-                    ("Naar Studio →", LaunchMode::StoryStudio),
-                ] {
-                    if ui
-                        .add_enabled(!self.obsidian.creating, egui::Link::new(label))
-                        .clicked()
-                    {
-                        self.stop_all_auditions();
-                        self.obsidian.creating = true;
-                        let project = self
-                            .obsidian
-                            .conversation
-                            .project(&self.obsidian.story, None);
-                        self.send(Command::NewStory(Box::new(project), mode));
-                    }
-                }
-            });
+            self.story_launch_links(ui);
+        }
+        if turn == QUESTIONS.len() {
             if ui.link("Opnieuw kiezen").clicked() {
                 self.obsidian.conversation = StartConversation::default();
             }
@@ -422,6 +466,37 @@ impl Studio {
         {
             self.ask_agent_nada(ui.ctx(), "Wat zou goed klinken bij mijn verhaal?".into());
         }
+    }
+
+    fn story_launch_links(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (label, mode) in [
+                ("Naar Guide →", LaunchMode::StoryGuide),
+                ("Naar Studio →", LaunchMode::StoryStudio),
+            ] {
+                if ui
+                    .add_enabled(
+                        !self.obsidian.creating && !self.voice_mic.busy(),
+                        egui::Link::new(label),
+                    )
+                    .clicked()
+                {
+                    self.stop_all_auditions();
+                    self.obsidian.creating = true;
+                    let seed = self.obsidian.voice_seed.as_ref();
+                    let project = self.obsidian.conversation.project_with_voice(
+                        &self.obsidian.story,
+                        None,
+                        seed,
+                    );
+                    self.send(Command::NewStory(
+                        Box::new(project),
+                        mode,
+                        seed.map(|seed| seed.wav.clone()),
+                    ));
+                }
+            }
+        });
     }
 
     fn start_hover_sketch(&mut self, ctx: &Context, hovered: Option<usize>) {
@@ -682,7 +757,7 @@ mod tests {
         let project = commands
             .try_iter()
             .find_map(|command| match command {
-                Command::NewStory(project, LaunchMode::StoryGuide) => Some(project),
+                Command::NewStory(project, LaunchMode::StoryGuide, None) => Some(project),
                 _ => None,
             })
             .expect("the Guide link must create a project");

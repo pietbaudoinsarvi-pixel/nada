@@ -385,6 +385,18 @@ impl Studio {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
                 ui.label(label("INSTRUMENT"));
+                if let Channel::Track(name) = channel
+                    && kind != "drums"
+                    && crate::voice_mic::can_record_track(instrument.map(|d| d.kind.as_str()))
+                {
+                    self.voice_mic_button(
+                        ui,
+                        crate::voice_mic::VoiceTarget::StudioTrack(name.clone()),
+                        "",
+                        "Neem stem op",
+                        "Spreek of zing. Je opname staat meteen op dit spoor.",
+                    );
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ComboBox::from_id_salt(("instrument", channel))
                         .width(107.)
@@ -662,6 +674,13 @@ Click to audition · Drop a sound to replace"
                 let pad = d.pads.get(&key);
                 ui.horizontal(|ui| {
                     ui.label(label(format!("PAD {pitch}")));
+                    self.voice_mic_button(
+                        ui,
+                        crate::voice_mic::VoiceTarget::StudioDrumPad(channel.name().into(), pitch),
+                        "",
+                        "Neem op voor deze pad",
+                        "Beatbox een klank. Deze drumpad speelt de opname direct.",
+                    );
                     if pad.is_some() {
                         let used = doc
                             .notes

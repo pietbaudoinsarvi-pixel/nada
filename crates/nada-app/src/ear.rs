@@ -82,24 +82,31 @@ impl Ear {
                 tap.beat, tap.velocity
             );
         }
-        let name = model::add_track(
+        Some(add_ear_track(
             project,
-            "Ear",
-            Some(model::device("synth", &project.sounds)),
-        );
-        project
-            .tracks
-            .get_mut(&name)
-            .unwrap()
-            .clips
-            .push(Clip::Notes(NoteClip {
+            NoteClip {
                 start_beats: start,
                 length_beats: end,
                 notes,
                 ..NoteClip::default()
-            }));
-        Some(name)
+            },
+        ))
     }
+}
+
+pub(crate) fn add_ear_track(project: &mut Project, clip: NoteClip) -> String {
+    let name = model::add_track(
+        project,
+        "Ear",
+        Some(model::device("synth", &project.sounds)),
+    );
+    project
+        .tracks
+        .get_mut(&name)
+        .unwrap()
+        .clips
+        .push(Clip::Notes(clip));
+    name
 }
 
 impl Studio {
@@ -125,6 +132,13 @@ impl Studio {
             if arm.clicked() {
                 self.ear.armed = !self.ear.armed;
             }
+            self.voice_mic_button(
+                ui,
+                crate::voice_mic::VoiceTarget::EarHum,
+                "Neurie",
+                "Neurie en til op",
+                "Neurie een lijn. Na het stoppen speelt Ear je inzetten en toonhoogtes als noten.",
+            );
             let tap = ui.link("Tik");
             self.note_hover(
                 &tap,

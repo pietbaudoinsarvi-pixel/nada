@@ -116,6 +116,11 @@ impl Default for Paint {
 }
 
 impl Paint {
+    #[cfg(test)]
+    pub(crate) fn canvas(&self) -> Option<&SpectralCanvas> {
+        self.canvas.as_ref()
+    }
+
     fn open(&mut self, opened: Opened) {
         self.duration = opened.canvas.num_frames() as f32 / spectral::RATE;
         self.name = opened.name;
@@ -659,6 +664,10 @@ impl Studio {
             {
                 self.paint_pick_image(ui.ctx());
             }
+            self.voice_mic_button(
+                ui, crate::voice_mic::VoiceTarget::PaintCanvas, "Zing op het canvas", "Je stem op het canvas",
+                "Neem je stem op. Je hoort de opname en ziet haar spectrogram om direct te bewerken.",
+            );
             if !has_canvas {
                 return;
             }

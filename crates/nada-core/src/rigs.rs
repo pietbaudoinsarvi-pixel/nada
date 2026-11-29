@@ -1,8 +1,11 @@
 //! Authentic Midwest Emo open-tuning chord structures (FACGCE, DAEAC#E, m11, biting maj7/min2
 //! clusters), analog upper/lower overtone stacks into Neural Amp, and chopped chord samplers.
 
+use crate::cadence::SpeechOnset;
 use crate::e8_ontology::{RootId, antipode, coxeter_next, lsystem_grow, quasicrystal_walk};
-use crate::project::{AudioClip, Clip, Device, NoteClip, Project, Setting, TidePoint, Track};
+use crate::project::{
+    AudioClip, Clip, Device, NoteClip, Project, Setting, TidePoint, Track, TunedNote,
+};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -415,6 +418,8 @@ pub struct SoundCraftSpec {
     pub mutation: f64,
     pub sample_name: Option<String>,
     pub e8_root: Option<u8>,
+    pub vocal_rhythm: Vec<SpeechOnset>,
+    pub vocal_melody: Vec<TunedNote>,
 }
 
 impl Default for SoundCraftSpec {
@@ -436,6 +441,8 @@ impl Default for SoundCraftSpec {
             mutation: 0.28,
             sample_name: None,
             e8_root: None,
+            vocal_rhythm: Vec::new(),
+            vocal_melody: Vec::new(),
         }
     }
 }
@@ -1012,6 +1019,36 @@ pub fn apply_lsystem_melody(
     Ok(format!("L-system melody on {track}"))
 }
 
+fn crafted_clip(spec: &SoundCraftSpec, root: u8) -> NoteClip {
+    let pattern = crafted_notes(spec, root);
+    let rhythm = &spec.vocal_rhythm;
+    let melody = &spec.vocal_melody;
+    if rhythm.is_empty() && melody.is_empty() {
+        return NoteClip {
+            length_beats: 8.,
+            notes: pattern,
+            ..Default::default()
+        };
+    }
+    let notes: Vec<_> = if rhythm.is_empty() {
+        melody.clone()
+    } else {
+        let preset = crate::project::parse_tuned_notes(&pattern).expect("crafted notes are valid");
+        let pitches = if melody.is_empty() { &preset } else { melody };
+        rhythm
+            .iter()
+            .enumerate()
+            .map(|(i, onset)| TunedNote {
+                start_beats: onset.beat,
+                length_beats: onset.length_beats,
+                velocity: f64::from(onset.strength).clamp(0.25, 0.95),
+                ..pitches[i % pitches.len()]
+            })
+            .collect()
+    };
+    crate::cadence::melody_clip(&notes, 0.)
+}
+
 fn crafted_notes(spec: &SoundCraftSpec, root: u8) -> String {
     let steps: &[f64] = match spec.rhythm {
         CraftRhythm::BreathingPulse => &[0.0, 0.84, 1.76, 3.0, 4.0, 4.94, 6.13, 7.0],
@@ -1257,11 +1294,7 @@ pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> Stri
             },
             depth: Some(depth),
             chaos: Some(0.16 + 0.34 * unit(spec.mutation)),
-            clips: vec![Clip::Notes(NoteClip {
-                length_beats: 8.0,
-                notes: crafted_notes(spec, root),
-                ..NoteClip::default()
-            })],
+            clips: vec![Clip::Notes(crafted_clip(spec, root))],
             ..Track::default()
         },
     );

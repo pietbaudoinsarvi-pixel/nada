@@ -1,5 +1,8 @@
 use super::*;
-use crate::creative_preview::{SketchJob, preview_project, sketch};
+use crate::{
+    creative_preview::{SketchJob, preview_project, sketch},
+    voice_mic::VoiceTarget,
+};
 use nada_core::rigs::{
     CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, OrganicLayer, SoundCraftSpec,
     build_crafted_track,
@@ -70,7 +73,6 @@ pub(crate) struct Crafter {
     heard_root: Option<u8>,
     browse: Option<dialogs::FileDialogJob>,
     generator: bool,
-    pub recording: bool,
     pub keep: Option<PathBuf>,
 }
 
@@ -206,6 +208,18 @@ impl Studio {
                 self.craft_slider(ui, "Diepte", &mut spec.depth, "Plaats deze partij verder naar achteren. Diepe partijen blijven hoorbaar als het licht daalt.");
             }
             Substep::Rhythm => {
+                ui.horizontal_wrapped(|ui| {
+                    self.voice_mic_button(
+                        ui,
+                        VoiceTarget::GuideCrafterRhythm,
+                        "Beatbox of neurie een ritme",
+                        "Ritme & Adem",
+                        "Neem een ritme op en hoor de inzetten en ademruimte terug in je partij.",
+                    );
+                    if !spec.vocal_rhythm.is_empty() && ui.link("Wis stemlijn").clicked() {
+                        spec.vocal_rhythm.clear();
+                    }
+                });
                 self.craft_choices(
                     ui,
                     &mut spec.rhythm,
@@ -251,6 +265,12 @@ impl Studio {
                 );
             }
             Substep::Melody => {
+                ui.horizontal_wrapped(|ui| {
+                    self.voice_mic_button(ui, VoiceTarget::GuideCrafterMelody, "Neurie een melodie", "Melodie & Frasering", "Neurie een lijn en speel haar terug met deze klank, met behoud van timing en toonhoogte.");
+                    if !spec.vocal_melody.is_empty() && ui.link("Wis stemlijn").clicked() {
+                        spec.vocal_melody.clear();
+                    }
+                });
                 self.craft_choices(
                     ui,
                     &mut spec.melody,
@@ -502,26 +522,13 @@ impl Studio {
                     Err(error) => self.error(error),
                 }
             }
-            let recording = self.guide.crafter.recording && self.audio_capture == Some(true);
-            let mic = ui.add_enabled(
-                self.audio_capture.is_none() || recording,
-                egui::Link::new(if recording {
-                    "Stop opname"
-                } else {
-                    "+ Neem op"
-                }),
+            self.voice_mic_button(
+                ui,
+                VoiceTarget::GuideCrafterLayer,
+                "Neem een stemlaag op",
+                "Neuraal Layeren",
+                "Neurie, zing of spreek. Je opname geeft de partij haar boventonen en adem.",
             );
-            self.note_hover(
-                &mic,
-                "Neem op",
-                "Neem een geluid op en gebruik het als klankbron voor deze laag.",
-                None,
-            );
-            if mic.clicked() {
-                self.stop_all_auditions();
-                self.record(true);
-                self.guide.crafter.recording = true;
-            }
             let ai = ui.link("+ AI Sample");
             self.note_hover(
                 &ai,

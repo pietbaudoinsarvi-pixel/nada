@@ -32,6 +32,7 @@ mod theme;
 mod timeline;
 mod vibes;
 mod visuals;
+mod voice_mic;
 
 use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
@@ -238,6 +239,7 @@ struct Studio {
     pub organism_keys: bool,
     wheel_light: Option<(f64, Instant)>,
     obsidian: obsidian_page::ObsidianState,
+    voice_mic: voice_mic::VoiceMicState,
     agent_nada: agent_nada::AgentNada,
     devices: Option<nada_core::live::Devices>,
     input_channels: Option<Result<u16, String>>,
@@ -364,6 +366,7 @@ impl Studio {
             organism_keys: false,
             wheel_light: None,
             obsidian: obsidian_page::ObsidianState::default(),
+            voice_mic: voice_mic::VoiceMicState::default(),
             agent_nada: agent_nada::AgentNada::default(),
             devices: None,
             input_channels: None,
@@ -419,6 +422,7 @@ impl Studio {
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
+            self.voice_document_reset();
             self.replace_audition_project();
             if self.main_mode == MainMode::Kweek
                 && matches!(
@@ -526,7 +530,7 @@ impl Studio {
                     self.pulse = false;
                     self.snap = false;
                     self.pending_guide_vision = None;
-                    self.guide.crafter.spec = self.obsidian.crafted_spec();
+                    self.guide.crafter.spec = self.obsidian.crafted_spec(&doc.project);
                     self.notice("Je stuk staat klaar");
                 }
                 LaunchMode::Normal | LaunchMode::Kweek => {
@@ -748,7 +752,6 @@ impl Studio {
                 Event::Failed(text) => {
                     self.start_create_failed();
                     self.guide.crafter.keep = None;
-                    self.guide.crafter.recording = false;
                     self.error(text);
                     self.doc = self.saved.clone();
                     self.queued = false;
@@ -769,13 +772,12 @@ impl Studio {
                     self.notice(format!("Kept {name} · drag it onto the timeline"));
                 }
                 Event::Sketch(name) => {
-                    if std::mem::take(&mut self.guide.crafter.recording) {
-                        self.guide.crafter.attach(name);
-                    } else {
-                        self.sound.sources[0] = name;
-                        self.sound.mode = panels::Mode::Sketch;
-                        self.sound.composer = true;
-                    }
+                    self.sound.sources[0] = name;
+                    self.sound.mode = panels::Mode::Sketch;
+                    self.sound.composer = true;
+                }
+                Event::VoiceSaved(target, dir, name, phrase) => {
+                    self.voice_saved(target, &dir, name, phrase)
                 }
                 Event::CraftSound(name) => self.guide.crafter.attach(name),
                 Event::Preferences(prefs) => {
@@ -814,28 +816,34 @@ impl Studio {
                     self.notice(format!("Audio output: {text}. Using null output."));
                     self.send(Command::RestartAudio);
                 }
-                AudioEvent::Error(text) => {
-                    if self.audio_capture.is_none() {
-                        self.guide.crafter.recording = false;
-                    }
-                    self.error(text);
-                }
+                AudioEvent::Error(text) => self.error(text),
                 AudioEvent::Capturing => {
                     if self.audio_capture == Some(false) {
                         self.running = true;
                     }
-                    self.capture_started = Some(Instant::now());
-                    self.notice("Recording input");
+                    if !self.voice_mic.busy() {
+                        self.capture_started = Some(Instant::now());
+                        self.notice("Recording input");
+                    }
                 }
                 AudioEvent::CaptureProgress(track, start, length) => {
                     self.audio_progress = Some((track, start, length));
                 }
-                AudioEvent::CaptureEnded => {
+                AudioEvent::CaptureEnded | AudioEvent::CaptureFailed(_) => {
                     self.audio_capture = None;
                     self.audio_progress = None;
                     self.capture_started = None;
+                    if let AudioEvent::CaptureFailed(message) = event {
+                        self.voice_capture_failed(message);
+                    }
                 }
-                AudioEvent::Captured(take) => self.send(Command::Record(take)),
+                AudioEvent::Captured(take) => {
+                    if take.base.is_none() {
+                        self.voice_captured(take, ctx);
+                    } else {
+                        self.send(Command::Record(take));
+                    }
+                }
                 AudioEvent::Remainder(frames) => {
                     if frames.is_empty() {
                         self.notice("Nothing audible in the last 4 seconds to capture");
@@ -2534,6 +2542,7 @@ impl Studio {
     fn start_record_mode(&mut self, rec: &str) {
         match rec {
             "stop" => {
+                self.finish_voice_mic();
                 if self.audio_capture.is_some() {
                     self.audio(AudioCommand::FinishCapture);
                 }
@@ -2817,6 +2826,7 @@ impl Studio {
         self.suspend_paint_bow();
         self.monitoring = false;
         self.audio(AudioCommand::Panic);
+        self.finish_voice_mic();
         if self.audio_capture.is_some() {
             self.audio(AudioCommand::FinishCapture);
         }
@@ -2886,6 +2896,10 @@ impl Studio {
     }
 
     fn record(&mut self, sketch: bool) {
+        if self.voice_mic.busy() {
+            self.finish_voice_mic();
+            return;
+        }
         let Some(doc) = self.doc.clone() else {
             return;
         };
@@ -2919,7 +2933,7 @@ impl Studio {
                 self.play(false);
             }
             self.audio(AudioCommand::Capture(
-                doc,
+                Some(doc),
                 if sketch { None } else { name },
                 start,
             ));
@@ -3569,6 +3583,7 @@ impl eframe::App for Studio {
         let ctx = ui.ctx().clone();
         self.hover_info = None;
         self.poll(&ctx);
+        self.voice_mic_tick(&ctx);
         self.paint_tick(&ctx);
         self.info_shortcut(&ctx);
         self.agent_shortcut(&ctx);

@@ -2155,6 +2155,12 @@ impl Studio {
                         if let Channel::Track(name) = channel
                             && let Some(track) = doc.project.tracks.get(name)
                         {
+                            if crate::voice_mic::can_record_track(track.instrument.as_ref().map(|d| d.kind.as_str())) {
+                                self.voice_mic_button(
+                                    ui, crate::voice_mic::VoiceTarget::StudioTrack(name.clone()), "",
+                                    "Neem stem op", "Neem op en hoor je stem direct terug op dit spoor.",
+                                );
+                            }
                             let tide_active = doc.project.has_tide_or_warp();
                             if tide_active || track.chaos.is_some() || track.tide_follow.is_some() {
                                 let eff = doc

@@ -8,6 +8,7 @@ pub(crate) struct TestUi {
     pub commands: Receiver<Command>,
     pub replies: mpsc::Sender<Event>,
     pub audio: Receiver<AudioCommand>,
+    pub audio_events: mpsc::Sender<AudioEvent>,
     frame: eframe::Frame,
 }
 
@@ -23,7 +24,8 @@ impl TestUi {
         let (send, commands) = mpsc::channel();
         let (replies, incoming) = mpsc::channel();
         let (audio_send, audio) = mpsc::channel();
-        let mut studio = Studio::with_workers(icon, send, incoming, audio_send, mpsc::channel().1);
+        let (audio_events, playback) = mpsc::channel();
+        let mut studio = Studio::with_workers(icon, send, incoming, audio_send, playback);
         studio.prefs.provider.clear();
         Self {
             ctx,
@@ -31,6 +33,7 @@ impl TestUi {
             commands,
             replies,
             audio,
+            audio_events,
             frame: eframe::Frame::_new_kittest(),
         }
     }

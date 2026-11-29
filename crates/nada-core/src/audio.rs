@@ -459,7 +459,7 @@ fn frames(
 }
 
 /// High-quality band-limited sinc resampling between arbitrary sample rates using Rubato.
-pub(crate) fn resample_frames(
+pub fn resample_frames(
     audio: &[Frame],
     from_rate: u32,
     to_rate: u32,

@@ -21,6 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const NO_MIC: &str =
+    "Geen microfoon gevonden — kies een invoerapparaat bij Instellingen.";
+pub(crate) const NO_SOUND: &str =
+    "Geen geluid opgenomen — controleer je microfoon bij Instellingen.";
+
 pub enum AudioCommand {
     Engine(Box<Engine>, bool),
     Play(bool),
@@ -40,7 +45,7 @@ pub enum AudioCommand {
     Inspect,
     InspectInput(Option<String>),
     Setup(Preferences),
-    Capture(Arc<Document>, Option<String>, f64),
+    Capture(Option<Arc<Document>>, Option<String>, f64),
     FinishCapture,
     /// Pitch bend in semitones on the selected track: MIDI wheel or a note bent by hand.
     Bend(f64),
@@ -95,6 +100,7 @@ pub enum Event {
     CaptureProgress(String, f64, f64),
     Captured(Capture),
     CaptureEnded,
+    CaptureFailed(String),
     Remainder(Vec<Frame>),
     RetrySilent(String),
 }
@@ -227,7 +233,7 @@ impl Audio {
                     let position = self.position();
                     let fallback = engine.duration();
                     let output = self.prefs.output.as_deref();
-                    let forced_null = std::env::var_os("NADA_OUTPUT").is_some_and(|x| x == "null");
+                    let forced_null = forced_null();
                     // An explicit null output takes precedence throughout a test session.
                     let output = if forced_null || self.silent_fallback {
                         Some("null")
@@ -268,7 +274,13 @@ impl Audio {
                 if reset {
                     self.playing = false;
                     self.held.clear();
-                    self.take = None;
+                    if self
+                        .take
+                        .as_ref()
+                        .is_some_and(|take| take.capture.base.is_some())
+                    {
+                        self.take = None;
+                    }
                     self.loop_range = None;
                     let live = self.live.as_mut().unwrap();
                     live.stop()?;
@@ -464,9 +476,13 @@ impl Audio {
                 }
             }
             AudioCommand::Capture(doc, track, beat) => {
-                if let Err(error) = self.begin(doc, track, beat) {
-                    emit(Event::CaptureEnded);
-                    return Err(error);
+                if self.take.is_none() {
+                    if forced_null() || self.prefs.output.as_deref() == Some("null") {
+                        emit(Event::CaptureFailed(NO_MIC.into()));
+                    } else {
+                        self.begin(doc, track, beat);
+                        self.check_capture(emit);
+                    }
                 }
             }
             AudioCommand::FinishCapture => self.finish(emit),
@@ -700,17 +716,15 @@ impl Audio {
         }
     }
 
-    fn begin(
-        &mut self,
-        doc: Arc<Document>,
-        track: Option<String>,
-        beat: f64,
-    ) -> Result<(), String> {
-        let interval = count_interval(&doc.project);
-        let count = u32::from(self.prefs.count_in && track.is_some())
-            * u32::from(doc.project.time_signature[0]);
+    fn begin(&mut self, doc: Option<Arc<Document>>, track: Option<String>, beat: f64) {
+        let track = track.filter(|_| doc.is_some());
+        let count_in = doc
+            .as_ref()
+            .filter(|_| self.prefs.count_in && track.is_some());
+        let interval = count_in.map_or(Duration::ZERO, |doc| count_interval(&doc.project));
+        let count = count_in.map_or(0, |doc| u32::from(doc.project.time_signature[0]));
         let now = Instant::now();
-        let click = count_click();
+        let click = count_in.map_or_else(Arc::default, |_| count_click());
         self.take = Some(Take {
             capture: Capture {
                 base: doc,
@@ -726,7 +740,6 @@ impl Audio {
             next_click: now,
             interval,
         });
-        Ok(())
     }
 
     fn finish(&mut self, emit: &impl Fn(Event)) {
@@ -734,24 +747,27 @@ impl Audio {
             return;
         };
         let failure = take.input.take().and_then(|input| {
-            input.finish(&mut take.capture.frames).err().or_else(|| {
-                take.capture
-                    .frames
-                    .is_empty()
-                    .then(|| "There was no input to save.".into())
-            })
+            input
+                .finish(&mut take.capture.frames)
+                .err()
+                .or_else(|| take.capture.frames.is_empty().then(|| NO_SOUND.into()))
         });
-        emit(Event::CaptureEnded);
-        let saved = !take.capture.frames.is_empty();
+        let saved =
+            !take.capture.frames.is_empty() && (failure.is_none() || take.capture.base.is_some());
         if saved {
+            emit(Event::CaptureEnded);
             emit(Event::Captured(take.capture));
-        }
-        if let Some(error) = failure {
-            emit(if saved {
-                Event::Info(format!("{error} Saving the recorded audio."))
-            } else {
-                Event::Error(error)
-            });
+            if let Some(error) = failure {
+                emit(Event::Info(format!("{error} Saving the recorded audio.")));
+            }
+        } else {
+            emit(Event::CaptureFailed(
+                if failure.is_some() && !take.capture.frames.is_empty() {
+                    "De microfoonverbinding viel weg. Neem je stem opnieuw op.".into()
+                } else {
+                    NO_SOUND.into()
+                },
+            ));
         }
         if self.monitor {
             self.restart_monitor(emit);
@@ -814,10 +830,7 @@ impl Audio {
     }
 
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
-        if let Err(error) = self.capture_tick(emit) {
-            self.finish(emit);
-            emit(Event::Error(error));
-        }
+        self.check_capture(emit);
         self.metronome_tick()?;
         if let Some(input) = &mut self.monitor_input {
             self.scratch.clear();
@@ -936,8 +949,21 @@ impl Audio {
                 self.published = next.clone();
                 emit(Event::Position(next));
             }
+        } else if input != self.published.input {
+            self.published.input = input;
+            emit(Event::Position(self.published.clone()));
         }
         Ok(())
+    }
+
+    fn check_capture(&mut self, emit: &impl Fn(Event)) {
+        if let Err(error) = self.capture_tick(emit) {
+            self.take = None;
+            emit(Event::CaptureFailed(error));
+            if self.monitor {
+                self.restart_monitor(emit);
+            }
+        }
     }
 
     fn capture_tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -974,7 +1000,7 @@ impl Audio {
             }
             // A take is monitored through its own input, so the device has one reader.
             self.monitor_input = None;
-            let monitor = match (&mut self.live, self.monitor) {
+            let monitor = match (&mut self.live, self.monitor && take.capture.base.is_some()) {
                 (Some(live), true) => Some(live.attach_monitor()?),
                 _ => None,
             };
@@ -982,7 +1008,8 @@ impl Audio {
                 self.prefs.input.as_deref(),
                 self.prefs.input_channels,
                 monitor,
-            )?;
+            )
+            .map_err(|_| NO_MIC.to_owned())?;
             take.capture.rate = input.sample_rate;
             take.capture.channels = input.channels;
             take.input = Some(input);
@@ -999,6 +1026,10 @@ impl Audio {
         }
         Ok(())
     }
+}
+
+fn forced_null() -> bool {
+    std::env::var_os("NADA_OUTPUT").is_some_and(|output| output == "null")
 }
 
 fn frame_at(beat: f64, tempo: f64) -> u64 {
@@ -1028,10 +1059,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ending_capture_emits_the_buffered_take_and_ends_once() {
-        let doc = crate::test_ui::TestUi::new().open_empty_project();
+    fn null_output_rejects_a_standalone_capture_immediately() {
         let mut audio = Audio::default();
-        audio.begin(doc, None, 0.0).unwrap();
+        audio.prefs.output = Some("null".into());
+        let (midi, _) = mpsc::channel();
+        let (send, events) = mpsc::channel();
+        audio
+            .command(AudioCommand::Capture(None, None, 0.), &midi, &|event| {
+                send.send(event).unwrap()
+            })
+            .unwrap();
+        assert!(audio.take.is_none());
+        assert!(
+            matches!(events.try_recv(), Ok(Event::CaptureFailed(message)) if message == NO_MIC)
+        );
+    }
+
+    #[test]
+    fn ending_capture_emits_the_buffered_take_and_ends_once() {
+        let mut audio = Audio::default();
+        audio.prefs.count_in = true;
+        audio.begin(None, None, 0.0);
+        assert_eq!(audio.take.as_ref().unwrap().interval, Duration::ZERO);
         let take = &mut audio.take.as_mut().unwrap().capture;
         take.rate = 44_100;
         take.channels = 1;
@@ -1045,7 +1094,7 @@ mod tests {
         assert!(matches!(
             events.as_slice(),
             [Event::CaptureEnded, Event::Captured(take)]
-                if take.rate == 44_100 && take.frames == [[0.25; 2], [0.5; 2]]
+                if take.base.is_none() && take.rate == 44_100 && take.frames == [[0.25; 2], [0.5; 2]]
         ));
     }
 
