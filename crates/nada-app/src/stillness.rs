@@ -585,6 +585,11 @@ impl Studio {
             }
             self.enter_stillness();
         }
+        egui::Panel::bottom("stillness_ear")
+            .exact_size(39.)
+            .show_separator_line(false)
+            .frame(crate::theme::frame(OBSIDIAN, 16, 7))
+            .show(ui, |ui| self.ear_strip(ui));
         let (track, device) = match &self.track {
             Some(Channel::Track(name)) => doc
                 .project

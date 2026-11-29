@@ -509,7 +509,7 @@ impl Studio {
         });
     }
 
-    fn poll_start_advice(&mut self) {
+    pub(crate) fn poll_start_advice(&mut self) {
         let Some(job) = &self.obsidian.advice else {
             return;
         };
@@ -582,6 +582,17 @@ impl Studio {
 
     fn start_project_links(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            let kweek = ui.link("Naar Kweek →");
+            self.note_hover(
+                &kweek,
+                "Kweek",
+                "Kruis muzikale lijnen of wandel door een beeld om een bewerkbare schets te maken.",
+                None,
+            );
+            if kweek.clicked() {
+                self.switch_main_mode(crate::MainMode::Kweek);
+            }
+            ui.separator();
             if ui.link("Open een project…").clicked() {
                 self.project_dialog(crate::panels::ProjectAction::Open);
             }

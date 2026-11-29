@@ -187,12 +187,14 @@ pub enum LaunchMode {
     Void,
     StoryGuide,
     StoryStudio,
+    Kweek,
 }
 
 pub enum Command {
     Open(PathBuf),
     New(PathBuf),
     NewStory(Box<Project>, LaunchMode),
+    NewKweek(Box<Project>),
     Example,
     SeedChimera(Option<String>),
     NewPaint,
@@ -450,6 +452,11 @@ impl Worker {
                 let path = unique_studio_folder("Obsidian")?;
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, mode, emit)
+            }
+            Command::NewKweek(project) => {
+                let path = unique_studio_folder("Kweek")?;
+                crate::kweek::open_kweek_project(&project, &path)?;
+                self.open(path, LaunchMode::Kweek, emit)
             }
             Command::Example => self.open(example()?, LaunchMode::Normal, emit),
             Command::SeedChimera(vibe) => {

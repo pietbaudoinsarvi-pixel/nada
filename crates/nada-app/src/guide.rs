@@ -911,10 +911,17 @@ pub fn route_tweak_request(
 }
 
 impl Studio {
-    pub(crate) fn toggle_guide_mode(&mut self) {
-        self.guided_mode = !self.guided_mode;
+    pub(crate) fn switch_main_mode(&mut self, mode: crate::MainMode) {
+        if mode == self.main_mode {
+            return;
+        }
         self.stop_guide_audition();
-        if self.guided_mode
+        self.stop_kweek_audition();
+        if self.doc.is_none() {
+            self.reset_start_audio();
+        }
+        self.main_mode = mode;
+        if mode == crate::MainMode::Guide
             && self.guide.blueprint.is_none()
             && let Some(doc) = self.doc.clone()
             && !doc.project.order.is_empty()
@@ -1238,7 +1245,6 @@ impl Studio {
 
         let level = self.mentor_level();
         let compact_steps = ribbon.width() < 1260.0;
-        let compact_studio_btn = ribbon.width() < 1220.0;
 
         // --- 1. Top Journey Ribbon + Live Mini Energy/Chaos Arc + Adaptive Mentor Badge ---
         ui.painter().rect_filled(ribbon, 0.0, PANEL);
@@ -1247,7 +1253,6 @@ impl Studio {
         let mut clicked_step: Option<usize> = None;
         let mut clear_detour = false;
         let mut cycle_mentor = false;
-        let mut exit_to_studio = false;
         let mut open_voice_sketch = false;
         ui.scope_builder(
             UiBuilder::new()
@@ -1363,24 +1368,6 @@ impl Studio {
                     };
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let studio_lbl = if compact_studio_btn {
-                            "Studio →"
-                        } else {
-                            "Volledige Studio →"
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(studio_lbl).size(11.5).color(BONE),
-                                )
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1.0, LINE)),
-                            )
-                            .on_hover_text("Schakel naar de volledige tijdlijn (Canvas), Field en Mixer")
-                            .clicked()
-                        {
-                            exit_to_studio = true;
-                        }
                         if ui
                             .add(
                                 egui::Button::new(
@@ -1415,10 +1402,6 @@ impl Studio {
         if clear_detour {
             self.stop_guide_audition();
             self.guide.detour = None;
-        }
-        if exit_to_studio {
-            self.stop_guide_audition();
-            self.guided_mode = false;
         }
         if open_voice_sketch {
             self.stop_guide_audition();
@@ -1943,7 +1926,7 @@ impl Studio {
                         .clicked()
                     {
                         self.stop_guide_audition();
-                        self.guided_mode = false;
+                        self.main_mode = crate::MainMode::Studio;
                         self.editor = Editor::Paint;
                     }
                 });
@@ -3004,7 +2987,7 @@ impl Studio {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Open 2D Field →").clicked() {
                             self.stop_guide_audition();
-                            self.guided_mode = false;
+                            self.main_mode = crate::MainMode::Studio;
                             self.view = View::Field;
                         }
                     });
@@ -3111,7 +3094,7 @@ impl Studio {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Open volledige tijdlijn →").clicked() {
                             self.stop_guide_audition();
-                            self.guided_mode = false;
+                            self.main_mode = crate::MainMode::Studio;
                             self.view = View::Arrangement;
                         }
                         if ui
@@ -3344,7 +3327,7 @@ impl Studio {
                                         .clicked()
                                     {
                                         self.stop_guide_audition();
-                                        self.guided_mode = false;
+                                        self.main_mode = crate::MainMode::Studio;
                                         self.sounds_open = true;
                                         self.alchemy(
                                             crate::panels::Mode::Sketch,
@@ -3541,17 +3524,17 @@ impl Studio {
                     }
                     if ui.small_button("Paint Canvas").clicked() {
                         self.stop_guide_audition();
-                        self.guided_mode = false;
+                        self.main_mode = crate::MainMode::Studio;
                         self.editor = Editor::Paint;
                     }
                     if ui.small_button("2D Field").clicked() {
                         self.stop_guide_audition();
-                        self.guided_mode = false;
+                        self.main_mode = crate::MainMode::Studio;
                         self.view = View::Field;
                     }
                     if ui.small_button("Mixer").clicked() {
                         self.stop_guide_audition();
-                        self.guided_mode = false;
+                        self.main_mode = crate::MainMode::Studio;
                         self.view = View::Mixer;
                     }
                 });

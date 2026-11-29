@@ -62,12 +62,14 @@ impl Substep {
 #[derive(Default)]
 pub(crate) struct Crafter {
     step: Substep,
+    resonance_open: bool,
     pub spec: SoundCraftSpec,
     listening: bool,
     dirty_at: Option<Instant>,
     requested: Option<SoundCraftSpec>,
     job: Option<SketchJob>,
     playing: bool,
+    heard_root: Option<u8>,
     browse: Option<dialogs::FileDialogJob>,
     generator: bool,
     pub recording: bool,
@@ -87,6 +89,7 @@ impl Studio {
         state.listening = false;
         state.requested = None;
         state.dirty_at = None;
+        state.heard_root = None;
         // Keep an in-flight job until it finishes to keep rendering bounded.
         if std::mem::take(&mut state.playing) {
             self.audio(AudioCommand::Audition(None));
@@ -342,6 +345,44 @@ impl Studio {
                 self.craft_sample_tools(ui, doc, &mut spec);
             }
         }
+        if matches!(step, Substep::Timbre | Substep::Layer) {
+            use crate::e8_constellation::{Choice, star_root};
+            let map = ui.link(if self.guide.crafter.resonance_open {
+                "E8 Resonantie-kaart ▾"
+            } else {
+                "E8 Resonantie-kaart ›"
+            });
+            self.note_hover(
+                &map,
+                "E8 Resonantie-kaart",
+                "Geef de klank een eigen E8-wereld.",
+                None,
+            );
+            if map.clicked() {
+                self.guide.crafter.resonance_open = !self.guide.crafter.resonance_open;
+            }
+            let selected = match self.track.clone() {
+                Some(Channel::Track(name)) if doc.project.tracks.contains_key(&name) => Some(name),
+                _ => None,
+            };
+            if self.guide.crafter.resonance_open {
+                match self.constellation(
+                    ui,
+                    egui::Id::unique("guide_e8_constellation"),
+                    spec.e8_root.map(star_root),
+                    215.,
+                    selected.is_some() && !self.pending,
+                ) {
+                    Some(Choice::Root(root)) => spec.e8_root = Some(root.get()),
+                    Some(Choice::Rhythm(root)) => {
+                        if let Some(track) = selected {
+                            self.constellation_rhythm(doc, &track, root);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         self.guide.crafter.spec = spec;
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
@@ -553,13 +594,19 @@ impl Studio {
                 ui.ctx()
                     .request_repaint_after(SETTLE.saturating_sub(at.elapsed()));
             } else if state.job.is_none() {
-                let project = preview_project(&doc.project, &state.spec);
+                let mut project = preview_project(&doc.project, &state.spec);
+                if let Some(root) = state.heard_root.map(crate::e8_constellation::star_root)
+                    && let Some(track) = project.order.first().cloned()
+                {
+                    crate::e8_constellation::morph_audition(&mut project, &track, root);
+                }
                 state.job = Some(sketch(ui.ctx(), Some(doc.clone()), project));
                 state.dirty_at = None;
             }
         }
         if let Some(frames) = play {
             state.playing = true;
+            state.heard_root = state.spec.e8_root;
             self.audio(AudioCommand::AuditionLoop(frames));
         }
     }

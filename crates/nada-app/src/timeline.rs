@@ -224,20 +224,6 @@ impl Studio {
                         }
                     }
                     ui.add_space(4.);
-                    if ui
-                        .add(
-                            egui::Button::new(strong("Guide", 12.).color(TIDE_ALIEN))
-                                .fill(RAISED)
-                                .stroke(Stroke::new(1., TIDE_ALIEN)),
-                        )
-                        .on_hover_text(
-                            "Schakel naar Guide-modus: één rustig element tegelijk, op maat gemaakt bouwplan en AI muziek-mentor",
-                        )
-                        .clicked()
-                    {
-                        self.toggle_guide_mode();
-                    }
-                    ui.add_space(4.);
                     let songkits = ui
                         .add(
                             egui::Button::new(

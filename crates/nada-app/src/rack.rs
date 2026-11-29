@@ -823,6 +823,51 @@ Click to audition · Drop a sound to replace"
                 }
                 _ => std::borrow::Cow::Borrowed(effect),
             };
+            if effect.kind == "e8" {
+                use crate::e8_constellation::{Choice, star_root};
+                let id = Id::unique(("rack_e8_constellation", &doc.dir, &key));
+                let mut open = ui
+                    .data_mut(|data| data.get_temp::<bool>(id))
+                    .unwrap_or(true);
+                let link = ui.link(if open {
+                    "E8 Resonantie-kaart ▾"
+                } else {
+                    "E8 Resonantie-kaart ›"
+                });
+                self.note_hover(
+                    &link,
+                    "E8 Resonantie-kaart",
+                    "Kies de resonantiewortel van deze insert.",
+                    None,
+                );
+                if link.clicked() {
+                    open = !open;
+                    ui.data_mut(|data| data.insert_temp(id, open));
+                }
+                if open {
+                    match self.constellation(
+                        ui,
+                        Id::unique((id, "map")),
+                        Some(star_root(param_value(effect, "root") as u8)),
+                        156.,
+                        matches!(channel, Channel::Track(_)) && !self.pending,
+                    ) {
+                        Some(Choice::Root(root)) => {
+                            let mut project = doc.project.clone();
+                            let next = &mut channel.fx_mut(&mut project)[i];
+                            write_visual_param(next, "root", f64::from(root.get()));
+                            write_visual_param(next, "morph", 0.);
+                            self.edit(doc, project);
+                        }
+                        Some(Choice::Rhythm(root)) => {
+                            if let Channel::Track(track) = channel {
+                                self.constellation_rhythm(doc, track, root);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
             self.knobs(ui, doc, channel, slot, &shown, &path, cols, deep);
         });
     }

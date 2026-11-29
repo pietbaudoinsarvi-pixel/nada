@@ -1,0 +1,1424 @@
+use crate::{
+    Studio,
+    audio::AudioCommand,
+    creative_preview::{self, SketchJob, sketch_beats},
+    dialogs::{self, FileDialogJob},
+    e8_constellation::Choice,
+    model::{self, Channel},
+    painting_walk::PaintingWalk,
+    project_io::Command,
+    theme::*,
+};
+use eframe::egui::{self, Context, Id, Sense, Ui, vec2};
+use nada_core::{
+    Assets, Project, SAMPLE_RATE, TunedNote,
+    devices::chimera::{Archetype, detect_root_hz},
+    e8_ontology::{E8NcaField, RootEcosystem, RootId, antipode, neighbors},
+    project::{AudioClip, Clip, NoteClip, Setting, parse_tuned_notes},
+    rigs::{
+        apply_e8_quasicrystal_rhythm, apply_e8_world, apply_lsystem_melody,
+        apply_organic_neural_layer,
+    },
+    songkits::{
+        SongKitId, apply_manners_swap_chairs, apply_missed_appointment, extract_songkit_manners,
+    },
+};
+use std::{fmt::Write as _, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Ground {
+    #[default]
+    Rhythm,
+    Tone,
+    Melody,
+    Hook,
+    Form,
+}
+
+impl Ground {
+    const ALL: [Self; 5] = [
+        Self::Rhythm,
+        Self::Tone,
+        Self::Melody,
+        Self::Hook,
+        Self::Form,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rhythm => "Rhythm",
+            Self::Tone => "Tone",
+            Self::Melody => "Melody",
+            Self::Hook => "Hook",
+            Self::Form => "Form",
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::Rhythm => "Kruis inzetten en speelruimte met Kala, Quasikristal en Swap Chairs.",
+            Self::Tone => "Laat de E8-wereld, het hout en de stem samen één klank vormen.",
+            Self::Melody => {
+                "Laat een contour vertakken of hoor hoe hij met Meend tussen de noten glijdt."
+            }
+            Self::Hook => "Vind een korte zin die kan terugkomen, gespeeld of uit een opname.",
+            Self::Form => {
+                "Kruis een Hook met Form om de inzet te missen. Volg levende wortels of wandel door een beeld."
+            }
+        }
+    }
+
+    fn likes(self, track: &nada_core::project::Track) -> bool {
+        let kind = track.instrument.as_ref().map(|d| d.kind.as_str());
+        match self {
+            Self::Rhythm => matches!(kind, Some("kala" | "kit" | "drums")),
+            Self::Tone => matches!(kind, Some("chimera" | "texture" | "guitar")),
+            Self::Melody => matches!(kind, Some("bansuri" | "synth" | "guitar")),
+            Self::Hook => track
+                .clips
+                .iter()
+                .any(|clip| matches!(clip, Clip::Audio(_))),
+            Self::Form => track.clips.len() > 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Own,
+    Piece,
+    Stranger,
+}
+
+impl Line {
+    const ALL: [Self; 3] = [Self::Own, Self::Piece, Self::Stranger];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Own => "Jouw lijn",
+            Self::Piece => "Uit je stuk",
+            Self::Stranger => "Vreemdeling",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Specimen(Ground, Line);
+
+#[derive(Clone, Copy, PartialEq)]
+struct Tone {
+    root: RootId,
+    faces: u8,
+    contact: f64,
+    depth: f64,
+    light: Option<f64>,
+    neural: bool,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self {
+            root: RootId::default(),
+            faces: 2,
+            contact: 0.38,
+            depth: 0.56,
+            light: None,
+            neural: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Habitat<'a> {
+    source: &'a Project,
+    assets: Option<&'a Assets>,
+    selected: Option<&'a str>,
+    selected_clip: Option<usize>,
+    tone: Tone,
+}
+
+struct Seed {
+    notes: Vec<TunedNote>,
+    recording: Option<AudioClip>,
+    sample: Option<String>,
+}
+
+fn seed(habitat: Habitat<'_>, Specimen(ground, line): Specimen) -> Seed {
+    let project = habitat.source;
+    let own = habitat.selected.and_then(|name| project.tracks.get(name));
+    let piece = project
+        .order
+        .iter()
+        .filter(|name| Some(name.as_str()) != habitat.selected)
+        .filter_map(|name| project.tracks.get(name))
+        .filter(|track| !track.clips.is_empty())
+        .max_by_key(|track| ground.likes(track));
+    let track = match line {
+        Line::Own => own.or_else(|| {
+            project
+                .order
+                .first()
+                .and_then(|name| project.tracks.get(name))
+        }),
+        Line::Piece => piece.or(own),
+        Line::Stranger => None,
+    };
+    let preferred_clip = (line == Line::Own)
+        .then_some(habitat.selected_clip)
+        .flatten();
+    let clips = track.into_iter().flat_map(|t| {
+        preferred_clip
+            .and_then(|i| t.clips.get(i))
+            .into_iter()
+            .chain(t.clips.iter())
+    });
+    let recording = clips.clone().find_map(|clip| match clip {
+        Clip::Audio(audio) => Some(audio.clone()),
+        Clip::Notes(_) => None,
+    });
+    let available = |name: &str| {
+        habitat
+            .assets
+            .is_some_and(|assets| assets.sound_frames(name).is_some())
+    };
+    let sample = recording
+        .as_ref()
+        .map(|clip| clip.sound.clone())
+        .or_else(|| {
+            track
+                .and_then(|track| track.instrument.as_ref())
+                .and_then(|d| d.sound.clone())
+        })
+        .filter(|name| available(name))
+        .or_else(|| {
+            (line != Line::Stranger)
+                .then(|| project.sounds.keys().find(|&name| available(name)).cloned())
+                .flatten()
+        });
+    let notes = clips
+        .filter_map(|clip| match clip {
+            Clip::Notes(clip) => parse_tuned_notes(&clip.notes).ok(),
+            Clip::Audio(_) => None,
+        })
+        .find(|notes| !notes.is_empty())
+        .unwrap_or_else(|| {
+            if ground == Ground::Melody
+                && let Some(sample) = &sample
+                && let Some(frames) = habitat
+                    .assets
+                    .and_then(|assets| assets.sound_frames(sample))
+            {
+                let offset = recording
+                    .as_ref()
+                    .map_or(0, |clip| (clip.offset_s * f64::from(SAMPLE_RATE)) as usize);
+                let contour =
+                    voice_contour(frames.get(offset..).unwrap_or_default(), project.tempo_bpm);
+                if !contour.is_empty() {
+                    return contour;
+                }
+            }
+            fallback_notes(project, ground, line)
+        });
+    Seed {
+        notes,
+        recording,
+        sample,
+    }
+}
+
+fn cross_seed(timing: &Seed, pitches: &Seed, weight: f64) -> Seed {
+    let mut notes = timing.notes.clone();
+    for (i, note) in notes.iter_mut().enumerate() {
+        let donor = pitches.notes[i % pitches.notes.len()];
+        if i % 2 == 0 || weight >= 0.75 {
+            note.pitch = donor.pitch;
+            note.cents = donor.cents;
+        }
+        note.velocity += (donor.velocity - note.velocity) * weight;
+        note.length_beats += (donor.length_beats - note.length_beats) * weight;
+    }
+    Seed {
+        notes,
+        recording: timing.recording.clone(),
+        sample: pitches.sample.clone().or_else(|| timing.sample.clone()),
+    }
+}
+
+fn voice_contour(frames: &[nada_core::Frame], tempo: f64) -> Vec<TunedNote> {
+    let window = SAMPLE_RATE as usize / 5;
+    let hop = SAMPLE_RATE as usize / 7;
+    frames
+        .windows(window)
+        .step_by(hop)
+        .take(12)
+        .enumerate()
+        .filter_map(|(i, frames)| {
+            let hz = detect_root_hz(frames)?;
+            let midi = (69. + 12. * (hz / 440.).log2()).clamp(0., 127.);
+            let pitch = midi.round();
+            Some(TunedNote {
+                start_beats: i as f64 * hop as f64 / f64::from(SAMPLE_RATE) * tempo / 60.,
+                length_beats: 0.18 * tempo / 60.,
+                pitch: pitch as u8,
+                cents: (midi - pitch) * 100.,
+                velocity: 0.70,
+            })
+        })
+        .collect()
+}
+
+fn fallback_notes(project: &Project, ground: Ground, line: Line) -> Vec<TunedNote> {
+    let (tonic, scale) =
+        model::pitch_scale(project.key_at(0.)).unwrap_or((0, &[0, 2, 3, 5, 7, 8, 10]));
+    let beats: &[f64] = match line {
+        Line::Own => &[0., 0.85, 1.7, 2.65],
+        Line::Piece => &[0., 0.60, 1.35, 2.9],
+        Line::Stranger => &[0.12, 1.1, 1.6, 3.25],
+    };
+    let octave = if matches!(ground, Ground::Rhythm | Ground::Form) {
+        36
+    } else {
+        60
+    };
+    let steps = match line {
+        Line::Own => [0, 3, 2, 4],
+        Line::Piece => [0, 2, 4, 5],
+        Line::Stranger => [5, 1, 6, 2],
+    };
+    beats
+        .iter()
+        .zip(steps)
+        .map(|(&beat, degree)| TunedNote {
+            start_beats: beat,
+            length_beats: 0.48,
+            pitch: octave + tonic + scale[degree % scale.len()],
+            cents: 0.,
+            velocity: 0.71,
+        })
+        .collect()
+}
+
+fn number(device: &mut nada_core::project::Device, parameter: &str, value: f64) {
+    device
+        .params
+        .insert(parameter.into(), Setting::Number(value));
+}
+
+fn note_phrase(source: &[TunedNote], length: f64, hook: bool, meend: bool) -> NoteClip {
+    let mut notes = source.to_vec();
+    notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+    notes.truncate(if hook { 4 } else { 16 });
+    let origin = notes[0].start_beats;
+    let span = notes.last().unwrap().start_beats - origin;
+    let phrase = if hook {
+        length.min(2.)
+    } else {
+        length.min((span + 0.6).max(1.))
+    };
+    let factor = (phrase * 0.86 / span.max(0.01)).min(1.);
+    let mut text = String::new();
+    for (i, n) in notes.iter().enumerate() {
+        let at = (n.start_beats - origin) * factor;
+        let duration = if meend {
+            notes.get(i + 1).map_or(n.length_beats, |next| {
+                (next.start_beats - n.start_beats) * factor + 0.07
+            })
+        } else {
+            n.length_beats
+        };
+        let duration = duration.clamp(0.005, phrase - at);
+        let _ = writeln!(
+            text,
+            "{at} {}{:+.3}c {duration} {}",
+            n.pitch, n.cents, n.velocity
+        );
+    }
+    NoteClip {
+        length_beats: length,
+        notes: text,
+        loop_beats: (phrase < length).then_some(phrase),
+        ..NoteClip::default()
+    }
+}
+
+fn replace_seed(project: &mut Project, track: &str, length: f64) {
+    let clips = &mut project.tracks.get_mut(track).unwrap().clips;
+    let mut grown = clips.pop().unwrap();
+    model::set_start(&mut grown, 0.);
+    let (_, clip_length) = model::clip_range(&grown);
+    let grown = model::trim_clip(&grown, 0., length.min(clip_length), project, None);
+    project.tracks.get_mut(track).unwrap().clips = vec![grown];
+}
+
+fn plant(
+    project: &mut Project,
+    specimen: Specimen,
+    seed: &Seed,
+    tone: Tone,
+    variant: usize,
+) -> Result<String, String> {
+    let Specimen(ground, _) = specimen;
+    let length = sketch_beats(project);
+    let mut instrument = model::device(
+        match ground {
+            Ground::Rhythm => "kala",
+            Ground::Tone | Ground::Form => "chimera",
+            Ground::Melody => "bansuri",
+            Ground::Hook => "synth",
+        },
+        &project.sounds,
+    );
+    if ground == Ground::Rhythm {
+        instrument.params.insert(
+            "law".into(),
+            Setting::Choice(["weave", "cycle", "mycelium"][variant].into()),
+        );
+        instrument
+            .params
+            .insert("autonomous".into(), Setting::Switch(false));
+        instrument
+            .params
+            .insert("matter".into(), Setting::Choice("wood".into()));
+    } else if ground == Ground::Tone {
+        use Archetype::*;
+        instrument.corners = [WoodContact, BreathVoice, PluckedMembrane, ThroatChoir]
+            .map(|a| a.key().into())
+            .into();
+        number(&mut instrument, "faces", f64::from(tone.faces));
+        number(&mut instrument, "morph_x", 0.46 + 0.09 * variant as f64);
+        number(&mut instrument, "attack_graft", 0.56);
+    } else if ground == Ground::Melody {
+        number(&mut instrument, "meend_ms", [95., 185., 290.][variant]);
+    }
+    let name = model::add_track(project, ground.label(), Some(instrument));
+    let track = project.tracks.get_mut(&name).unwrap();
+    track.gain_db = -13.;
+    track.clips.push(Clip::Notes(note_phrase(
+        &seed.notes,
+        length,
+        ground == Ground::Hook,
+        ground == Ground::Melody,
+    )));
+    match ground {
+        Ground::Rhythm if variant == 1 => {
+            apply_e8_quasicrystal_rhythm(
+                project,
+                &name,
+                tone.root.get(),
+                ((length / 4.).ceil() as usize).max(1),
+            )?;
+            replace_seed(project, &name, length);
+        }
+        Ground::Tone => {
+            let mut bridge = model::device("bridge", &project.sounds);
+            bridge.name = Some("bridge".into());
+            number(&mut bridge, "contact", tone.contact);
+            number(&mut bridge, "mix", 0.14 + tone.contact * 0.42);
+            track.fx.push(bridge);
+            track.depth = Some(tone.depth);
+            if let Some(light) = tone.light {
+                project.light = light;
+            }
+            apply_e8_world(
+                project,
+                &name,
+                tone.root.get(),
+                0.26 + 0.15 * variant as f64,
+                0.48,
+            )?;
+            if tone.neural
+                && let Some(sample) = &seed.sample
+            {
+                apply_organic_neural_layer(
+                    project,
+                    &name,
+                    Some(sample),
+                    0.64,
+                    0.37,
+                    Some(tone.root.get()),
+                )?;
+            }
+        }
+        Ground::Melody if variant != 1 => {
+            apply_lsystem_melody(project, &name, if variant == 0 { 2 } else { 4 })?;
+            replace_seed(project, &name, length);
+        }
+        Ground::Form => evolve_form(project, &name, &seed.notes, tone.root, variant)?,
+        _ => {}
+    }
+    Ok(name)
+}
+
+fn evolve_form(
+    project: &mut Project,
+    name: &str,
+    seed: &[TunedNote],
+    root: RootId,
+    variant: usize,
+) -> Result<(), String> {
+    let length = sketch_beats(project);
+    let mut ecosystem = RootEcosystem::default();
+    let mut field = E8NcaField::new(root);
+    field.perturb(root, 0.12);
+    field.perturb(antipode(root), 0.70);
+    let steps = 8;
+    let mut onsets = String::new();
+    let mut current = root;
+    let mut automation = Vec::new();
+    let (tonic, scale) =
+        model::pitch_scale(project.key_at(0.)).unwrap_or((0, &[0, 2, 3, 5, 7, 8, 10]));
+    for i in 0..steps {
+        let beat = i as f64 / steps as f64 * length;
+        let candidates = neighbors(current);
+        let scout = candidates[(usize::from(root.get()) + i * 13 + variant * 9) % candidates.len()];
+        ecosystem.seed(scout, 0.48, 0.18 + variant as f32 * 0.08);
+        ecosystem.visit(current, scout, 0.66);
+        ecosystem.step(0.2);
+        field.step(0.75, 0.29 + variant as f32 * 0.10);
+        let (prey, predator) = ecosystem.populations(scout);
+        current = if variant == 0 {
+            ecosystem.preferred_neighbor(current)
+        } else {
+            *candidates
+                .iter()
+                .max_by(|&&a, &&b| {
+                    let score = |r: RootId| {
+                        field.cells()[usize::from(r.get())] * 0.62
+                            + ecosystem.conductivity(current, r).unwrap_or(0.) * 0.85
+                    };
+                    score(a).total_cmp(&score(b))
+                })
+                .unwrap()
+        };
+        let degree = usize::from(current.get()) % scale.len();
+        let duration = length / steps as f64 * f64::from(0.45 + 0.38 * prey);
+        let inherited = seed[i % seed.len()];
+        let pitch = if i % 2 == 0 {
+            inherited.pitch
+        } else {
+            48 + tonic + scale[degree]
+        };
+        let velocity = f64::from((0.48 + 0.38 * prey - 0.25 * predator).clamp(0.2, 0.95));
+        let velocity = velocity * 0.65 + inherited.velocity * 0.35;
+        let _ = writeln!(onsets, "{beat} {pitch} {duration} {velocity}");
+        automation.push((beat, Setting::Number(f64::from(current.get()))));
+    }
+    let insert = apply_e8_world(project, name, root.get(), 0.32, 0.45)?;
+    let track = project.tracks.get_mut(name).unwrap();
+    track.clips = vec![Clip::Notes(NoteClip {
+        length_beats: length,
+        notes: onsets,
+        ..NoteClip::default()
+    })];
+    track
+        .automation
+        .insert(format!("fx.{insert}.root"), automation);
+    Ok(())
+}
+
+fn add_spoken_loop(
+    project: &mut Project,
+    seed: &Seed,
+    assets: Option<&Assets>,
+) -> Result<String, String> {
+    let mut source = seed
+        .recording
+        .clone()
+        .or_else(|| {
+            seed.sample.as_ref().map(|name| AudioClip {
+                sound: name.clone(),
+                length_beats: 1.5,
+                ..AudioClip::default()
+            })
+        })
+        .ok_or("Kies een spoor of geluid met een opname voor Spoken Loop.")?;
+    let frames = assets
+        .and_then(|assets| assets.sound_frames(&source.sound))
+        .ok_or("De opname voor Spoken Loop is niet beschikbaar.")?;
+    let tempo = project.tempo_bpm;
+    let length = sketch_beats(project);
+    let start_frame = (source.offset_s * f64::from(SAMPLE_RATE)).round() as usize;
+    let scan = frames.get(start_frame..).unwrap_or_default();
+    // Begin near an audible syllable and keep a little of its leading breath.
+    let onset = scan
+        .iter()
+        .take(SAMPLE_RATE as usize)
+        .position(|f| (f[0].abs() + f[1].abs()) * 0.5 > 0.02)
+        .unwrap_or(0);
+    let onset = onset.saturating_sub(SAMPLE_RATE as usize / 80);
+    source.offset_s += onset as f64 / f64::from(SAMPLE_RATE);
+    let available = scan.len().saturating_sub(onset) as f64 / f64::from(SAMPLE_RATE) * tempo / 60.;
+    let duration = available.min(source.length_beats).min(1.5).min(length);
+    if duration * 60. / tempo * f64::from(SAMPLE_RATE) < 2. {
+        return Err("De gekozen opname is te kort voor Spoken Loop.".into());
+    }
+    let name = model::add_track(project, "Spoken Loop", None);
+    let track = project.tracks.get_mut(&name).unwrap();
+    track.gain_db = -10.;
+    source.loop_on = false;
+    source.tempo_fit = false;
+    source.reverse = false;
+    source.fade_in_ms = 4.;
+    source.fade_out_ms = 22.;
+    let mut beat = 0.;
+    while beat + duration <= length {
+        track.clips.push(Clip::Audio(AudioClip {
+            start_beats: beat,
+            length_beats: duration,
+            ..source.clone()
+        }));
+        beat += duration + 0.25;
+    }
+    Ok(name)
+}
+
+#[derive(Clone, Copy)]
+enum SeedAction {
+    Pair(Specimen, Specimen),
+    Rhythm,
+    Tone,
+    Melody(usize),
+    Hook,
+    Spoken,
+    Form,
+    MissedAppointment,
+}
+
+struct Offspring {
+    label: &'static str,
+    project: Project,
+}
+
+fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring>, String> {
+    let first = seed(habitat, a);
+    let second = seed(habitat, b);
+    let missed = matches!(
+        (a.0, b.0),
+        (Ground::Hook, Ground::Form) | (Ground::Form, Ground::Hook)
+    );
+    (0..3)
+        .map(|i| {
+            let mut project = habitat.source.clone();
+            let weight = [0.26, 0.52, 0.78][i];
+            let left_seed = cross_seed(&first, &second, weight);
+            let right_seed = cross_seed(&second, &first, 1. - weight);
+            let left = plant(&mut project, a, &left_seed, habitat.tone, i)?;
+            let right_variant = if b.0 == Ground::Rhythm {
+                i
+            } else {
+                (i + 1) % 3
+            };
+            let right = plant(&mut project, b, &right_seed, habitat.tone, right_variant)?;
+            let label = if missed {
+                let (hook, room) = if a.0 == Ground::Hook {
+                    (&left, &right)
+                } else {
+                    (&right, &left)
+                };
+                apply_missed_appointment(
+                    &mut project,
+                    hook,
+                    room,
+                    sketch_beats(habitat.source).min(6.) * [0.15, 0.22, 0.30][i],
+                )?;
+                ["De Gemiste Afspraak", "Grotere aarzeling", "Laat antwoord"][i]
+            } else if matches!(a.0, Ground::Rhythm) || matches!(b.0, Ground::Rhythm) {
+                if i == 2 {
+                    let manners = extract_songkit_manners(SongKitId::ThieveryLaFemme);
+                    apply_manners_swap_chairs(&mut project, &left, &right, &manners)?;
+                }
+                ["Kala", "Quasikristal", "Swap Chairs"][i]
+            } else {
+                let right_track = project.tracks.get_mut(&right).unwrap();
+                right_track.pan = [-0.36, 0.30, 0.08][i];
+                right_track.gain_db += [-3., -1., 0.][i];
+                ["Samen", "Tegenspel", "Verweven"][i]
+            };
+            project.validate()?;
+            Ok(Offspring { label, project })
+        })
+        .collect()
+}
+
+fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, String> {
+    let a = |ground| Specimen(ground, Line::Own);
+    let b = |ground| Specimen(ground, Line::Piece);
+    let one = |ground, variant, label| {
+        let mut project = habitat.source.clone();
+        let specimen = a(ground);
+        plant(
+            &mut project,
+            specimen,
+            &seed(habitat, specimen),
+            habitat.tone,
+            variant,
+        )?;
+        project.validate()?;
+        Ok(vec![Offspring { label, project }])
+    };
+    match action {
+        SeedAction::Pair(a, b) => breed(habitat, a, b),
+        SeedAction::Rhythm => breed(habitat, a(Ground::Rhythm), b(Ground::Rhythm)),
+        SeedAction::MissedAppointment => breed(habitat, a(Ground::Hook), b(Ground::Form)),
+        SeedAction::Tone => one(Ground::Tone, 0, "E8 Resonantie"),
+        SeedAction::Melody(variant) => one(
+            Ground::Melody,
+            variant,
+            ["L-System", "Meend", "L-System"][variant],
+        ),
+        SeedAction::Hook => one(Ground::Hook, 0, "Refrein"),
+        SeedAction::Form => Ok(vec![
+            one(Ground::Form, 0, "Physarum · Lotka–Volterra")?.remove(0),
+            one(Ground::Form, 1, "E8-NCA")?.remove(0),
+        ]),
+        SeedAction::Spoken => {
+            let mut project = habitat.source.clone();
+            let own = seed(habitat, a(Ground::Hook));
+            add_spoken_loop(&mut project, &own, habitat.assets)?;
+            project.validate()?;
+            Ok(vec![Offspring {
+                label: "Spoken Loop",
+                project,
+            }])
+        }
+    }
+}
+
+struct Tray {
+    source: Project,
+    dir: Option<PathBuf>,
+    offspring: Vec<Offspring>,
+    choice: usize,
+    painting: bool,
+    keeping: bool,
+}
+
+impl Tray {
+    fn candidate(&self, source: &Project) -> Result<Project, String> {
+        if &self.source != source {
+            return Err(
+                "Het stuk is gewijzigd. Maak de schets opnieuw op basis van de huidige versie."
+                    .into(),
+            );
+        }
+        let project = self.offspring[self.choice].project.clone();
+        project.validate()?;
+        Ok(project)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Kweek {
+    ground: Ground,
+    tone: Tone,
+    pub painting: Option<PaintingWalk>,
+    pub image_chooser: Option<FileDialogJob>,
+    tray: Option<Tray>,
+    request: Option<Project>,
+    job: Option<SketchJob>,
+    listen: bool,
+    since: Option<Instant>,
+}
+
+impl Kweek {
+    pub(crate) fn is_auditioning(&self) -> bool {
+        self.request.is_some()
+            || self.listen && self.job.is_some()
+            || self.audition_beat(60.).is_some()
+    }
+
+    pub(crate) fn has_painting_draft(&self) -> bool {
+        self.tray.as_ref().is_some_and(|tray| tray.painting)
+    }
+
+    pub(crate) fn audition_beat(&self, tempo: f64) -> Option<f64> {
+        let seconds = self.since?.elapsed().as_secs_f64();
+        (seconds <= f64::from(creative_preview::SKETCH_SECONDS)).then_some(seconds * tempo / 60.)
+    }
+
+    fn select(&mut self, ground: Ground) {
+        self.ground = ground;
+    }
+}
+
+impl Studio {
+    pub(crate) fn stop_kweek_audition(&mut self) {
+        self.kweek.request = None;
+        self.kweek.since = None;
+        if std::mem::take(&mut self.kweek.listen) {
+            self.audio(AudioCommand::Audition(None));
+        }
+    }
+
+    fn kweek_audition(&mut self, project: Project) {
+        if self.running {
+            self.play(false);
+        }
+        self.stop_kweek_audition();
+        self.kweek.request = Some(project);
+    }
+
+    fn kweek_audition_tick(&mut self, ctx: &Context) {
+        if let Some(job) = self.kweek.job.as_ref()
+            && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = job.try_recv()
+        {
+            self.kweek.job = None;
+            if self.kweek.listen {
+                match result {
+                    Ok(Ok(frames)) => {
+                        self.kweek.since = Some(Instant::now());
+                        self.audio(AudioCommand::Audition(Some(frames)));
+                        ctx.request_repaint_after(std::time::Duration::from_secs(u64::from(
+                            creative_preview::SKETCH_SECONDS,
+                        )));
+                    }
+                    Ok(Err(error)) => self.error(error),
+                    Err(_) => self.error("De schets kon niet worden afgespeeld."),
+                }
+            }
+        }
+        if self.kweek.job.is_none()
+            && let Some(project) = self.kweek.request.take()
+        {
+            self.kweek.job = Some(creative_preview::sketch(ctx, self.doc.clone(), project));
+            self.kweek.listen = true;
+        }
+    }
+
+    fn kweek_source(&self) -> Project {
+        self.doc
+            .as_ref()
+            .map_or_else(Project::default, |doc| doc.project.clone())
+    }
+
+    fn habitat<'a>(&'a self, source: &'a Project) -> Habitat<'a> {
+        Habitat {
+            source,
+            selected: match &self.track {
+                Some(Channel::Track(name)) => Some(name),
+                _ => None,
+            },
+            selected_clip: self.clip,
+            assets: self.doc.as_ref().map(|doc| &doc.assets),
+            tone: self.kweek.tone,
+        }
+    }
+
+    fn stage_kweek(&mut self, source: Project, offspring: Vec<Offspring>, painting: bool) {
+        self.kweek.tray = Some(Tray {
+            source,
+            dir: self.doc.as_ref().map(|doc| doc.dir.clone()),
+            offspring,
+            choice: 0,
+            painting,
+            keeping: false,
+        });
+    }
+
+    pub(crate) fn stage_painting(&mut self, ctx: &Context) {
+        let source = self.kweek_source();
+        if let Some(walk) = self.kweek.painting.as_ref() {
+            match walk.draft(&source) {
+                Ok(project) => {
+                    self.kweek_audition(project.clone());
+                    self.stage_kweek(
+                        source,
+                        vec![Offspring {
+                            label: "Painting Walk",
+                            project,
+                        }],
+                        true,
+                    );
+                    ctx.request_repaint();
+                }
+                Err(error) => self.error(error),
+            }
+        }
+    }
+
+    pub(crate) fn keep_kweek_project(&mut self, project: Project) -> bool {
+        if self.pending {
+            return false;
+        }
+        if let Err(error) = project.validate() {
+            self.error(error);
+            return false;
+        }
+        self.stop_kweek_audition();
+        if let Some(doc) = self.doc.clone() {
+            self.edit(&doc, project);
+        } else {
+            self.pending = true;
+            self.send(Command::NewKweek(Box::new(project)));
+        }
+        true
+    }
+
+    pub(crate) fn kweek_frame(&mut self, ui: &mut Ui) {
+        if self.doc.is_none() {
+            self.poll_start_advice();
+        }
+        let dropped = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .rev()
+                .map(|file| file.path())
+                .find(|path| dialogs::is_supported_image(path))
+                .map(std::path::Path::to_owned)
+        });
+        if let Some(path) = dropped
+            .or_else(|| self.obsidian.pending_image.take())
+            .or_else(|| self.image_chooser_result())
+        {
+            match PaintingWalk::load(ui.ctx(), &path) {
+                Ok(walk) => {
+                    self.kweek.painting = Some(walk);
+                    self.kweek.select(Ground::Form);
+                    if self.kweek.tray.as_ref().is_some_and(|tray| tray.painting) {
+                        self.kweek.tray = None;
+                        self.stop_kweek_audition();
+                    }
+                }
+                Err(error) => self.error(error),
+            }
+        }
+
+        let tray_height = if self.kweek.tray.is_some() { 88. } else { 43. };
+        egui::Panel::bottom("kweek_tray")
+            .exact_size(tray_height)
+            .show_separator_line(false)
+            .frame(frame(OBSIDIAN, 25, 9).stroke(egui::Stroke::new(1., SOFT_LINE)))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10., 6.);
+                self.kweek_tray(ui);
+                self.ear_strip(ui);
+            });
+
+        egui::CentralPanel::default()
+            .frame(frame(OBSIDIAN, 26, 18))
+            .show(ui, |ui| {
+                self.kweek_grounds(ui);
+                ui.add_space(15.);
+                egui::ScrollArea::vertical()
+                    .id_salt("kweek_ground")
+                    .show(ui, |ui| {
+                        ui.set_max_width(850.);
+                        ui.spacing_mut().item_spacing = vec2(10., 12.);
+                        self.kweek_ground(ui);
+                    });
+            });
+        self.kweek_audition_tick(ui.ctx());
+    }
+
+    fn kweek_grounds(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.;
+            for ground in Ground::ALL {
+                let color = if ground == self.kweek.ground {
+                    GOLD
+                } else {
+                    MUTED
+                };
+                let tab = ui.link(egui::RichText::new(ground.label()).size(16.).color(color));
+                self.note_hover(&tab, ground.label(), ground.help(), None);
+                if tab.clicked() || tab.dnd_hover_payload::<Specimen>().is_some() {
+                    self.kweek.select(ground);
+                }
+            }
+        });
+    }
+
+    fn kweek_ground(&mut self, ui: &mut Ui) {
+        let ground = self.kweek.ground;
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            for line in Line::ALL {
+                let (_, rect) = ui.allocate_space(vec2(132., 45.));
+                let specimen = Specimen(ground, line);
+                let response = ui.interact(rect, Id::unique(("kweek_specimen", ground.label(), line.label())), Sense::click_and_drag());
+                response.dnd_set_drag_payload(specimen);
+                let hovering = response.dnd_hover_payload::<Specimen>().is_some_and(|p| *p != specimen);
+                let painter = ui.painter_at(rect);
+                let stroke = if hovering || response.has_focus() { GOLD } else { LINE };
+                painter.hline(rect.x_range(), rect.bottom() - 2., (1., stroke));
+                painter.text(rect.left_center() + vec2(3., 0.), egui::Align2::LEFT_CENTER, line.label(), egui::FontId::proportional(15.), if response.hovered() || hovering { GOLD } else { BONE });
+                self.note_hover(&response, line.label(), "Klik voor vier seconden. Sleep op een andere lijn om hun klank en gebaar te kruisen.", Some("Houd de lijn boven een ander veld om daar te kruisen."));
+                if response.clicked() {
+                    self.audition_specimen(specimen);
+                }
+                if let Some(parent) = response.dnd_release_payload::<Specimen>() && *parent != specimen {
+                    action = Some(SeedAction::Pair(*parent, specimen));
+                }
+            }
+        });
+        ui.add_space(12.);
+        match ground {
+            Ground::Tone => self.kweek_tone(ui, &mut action),
+            Ground::Rhythm | Ground::Melody | Ground::Hook | Ground::Form => {
+                let methods: &[(&str, SeedAction, &str)] = match ground {
+                    Ground::Rhythm => &[(
+                        "Kala · Quasikristal · Swap Chairs",
+                        SeedAction::Rhythm,
+                        "Laat dezelfde lijnen op drie manieren samen ritme maken.",
+                    )],
+                    Ground::Melody => &[
+                        (
+                            "L-System",
+                            SeedAction::Melody(0),
+                            "Laat je frase zichzelf vertakken.",
+                        ),
+                        (
+                            "Stemcontour · Meend",
+                            SeedAction::Melody(1),
+                            "Glijd met bamboefluit door de toonhoogtecontour van je lijn of opname.",
+                        ),
+                    ],
+                    Ground::Hook => &[
+                        (
+                            "Refrein",
+                            SeedAction::Hook,
+                            "Laat maximaal vier noten terugkeren in een korte frase.",
+                        ),
+                        (
+                            "Spoken Loop",
+                            SeedAction::Spoken,
+                            "Haal een korte zin uit een opname en geef elke herhaling ademruimte.",
+                        ),
+                    ],
+                    Ground::Form => &[
+                        (
+                            "De Gemiste Afspraak",
+                            SeedAction::MissedAppointment,
+                            "Laat Hook te laat invallen terwijl Form op de oorspronkelijke inzet blijft.",
+                        ),
+                        (
+                            "Physarum · E8-NCA",
+                            SeedAction::Form,
+                            "Vergelijk gevoede paden met een zelfherstellend wortelveld.",
+                        ),
+                    ],
+                    Ground::Tone => unreachable!(),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    for &(label, next, help) in methods {
+                        let link = ui.link(label);
+                        self.note_hover(&link, label, help, None);
+                        if link.clicked() {
+                            action = Some(next);
+                        }
+                    }
+                });
+                if ground == Ground::Form {
+                    ui.add_space(10.);
+                    self.painting_walk(ui);
+                }
+            }
+        }
+        if let Some(action) = action {
+            let source = self.kweek_source();
+            match sprout(self.habitat(&source), action) {
+                Ok(offspring) => self.stage_kweek(source, offspring, false),
+                Err(error) => self.error(error),
+            }
+        }
+    }
+
+    fn audition_specimen(&mut self, specimen: Specimen) {
+        self.audition_specimen_from(specimen, None);
+    }
+
+    fn audition_specimen_from(&mut self, specimen: Specimen, from: Option<RootId>) {
+        let source = self.kweek_source();
+        let habitat = self.habitat(&source);
+        let mut sketch = Project {
+            key: source.key_at(0.).into(),
+            tempo_bpm: source.tempo_bpm,
+            time_signature: source.time_signature,
+            sounds: source.sounds.clone(),
+            light: source.light,
+            ..Project::default()
+        };
+        let variant = match specimen.1 {
+            Line::Own => 0,
+            Line::Piece => 1,
+            Line::Stranger => 2,
+        };
+        let seed = seed(habitat, specimen);
+        let planted = if specimen == Specimen(Ground::Hook, Line::Piece) && seed.recording.is_some()
+        {
+            add_spoken_loop(&mut sketch, &seed, habitat.assets)
+        } else {
+            plant(&mut sketch, specimen, &seed, habitat.tone, variant)
+        };
+        match planted {
+            Ok(track) => {
+                if let Some(from) = from {
+                    crate::e8_constellation::morph_audition(&mut sketch, &track, from);
+                }
+                self.kweek_audition(sketch);
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    fn kweek_tone(&mut self, ui: &mut Ui, action: &mut Option<SeedAction>) {
+        let original = self.kweek.tone;
+        ui.horizontal_wrapped(|ui| {
+            let faces = ui.link(if self.kweek.tone.faces == 2 { "Faces A · 2 banden" } else { "Faces B · 8 banden" });
+            self.note_hover(&faces, "Chimera Faces", "Twee banden geven hout en ritme voorrang. Acht laten stemenveloppen beter doorkomen.", None);
+            if faces.clicked() {
+                self.kweek.tone.faces = if self.kweek.tone.faces == 2 { 8 } else { 2 };
+            }
+            let available = self.doc.as_ref().is_some_and(|doc| doc.project.sounds.keys().any(|name| doc.assets.sound_frames(name).is_some()));
+            let neural = ui.add_enabled(available, egui::Link::new(if self.kweek.tone.neural { "✓ Neurale opname-laag" } else { "Neurale opname-laag" }));
+            self.note_hover(&neural, "Neurale opname-laag", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Sounds om deze laag te gebruiken."));
+            if neural.clicked() {
+                self.kweek.tone.neural = !self.kweek.tone.neural;
+            }
+            let stage = ui.link("Kweek deze klank");
+            if stage.clicked() {
+                *action = Some(SeedAction::Tone);
+            }
+        });
+        let mut light = self
+            .kweek
+            .tone
+            .light
+            .unwrap_or_else(|| self.doc.as_ref().map_or(1., |doc| doc.project.light));
+        let original_light = light;
+        let mut tone = self.kweek.tone;
+        let mut changed = false;
+        for (label, value, help) in [
+            (
+                "Bridge-contact",
+                &mut tone.contact,
+                "Meer aanraking brengt de houten resonantie naar voren.",
+            ),
+            (
+                "Depth",
+                &mut tone.depth,
+                "Leg de klank dieper zodat hij in Night blijft dragen.",
+            ),
+            (
+                "Light · Night ↔ Day",
+                &mut light,
+                "Dim de sporen aan het oppervlak en hoor de diepere partijen overblijven.",
+            ),
+        ] {
+            let response = ui.add(
+                egui::Slider::new(value, 0.0..=1.0)
+                    .show_value(false)
+                    .text(label),
+            );
+            changed |= response.drag_stopped() || response.changed() && !response.dragged();
+            self.note_hover(&response, label, help, None);
+        }
+        if light != original_light {
+            tone.light = Some(light);
+        }
+        self.kweek.tone = tone;
+        let selected = match (&self.doc, &self.track) {
+            (Some(doc), Some(Channel::Track(name))) if doc.project.tracks.contains_key(name) => {
+                Some((doc.clone(), name.clone()))
+            }
+            _ => None,
+        };
+        let choice = self.constellation(
+            ui,
+            Id::unique("kweek_e8_constellation"),
+            Some(self.kweek.tone.root),
+            302.,
+            selected.is_some() && !self.pending,
+        );
+        match choice {
+            Some(Choice::Root(root)) => {
+                self.kweek.tone.root = root;
+                changed = true;
+            }
+            Some(Choice::Rhythm(root)) => {
+                if let Some((doc, track)) = selected {
+                    self.constellation_rhythm(&doc, &track, root);
+                }
+            }
+            None => {}
+        }
+        if changed
+            || original.faces != self.kweek.tone.faces
+            || original.neural != self.kweek.tone.neural
+        {
+            self.audition_specimen_from(Specimen(Ground::Tone, Line::Own), Some(original.root));
+        }
+    }
+
+    fn kweek_tray(&mut self, ui: &mut Ui) {
+        let Some(tray) = &mut self.kweek.tray else {
+            return;
+        };
+        let mut audition = None;
+        let mut keep = false;
+        let mut discard = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(strong("Staging Tray", 14.));
+            ui.add_space(7.);
+            for (i, child) in tray.offspring.iter().enumerate() {
+                let label = egui::RichText::new(child.label).color(if tray.choice == i {
+                    GOLD
+                } else {
+                    MUTED
+                });
+                if ui
+                    .add_enabled(!tray.keeping || !self.pending, egui::Link::new(label))
+                    .clicked()
+                {
+                    tray.choice = i;
+                }
+            }
+            ui.separator();
+            if ui.link("Voor").clicked() {
+                audition = Some(tray.source.clone());
+            }
+            if ui.link("Na").clicked() {
+                audition = Some(tray.offspring[tray.choice].project.clone());
+            }
+            let label = if tray.painting {
+                "Behoud in stuk"
+            } else {
+                "Behoud"
+            };
+            keep = ui
+                .add_enabled(!self.pending, egui::Link::new(label))
+                .clicked();
+            discard = ui
+                .add_enabled(!tray.keeping || !self.pending, egui::Link::new("Laat los"))
+                .clicked();
+        });
+        if keep {
+            let source = self.kweek_source();
+            let tray = self.kweek.tray.as_ref().unwrap();
+            let current = self.doc.as_ref().map(|doc| &doc.dir);
+            if tray.dir.as_ref() == current {
+                match tray.candidate(&source) {
+                    Ok(project) => {
+                        if self.keep_kweek_project(project) {
+                            self.kweek.tray.as_mut().unwrap().keeping = true;
+                        }
+                    }
+                    Err(error) => self.error(error),
+                }
+            } else {
+                self.error("Dit is een schets uit een ander stuk. Maak een nieuwe schets.");
+            }
+        } else if discard {
+            self.stop_kweek_audition();
+            self.kweek.tray = None;
+        } else if let Some(project) = audition {
+            self.kweek_audition(project);
+        }
+        ui.add_space(10.);
+    }
+
+    pub(crate) fn kweek_project_loaded(&mut self, doc: &crate::Document) {
+        if self.kweek.tray.as_ref().is_some_and(|tray| {
+            tray.keeping
+                && tray.dir.as_ref() == Some(&doc.dir)
+                && tray.offspring[tray.choice].project == doc.project
+        }) {
+            self.kweek.tray = None;
+        }
+    }
+
+    pub(crate) fn reset_kweek_document(&mut self, keep_painting: bool) {
+        self.stop_kweek_audition();
+        self.kweek.tray = None;
+        self.kweek.tone.light = None;
+        self.ear = Default::default();
+        if !keep_painting {
+            self.kweek.painting = None;
+            self.kweek.image_chooser = None;
+        }
+    }
+}
+
+pub(crate) fn open_kweek_project(project: &Project, dir: &std::path::Path) -> Result<(), String> {
+    let empty = Project::default().to_text()?;
+    let draft = project.to_text()?;
+    nada_core::new_project_from_text(dir, &empty)?;
+    nada_core::commit_if_current(dir, &empty, &draft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn habitat(source: &Project) -> Habitat<'_> {
+        Habitat {
+            source,
+            assets: None,
+            selected: None,
+            selected_clip: None,
+            tone: Tone::default(),
+        }
+    }
+
+    #[test]
+    fn all_five_grounds_breed_three_valid_editable_candidates() {
+        let mut kweek = Kweek::default();
+        let source = Project::default();
+        for ground in Ground::ALL {
+            kweek.select(ground);
+            assert_eq!(kweek.ground, ground);
+            let children = breed(
+                habitat(&source),
+                Specimen(ground, Line::Own),
+                Specimen(ground, Line::Stranger),
+            )
+            .unwrap();
+            assert_eq!(children.len(), 3);
+            for child in children {
+                child.project.validate().unwrap();
+                assert!(child.project.order.len() >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_hook_onto_form_stages_and_keeps_through_the_ui() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+        use std::{collections::BTreeMap, sync::mpsc};
+
+        fn positions(shape: &Shape, entries: &mut BTreeMap<String, Pos2>) {
+            match shape {
+                Shape::Text(text) => {
+                    entries
+                        .entry(text.galley.text().to_owned())
+                        .or_insert_with(|| text.visual_bounding_rect().center());
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| positions(shape, entries)),
+                _ => {}
+            }
+        }
+
+        let ctx = Context::default();
+        let icon = ctx.load_texture(
+            "kweek test",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::NEAREST,
+        );
+        let (send, commands) = mpsc::channel();
+        let mut studio = Studio::with_workers(
+            icon,
+            send,
+            mpsc::channel().1,
+            mpsc::channel().0,
+            mpsc::channel().1,
+        );
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |studio: &mut Studio, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 620.))),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| eframe::App::ui(studio, ui, &mut frame),
+            );
+            let mut entries = BTreeMap::new();
+            for shape in &output.shapes {
+                positions(&shape.shape, &mut entries);
+            }
+            output.textures_delta.clear();
+            entries
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let at = render(&mut studio, vec![])["Naar Kweek →"];
+        render(&mut studio, vec![Event::PointerMoved(at)]);
+        render(&mut studio, vec![button(at, true)]);
+        render(&mut studio, vec![button(at, false)]);
+        assert_eq!(studio.main_mode, crate::MainMode::Kweek);
+
+        let at = render(&mut studio, vec![])["Hook"];
+        render(&mut studio, vec![Event::PointerMoved(at)]);
+        render(&mut studio, vec![button(at, true)]);
+        render(&mut studio, vec![button(at, false)]);
+        assert_eq!(studio.kweek.ground, Ground::Hook);
+
+        let entries = render(&mut studio, vec![]);
+        let start = entries["Jouw lijn"];
+        let tab = entries["Form"];
+        render(&mut studio, vec![Event::PointerMoved(start)]);
+        render(&mut studio, vec![button(start, true)]);
+        render(
+            &mut studio,
+            vec![Event::PointerMoved(start + vec2(14., -7.))],
+        );
+        render(&mut studio, vec![Event::PointerMoved(tab)]);
+        assert_eq!(studio.kweek.ground, Ground::Form);
+        let target = render(&mut studio, vec![])["Uit je stuk"];
+        render(&mut studio, vec![Event::PointerMoved(target)]);
+        render(&mut studio, vec![button(target, false)]);
+        assert_eq!(
+            studio.kweek.tray.as_ref().unwrap().offspring[0].label,
+            "De Gemiste Afspraak"
+        );
+
+        let at = render(&mut studio, vec![])["Behoud"];
+        render(&mut studio, vec![Event::PointerMoved(at)]);
+        render(&mut studio, vec![button(at, true)]);
+        render(&mut studio, vec![button(at, false)]);
+        let kept: Vec<_> = commands
+            .try_iter()
+            .filter_map(|command| match command {
+                Command::NewKweek(project) => Some(project),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kept.len(),
+            1,
+            "Geprobeerd te behouden op {at:?}. Status: {}",
+            studio.status
+        );
+        kept[0].validate().unwrap();
+    }
+
+    #[test]
+    fn hook_form_preserves_the_room_and_keeps_in_one_revision() {
+        let source = Project::default();
+        let offspring = sprout(habitat(&source), SeedAction::MissedAppointment).unwrap();
+        let tray = Tray {
+            source: source.clone(),
+            dir: None,
+            offspring,
+            choice: 0,
+            painting: false,
+            keeping: false,
+        };
+        let project = tray.candidate(&source).unwrap();
+        assert_eq!(tray.offspring[0].label, "De Gemiste Afspraak");
+        assert!(model::clip_range(&project.tracks["Hook"].clips[0]).0 > 0.);
+        assert_eq!(model::clip_range(&project.tracks["Form"].clips[0]).0, 0.);
+        project.validate().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "nada-kweek-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        open_kweek_project(&project, &dir).unwrap();
+        let read =
+            || Project::parse(&std::fs::read_to_string(dir.join("project.toml")).unwrap()).unwrap();
+        assert_eq!(read(), project);
+        nada_core::undo(&dir).unwrap();
+        assert_eq!(read(), source);
+        nada_core::redo(&dir).unwrap();
+        assert_eq!(read(), project);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

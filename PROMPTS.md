@@ -675,3 +675,23 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 138
 
 > wat doe je precies tijdens een workspace testrun
+
+### 139
+
+> kan je ook coole live visualisaties maken van de sounds in een collaboratie tussen opus 5.5 astra 6.2 en jou? Dat het gehele programma wat meer karakter krijgt ook dat knoppen iconisch (de onderliggende semantiek reflecterend) zijn vormgegeven lijkt me cool.
+
+### 140
+
+> ook drumsounds kunnen via E8 algo's gewarped worden.
+
+### 141
+
+> en we kunnen ook kadansen en texturen en composities over tijd (ritmes) beinvloed laten worden door E8
+
+### 142
+
+> ok zorg dat alles nagekeken is en klaarstaat dan kan ik gaan testen dogfood m ook nog. Doe gewoon dezelfde riedel als gisternacht. Ik ben er even vandoor
+
+### 143
+
+> Oh als je tijd over hebt: Ik denk dat we met onze huidige tech ook die 15 nummers/stijlen/artiesten veel beter kunnen capturen in hun essentie. Ga daar diep op in hoe we dat gaan doen als informatielaag die je hele nummer beinvloed. doe de estaffette en bouw nadat je klaar bent

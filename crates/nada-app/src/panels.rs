@@ -210,6 +210,43 @@ fn provider_text(provider: SoundProvider) -> &'static str {
 }
 
 impl Studio {
+    pub(crate) fn main_navigation(&mut self, ui: &mut Ui) {
+        use crate::MainMode;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 15.;
+            if self.doc.is_none() && ui.link("Start").clicked() {
+                self.switch_main_mode(MainMode::Studio);
+            }
+            for (mode, label, help) in [
+                (
+                    MainMode::Guide,
+                    "Guide",
+                    "Bouw je stuk één muzikale stap tegelijk.",
+                ),
+                (
+                    MainMode::Studio,
+                    "Studio",
+                    "Bewerk je arrangement, sporen en effecten.",
+                ),
+                (
+                    MainMode::Kweek,
+                    "Kweek",
+                    "Kruis lijnen en luister naar hun nakomelingen.",
+                ),
+            ] {
+                let color = if mode == self.main_mode { GOLD } else { MUTED };
+                let tab = ui.add_enabled(
+                    self.doc.is_some() || mode == MainMode::Kweek,
+                    egui::Link::new(RichText::new(label).color(color)),
+                );
+                self.note_hover(&tab, label, help, None);
+                if tab.clicked() {
+                    self.switch_main_mode(mode);
+                }
+            }
+        });
+    }
+
     pub fn transport(&mut self, ui: &mut Ui) {
         let height = ui.available_height();
         let viewport_w = ui.ctx().content_rect().width();
@@ -343,6 +380,37 @@ impl Studio {
                         }
                     }
                 });
+                if self.main_mode == crate::MainMode::Kweek {
+                    if self.doc.is_some() {
+                        ui.separator();
+                        let play = glyph_button(ui, Glyph::Play, self.running, "Play · Space");
+                        self.note_hover(&play, "Play", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
+                        if play.clicked() {
+                            self.stop_kweek_audition();
+                            self.play(!self.running);
+                        }
+                        if ui.link("Stilte").clicked() {
+                            self.panic_silence();
+                        }
+                        if ui.link("Undo").clicked() {
+                            self.history(false);
+                        }
+                        let stillness = crate::stillness::moon_button(ui, true);
+                        self.note_hover(&stillness, "Stillness", "Luister en vang een ritme met Ear.", Some("Tab"));
+                        if stillness.clicked() {
+                            self.enter_stillness();
+                        }
+                    }
+                    if self.doc.is_none() && self.kweek.is_auditioning() && ui.link("Stop luisteren").clicked() {
+                        self.stop_kweek_audition();
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.link("Settings").clicked() {
+                            self.open_settings();
+                        }
+                    });
+                    return;
+                }
                 let Some(doc) = self.doc.clone() else {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Settings").clicked() {
@@ -451,7 +519,7 @@ impl Studio {
                     {
                         self.open_settings();
                     }
-                    if !self.guided_mode && action(ui, "Sounds", self.sounds_open).clicked() {
+                    if self.main_mode == crate::MainMode::Studio && action(ui, "Sounds", self.sounds_open).clicked() {
                         self.sounds_open = !self.sounds_open;
                     }
                     let meter_width = if tight {
@@ -752,7 +820,7 @@ impl Studio {
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;
-        let nl = self.guided_mode;
+        let nl = self.main_mode == crate::MainMode::Guide;
         let max_chips = if ui.available_width() < 780. {
             1
         } else if ui.available_width() < 1040. {

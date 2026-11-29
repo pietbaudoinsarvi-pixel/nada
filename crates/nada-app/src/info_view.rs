@@ -123,8 +123,15 @@ impl Studio {
             return;
         };
         let mut ask = false;
+        let (corner, offset) = if self.stillness {
+            (Align2::RIGHT_BOTTOM, vec2(-12., -76.))
+        } else if self.main_mode == MainMode::Kweek {
+            (Align2::RIGHT_BOTTOM, vec2(-12., -126.))
+        } else {
+            (Align2::LEFT_BOTTOM, vec2(12., -34.))
+        };
         Area::new(egui::Id::unique("nada_info_view"))
-            .anchor(Align2::LEFT_BOTTOM, vec2(12., -34.))
+            .anchor(corner, offset)
             .order(Order::Foreground)
             .movable(false)
             .show(ctx, |ui| {
@@ -170,13 +177,23 @@ impl Studio {
                     egui::ScrollArea::vertical()
                         .max_height(290.)
                         .show(ui, |ui| self.conversation_panel(ui));
+                    if self.main_mode == MainMode::Kweek || self.stillness {
+                        self.preview_bar(ui);
+                    }
                 } else if let Some(reply) = &self.obsidian.agent_reply {
                     ui.label(RichText::new(reply).color(MUTED));
                 }
                 let busy = self.ask_job.is_some() || self.obsidian.agent_busy();
+                let prompt_id = egui::Id::unique("nada_agent_text");
+                let submit = !busy
+                    && (self.agent_focus || ctx.memory(|memory| memory.has_focus(prompt_id)))
+                    && ui.input_mut(|input| {
+                        input.consume_key(Modifiers::COMMAND, Key::Enter)
+                            || input.consume_key(Modifiers::CTRL, Key::Enter)
+                    });
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut self.prompt)
-                        .id(egui::Id::unique("nada_agent_text"))
+                        .id(prompt_id)
                         .desired_width(f32::INFINITY)
                         .desired_rows(3)
                         .hint_text("Wat wil je muzikaal onderzoeken?"),
@@ -189,7 +206,8 @@ impl Studio {
                         self.cancel_ask();
                         self.obsidian.cancel_agent();
                     }
-                } else if ui.link("Vraag →").clicked() && !self.prompt.trim().is_empty() {
+                } else if (ui.link("Vraag →").clicked() || submit) && !self.prompt.trim().is_empty()
+                {
                     if self.doc.is_some() {
                         self.launch_ask(ctx);
                     } else {
@@ -234,6 +252,55 @@ mod tests {
         )
         .textures_delta
         .clear();
+    }
+
+    #[test]
+    fn control_and_command_enter_send_from_the_focused_agent_prompt() {
+        use std::sync::mpsc;
+        let ctx = Context::default();
+        let icon = ctx.load_texture(
+            "agent test",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::NEAREST,
+        );
+        let mut studio = Studio::with_workers(
+            icon,
+            mpsc::channel().0,
+            mpsc::channel().1,
+            mpsc::channel().0,
+            mpsc::channel().1,
+        );
+        studio.prefs.provider.clear();
+        studio.agent_open = true;
+        for (mode, modifiers) in [
+            (MainMode::Studio, Modifiers::CTRL),
+            (MainMode::Kweek, Modifiers::COMMAND),
+        ] {
+            studio.main_mode = mode;
+            studio.agent_focus = true;
+            studio.prompt = "Hoe klinkt deze lijn?".into();
+            studio.obsidian.agent_reply = None;
+            ctx.run_ui(RawInput::default(), |_| studio.agent_window(&ctx))
+                .textures_delta
+                .clear();
+            ctx.run_ui(
+                RawInput {
+                    events: vec![Event::Key {
+                        key: Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..RawInput::default()
+                },
+                |_| studio.agent_window(&ctx),
+            )
+            .textures_delta
+            .clear();
+            assert!(studio.prompt.is_empty());
+            assert!(studio.obsidian.agent_reply.is_some());
+        }
     }
 
     #[test]

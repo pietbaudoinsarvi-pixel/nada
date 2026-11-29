@@ -15,6 +15,10 @@ use std::{
 pub(crate) const SKETCH_SECONDS: u32 = 4;
 pub(crate) type SketchJob = Receiver<Result<Arc<[Frame]>, String>>;
 
+pub(crate) fn sketch_beats(project: &Project) -> f64 {
+    f64::from(SKETCH_SECONDS) * project.tempo_bpm / 60.
+}
+
 pub(crate) fn preview_project(source: &Project, spec: &SoundCraftSpec) -> Project {
     let mut project = Project {
         tempo_bpm: source.tempo_bpm,

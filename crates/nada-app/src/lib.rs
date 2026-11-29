@@ -3,14 +3,18 @@ mod audio;
 mod cloud;
 mod creative_preview;
 pub mod dialogs;
+mod e8_constellation;
+mod ear;
 mod field;
 mod guide;
 mod info_view;
+mod kweek;
 pub mod mixer;
 mod model;
 mod obsidian_page;
 mod organism_keys;
 mod paint;
+mod painting_walk;
 mod panels;
 mod piano;
 mod pool;
@@ -170,6 +174,14 @@ fn next_barrier_tag() -> u64 {
     NEXT_TAG.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MainMode {
+    #[default]
+    Studio,
+    Guide,
+    Kweek,
+}
+
 struct Studio {
     doc: Option<Arc<Document>>,
     file: Sender<Command>,
@@ -247,7 +259,9 @@ struct Studio {
     monitoring: bool,
     view: View,
     field: field::FieldState,
-    guided_mode: bool,
+    main_mode: MainMode,
+    kweek: kweek::Kweek,
+    ear: ear::Ear,
     guide: guide::GuideState,
     pending_guide_vision: Option<String>,
     pending_post_load_actions: Option<PostLoadActions>,
@@ -378,7 +392,9 @@ impl Studio {
             monitoring: false,
             view: View::Arrangement,
             field: field::FieldState::default(),
-            guided_mode: false,
+            main_mode: MainMode::Studio,
+            kweek: kweek::Kweek::default(),
+            ear: ear::Ear::default(),
             guide: guide::GuideState::default(),
             pending_guide_vision: None,
             pending_post_load_actions: None,
@@ -422,9 +438,17 @@ impl Studio {
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
+            if self.main_mode == MainMode::Kweek
+                && matches!(
+                    mode,
+                    LaunchMode::Chimera | LaunchMode::Paint | LaunchMode::Void
+                )
+            {
+                self.main_mode = MainMode::Studio;
+            }
+            self.reset_kweek_document(mode == LaunchMode::Kweek);
             self.reset_start_audio();
             self.obsidian.cancel_agent();
-            self.agent_open = false;
             self.wheel_light = None;
             self.last_hover_info = None;
             self.pending_refreshes = 0;
@@ -512,14 +536,18 @@ impl Studio {
                     self.notice("Opened an empty void");
                 }
                 LaunchMode::StoryGuide | LaunchMode::StoryStudio => {
-                    self.guided_mode = mode == LaunchMode::StoryGuide;
+                    self.main_mode = if mode == LaunchMode::StoryGuide {
+                        MainMode::Guide
+                    } else {
+                        MainMode::Studio
+                    };
                     self.pulse = false;
                     self.snap = false;
                     self.pending_guide_vision = None;
                     self.guide.crafter.spec = self.obsidian.crafted_spec();
                     self.notice("Je stuk staat klaar");
                 }
-                LaunchMode::Normal => {
+                LaunchMode::Normal | LaunchMode::Kweek => {
                     self.notice(format!("Opened {}", title(&doc)));
                 }
             }
@@ -570,6 +598,7 @@ impl Studio {
             .flatten()
             .filter(|project| !reset && *project != doc.project);
         if !self.pending {
+            self.kweek_project_loaded(&doc);
             self.doc = Some(doc.clone());
         }
         if let Some(project) = queued {
@@ -581,7 +610,7 @@ impl Studio {
         }
         self.audio(AudioCommand::OrganismProject(doc.clone()));
         self.send_selected_track();
-        if reset && self.guided_mode {
+        if reset && self.main_mode == MainMode::Guide {
             if mode == LaunchMode::StoryGuide {
                 let vision: String = doc
                     .project
@@ -1224,12 +1253,16 @@ impl Studio {
             playhead_beats: Some(beats(self.position.beat)),
             free_mode: !self.pulse,
             armed_track: self.armed.clone(),
-            guided_mode: self.guided_mode,
+            guided_mode: self.main_mode == MainMode::Guide,
             view: Some(
-                match self.view {
-                    View::Arrangement => "arrangement",
-                    View::Field => "field",
-                    View::Mixer => "mixer",
+                if self.main_mode == MainMode::Kweek {
+                    "kweek"
+                } else {
+                    match self.view {
+                        View::Arrangement => "arrangement",
+                        View::Field => "field",
+                        View::Mixer => "mixer",
+                    }
                 }
                 .into(),
             ),
@@ -1363,29 +1396,16 @@ impl Studio {
             }
             if let Some(mode) = &action.mode {
                 match mode.as_str() {
-                    "guide" => {
-                        self.stop_guide_audition();
-                        self.guided_mode = true;
-                        if self.guide.blueprint.is_none()
-                            && let Some(doc) = self.doc.clone()
-                            && !doc.project.order.is_empty()
-                        {
-                            self.adopt_existing_project_in_guide(&doc);
-                        }
-                        self.notice("Overgeschakeld naar Guide Modus (arrangement behouden)");
-                    }
-                    "studio" => {
-                        self.stop_guide_audition();
-                        self.guided_mode = false;
-                        self.notice("Overgeschakeld naar Studio Modus (arrangement behouden)");
-                    }
+                    "guide" => self.switch_main_mode(MainMode::Guide),
+                    "studio" => self.switch_main_mode(MainMode::Studio),
+                    "kweek" => self.switch_main_mode(MainMode::Kweek),
                     _ => {}
                 }
             }
             if let Some(view) = &action.view {
                 self.stop_guide_audition();
-                if action.mode.as_deref() != Some("guide") {
-                    self.guided_mode = false;
+                if !matches!(action.mode.as_deref(), Some("guide" | "kweek")) {
+                    self.main_mode = MainMode::Studio;
                 }
                 self.view = match view.as_str() {
                     "field" => View::Field,
@@ -1409,7 +1429,7 @@ impl Studio {
                 }
                 if matches!(next_editor, Editor::Devices | Editor::Notes | Editor::Paint) {
                     self.stop_guide_audition();
-                    self.guided_mode = false;
+                    self.main_mode = MainMode::Studio;
                 }
                 self.editor = next_editor;
                 self.piano_focus = next_editor == Editor::Notes;
@@ -1431,7 +1451,7 @@ impl Studio {
             if let Some(vision) = &action.start_blueprint
                 && let Some(doc) = self.doc.clone()
             {
-                self.guided_mode = true;
+                self.main_mode = MainMode::Guide;
                 if self.pending_change.is_some() {
                     self.start_blueprint_from_vision(&doc, vision.clone());
                 } else {
@@ -1445,7 +1465,7 @@ impl Studio {
                 && let Some(doc) = self.doc.clone()
             {
                 if action.mode.as_deref() != Some("studio") {
-                    self.guided_mode = true;
+                    self.main_mode = MainMode::Guide;
                 }
                 self.guide_focus_from_name(focus, &doc);
             }
@@ -1462,7 +1482,7 @@ impl Studio {
             }
             if let Some(maker) = &action.open_sound_maker {
                 self.stop_guide_audition();
-                self.guided_mode = false;
+                self.main_mode = MainMode::Studio;
                 self.sounds_open = true;
                 self.sound.composer = true;
                 self.sound.mode = match maker.as_str() {
@@ -1543,7 +1563,7 @@ impl Studio {
             if let Some(open) = action.open_songkits {
                 if open {
                     self.stop_guide_audition();
-                    if self.guided_mode {
+                    if self.main_mode == MainMode::Guide {
                         self.guide.detour = Some((
                             "Songkits — 15 Artiesten & Stijlen Mengen".into(),
                             "Kies tot 3 Songkits en meng precies de lagen die je wilt.".into(),
@@ -1888,7 +1908,7 @@ impl Studio {
                                 self.automation.push(entry);
                             }
                             if !keep_guide {
-                                self.guided_mode = false;
+                                self.main_mode = MainMode::Studio;
                                 self.view = View::Arrangement;
                             }
                         }
@@ -2246,6 +2266,9 @@ impl Studio {
         if has(&["studio mode", "studio modus", "naar studio"]) {
             action.mode = Some("studio".into());
             action.editor = Some("conversation".into());
+            matched = true;
+        } else if has(&["kweek mode", "kweek modus", "naar kweek"]) {
+            action.mode = Some("kweek".into());
             matched = true;
         } else if has(&["guide mode", "guide modus", "naar guide"]) {
             action.mode = Some("guide".into());
@@ -3285,6 +3308,7 @@ impl Studio {
     }
 
     fn cancel_gestures(&mut self) {
+        self.stop_kweek_audition();
         self.stop_craft_preview();
         self.arrange_gesture = None;
         self.ruler_zoom = None;
@@ -3358,6 +3382,7 @@ impl Studio {
             let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             let combo = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
             if pressed(Key::Space) {
+                self.stop_kweek_audition();
                 self.play(!self.running);
             }
             if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
@@ -3372,7 +3397,7 @@ impl Studio {
                 self.cancel_gestures();
                 self.history(redo);
             }
-            if !self.guided_mode {
+            if self.main_mode == MainMode::Studio {
                 if pressed(Key::Home) {
                     self.locate(0.);
                     self.timeline_scroll.x = 0.;
@@ -3608,7 +3633,12 @@ impl Studio {
                             modifiers: Modifiers::NONE,
                             ..
                         } => keyboard.iter().find_map(|(mapped, pitch)| {
-                            (*mapped == *key).then_some((*pitch, *pressed))
+                            (*mapped == *key
+                                && !(*pressed
+                                    && *key == Key::T
+                                    && self.main_mode == MainMode::Kweek
+                                    && self.ear.armed))
+                                .then_some((*pitch, *pressed))
                         }),
                         _ => None,
                     })
@@ -3634,6 +3664,7 @@ impl Studio {
                         && !self.stillness
                         && i.focused
                         && !i.modifiers.any()
+                        && !(*key == Key::T && self.main_mode == MainMode::Kweek && self.ear.armed)
                         && i.key_down(*key)
                 })
                 .map(|(_, note)| *note)
@@ -3693,7 +3724,15 @@ impl eframe::App for Studio {
             .exact_size(66.)
             .frame(frame(PANEL, 14, 0))
             .show(ui, |ui| self.transport(ui));
-        if self.guided_mode
+        if self.doc.is_some() || self.main_mode == MainMode::Kweek {
+            Panel::top("main_navigation")
+                .exact_size(31.)
+                .frame(frame(PANEL, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
+                .show(ui, |ui| self.main_navigation(ui));
+        }
+        if self.main_mode == MainMode::Kweek {
+            self.kweek_frame(ui);
+        } else if self.main_mode == MainMode::Guide
             && let Some(doc) = self.doc.clone()
         {
             egui::CentralPanel::default()
@@ -3748,13 +3787,17 @@ impl eframe::App for Studio {
         }
         self.dialogs(&ctx);
         self.songkits_window(&ctx);
-        if !self.guided_mode {
+        if self.main_mode != MainMode::Guide {
             self.stop_craft_preview();
+        }
+        if self.main_mode != MainMode::Kweek {
+            self.stop_kweek_audition();
         }
         self.show_info_view(&ctx);
         self.agent_window(&ctx);
         if self.editor_keys(&ctx)
             && self.doc.is_some()
+            && self.main_mode == MainMode::Studio
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
         {
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique("nada_prompt")));
@@ -3763,7 +3806,7 @@ impl eframe::App for Studio {
         }
         let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)
-            && !self.guided_mode
+            && self.main_mode == MainMode::Studio
             && let Some(doc) = self.doc.clone()
         {
             if self.piano_focus && self.editor == Editor::Notes {

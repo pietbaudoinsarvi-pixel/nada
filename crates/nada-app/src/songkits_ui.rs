@@ -493,7 +493,7 @@ impl Studio {
             self.edit(doc, project);
             self.songkits.last_message = Some(msg.clone());
             self.notice(msg.clone());
-            if self.guided_mode {
+            if self.main_mode == crate::MainMode::Guide {
                 self.guide.last_applied = Some(msg);
             }
         }
@@ -528,7 +528,7 @@ impl Studio {
             };
             self.songkits.last_message = Some(msg.clone());
             self.notice(msg.clone());
-            if self.guided_mode {
+            if self.main_mode == crate::MainMode::Guide {
                 self.guide.last_applied = Some(msg);
             }
             if close_on_blend {
@@ -537,7 +537,7 @@ impl Studio {
         }
         if let Some((sample_name, prompt)) = trigger_sample {
             self.stop_guide_audition();
-            self.guided_mode = false;
+            self.main_mode = crate::MainMode::Studio;
             self.songkits_open = false;
             self.sounds_open = true;
             self.sound.composer = true;
