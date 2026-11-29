@@ -542,3 +542,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 110
 
 > kijk ook de ui nog een keer na op de desktop staat een screenshot met een hele lijst ui achtige skills ed gebruik ze allemaal vooral die van emil en make interfaces feel better. Verander alleen iets als het het niet slechter maakt
+
+### 111
+
+> ja blijf checken tot je echt geen fouten meer vind afwisselend met fable 5.2 en sol 6.2 en afsluiten met neon
