@@ -98,7 +98,17 @@ impl<T> Processor<T> {
                     .map_or(p.default, |v| v.value(p).expect("validated knob"))
             })
             .collect();
-        let ramps = values.iter().copied().map(Ramp::new).collect();
+        let ramps = values
+            .iter()
+            .copied()
+            .map(|value| {
+                if spec.name == "e8" {
+                    Ramp::with_duration(value, crate::devices::E8_RAMP_FRAMES)
+                } else {
+                    Ramp::new(value)
+                }
+            })
+            .collect();
         Self {
             dsp,
             spec,
@@ -394,6 +404,7 @@ impl Strip {
         if let Some(inst) = &mut self.instrument {
             inst.dsp.clear();
         }
+        // Each rack clears its stored resonance as well as its input delays.
         for effect in &mut self.effects {
             effect.dsp.clear();
         }
@@ -1392,7 +1403,6 @@ pub struct Engine {
     range_end: Option<u64>,
     range_stopped: bool,
     panic_idle: bool,
-    master_cut: Declick,
 }
 
 impl Engine {
@@ -1556,7 +1566,6 @@ impl Engine {
             range_end: None,
             range_stopped: false,
             panic_idle: false,
-            master_cut: Declick::default(),
             dry: vec![[0.; 2]; track_count],
             peaks: vec![[0.; 2]; track_count],
             rms_sq: vec![[0.; 2]; track_count],
@@ -1649,7 +1658,6 @@ impl Engine {
 
     /// Clear current sound without reallocating DSP or changing the arrangement.
     pub(crate) fn panic_silence(&mut self) {
-        self.master_cut.start(u64::from(SAMPLE_RATE) / 100);
         self.panic_idle = true;
         for source in &mut self.sources {
             source.active.clear();
@@ -1911,7 +1919,7 @@ impl Engine {
     fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
         if self.panic_idle {
             if !running {
-                return self.master_cut.process([0.0; 2]);
+                return [0.0; 2];
             }
             self.panic_idle = false;
         }
@@ -2048,7 +2056,7 @@ impl Engine {
         let (raw_out, master_gr) = self
             .master
             .process(mix, self.tempo, &self.dry, true, None, 0.0);
-        let out = self.master_cut.process(sanitize_frame(raw_out));
+        let out = sanitize_frame(raw_out);
         // Feed the live finished mix into the self-listening 12-neuron Echo-State Attractor.
         if running {
             self.attractor.observe(out, self.tempo);

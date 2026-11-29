@@ -658,3 +658,20 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 134
 
 > klinkt al goed maar doe een spar estaftte over de ontologie
+
+### 135
+
+> Ja kijk zelf al het werk van sol na, doe daarna controleerrondes over het geheel
+
+### 136
+
+> Hoe doen modellen als lyria en die andere audio llm het kan het lonen zelf modellen te draaien hoe zwaar zijn die. Kunnen we een soort hybride maken tussen onze E8 neurale orgnische methode (je moest trouwens ook die andere organische algos implementeren he) en hoe een audiollm werkt?
+> ga gewoon verder ik ga een rondje lopen ga evt dogfooden en meer nummers maken.
+
+### 137
+
+> ik heb op deze laptop maar 2gb vram en niet zo dikke specs maar over 1 week is mn andere laptop er weer met 16gb vram
+
+### 138
+
+> wat doe je precies tijdens een workspace testrun

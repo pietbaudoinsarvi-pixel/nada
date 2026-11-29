@@ -225,6 +225,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "mix",
         ]),
         "bridge" => Some(&["contact", "felt_release", "wear", "saturate_2to1", "mix"]),
+        "e8" => Some(&["root", "morph", "turing", "chimera", "mix"]),
         "delay" => {
             if param_value(device, "sync") != 0. {
                 Some(&[

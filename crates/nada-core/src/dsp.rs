@@ -262,23 +262,28 @@ pub(crate) struct Ramp {
     target: f64,
     step: f64,
     left: u64,
+    duration: u64,
 }
 impl Ramp {
     pub(crate) fn new(value: f64) -> Self {
+        Self::with_duration(value, TRANSITION)
+    }
+    pub(crate) fn with_duration(value: f64, duration: u64) -> Self {
         Self {
             value,
             target: value,
             step: 0.,
             left: 0,
+            duration,
         }
     }
     pub(crate) fn set(&mut self, target: f64, glide: bool) {
         if !glide {
-            *self = Self::new(target);
+            *self = Self::with_duration(target, self.duration);
         } else if target != self.target {
             self.target = target;
-            self.left = TRANSITION;
-            self.step = (target - self.value) / TRANSITION as f64;
+            self.left = self.duration;
+            self.step = (target - self.value) / self.duration as f64;
         }
     }
     pub(crate) fn follow(&mut self, target: f64) {

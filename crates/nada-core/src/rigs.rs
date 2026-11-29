@@ -1,6 +1,7 @@
 //! Authentic Midwest Emo open-tuning chord structures (FACGCE, DAEAC#E, m11, biting maj7/min2
 //! clusters), analog upper/lower overtone stacks into Neural Amp, and chopped chord samplers.
 
+use crate::e8_ontology::{RootId, lsystem_grow, quasicrystal_walk};
 use crate::project::{AudioClip, Clip, Device, NoteClip, Project, Setting, Track};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -413,6 +414,7 @@ pub struct SoundCraftSpec {
     pub organic_layer: OrganicLayer,
     pub mutation: f64,
     pub sample_name: Option<String>,
+    pub e8_root: Option<u8>,
 }
 
 impl Default for SoundCraftSpec {
@@ -433,6 +435,7 @@ impl Default for SoundCraftSpec {
             organic_layer: OrganicLayer::default(),
             mutation: 0.28,
             sample_name: None,
+            e8_root: None,
         }
     }
 }
@@ -532,6 +535,7 @@ pub fn apply_organic_neural_layer(
     sample_name: Option<&str>,
     organic_amount: f64,
     mutation: f64,
+    e8_root: Option<u8>,
 ) -> Result<String, String> {
     let base = project
         .tracks
@@ -543,6 +547,7 @@ pub fn apply_organic_neural_layer(
         return Err(format!("No project sound named {name:?}"));
     }
 
+    let e8_root = e8_root.map(checked_e8_root).transpose()?;
     let amount = unit(organic_amount);
     let mutation = unit(mutation);
     let mut clips = Vec::new();
@@ -620,6 +625,10 @@ pub fn apply_organic_neural_layer(
         ],
         &[("material", "rust")],
     );
+    let mut fx = vec![bridge, memory, erosion];
+    if let Some(root) = e8_root {
+        fx.push(e8_device(root, 0.30, 0.35));
+    }
     let track = Track {
         gain_db: (-15.0 + 20.0 * amount.log10()).max(-96.0),
         mute: amount == 0.0,
@@ -627,7 +636,7 @@ pub fn apply_organic_neural_layer(
         chaos: Some(0.20 + 0.45 * mutation),
         field_orbit: 0.10 + 0.20 * mutation,
         instrument: Some(organic_chimera(sample_name, amount, mutation)),
-        fx: vec![bridge, memory, erosion],
+        fx,
         clips,
         ..Track::default()
     };
@@ -636,6 +645,273 @@ pub fn apply_organic_neural_layer(
         &format!("{base_track}_organic"),
         track,
     ))
+}
+
+fn checked_e8_root(root: u8) -> Result<RootId, String> {
+    RootId::new(root).ok_or_else(|| format!("E8 root {root} must be an integer in 0..239"))
+}
+
+fn e8_device(root: RootId, turing: f64, chimera: f64) -> Device {
+    device(
+        "e8",
+        &[
+            ("root", f64::from(root.get())),
+            ("turing", unit(turing)),
+            ("chimera", unit(chimera)),
+        ],
+        &[],
+    )
+}
+
+/// Install an E8 insert or retune the first existing one, retaining its other controls.
+pub fn apply_e8_world(
+    project: &mut Project,
+    track: &str,
+    root: u8,
+    turing: f64,
+    chimera: f64,
+) -> Result<String, String> {
+    let root = checked_e8_root(root)?;
+    let rack = &mut project
+        .tracks
+        .get_mut(track)
+        .ok_or_else(|| format!("No track named {track:?}"))?
+        .fx;
+    let mut insert = e8_device(root, turing, chimera);
+    if let Some(existing) = rack.iter_mut().find(|fx| fx.kind == "e8") {
+        existing.params.append(&mut insert.params);
+        return Ok(existing.name.clone().unwrap_or_else(|| "e8".to_owned()));
+    }
+    let name = (1..)
+        .map(|i| {
+            if i == 1 {
+                "e8".to_owned()
+            } else {
+                format!("e8_{i}")
+            }
+        })
+        .find(|name| !rack.iter().any(|fx| fx.name.as_ref() == Some(name)))
+        .unwrap();
+    insert.name = Some(name.clone());
+    rack.push(insert);
+    Ok(name)
+}
+
+fn clip_end(track: &Track) -> f64 {
+    track
+        .clips
+        .iter()
+        .map(|clip| match clip {
+            Clip::Notes(c) => c.start_beats + c.length_beats,
+            Clip::Audio(c) => c.start_beats + c.length_beats,
+        })
+        .fold(0.0, f64::max)
+}
+
+fn first_audio(track: &Track) -> Option<&AudioClip> {
+    track
+        .clips
+        .iter()
+        .filter_map(|clip| match clip {
+            Clip::Audio(c) => Some(c),
+            _ => None,
+        })
+        .min_by(|a, b| a.start_beats.total_cmp(&b.start_beats))
+}
+
+fn phrase_pitches(project: &Project, track: &Track, start: f64) -> Result<Vec<u8>, String> {
+    let first_notes = track
+        .clips
+        .iter()
+        .filter_map(|clip| match clip {
+            Clip::Notes(c) if !c.notes.trim().is_empty() => Some(c),
+            _ => None,
+        })
+        .min_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+    if let Some(clip) = first_notes {
+        let mut notes = crate::project::parse_notes(&clip.notes)?;
+        notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+        if !notes.is_empty() {
+            return Ok(notes.into_iter().take(8).map(|note| note.pitch).collect());
+        }
+    }
+    if let Some(inst) = &track.instrument {
+        if inst.kind == "drums" {
+            let mut pads: Vec<u8> = inst.pads.keys().filter_map(|id| id.parse().ok()).collect();
+            pads.sort_unstable();
+            return if pads.is_empty() {
+                Err("The drum track needs a mapped pad".into())
+            } else {
+                Ok(pads)
+            };
+        }
+        if inst.kind == "kit" {
+            return Ok(vec![36, 42, 38]);
+        }
+    }
+    let source = track
+        .instrument
+        .as_ref()
+        .and_then(|inst| inst.sound.as_deref())
+        .or_else(|| first_audio(track).map(|clip| clip.sound.as_str()));
+    let pitch = source
+        .and_then(|name| project.sounds.get(name))
+        .and_then(|sound| sound.root_note)
+        .unwrap_or_else(|| root_in_octave_three(project.key_at(start)));
+    Ok(vec![
+        pitch,
+        pitch.saturating_add(7).min(127),
+        pitch.saturating_add(2).min(127),
+    ])
+}
+
+fn append_phrase(
+    project: &mut Project,
+    track: &str,
+    clips: Vec<Clip>,
+    instrument: Option<Device>,
+) -> Result<(), String> {
+    let target = project.tracks.get_mut(track).expect("checked track");
+    let before = target.clips.len();
+    let added_instrument = instrument.is_some();
+    if added_instrument {
+        target.instrument = instrument;
+    }
+    target.clips.extend(clips);
+    if let Err(error) = project.validate() {
+        let target = project.tracks.get_mut(track).expect("checked track");
+        target.clips.truncate(before);
+        if added_instrument {
+            target.instrument = None;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Append a quasiperiodic onset phrase. An audio-only track repeats slices of
+/// its first recording, while an instrument track revoices its seed pitches.
+pub fn apply_e8_quasicrystal_rhythm(
+    project: &mut Project,
+    track: &str,
+    seed_root: u8,
+    bars: usize,
+) -> Result<String, String> {
+    let seed = checked_e8_root(seed_root)?;
+    let target = project
+        .tracks
+        .get(track)
+        .ok_or_else(|| format!("No track named {track:?}"))?;
+    // Composition helpers write editable events, with a bounded per-edit event budget.
+    if !(1..=4096).contains(&bars) {
+        return Err("Quasicrystal rhythm needs 1..4096 four-beat bars".into());
+    }
+    let start = clip_end(target);
+    let length = (bars * 4) as f64;
+    let walk = quasicrystal_walk(seed, bars * 4, 0.0);
+    let one_frame = project.tempo_bpm / (60.0 * f64::from(crate::SAMPLE_RATE));
+    let phrase = walk
+        .iter()
+        .take_while(|event| event.onset_beats <= length - one_frame);
+    let clips = if target.instrument.is_some() {
+        let pitches = phrase_pitches(project, target, start)?;
+        let mut notes = String::new();
+        for event in phrase {
+            let pitch = pitches[usize::from(event.root.get()) % pitches.len()];
+            let duration = 0.38_f64.min(length - event.onset_beats);
+            let velocity = 0.60 + f64::from(event.root.get() % 7) * 0.045;
+            let _ = writeln!(notes, "{} {pitch} {duration} {velocity}", event.onset_beats);
+        }
+        vec![Clip::Notes(NoteClip {
+            start_beats: start,
+            length_beats: length,
+            notes,
+            loop_beats: None,
+        })]
+    } else {
+        let source = first_audio(target)
+            .ok_or_else(|| format!("Track {track:?} needs an instrument or audio clip"))?;
+        phrase
+            .map(|event| {
+                Clip::Audio(AudioClip {
+                    start_beats: start + event.onset_beats,
+                    length_beats: source
+                        .length_beats
+                        .min(0.38)
+                        .min(length - event.onset_beats),
+                    fade_in_ms: 3.0,
+                    fade_out_ms: 8.0,
+                    loop_on: false,
+                    ..source.clone()
+                })
+            })
+            .collect()
+    };
+    append_phrase(project, track, clips, None)?;
+    Ok(format!("E8 quasicrystal on {track}"))
+}
+
+/// Append a grown phrase seeded from the first melodic clip or the project key.
+/// An audio-only track gets a sampler playing its first registered sound.
+pub fn apply_lsystem_melody(
+    project: &mut Project,
+    track: &str,
+    generations: usize,
+) -> Result<String, String> {
+    let target = project
+        .tracks
+        .get(track)
+        .ok_or_else(|| format!("No track named {track:?}"))?;
+    let start = clip_end(target);
+    let seed = phrase_pitches(project, target, start)?;
+    let mut instrument = None;
+    if target.instrument.is_none() {
+        let source = first_audio(target)
+            .ok_or_else(|| format!("Track {track:?} needs an instrument or audio clip"))?;
+        let mut sampler = device("sampler", &[], &[]);
+        sampler.sound = Some(source.sound.clone());
+        instrument = Some(sampler);
+    }
+    let mut pitches: Vec<u8> = target
+        .instrument
+        .as_ref()
+        .filter(|inst| inst.kind == "drums")
+        .into_iter()
+        .flat_map(|inst| inst.pads.keys())
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    pitches.sort_unstable();
+    let kit = target
+        .instrument
+        .as_ref()
+        .is_some_and(|inst| inst.kind == "kit");
+    let grown = lsystem_grow(&seed, generations, 0.58);
+    let mut notes = String::new();
+    for note in grown {
+        let pitch = if let Some(&pad) = pitches
+            .iter()
+            .min_by_key(|pitch| pitch.abs_diff(note.pitch))
+        {
+            pad
+        } else if kit {
+            note.pitch.clamp(35, 76)
+        } else {
+            note.pitch
+        };
+        let _ = writeln!(
+            notes,
+            "{} {pitch} {} {}",
+            note.onset_beats, note.length_beats, note.velocity
+        );
+    }
+    let clip = Clip::Notes(NoteClip {
+        start_beats: start,
+        length_beats: seed.len() as f64,
+        notes,
+        loop_beats: None,
+    });
+    append_phrase(project, track, vec![clip], instrument)?;
+    Ok(format!("L-system melody on {track}"))
 }
 
 fn crafted_notes(spec: &SoundCraftSpec, root: u8) -> String {
@@ -891,6 +1167,7 @@ pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> Stri
             ..Track::default()
         },
     );
+    let e8_root = spec.e8_root.filter(|&root| RootId::new(root).is_some());
     let (sample, amount) = match spec.organic_layer {
         OrganicLayer::ChimeraFacesMist => (None, 0.52),
         OrganicLayer::NeuralSampleWeave => (
@@ -899,10 +1176,15 @@ pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> Stri
                 .filter(|s| project.sounds.contains_key(*s)),
             0.83,
         ),
-        OrganicLayer::None | OrganicLayer::WoodBridgeBody => return name,
+        OrganicLayer::None | OrganicLayer::WoodBridgeBody => {
+            if let Some(root) = e8_root {
+                apply_e8_world(project, &name, root, 0.30, 0.35).expect("crafted track exists");
+            }
+            return name;
+        }
     };
     // The base part above always has a valid note clip and the sample is already resolved.
-    apply_organic_neural_layer(project, &name, sample, amount, spec.mutation)
+    apply_organic_neural_layer(project, &name, sample, amount, spec.mutation, e8_root)
         .expect("crafted part and optional source were prepared together");
     name
 }
@@ -1552,9 +1834,9 @@ mod tests {
             },
         );
         let mut builtin = p.clone();
-        let built = apply_organic_neural_layer(&mut builtin, &base, None, 0.8, 0.4).unwrap();
+        let built = apply_organic_neural_layer(&mut builtin, &base, None, 0.8, 0.4, None).unwrap();
         let recorded =
-            apply_organic_neural_layer(&mut p, &base, Some("recording"), 0.8, 0.4).unwrap();
+            apply_organic_neural_layer(&mut p, &base, Some("recording"), 0.8, 0.4, None).unwrap();
         assert_eq!(p.tracks[&recorded].depth, Some(0.55));
         let Clip::Notes(clip) = &p.tracks[&recorded].clips[0] else {
             panic!("expected a pitched response to the recording");
@@ -1581,8 +1863,108 @@ mod tests {
                 .zip(sample)
                 .any(|(a, b)| (a[0] - b[0]).abs() > 0.002)
         );
-        assert!(apply_organic_neural_layer(&mut p, &base, Some("missing"), 1.0, 1.0).is_err());
+        assert!(
+            apply_organic_neural_layer(&mut p, &base, Some("missing"), 1.0, 1.0, None).is_err()
+        );
         assert_eq!(p.order.len(), 2);
+    }
+
+    #[test]
+    fn e8_helpers_reuse_the_recording_and_preserve_editable_source_clips() {
+        use std::path::Path;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first");
+        let mut project = Project::parse(
+            r#"
+tempo_bpm = 120
+order = ["recorded"]
+[sounds.reed]
+file = "sounds/reed.wav"
+root_note = 57
+[[tracks.recorded.clips]]
+kind = "audio"
+sound = "reed"
+start_beats = 0
+length_beats = 1
+"#,
+        )
+        .unwrap();
+        let original = project.tracks["recorded"].clips[0].clone();
+        let render = |project: &Project| {
+            let mut engine = crate::Engine::prepare(project, &dir, Some("recorded")).unwrap();
+            let mut frames = vec![[0.0; 2]; 7200];
+            engine.render(&mut frames);
+            frames
+        };
+        let dry = render(&project);
+        assert_eq!(
+            apply_e8_world(&mut project, "recorded", 112, 0.9, 0.9).unwrap(),
+            "e8"
+        );
+        let wet = render(&project);
+        assert!(
+            dry.iter()
+                .zip(&wet)
+                .any(|(a, b)| (a[0] - b[0]).abs() > 0.01)
+        );
+        assert_eq!(
+            apply_e8_world(&mut project, "recorded", 239, 0.4, 0.6).unwrap(),
+            "e8"
+        );
+        assert_eq!(project.tracks["recorded"].fx.len(), 1);
+        let snapshot = project.clone();
+        assert!(apply_e8_world(&mut project, "recorded", 240, 0.4, 0.6).is_err());
+        assert!(apply_e8_quasicrystal_rhythm(&mut project, "recorded", 3, 0).is_err());
+        assert_eq!(project, snapshot);
+
+        apply_e8_quasicrystal_rhythm(&mut project, "recorded", 3, 2).unwrap();
+        let track = &project.tracks["recorded"];
+        assert_eq!(track.clips[0], original);
+        assert!(track.clips.len() >= 5);
+        assert!(
+            track
+                .clips
+                .iter()
+                .all(|clip| matches!(clip, Clip::Audio(c) if c.sound == "reed"))
+        );
+
+        apply_lsystem_melody(&mut project, "recorded", 2).unwrap();
+        let track = &project.tracks["recorded"];
+        assert_eq!(
+            track.instrument.as_ref().unwrap().sound.as_deref(),
+            Some("reed")
+        );
+        let Some(Clip::Notes(clip)) = track.clips.last() else {
+            panic!("expected grown notes")
+        };
+        let notes = crate::project::parse_notes(&clip.notes).unwrap();
+        assert!(notes.len() >= 27 && notes.iter().any(|note| note.pitch == 57));
+        assert_eq!(
+            Project::parse(&project.to_text().unwrap()).unwrap(),
+            project
+        );
+
+        let companion =
+            apply_organic_neural_layer(&mut project, "recorded", Some("reed"), 0.7, 0.3, Some(43))
+                .unwrap();
+        assert_eq!(project.tracks[&companion].fx.last().unwrap().kind, "e8");
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn sound_craft_uses_e8_only_when_a_root_is_supplied() {
+        let mut project = Project::default();
+        let spec = SoundCraftSpec::default();
+        let plain = build_crafted_track(&mut project, &spec);
+        assert!(project.tracks[&plain].fx.iter().all(|fx| fx.kind != "e8"));
+        let shaped = build_crafted_track(
+            &mut project,
+            &SoundCraftSpec {
+                e8_root: Some(112),
+                ..spec
+            },
+        );
+        assert_eq!(project.tracks[&shaped].fx.last().unwrap().kind, "e8");
+        project.validate().unwrap();
     }
 
     #[test]

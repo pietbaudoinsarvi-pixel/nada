@@ -673,3 +673,33 @@ fn sampler_regions(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e8_insert_validates_roots_and_automation_through_the_registry() {
+        let text = r#"
+tempo_bpm = 120
+order = ["voice"]
+[[tracks.voice.fx]]
+name = "world"
+kind = "e8"
+params = {root = 239, target_root = 112, morph = 0.5}
+[tracks.voice.automation]
+"fx.world.root" = [[0, 1], [1, 239]]
+"fx.world.morph" = [[0, 0], [1, 1]]
+"#;
+        let project = Project::parse(text).unwrap();
+        assert_eq!(
+            Project::parse(&project.to_text().unwrap()).unwrap(),
+            project
+        );
+        let bad_root = Project::parse(&text.replace("root = 239", "root = 240")).unwrap_err();
+        assert!(bad_root.contains("params.root"));
+        let fractional = Project::parse(&text.replace("[1, 239]", "[1, 239.5]")).unwrap_err();
+        assert!(fractional.contains("fx.world.root"));
+        assert!(Project::parse(&text.replace("target_root = 112", "target_root = 112.5")).is_err());
+    }
+}

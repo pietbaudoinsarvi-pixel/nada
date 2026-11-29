@@ -333,7 +333,6 @@ impl Engine {
         self.dsp_position = position;
         self.preroll_done = true;
         self.panic_idle = old.panic_idle;
-        std::mem::swap(&mut self.master_cut, &mut old.master_cut);
         for (track_idx, (next, change)) in self.sources.iter_mut().zip(&edit.tracks).enumerate() {
             next.strip.automate(position, true);
             if let Some(change) = change {

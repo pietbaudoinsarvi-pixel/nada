@@ -1,4 +1,5 @@
 use super::bridge::Bridge;
+use super::e8::E8;
 use super::experimental::{
     ErosionMaterial, ErosionParams, ErosionProcessor, GravityParams, GravityProcessor,
     MemoryParams, MemoryProcessor, MirrorParams, MirrorProcessor, SymbiosisBond, SymbiosisParams,
@@ -112,6 +113,7 @@ enum State {
     Mirror(Box<MirrorProcessor>),
     Symbiosis(Box<SymbiosisProcessor>),
     Bridge(Bridge),
+    E8(Box<E8>),
 }
 
 impl Effect {
@@ -142,6 +144,7 @@ impl Effect {
             State::Mirror(state) => state.clear(),
             State::Symbiosis(state) => state.clear(),
             State::Bridge(state) => *state = Bridge::new(),
+            State::E8(state) => state.clear(),
         }
     }
 
@@ -167,6 +170,7 @@ impl Effect {
             "mirror" => State::Mirror(Box::new(MirrorProcessor::new(RATE as f32))),
             "symbiosis" => State::Symbiosis(Box::new(SymbiosisProcessor::new(RATE as f32))),
             "bridge" => State::Bridge(Bridge::new()),
+            "e8" => State::E8(Box::new(E8::new())),
             "neural_amp" => State::NeuralAmp(Box::default()),
             _ => unreachable!("validated effect {kind}"),
         })
@@ -352,6 +356,7 @@ impl Effect {
                 fx.process_frame(input, detector, &knobs)
             }
             State::Bridge(fx) => fx.process(input, detector, params, false),
+            State::E8(fx) => fx.process(input, params),
         }
     }
 }

@@ -3,6 +3,7 @@ pub mod bansuri;
 pub mod bridge;
 pub mod chimera;
 mod distilled_dna;
+mod e8;
 mod effects;
 pub mod experimental;
 pub mod guitar;
@@ -11,6 +12,7 @@ pub mod kala;
 pub mod kit;
 pub mod neural_amp;
 mod sinc;
+pub(crate) use e8::RAMP_FRAMES as E8_RAMP_FRAMES;
 pub(crate) use effects::Effect;
 pub use effects::neural_amp_params;
 pub(crate) use instruments::Instrument;
@@ -397,6 +399,17 @@ devices! {
         appetite("fraction", 0., 1., 0.6, "Sets how strongly the partner track drives this one."),
         resonance("fraction", 0., 1., 0.55, "Sets the ring of the formants, sympathetic strings and carrier."),
         mix("fraction", 0., 1., 0.6, "Blends the living ecosystem with the original."),
+    }
+    Effect e8 "Morph a recording or instrument through 240 E8 resonance worlds." {
+        root("root ID", 0., 239., 0., "Selects the starting E8 root.", integer),
+        morph("fraction", 0., 1., 0., "Moves from the root to the target. Opposite roots pass through the untouched sound."),
+        turing("fraction", 0., 1., 0.30, "Sets the strength of the evolving spectral comb."),
+        chimera("fraction", 0., 1., 0.35, "Sets the depth of core and halo phase coupling."),
+        mix("fraction", 0., 1., 0.55, "Adds the resonance changes to the original. Zero passes the input through exactly."),
+        target_root("root ID", 0., 239., 0., "Selects the destination E8 root.", integer),
+        drift("fraction", 0., 1., 0.15, "Sets slow excursions along the Coxeter clock and reinforced neighboring paths."),
+        memory("fraction", 0., 1., 0.40, "Sets how much the last three spectral notes answer a returning pitch."),
+        gain_db("dB", -12., 12., 0., "Trims the output while the resonance is active."),
     }
     Effect bridge "Couple a sound to a resonant wooden bridge and damp it on release." {
         contact("fraction", 0., 1., 0.35, "Presses the vibrating body into a curved bridge for a woody buzz."),

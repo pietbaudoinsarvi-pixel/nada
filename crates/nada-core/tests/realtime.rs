@@ -578,3 +578,46 @@ fn kala_knob_edits_preserve_live_state_and_snapshots_switch_tracks_cleanly() {
     assert!(live.take_kala_snapshot("a").is_none());
     live.check().unwrap();
 }
+
+#[test]
+fn e8_runs_through_live_root_and_morph_edits_without_allocating_and_panics_immediately() {
+    use nada_core::live::Live;
+
+    let prepare = |root, morph, mix| {
+        let text = format!(
+            "tempo_bpm=120\norder=['keys']\n             [tracks.keys.instrument]\nkind='synth'\nparams={{attack_ms=0,release_ms=90}}\n             [[tracks.keys.fx]]\nname='world'\nkind='e8'\n             params={{root={root},target_root=239,morph={morph},mix={mix},turing=1,chimera=1}}"
+        );
+        Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
+    };
+    let (mut live, mut null) = Live::null(prepare(112, 0.0, 0.55));
+    let mut frames = [[0.0; 2]; 512];
+    live.note_on("keys", 57, 0.8).unwrap();
+    live.note_on("keys", 64, 0.8).unwrap();
+    for _ in 0..30 {
+        callback(&mut null, &mut frames);
+        assert!(
+            frames
+                .iter()
+                .flatten()
+                .all(|s| s.is_finite() && s.abs() <= 4.0)
+        );
+    }
+    assert!(level(&frames) > 0.01);
+    live.swap(prepare(112, 1.0, 0.7)).unwrap();
+    for _ in 0..4 {
+        callback(&mut null, &mut frames);
+    }
+    live.swap(prepare(112, 0.5, 0.0)).unwrap();
+    for _ in 0..4 {
+        callback(&mut null, &mut frames);
+    }
+    live.swap(prepare(115, 0.0, 0.55)).unwrap();
+    for _ in 0..4 {
+        callback(&mut null, &mut frames);
+    }
+    assert!(level(&frames) > 0.01);
+    live.panic().unwrap();
+    callback(&mut null, &mut frames);
+    assert_eq!(frames, [[0.0; 2]; 512]);
+    live.check().unwrap();
+}

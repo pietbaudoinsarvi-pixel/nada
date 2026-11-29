@@ -3,6 +3,7 @@ mod audio;
 pub mod cadence;
 pub mod devices;
 mod dsp;
+pub mod e8_ontology;
 mod engine;
 pub mod export;
 pub mod field_warp;
