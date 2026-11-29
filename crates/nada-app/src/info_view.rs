@@ -399,13 +399,7 @@ mod tests {
                                 .unwrap()
                                 .rect();
                         assert!(card.bottom() <= ui.size.y - 27.);
-                        for name in breadcrumb
-                            .into_iter()
-                            .chain(controls.iter().copied())
-                            .chain((step != "2. Eerste klank").then_some(
-                                "Houd ingedrukt en laat los — zo klinkt je eerste toon.",
-                            ))
-                        {
+                        for name in breadcrumb.into_iter().chain(controls.iter().copied()) {
                             let control = text_rect(&frame, name);
                             assert!(
                                 control.bottom() < card.top(),
@@ -421,7 +415,7 @@ mod tests {
                                 assert!(card.top() > control.bottom(), "{step}: {file}");
                             }
                         }
-                        for id in ["start_ink", "obsidian_story", "obsidian_answer"] {
+                        for id in ["obsidian_story", "obsidian_answer"] {
                             if let Some(response) = ui.ctx.read_response(egui::Id::unique(id))
                                 && response.interact_rect.is_positive()
                             {

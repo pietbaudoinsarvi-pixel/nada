@@ -1153,7 +1153,7 @@ impl Studio {
     }
 
     fn can_hear_start(&self) -> bool {
-        self.obsidian.step == StartStep::Sound && !self.voice_mic.busy() && !self.start_ink_held()
+        self.obsidian.step == StartStep::Sound && !self.voice_mic.busy()
     }
 
     fn start_change_kind(&self) -> Sketch {

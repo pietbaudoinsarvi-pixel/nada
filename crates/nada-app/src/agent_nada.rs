@@ -612,8 +612,8 @@ impl Studio {
                     } else if self.doc.is_none() {
                         &[
                             (
-                                "Wat doet de inktstreek?",
-                                "Wat doet de inktstreek op het startscherm en wat hoor ik als ik hem vasthoud en loslaat?",
+                                "Help mij beginnen",
+                                "Help me in drie korte zinnen kiezen hoe ik vandaag het beste een eerste stuk kan beginnen.",
                             ),
                             (
                                 "Geef een startidee",
@@ -767,7 +767,9 @@ impl Studio {
             .or(studio.guide_step.as_deref().filter(|_| studio.guided_mode))
             .or(studio.selected_track.as_deref())
             .or(studio.hovered_title.as_deref())
-            .or_else(|| (studio.surface.as_deref() == Some("Start")).then_some("Inktstreek"));
+            .or_else(|| {
+                (studio.surface.as_deref() == Some("Start")).then(|| self.obsidian.step_label())
+            });
         let surface = studio.surface.as_deref().unwrap_or("Studio");
         let context = detail.map_or_else(
             || surface.to_owned(),

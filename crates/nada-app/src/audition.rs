@@ -5,7 +5,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AuditionOwner {
-    StartInk,
     StartSketch,
     StartVoice,
     GuideCard(String),
@@ -137,7 +136,6 @@ impl Studio {
                 self.audio(AudioCommand::Key(pitch, None));
                 return;
             }
-            AuditionOwner::StartInk => self.cancel_start_ink(),
             AuditionOwner::StartSketch if end != AuditionEnd::Finished => {
                 self.cancel_start_sketch()
             }
@@ -152,9 +150,6 @@ impl Studio {
     }
 
     pub(crate) fn finish_audition(&mut self, ctx: &eframe::egui::Context) {
-        if self.audition.is(&AuditionOwner::StartInk) && self.start_ink_held() {
-            return;
-        }
         if let Some(deadline) = self.audition.deadline() {
             let now = Instant::now();
             if now >= deadline {
@@ -345,7 +340,6 @@ mod tests {
             |studio| studio.play(true),
         ] {
             for owner in [
-                AuditionOwner::StartInk,
                 AuditionOwner::StartSketch,
                 AuditionOwner::GuideCard("card".into()),
                 AuditionOwner::GuideCrafter,
@@ -391,44 +385,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn panic_during_a_start_ink_press_stays_silent_until_the_next_press() {
-        use eframe::egui::{Event, Id, Modifiers, PointerButton};
-
-        let mut ui = TestUi::new();
-        ui.draw(vec![]);
-        let pos = ui
-            .ctx
-            .read_response(Id::unique("start_ink"))
-            .unwrap()
-            .rect
-            .center();
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        ui.draw(vec![Event::PointerMoved(pos)]);
-        ui.draw(vec![button(true)]);
-        assert!(ui.studio.audition.is(&AuditionOwner::StartInk));
-        ui.audio.try_iter().for_each(drop);
-
-        ui.studio.panic_silence();
-        ui.draw(vec![]);
-        ui.draw(vec![button(false)]);
-
-        assert!(ui.studio.audition.owner().is_none());
-        assert!(
-            !ui.audio
-                .try_iter()
-                .any(|cmd| matches!(cmd, AudioCommand::Audition(Some(_))))
-        );
-
-        ui.draw(vec![button(true)]);
-        assert!(ui.studio.audition.is(&AuditionOwner::StartInk));
     }
 
     #[test]

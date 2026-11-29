@@ -311,7 +311,7 @@ fn start_starter_asks_for_a_plain_dutch_line_about_each_workspace() {
     let mut ui = TestUi::new();
     let requests = mock_worker(&mut ui.studio);
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Wat doet de inktstreek?");
+    text_rect(&frame, "Help mij beginnen");
     text_rect(&frame, "Geef een startidee");
     assert!(crate::test_ui::text_rects(&frame, "Naar Kweek").is_empty());
     ui.click(text_rect(&frame, "Wat doet elk scherm?").center());

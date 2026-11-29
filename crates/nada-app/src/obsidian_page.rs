@@ -3,11 +3,8 @@ use crate::{
     glyphs::{self, Glyph},
     voice_mic::{START_SOUND, VoiceSeed, VoiceTarget, apply_start_voice, voice_sound},
 };
-use egui::{Frame, RichText, ScrollArea, Sense, Stroke, TextEdit, pos2};
-use nada_core::{
-    devices::bridge::render_knock_release_preview,
-    rigs::{SoundCraftSpec, build_crafted_note, build_crafted_track},
-};
+use egui::{Frame, RichText, ScrollArea, Sense, Stroke, TextEdit};
+use nada_core::rigs::{SoundCraftSpec, build_crafted_note, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
 pub(crate) mod sculptor;
@@ -32,14 +29,18 @@ pub(crate) struct ObsidianState {
     pub(super) sculpt_tab: usize,
     preview: StartPreview,
     pub pending_image: Option<PathBuf>,
-    ink: Option<(Instant, bool)>,
-    ink_down: bool,
-    last_lift: Option<Instant>,
     creating: bool,
     pub(crate) voice_seed: Option<VoiceSeed>,
 }
 
 impl ObsidianState {
+    pub(crate) fn step_label(&self) -> &'static str {
+        match self.step {
+            StartStep::Story => "Verhaal",
+            StartStep::Sound => "Eerste klank",
+            StartStep::Workspace => "Werkplek",
+        }
+    }
     pub fn crafted_spec(&self, project: &Project) -> SoundCraftSpec {
         let mut spec = self.sculptor.spec.clone();
         if project.sounds.contains_key(START_SOUND)
@@ -119,10 +120,6 @@ impl Studio {
                         });
                         ui.scope(|ui| {
                             ui.spacing_mut().item_spacing = vec2(10., 6.);
-                            if step != StartStep::Sound {
-                                self.ink_stroke(ui);
-                                ui.add_space(4.);
-                            }
                             self.start_breadcrumb(ui, step);
                         });
                         ui.add_space(6.);
@@ -225,105 +222,6 @@ impl Studio {
             self.release_audition(&AuditionOwner::StartVoice);
             self.obsidian.preview.cancel();
             self.obsidian.step = step;
-        }
-    }
-
-    fn ink_stroke(&mut self, ui: &mut Ui) {
-        let (_, rect) = ui.allocate_space(vec2(ui.available_width().min(252.), 36.));
-        let response = ui.interact(rect, egui::Id::unique("start_ink"), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Inktstreek"));
-        let pointer = response.is_pointer_button_down_on();
-        let ink_has_keyboard = ui
-            .ctx()
-            .memory(|m| m.focused().is_none_or(|id| id == response.id));
-        let holding = self.obsidian.ink_down;
-        let keyboard = ink_has_keyboard
-            && self.editor_keys(ui.ctx())
-            && ui.input(|i| {
-                let touch = |key| {
-                    if holding {
-                        i.key_down(key)
-                    } else {
-                        // egui includes key repeats in key_pressed.
-                        i.key_pressed(key) && i.events.iter().any(|event| {
-                        matches!(
-                            event,
-                            egui::Event::Key { key: event_key, pressed: true, repeat: false, .. }
-                                if *event_key == key
-                        )
-                    })
-                    }
-                };
-                i.focused && !i.modifiers.any() && (touch(Key::Space) || touch(Key::Enter))
-            });
-        let now = Instant::now();
-        let down = (pointer || keyboard) && !self.voice_mic.busy();
-        let was_down = std::mem::replace(&mut self.obsidian.ink_down, down);
-        if down && !was_down {
-            let overlap = self.audition.is(&AuditionOwner::StartSketch)
-                || self
-                    .obsidian
-                    .last_lift
-                    .is_some_and(|lift| now.duration_since(lift) < Duration::from_millis(165));
-            self.claim_audition(AuditionOwner::StartInk);
-            self.obsidian.ink = Some((now, overlap));
-            let mut touch = render_knock_release_preview(0.025, true, 174.61, 0.27);
-            touch.truncate(2400);
-            self.audition_oneshot(AuditionOwner::StartInk, touch.into());
-        } else if !down && let Some((start, overlap)) = self.obsidian.ink.take() {
-            self.obsidian.last_lift = Some(now);
-            if ui.input(|i| i.focused) {
-                let hold = now.duration_since(start).as_secs_f32().clamp(0.025, 4.);
-                let frames =
-                    render_knock_release_preview(hold, overlap || hold < 0.12, 174.61, 0.27);
-                // Contact was heard at the moment of touch. Start again at the release edge.
-                let edge = (hold * nada_core::SAMPLE_RATE as f32).round() as usize;
-                self.audition_oneshot(
-                    AuditionOwner::StartInk,
-                    Arc::from(&frames[edge.saturating_sub(300)..]),
-                );
-            }
-        }
-        if response.clicked_by(egui::PointerButton::Primary)
-            && !down
-            && !was_down
-            && self.obsidian.last_lift != Some(now)
-        {
-            self.obsidian.last_lift = Some(now);
-            let frames = render_knock_release_preview(0.025, true, 174.61, 0.27);
-            self.audition_oneshot(AuditionOwner::StartInk, frames.into());
-        }
-        let color = if down {
-            GOLD
-        } else if response.hovered() || response.has_focus() {
-            BONE
-        } else {
-            MUTED
-        };
-        let points = |start: usize, end: usize| {
-            (start..=end)
-                .map(|i| {
-                    let t = i as f32 / 60.;
-                    pos2(
-                        rect.left() + 3. + t * (rect.width() - 6.),
-                        rect.center().y + (t * 7.1).sin() * (7. + 3. * t) - t * 3.,
-                    )
-                })
-                .collect()
-        };
-        for (start, end, width) in [(0, 9, 1.4), (9, 46, 3.2), (46, 60, 1.4)] {
-            ui.painter().add(egui::Shape::line(
-                points(start, end),
-                Stroke::new(width, color),
-            ));
-        }
-        let label = ui.label(
-            RichText::new("Houd ingedrukt en laat los — zo klinkt je eerste toon.")
-                .color(MUTED)
-                .italics(),
-        );
-        for response in [&response, &label] {
-            self.note_hover(response, "Inktstreek", "Raak hout aan en laat het los. Laat je het rustig los, dan opent de klank zich. Een snelle aanraking dempt de resonantie.", Some("Houd de muis, Spatie of Enter ingedrukt en laat los."));
         }
     }
 
@@ -430,10 +328,7 @@ impl Studio {
         let owner = AuditionOwner::StartVoice;
         let playing = self.audition.is(&owner);
         let label = if playing { small("Stop stem") } else { label };
-        let listen = ui.add_enabled(
-            !self.voice_mic.busy() && !self.start_ink_held(),
-            egui::Link::new(label),
-        );
+        let listen = ui.add_enabled(!self.voice_mic.busy(), egui::Link::new(label));
         self.note_hover(
             &listen,
             "Stemopname",
@@ -536,18 +431,8 @@ impl Studio {
         self.obsidian.preview.cancel();
     }
 
-    pub(crate) fn start_ink_held(&self) -> bool {
-        self.obsidian.ink.is_some()
-    }
-
-    pub(crate) fn cancel_start_ink(&mut self) {
-        self.obsidian.ink = None;
-    }
-
     pub(crate) fn reset_start_audio(&mut self) {
         self.cancel_start_sketch();
-        self.cancel_start_ink();
-        self.obsidian.ink_down = false;
     }
 
     pub(crate) fn start_create_failed(&mut self) {
@@ -595,6 +480,7 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::test_ui::{TestUi, text_rect, text_rects};
+    use egui::pos2;
     use nada_core::rigs::{CraftRhythm, CraftTimbre, OrganicLayer};
     use sculptor::BASE_SOUNDS;
 
@@ -656,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn submitting_own_words_does_not_start_ink_while_enter_is_held() {
+    fn submitting_own_words_updates_the_sculpted_sound_and_starts_preview() {
         let mut ui = TestUi::new();
         ui.size.y = 1080.;
         let enter = |pressed, repeat| egui::Event::Key {
@@ -675,18 +561,6 @@ mod tests {
         assert!(ui.studio.obsidian.sculptor.spec.warmth > 0.85);
         assert_eq!(ui.studio.obsidian.sculptor.tempo, 104.);
         assert!(ui.studio.audition.is(&AuditionOwner::StartSketch));
-
-        ui.draw(vec![]);
-        assert!(ui.studio.obsidian.ink.is_none());
-        ui.draw(vec![enter(true, true)]);
-        assert!(ui.studio.obsidian.ink.is_none());
-        ui.draw(vec![enter(false, false)]);
-        // Return to Story where the ink stroke lives and verify Enter still plays it.
-        click_text(&mut ui, "← Terug naar verhaal");
-        ui.draw(vec![enter(true, false)]);
-        assert!(ui.studio.obsidian.ink.is_some());
-        ui.draw(vec![enter(false, false)]);
-        assert!(ui.studio.obsidian.ink.is_none());
     }
 
     #[test]

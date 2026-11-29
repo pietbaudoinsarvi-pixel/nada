@@ -1177,3 +1177,19 @@ Keep the calm 1-by-1 Start layout (`1. Verhaal · 2. Eerste klank · 3. Werkplek
      - Info View clears controls cleanly on all 3 Start steps at `1080x620` and `1280x760`!
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core --lib rigs`, and `cargo test -p nada-app`!
+
+### 162
+
+ok dit dus wtf doet dit nog? Ik kan nieteens op dat scherm het eerste geluid kiezen..
+
+### 163
+
+en dit scherm ik wil weten wat de akkoordenprogressie van de hurricane van de cannons is maar als ik op pas toe druk gebeurt er niks. Daarnaast wil ik trouwens dat de eerste klank word gemaakt vanuit onze VOLLE capabiliteiten dus ik wil echt alle main zielen zien en de volle capabiliteiten hebben daarnaast het is weer een stapeltje knopjes geworden ik wil dat het een high tech cockpit is. Met neon het liefst paarse eromheen
+
+### 164
+
+je hebt dus WEER een tekstveld geplaatst wat niet agent nada is. ALLE PROMPT/TEKSTVELDEN ZIJN DEZELFDE AGENT ALTIJD
+
+### 165
+
+niet alleen stap 2 doe dat met alle knoppen in de hele app consistentie is belangrijk
