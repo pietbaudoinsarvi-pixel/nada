@@ -659,12 +659,13 @@ impl Studio {
             }
             ui.separator();
             let playing = self.paint.playing.is_some() || self.paint.then == Some(Then::Play);
-            if glyph_button(
+            if crate::glyphs::icon_button(
                 ui,
-                if playing { Glyph::Stop } else { Glyph::Play },
+                if playing { crate::glyphs::Glyph::Stop } else { crate::glyphs::Glyph::Play },
                 playing,
                 if playing { "Stop" } else { "Play the painting" },
-            )
+            0.0,
+)
             .clicked()
             {
                 if playing {

@@ -621,3 +621,73 @@ fn e8_runs_through_live_root_and_morph_edits_without_allocating_and_panics_immed
     assert_eq!(frames, [[0.0; 2]; 512]);
     live.check().unwrap();
 }
+
+#[test]
+fn visual_hops_publish_master_e8_bridge_and_release_without_allocator_calls() {
+    use nada_core::live::{AUDIBLE_BRIDGE, AUDIBLE_E8, Live, VISUAL_HOP, VISUAL_RUNNING};
+    let project = Project::parse(
+        r#"
+light = 0.65
+order = ["sing", "idle"]
+[tracks.sing]
+depth = 0.23
+[tracks.sing.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, release_ms = 5 }
+[[tracks.sing.fx]]
+name = "world"
+kind = "e8"
+params = { root = 15, mix = 0.55, turing = 1, chimera = 1 }
+[[tracks.sing.fx]]
+name = "felt"
+kind = "bridge"
+[tracks.idle.instrument]
+kind = "synth"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut null) = Live::null(engine);
+    live.watch_visual_track(Some("sing"));
+    assert_eq!(live.visual_telemetry().release_frame, u64::MAX);
+    live.note_on("sing", 69, 0.95).unwrap();
+    let mut block = [[0.0; 2]; 251];
+    callback(&mut null, &mut block);
+    assert_eq!(live.visual_telemetry().frame, 0);
+    callback(&mut null, &mut block[..5]);
+    assert_eq!(live.visual_telemetry().frame, VISUAL_HOP as u64);
+    for _ in 0..30 {
+        callback(&mut null, &mut block);
+    }
+    let held = live.visual_telemetry();
+    assert_eq!(
+        held.flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE),
+        AUDIBLE_E8 | AUDIBLE_BRIDGE
+    );
+    assert_eq!(held.light_depth, [0.65, 0.23]);
+    assert!(held.slow.into_iter().any(|x| x > 0.01));
+    assert!(held.v.into_iter().all(|v| (0.0..=1.0).contains(&v)));
+    assert!(
+        held.master
+            .into_iter()
+            .any(|[e, p, c]| e > 0.01 && p.abs() < 1e-3 && c > 0.99)
+    );
+    live.note_off("sing", 69).unwrap();
+    for _ in 0..16 {
+        callback(&mut null, &mut block);
+    }
+    let released = live.visual_telemetry();
+    assert!(
+        (held.frame..released.frame).contains(&released.release_frame),
+        "{released:?}"
+    );
+    live.watch_visual_track(Some("idle"));
+    live.play().unwrap();
+    for _ in 0..3 {
+        callback(&mut null, &mut block);
+    }
+    let fallback = live.visual_telemetry();
+    assert_ne!(fallback.watch_generation, released.watch_generation);
+    assert_eq!(fallback.flags, VISUAL_RUNNING);
+    assert_eq!(fallback.release_frame, u64::MAX);
+}

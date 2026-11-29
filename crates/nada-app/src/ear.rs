@@ -105,12 +105,17 @@ impl Ear {
 impl Studio {
     pub(crate) fn ear_strip(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(strong("Ear — Tik wat je hoorde", 13.));
-            let arm = ui.link(if self.ear.armed {
-                "Gewapend · T"
-            } else {
-                "Wapen T"
-            });
+            let arm = crate::glyphs::button(
+                ui,
+                crate::glyphs::Glyph::Ear,
+                if self.ear.armed {
+                    "Ear · T gewapend"
+                } else {
+                    "Ear · T"
+                },
+                self.ear.armed,
+                f32::from(!self.ear.taps.is_empty()),
+            );
             self.note_hover(
                 &arm,
                 "Ear",

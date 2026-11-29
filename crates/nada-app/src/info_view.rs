@@ -76,11 +76,8 @@ impl Studio {
 
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let info = ui.link(if self.info_view {
-                RichText::new("? Info").color(GOLD)
-            } else {
-                RichText::new("? Info").color(MUTED)
-            });
+            use crate::glyphs::{self, Glyph};
+            let info = glyphs::button(ui, Glyph::Info, "Info", self.info_view, 0.0);
             if info.clicked() {
                 self.toggle_info_view();
             }
@@ -91,7 +88,26 @@ impl Studio {
                 Some("F1"),
             );
             ui.separator();
-            if ui.link("Agent Nada").clicked() {
+            let thinking = self.ask_job.is_some() || self.obsidian.agent_busy();
+            let activity = if thinking {
+                self.position.field.phase_x.abs().clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let agent = glyphs::button(
+                ui,
+                Glyph::AgentNada,
+                "Agent Nada",
+                self.agent_open,
+                activity,
+            );
+            self.note_hover(
+                &agent,
+                "Agent Nada",
+                "Vraag om advies of laat een bewerkbaar voorstel maken.",
+                None,
+            );
+            if agent.clicked() {
                 self.agent_open = !self.agent_open;
                 self.agent_focus = self.agent_open;
             }

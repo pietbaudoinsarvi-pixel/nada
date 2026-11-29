@@ -695,3 +695,44 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 143
 
 > Oh als je tijd over hebt: Ik denk dat we met onze huidige tech ook die 15 nummers/stijlen/artiesten veel beter kunnen capturen in hun essentie. Ga daar diep op in hoe we dat gaan doen als informatielaag die je hele nummer beinvloed. doe de estaffette en bouw nadat je klaar bent
+
+
+### 144 · 2026-11-29
+
+You are building **Slice 3C** of Nada Shesha — the crowning visual, iconic, percussive, and essence layer! Read BOTH design specs first:
+- `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/scratch/visuals_icons_collab.md`
+- `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/scratch/songkit_essence_relay.md`
+Strictly follow `SPEC.md`: minimalist, serene, zero clutter, zero allocations on the audio thread, always `egui::Id::unique(...)` (NEVER `Id::new`), and NEVER mention any painter's personal name anywhere!
+
+Implement cleanly across `nada-core` and `nada-app`:
+
+1. **Wait-Free Triple-Buffer `VisualTelemetry` (`crates/nada-core/src/live.rs`, `engine.rs`, `devices/e8.rs`, `devices/bridge.rs`)**:
+   - Add `#[repr(C)] #[derive(Clone, Copy)] pub struct VisualTelemetry` (verified `<= 2048` bytes via const assert!) with the exact fields from Astra's contract: `frame`, `watch_generation`, `release_frame` (`u64::MAX` when absent), `flags` (bit 0 = audible E8, bit 1 = audible Bridge, bit 2 = running), `rms_history: [f32; 64]`, `master: [[f32; 3]; 16]` (16-band energy, cross-phase, coherence computed zero-alloc on master!), `slow: [f32; 16]`, `theta: [f32; 16]`, `v: [f32; 32]` (Gray-Scott cells from active E8!), `field: [f32; 6]`, `light_depth: [f32; 2]`, `body_energy: [f32; 2]`, `felt_damage_turing: [f32; 3]`.
+   - Implement the exact 3-slot wait-free single-producer/single-consumer triple buffer using one `AtomicU8` (`swap(writer | 4, AcqRel)` — ZERO alloc, ZERO locks, ZERO retries!), publishing every 256 output frames on the audio callback, and exposing `pub fn visual_telemetry(&self) -> VisualTelemetry` on `Live`!
+   - Also keep `tests/realtime.rs` passing with **0 allocator calls** while telemetry publishes!
+
+2. **3 Signature Live Physics Sound Visualizations (`crates/nada-app/src/visuals.rs`)**:
+   - Pure 2D `egui::Painter`, zero allocations on audio thread, zero repaints when hidden or idle, serene obsidian + warm bone/ash/saffron palette (ember ONLY when a Turing cell saturates `V > 0.9`!), capped cleanly for a 2 GB VRAM laptop at 60 FPS:
+     - **Weinreich Seal**: draws recent release strokes (log time 0..4s, dB −60..0, width drying 2.5px → 0.5px, max 6 fading strokes, 1 hairline at -60 dB) with UI-side two-slope least-squares **knee detection** placing ONE saffron Seed dot where the two-stage aftersound bloom takes over!
+     - **Chimera Knot**: plots the 16 Kuramoto phases `theta_k - psi` (rotating reference when `r >= 0.25`, absolute below threshold; locked core at `0.55 R` in bone, drifting halo at `R` in ash, plus ONE center needle of length `r * R`; falls back seamlessly to real 16-band master cross-phase coherence when E8 is inactive!).
+     - **Horizon**: single living horizon line whose height reflects the exact `engine.rs` depth/light law (`Day` high ↔ `Night` low), with **32 vertical 1 px Gray-Scott Turing hairlines** (`V_j * slow_{j/2}`) rising above + Bridge two-body ticks below (or 16 master band energies when E8 is inactive!).
+   - Provide a clean toggleable **"Klankbeeld"** (`Visuals`) strip/drawer accessible cleanly in **Studio**, **Guide**, and **Kweek** (with full **Info View (`note_hover`)** explanations for Weinreich Seal, Chimera Knot, and Horizon!).
+
+3. **14 Pixel-Snapped Iconic Semantic Vector Glyphs (`crates/nada-app/src/glyphs.rs`)**:
+   - Implement `pub(crate) enum Glyph { Play, Stop, Stilte, Kweek, Guide, Studio, E8, Bridge, Depth, DayNight, OrganismKeys, Ear, PaintingWalk, AgentNada, Info }` and `pub(crate) fn paint_glyph(p: &egui::Painter, rect: egui::Rect, glyph: Glyph, state: GlyphState, live: f32)` using Astra + Opus's exact 16×16 pixel-snapped logical-unit recipes (1 logical px strokes, crisp `2×2` Seed dot, Ember strictly on `Stilte`, smooth continuous `DayNight` crescent, live telemetry micro-response!).
+   - Wire these iconic semantic glyphs cleanly onto the primary navigation & transport buttons across **Start, Kweek, Guide, Studio, and the bottom status bar** (`Play/Stop`, `Stilte/Panic`, `Guide`, `Kweek`, `Studio`, `E8`, `Organism Keys`, `Day/Night`, `Agent Nada`, `? Info`, `Ear`, `Painting Walk`, `Klankbeeld`) so the entire app immediately gains unmistakable bespoke instrument character without ANY clutter!
+
+4. **15-Songkit Whole-Piece Essence Information Layer + E8 Drum Warp + `apply_e8_composition_arc` (`crates/nada-core/src/songkits.rs`, `crates/nada-core/src/rigs.rs`, `crates/nada-app/src/songkits_ui.rs`, `crates/nada-app/src/kweek.rs`, `crates/nada-agent/assistant.md`)**:
+   - Implement the exact 15-kit `SongKitEssence` table, `TrackRole` inference, pure `blend_essences(&[(SongKitId, f64)]) -> Result<EssencePlan, String>` (all 5 E8 dot cases `-1, 0, +1, -2, +2` + 3-way permutation-invariant blending!), and pure non-destructive `drape_songkit_essence(project: &Project, plan: &EssencePlan, strength: f64, overrides: &BTreeMap<String, TrackRole>) -> Result<Project, String>` from Astra/Fable/Opus's exact verified spec!
+   - Implement `pub fn apply_e8_drum_warp(project: &mut Project, track: &str, root: u8, turing: f64, chimera: f64) -> Result<String, String>` (warps `drums`/`kit`/`kala` tracks through `e8` + `bridge` while preserving all pad mappings and note text!) and `pub fn apply_e8_composition_arc(project: &mut Project, track: &str, home_root: u8, bars: usize) -> Result<String, String>` (writes a macro-form E8 arc `[home, antipode, coxeter_next, home]` / Quasicrystal progression to `fx.<name>.root` + optional Osho tide threshold!).
+   - Wire a clean **"Drapeer Essentie (Heel Stuk)"** strength slider & 1-click button into `songkits_ui.rs` and `kweek.rs` (plus **"E8 Drum Warp"** & **"E8 Compositieboog"** actions in Kweek `Rhythm`/`Form` with full Info View tooltips!), and update `crates/nada-agent/assistant.md` so Agent Nada knows the 15 Songkit Essences, E8 Drum Warp, `apply_e8_composition_arc`, and the 3 live physics visualizations!
+
+5. **Tests & Quality Gate**:
+   - Add all acceptance tests from Astra's specs:
+     - `VisualTelemetry` size `<= 2048`, triple-buffer wait-free publish/read round-trip, zero allocations in `tests/realtime.rs`!
+     - Weinreich two-slope knee detector unit test (finds exact knee on synthetic two-stage decay, omits seed on single exponential)!
+     - All 15 `SongKitEssence` rows: unique `(RootId, BridgeProfile, FormAlgo)`, `strength == 0.0` returns bit-identical `Project` & `to_text()`, pitch multiset & `sounds` strictly preserved at every strength, finite audible render difference (`RMS(wet-dry)/RMS(dry) > 0.05`) on a bare 4-bar ostinato!
+     - `blend_essences`: all 5 E8 dot cases (`-1, 0, +1, -2, +2`) and 3-way permutation invariance!
+     - `apply_e8_drum_warp` on both `drums` (pads 36/38) and `kit`, and `apply_e8_composition_arc` (`[15, 12, 5, 15]` round-trip + atomic rejection of root `240`)!
+     - `glyphs.rs` smoke test painting all 15 glyphs cleanly in headless egui without panic!
+   - Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app`!

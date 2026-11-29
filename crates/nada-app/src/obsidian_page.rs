@@ -582,7 +582,8 @@ impl Studio {
 
     fn start_project_links(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            let kweek = ui.link("Naar Kweek →");
+            let kweek =
+                crate::glyphs::button(ui, crate::glyphs::Glyph::Kweek, "Naar Kweek", false, 0.0);
             self.note_hover(
                 &kweek,
                 "Kweek",

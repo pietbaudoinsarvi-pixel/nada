@@ -174,6 +174,8 @@ pub(crate) struct Bridge {
     wedge: f32,
     released: bool,
     primed: bool,
+    release_age: Option<u64>,
+    damage: f32,
 }
 
 impl Bridge {
@@ -193,7 +195,31 @@ impl Bridge {
             wedge: 0.0,
             released: false,
             primed: false,
+            release_age: None,
+            damage: 0.0,
         }
+    }
+
+    pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
+        if self.values[Slot::mix as usize] <= 1e-6 {
+            return false;
+        }
+        let energy = std::array::from_fn(|body| {
+            self.channels
+                .iter()
+                .flat_map(|channel| channel.bodies[body])
+                .map(Mode::energy)
+                .sum::<f32>()
+        });
+        if let Some(age) = self.release_age
+            && age <= 4 * u64::from(crate::SAMPLE_RATE)
+        {
+            out.release_frame = out.frame.saturating_sub(age);
+        }
+        out.body_energy = energy;
+        out.felt_damage_turing[0] = self.wedge;
+        out.felt_damage_turing[1] = self.damage;
+        energy.iter().any(|&x| x > 1e-10)
     }
 
     fn controls(&mut self, params: &[f64]) -> Controls {
@@ -254,6 +280,8 @@ impl Bridge {
         let input = input.map(bounded);
         let level = input[0].abs().max(input[1].abs());
         let damage = controls.wear * self.wear(level);
+        self.damage = damage;
+        let was_released = self.released;
         self.fast = zap(self.fast + self.fast_pole * (level - self.fast));
         self.slow = zap(self.slow + self.slow_pole * (level - self.slow));
         if release || (self.slow > 0.002 && self.fast < self.slow * 0.33) {
@@ -261,6 +289,11 @@ impl Bridge {
         } else if level > 0.008 && self.fast >= self.slow * 0.85 {
             self.released = false;
         }
+        self.release_age = if self.released && !was_released {
+            Some(1)
+        } else {
+            self.release_age.map(|age| age.saturating_add(1))
+        };
         let felt = if self.released { controls.release } else { 0.0 };
         self.wedge += self.smooth * (felt - self.wedge);
         let modulator = sidechain.unwrap_or_default().map(bounded);

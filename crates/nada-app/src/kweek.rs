@@ -4,6 +4,7 @@ use crate::{
     creative_preview::{self, SketchJob, sketch_beats},
     dialogs::{self, FileDialogJob},
     e8_constellation::Choice,
+    glyphs::{self, Glyph},
     model::{self, Channel},
     painting_walk::PaintingWalk,
     project_io::Command,
@@ -16,8 +17,8 @@ use nada_core::{
     e8_ontology::{E8NcaField, RootEcosystem, RootId, antipode, neighbors},
     project::{AudioClip, Clip, NoteClip, Setting, parse_tuned_notes},
     rigs::{
-        apply_e8_quasicrystal_rhythm, apply_e8_world, apply_lsystem_melody,
-        apply_organic_neural_layer,
+        apply_e8_composition_arc, apply_e8_drum_warp, apply_e8_quasicrystal_rhythm, apply_e8_world,
+        apply_lsystem_melody, apply_organic_neural_layer,
     },
     songkits::{
         SongKitId, apply_manners_swap_chairs, apply_missed_appointment, extract_songkit_manners,
@@ -1008,6 +1009,9 @@ impl Studio {
                         }
                     }
                 });
+                if matches!(ground, Ground::Rhythm | Ground::Form) {
+                    self.kweek_physics_actions(ui, ground);
+                }
                 if ground == Ground::Form {
                     ui.add_space(10.);
                     self.painting_walk(ui);
@@ -1018,6 +1022,101 @@ impl Studio {
             let source = self.kweek_source();
             match sprout(self.habitat(&source), action) {
                 Ok(offspring) => self.stage_kweek(source, offspring, false),
+                Err(error) => self.error(error),
+            }
+        }
+    }
+
+    fn kweek_physics_actions(&mut self, ui: &mut Ui, ground: Ground) {
+        let percussion = ground == Ground::Rhythm;
+        let (label, help) = if percussion {
+            (
+                "E8 Drum Warp",
+                "Stuur de bestaande slagen door E8 en Bridge. Alle pads, samples en nootinzetten blijven intact.",
+            )
+        } else {
+            (
+                "E8 Compositieboog",
+                "Schrijf vier wortelwissels over het stuk. De thuiswortel keert via zijn antipode en Coxeter-buur terug, met tussenruimtes uit het quasikristal.",
+            )
+        };
+        let target = self.doc.as_ref().and_then(|doc| {
+            let selected = match &self.track {
+                Some(Channel::Track(name)) => Some(name),
+                _ => None,
+            };
+            let accepts = |name: &&String| {
+                !percussion
+                    || doc.project.tracks[*name]
+                        .instrument
+                        .as_ref()
+                        .is_some_and(|i| matches!(i.kind.as_str(), "drums" | "kit" | "kala"))
+            };
+            selected
+                .filter(accepts)
+                .or_else(|| doc.project.order.iter().find(accepts))
+                .cloned()
+        });
+        let clicked = ui
+            .add_enabled_ui(target.is_some() && !self.pending, |ui| {
+                glyphs::button(ui, Glyph::E8, label, false, self.glyph_motion(Glyph::E8))
+            })
+            .inner;
+        self.note_hover(
+            &clicked,
+            label,
+            help,
+            Some(target.as_deref().unwrap_or(if percussion {
+                "Maak of kies een percussiespoor."
+            } else {
+                "Open een stuk met een spoor."
+            })),
+        );
+        if clicked.clicked()
+            && let Some(target) = target
+        {
+            let source = self.kweek_source();
+            let mut project = source.clone();
+            let root = self.kweek.tone.root.get();
+            let result = if percussion {
+                apply_e8_drum_warp(&mut project, &target, root, 0.65, 0.50)
+            } else {
+                let end = project
+                    .tracks
+                    .values()
+                    .flat_map(|t| &t.clips)
+                    .map(|clip| match clip {
+                        Clip::Audio(c) => c.start_beats + c.length_beats,
+                        Clip::Notes(c) => c.start_beats + c.length_beats,
+                    })
+                    .fold(0.0, f64::max);
+                let bars = ((end / project.beats_per_bar()).ceil() as usize).max(4);
+                apply_e8_composition_arc(&mut project, &target, root, bars)
+            };
+            match result {
+                Ok(_) => self.stage_kweek(source, vec![Offspring { label, project }], false),
+                Err(error) => self.error(error),
+            }
+        }
+        if ground == Ground::Form
+            && self.essence_controls(
+                ui,
+                true,
+                self.doc
+                    .as_ref()
+                    .is_some_and(|doc| !doc.project.tracks.is_empty()),
+            )
+        {
+            let source = self.kweek_source();
+            match self.essence_project(&source, true) {
+                Ok(project) => self.stage_kweek(
+                    source,
+                    vec![Offspring {
+                        label: "Essentie · Heel Stuk",
+                        project,
+                    }],
+                    false,
+                ),
                 Err(error) => self.error(error),
             }
         }
@@ -1335,11 +1434,24 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        let at = render(&mut studio, vec![])["Naar Kweek →"];
+        let at = render(&mut studio, vec![])["Naar Kweek"];
         render(&mut studio, vec![Event::PointerMoved(at)]);
         render(&mut studio, vec![button(at, true)]);
         render(&mut studio, vec![button(at, false)]);
         assert_eq!(studio.main_mode, crate::MainMode::Kweek);
+
+        let at = render(&mut studio, vec![])["Klankbeeld"];
+        render(&mut studio, vec![Event::PointerMoved(at)]);
+        render(&mut studio, vec![button(at, true)]);
+        let entries = render(&mut studio, vec![button(at, false)]);
+        assert!(studio.visuals.open);
+        assert!(entries.contains_key("Weinreich Seal"));
+        assert!(entries.contains_key("Chimera Knot"));
+        assert!(entries.contains_key("Horizon"));
+        render(&mut studio, vec![button(at, true)]);
+        let entries = render(&mut studio, vec![button(at, false)]);
+        assert!(!studio.visuals.open);
+        assert!(!entries.contains_key("Horizon"));
 
         let at = render(&mut studio, vec![])["Hook"];
         render(&mut studio, vec![Event::PointerMoved(at)]);

@@ -1,0 +1,311 @@
+use crate::{Engine, Frame, SAMPLE_RATE};
+use rustfft::{Fft, FftPlanner, num_complex::Complex32};
+use std::{
+    cell::{Cell, UnsafeCell},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, AtomicU64, Ordering::*},
+    },
+};
+
+pub const VISUAL_HOP: usize = 256;
+pub const AUDIBLE_E8: u32 = 1;
+pub const AUDIBLE_BRIDGE: u32 = 2;
+pub const VISUAL_RUNNING: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualTelemetry {
+    /// Monotonic output clock, independent of transport seeks and loops.
+    pub frame: u64,
+    pub watch_generation: u64,
+    pub release_frame: u64,
+    pub flags: u32,
+    /// Oldest to newest. Each entry is one 256-frame stereo master RMS.
+    pub rms_history: [f32; 64],
+    /// RMS energy, L-minus-R phase in radians, and magnitude coherence.
+    pub master: [[f32; 3]; 16],
+    pub slow: [f32; 16],
+    pub theta: [f32; 16],
+    pub v: [f32; 32],
+    pub field: [f32; 6],
+    /// Current light and watched depth.
+    pub light_depth: [f32; 2],
+    pub body_energy: [f32; 2],
+    pub felt_damage_turing: [f32; 3],
+}
+
+const _: () = assert!(size_of::<VisualTelemetry>() <= 2048);
+
+impl Default for VisualTelemetry {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            watch_generation: 0,
+            release_frame: u64::MAX,
+            flags: 0,
+            rms_history: [0.0; 64],
+            master: [[0.0; 3]; 16],
+            slow: [0.0; 16],
+            theta: [0.0; 16],
+            v: [0.0; 32],
+            field: [0.0; 6],
+            light_depth: [1.0, 0.0],
+            body_energy: [0.0; 2],
+            felt_damage_turing: [0.0; 3],
+        }
+    }
+}
+
+const DIRTY: u8 = 4;
+
+struct Triple {
+    slots: [UnsafeCell<VisualTelemetry>; 3],
+    middle: AtomicU8,
+    watch: AtomicU64,
+}
+
+// SAFETY: the endpoints are private, non-cloneable, and not shared by reference
+// across threads. Each has exclusive use of its own slot. AcqRel swaps transfer
+// the middle slot to an endpoint while relinquishing its previous slot.
+unsafe impl Sync for Triple {}
+
+pub(super) struct VisualReader {
+    shared: Arc<Triple>,
+    front: Cell<u8>,
+}
+impl VisualReader {
+    pub(super) fn read(&self) -> VisualTelemetry {
+        if self.shared.middle.load(Acquire) & DIRTY != 0 {
+            let back = self.shared.middle.swap(self.front.get(), AcqRel);
+            self.front.set(back & !DIRTY);
+        }
+        // SAFETY: this slot belongs exclusively to the reader until its next swap.
+        unsafe { *self.shared.slots[self.front.get() as usize].get() }
+    }
+
+    pub(super) fn watch(&self, tag: u64) {
+        self.shared.watch.store(tag, Release);
+    }
+
+    pub(super) fn watched_slot(&self) -> u32 {
+        self.shared.watch.load(Relaxed) as u32
+    }
+}
+
+pub(super) struct VisualWriter {
+    shared: Arc<Triple>,
+    back: u8,
+    spectrum: MasterBands,
+    frame: u64,
+    rms: [f32; 64],
+    sum_sq: f32,
+}
+
+pub(super) fn watch_tag(generation: u32, slot: u32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(slot)
+}
+
+pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
+    let shared = Arc::new(Triple {
+        slots: std::array::from_fn(|_| UnsafeCell::new(VisualTelemetry::default())),
+        middle: AtomicU8::new(1),
+        watch: AtomicU64::new(watch_tag(1, 0)),
+    });
+    (
+        VisualReader {
+            shared: shared.clone(),
+            front: Cell::new(0),
+        },
+        VisualWriter {
+            shared,
+            back: 2,
+            spectrum: MasterBands::new(),
+            frame: 0,
+            rms: [0.0; 64],
+            sum_sq: 0.0,
+        },
+    )
+}
+
+impl VisualWriter {
+    fn publish(&mut self, value: VisualTelemetry) {
+        // SAFETY: this slot belongs exclusively to the writer until this swap.
+        unsafe { *self.shared.slots[self.back as usize].get() = value };
+        self.back = self.shared.middle.swap(self.back | DIRTY, AcqRel) & !DIRTY;
+    }
+
+    pub(super) fn until_publish(&self) -> usize {
+        VISUAL_HOP - self.frame as usize % VISUAL_HOP
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.rms.fill(0.0);
+        self.sum_sq = 0.0;
+        self.spectrum.clear();
+    }
+
+    #[inline]
+    pub(super) fn observe(&mut self, out: Frame) {
+        self.spectrum.input[self.frame as usize % WINDOW] = Complex32::new(out[0], out[1]);
+        self.sum_sq += out[0] * out[0] + out[1] * out[1];
+        self.frame += 1;
+    }
+
+    pub(super) fn publish_if_due(&mut self, engine: &Engine, generation: u32, running: bool) {
+        if self.until_publish() != VISUAL_HOP {
+            return;
+        }
+        self.rms.rotate_left(1);
+        self.rms[63] = (std::mem::take(&mut self.sum_sq) / (2 * VISUAL_HOP) as f32).sqrt();
+        let tag = self.shared.watch.load(Acquire);
+        let slot = if (tag >> 32) as u32 == generation {
+            tag as u32
+        } else {
+            0
+        };
+        let mut snapshot = VisualTelemetry {
+            frame: self.frame,
+            watch_generation: watch_tag(generation, slot),
+            flags: if running { VISUAL_RUNNING } else { 0 },
+            rms_history: self.rms,
+            master: self.spectrum.measure(self.frame as usize % WINDOW),
+            ..VisualTelemetry::default()
+        };
+        engine.fill_visual_telemetry(slot.checked_sub(1).map(|i| i as usize), &mut snapshot);
+        self.publish(snapshot);
+    }
+}
+
+const WINDOW: usize = 2048;
+struct MasterBands {
+    fft: Arc<dyn Fft<f32>>,
+    scratch: Vec<Complex32>,
+    input: [Complex32; WINDOW],
+    bins: [Complex32; WINDOW],
+    window: [f32; WINDOW],
+    band: [usize; WINDOW / 2],
+    average: [[f32; 4]; 16],
+}
+
+impl MasterBands {
+    fn new() -> Self {
+        let fft = FftPlanner::new().plan_fft_forward(WINDOW);
+        let zero = Complex32::default();
+        Self {
+            scratch: vec![zero; fft.get_inplace_scratch_len()],
+            fft,
+            input: [zero; WINDOW],
+            bins: [zero; WINDOW],
+            window: std::array::from_fn(|i| {
+                0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WINDOW as f32).cos()
+            }),
+            band: std::array::from_fn(|i| {
+                let hz = i as f32 * SAMPLE_RATE as f32 / WINDOW as f32;
+                (15.0 * (hz / 80.0).ln() / (9500.0_f32 / 80.0).ln())
+                    .round()
+                    .clamp(0.0, 15.0) as usize
+            }),
+            average: [[0.0; 4]; 16],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.input.fill(Complex32::default());
+        self.average.fill([0.0; 4]);
+    }
+
+    fn measure(&mut self, next: usize) -> [[f32; 3]; 16] {
+        let mut bands = [[0.0; 4]; 16];
+        if self.input.iter().any(|x| *x != Complex32::default()) {
+            for (i, (bin, w)) in self.bins.iter_mut().zip(self.window).enumerate() {
+                *bin = self.input[(next + i) % WINDOW] * w;
+            }
+            self.fft
+                .process_with_scratch(&mut self.bins, &mut self.scratch);
+            // Recover two real FFTs from a single complex transform.
+            let scale = 1.0 / (WINDOW as f32 * (3.0_f32 / 8.0).sqrt());
+            for k in 1..WINDOW / 2 {
+                let z = self.bins[k];
+                let mirror = self.bins[WINDOW - k].conj();
+                let left = (z + mirror) * (0.5 * scale);
+                let right = (z - mirror) * Complex32::new(0.0, -0.5 * scale);
+                let cross = left * right.conj();
+                for (sum, value) in bands[self.band[k]].iter_mut().zip([
+                    left.norm_sqr(),
+                    right.norm_sqr(),
+                    cross.re,
+                    cross.im,
+                ]) {
+                    *sum += value;
+                }
+            }
+        }
+        std::array::from_fn(|i| {
+            for (avg, now) in self.average[i].iter_mut().zip(bands[i]) {
+                *avg = crate::dsp::zap(*avg + 0.18 * (now - *avg));
+            }
+            let [l, r, re, im] = self.average[i];
+            let energy = (l + r).sqrt();
+            let norm = (l * r).sqrt();
+            if norm > 1e-12 {
+                [energy, im.atan2(re), (re.hypot(im) / norm).min(1.0)]
+            } else {
+                [energy, 0.0, 0.0]
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchanges_the_latest_complete_slot_under_concurrent_writes() {
+        assert!(std::hint::black_box(size_of::<VisualTelemetry>()) <= 2048);
+        let (reader, mut writer) = visual_buffer();
+        assert_eq!(reader.read().release_frame, u64::MAX);
+        writer.publish(VisualTelemetry {
+            frame: 1,
+            rms_history: [1.0; 64],
+            ..Default::default()
+        });
+        assert_eq!(reader.read().frame, 1);
+        assert_eq!(reader.read().rms_history, [1.0; 64]);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for frame in 2..=8192 {
+                    writer.publish(VisualTelemetry {
+                        frame,
+                        rms_history: [frame as f32; 64],
+                        ..Default::default()
+                    });
+                }
+            });
+            let mut last = 0;
+            while last < 8192 {
+                let v = reader.read();
+                assert!(v.frame >= last);
+                assert_eq!(v.rms_history, [v.frame as f32; 64]);
+                last = v.frame;
+            }
+        });
+    }
+
+    #[test]
+    fn real_stereo_quadrature_reports_positive_cross_phase() {
+        let mut bands = MasterBands::new();
+        for (i, sample) in bands.input.iter_mut().enumerate() {
+            let angle = 41.0 * std::f32::consts::TAU * i as f32 / WINDOW as f32;
+            *sample = Complex32::new(angle.cos(), angle.sin());
+        }
+        let data = bands.measure(0);
+        let [energy, phase, coherence] = data
+            .into_iter()
+            .max_by(|a, b| a[0].total_cmp(&b[0]))
+            .unwrap();
+        assert!(energy > 0.2 && coherence > 0.995);
+        assert!((phase - std::f32::consts::FRAC_PI_2).abs() < 0.01);
+    }
+}

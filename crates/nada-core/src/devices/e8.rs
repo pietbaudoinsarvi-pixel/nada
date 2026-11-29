@@ -460,6 +460,7 @@ pub(crate) struct E8 {
     field: Turing,
     control_left: u32,
     field_left: u32,
+    visual_mix: f32,
 }
 
 impl E8 {
@@ -478,6 +479,7 @@ impl E8 {
             field: Turing::default(),
             control_left: 0,
             field_left: 0,
+            visual_mix: 0.0,
         }
     }
 
@@ -495,6 +497,18 @@ impl E8 {
         self.memory = Sympathy::default();
         self.control_left = 0;
         self.field_left = 0;
+        self.visual_mix = 0.0;
+    }
+
+    pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
+        if self.visual_mix <= 0.0 || !self.bands.iter().any(|band| band.slow > 1e-5) {
+            return false;
+        }
+        out.slow = std::array::from_fn(|i| self.bands[i].slow);
+        out.theta = std::array::from_fn(|i| self.bands[i].theta);
+        out.v = self.field.cells.map(|cell| cell[1]);
+        out.felt_damage_turing[2] = out.v.iter().copied().fold(0.0, f32::max);
+        true
     }
 
     fn axes(&mut self, root: RootId, target: RootId, morph: f32, drift: f32) -> ([f32; 8], f32) {
@@ -529,6 +543,7 @@ impl E8 {
         // dry midpoint. The fade completes below either calibration anchor.
         let dry_edge = (magnitude * 8.0).min(1.0);
         let mix = param(Slot::mix) * dry_edge * dry_edge * (3.0 - 2.0 * dry_edge);
+        self.visual_mix = mix;
         let input = dry.map(|x| zap(x).clamp(-4.0, 4.0));
         for band in &mut self.bands {
             band.analyze(input);

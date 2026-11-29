@@ -18,7 +18,7 @@ pub mod songkits;
 pub mod spectral;
 
 pub use audio::{Assets, Frame, Peaks, Waveform};
-pub use engine::{ChannelMeter, Engine};
+pub use engine::{ChannelMeter, Engine, depth_light_db};
 pub use export::{BitDepth, ExportOptions, ExportResult, TailMode, export_all_stems, export_wav};
 pub use history::{commit, commit_if_current, new_project, new_project_from_text, redo, undo};
 pub use project::{Project, TunedNote, describe};

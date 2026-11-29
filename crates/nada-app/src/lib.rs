@@ -6,6 +6,7 @@ pub mod dialogs;
 mod e8_constellation;
 mod ear;
 mod field;
+mod glyphs;
 mod guide;
 mod info_view;
 mod kweek;
@@ -26,6 +27,7 @@ mod stillness;
 mod theme;
 mod timeline;
 mod vibes;
+mod visuals;
 
 use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
@@ -189,6 +191,7 @@ struct Studio {
     audio: Sender<AudioCommand>,
     playback: Receiver<AudioEvent>,
     position: Position,
+    visuals: visuals::Visuals,
     running: bool,
     cue: f64,
     follow: bool,
@@ -323,6 +326,7 @@ impl Studio {
             audio,
             playback,
             position: Position::default(),
+            visuals: visuals::Visuals::default(),
             running: false,
             cue: 0.,
             follow: false,
@@ -810,6 +814,7 @@ impl Studio {
         while let Ok(event) = self.playback.try_recv() {
             match event {
                 AudioEvent::Position(position) => self.position = position,
+                AudioEvent::Visual(visual) => self.visuals.ingest(*visual),
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
                 }
@@ -3715,6 +3720,7 @@ impl eframe::App for Studio {
             .frame(frame(PANEL, 13, 0))
             .show(ui, |ui| self.status_bar(ui));
         if self.stillness_frame(ui) {
+            self.visuals_listen(false);
             self.show_info_view(&ctx);
             self.agent_window(&ctx);
             return;
@@ -3729,6 +3735,9 @@ impl eframe::App for Studio {
                 .exact_size(31.)
                 .frame(frame(PANEL, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
                 .show(ui, |ui| self.main_navigation(ui));
+            self.visuals_drawer(ui);
+        } else {
+            self.visuals_listen(false);
         }
         if self.main_mode == MainMode::Kweek {
             self.kweek_frame(ui);

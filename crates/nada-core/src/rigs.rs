@@ -1,8 +1,8 @@
 //! Authentic Midwest Emo open-tuning chord structures (FACGCE, DAEAC#E, m11, biting maj7/min2
 //! clusters), analog upper/lower overtone stacks into Neural Amp, and chopped chord samplers.
 
-use crate::e8_ontology::{RootId, lsystem_grow, quasicrystal_walk};
-use crate::project::{AudioClip, Clip, Device, NoteClip, Project, Setting, Track};
+use crate::e8_ontology::{RootId, antipode, coxeter_next, lsystem_grow, quasicrystal_walk};
+use crate::project::{AudioClip, Clip, Device, NoteClip, Project, Setting, TidePoint, Track};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -448,7 +448,7 @@ fn unit(value: f64) -> f64 {
     }
 }
 
-fn device(kind: &str, knobs: &[(&str, f64)], choices: &[(&str, &str)]) -> Device {
+pub(crate) fn device(kind: &str, knobs: &[(&str, f64)], choices: &[(&str, &str)]) -> Device {
     Device {
         name: crate::devices::spec(kind)
             .filter(|spec| spec.is_effect())
@@ -651,7 +651,7 @@ fn checked_e8_root(root: u8) -> Result<RootId, String> {
     RootId::new(root).ok_or_else(|| format!("E8 root {root} must be an integer in 0..239"))
 }
 
-fn e8_device(root: RootId, turing: f64, chimera: f64) -> Device {
+pub(crate) fn e8_device(root: RootId, turing: f64, chimera: f64) -> Device {
     device(
         "e8",
         &[
@@ -682,22 +682,118 @@ pub fn apply_e8_world(
         existing.params.append(&mut insert.params);
         return Ok(existing.name.clone().unwrap_or_else(|| "e8".to_owned()));
     }
+    Ok(append_named_fx(rack, insert))
+}
+
+pub(crate) fn append_named_fx(rack: &mut Vec<Device>, mut insert: Device) -> String {
+    let base = insert.name.as_deref().unwrap_or(&insert.kind);
     let name = (1..)
         .map(|i| {
             if i == 1 {
-                "e8".to_owned()
+                base.to_owned()
             } else {
-                format!("e8_{i}")
+                format!("{base}_{i}")
             }
         })
         .find(|name| !rack.iter().any(|fx| fx.name.as_ref() == Some(name)))
-        .unwrap();
+        .expect("a finite rack has an available name");
     insert.name = Some(name.clone());
     rack.push(insert);
-    Ok(name)
+    name
 }
 
-fn clip_end(track: &Track) -> f64 {
+/// Add two inserts after the existing percussion instrument and rack.
+pub fn apply_e8_drum_warp(
+    project: &mut Project,
+    track: &str,
+    root: u8,
+    turing: f64,
+    chimera: f64,
+) -> Result<String, String> {
+    let root = checked_e8_root(root)?;
+    if !(0.0..=1.0).contains(&turing) || !(0.0..=1.0).contains(&chimera) {
+        return Err("Turing and Chimera must be between 0 and 1".into());
+    }
+    let mut candidate = project.clone();
+    let drums = candidate
+        .tracks
+        .get_mut(track)
+        .ok_or_else(|| format!("No track named {track:?}"))?;
+    if !drums
+        .instrument
+        .as_ref()
+        .is_some_and(|d| matches!(d.kind.as_str(), "drums" | "kit" | "kala"))
+    {
+        return Err(format!("{track:?} needs a drums, kit or kala instrument"));
+    }
+    let e8 = append_named_fx(&mut drums.fx, e8_device(root, turing, chimera));
+    let bridge = append_named_fx(&mut drums.fx, wood_bridge(48, 0.52, 0.66, 0.26));
+    candidate.validate()?;
+    *project = candidate;
+    Ok(format!("{track} · {e8} → {bridge} (E8 {})", root.get()))
+}
+
+/// Write four discrete root changes at quasicrystal-spaced positions.
+pub fn apply_e8_composition_arc(
+    project: &mut Project,
+    track: &str,
+    home_root: u8,
+    bars: usize,
+) -> Result<String, String> {
+    let home = checked_e8_root(home_root)?;
+    if bars == 0 {
+        return Err("An E8 composition arc needs at least one bar".into());
+    }
+    let mut candidate = project.clone();
+    let duration = bars as f64 * project.beats_per_bar();
+    let return_at = if bars == 1 {
+        0.75 * duration
+    } else {
+        duration - project.beats_per_bar()
+    };
+    let track_data = candidate
+        .tracks
+        .get_mut(track)
+        .ok_or_else(|| format!("No track named {track:?}"))?;
+    let mut e8 = e8_device(home, 0.30, 0.35);
+    e8.params.insert("drift".into(), Setting::Number(0.0));
+    let name = append_named_fx(&mut track_data.fx, e8);
+    let rhythm = quasicrystal_walk(home, 4, 0.5);
+    let roots = [home, antipode(home), coxeter_next(home), home];
+    track_data.automation.insert(
+        format!("fx.{name}.root"),
+        rhythm
+            .iter()
+            .zip(roots)
+            .map(|(event, root)| {
+                (
+                    return_at * event.onset_beats / rhythm[3].onset_beats,
+                    Setting::Number(f64::from(root.get())),
+                )
+            })
+            .collect(),
+    );
+    if candidate.tide.is_empty() {
+        candidate.tide = [(0.0, 0.25, false), (0.62, 0.80, true), (1.0, 0.25, false)]
+            .map(|(fraction, value, snap)| TidePoint {
+                beat: duration * fraction,
+                value,
+                snap,
+            })
+            .to_vec();
+    }
+    candidate.validate()?;
+    *project = candidate;
+    Ok(format!(
+        "{track} · E8 {} → {} → {} → {}",
+        roots[0].get(),
+        roots[1].get(),
+        roots[2].get(),
+        roots[3].get()
+    ))
+}
+
+pub(crate) fn clip_end(track: &Track) -> f64 {
     track
         .clips
         .iter()
@@ -789,6 +885,8 @@ fn append_phrase(
     Ok(())
 }
 
+pub(crate) const MAX_WRITTEN_E8_BARS: usize = 4096;
+
 /// Append a quasiperiodic onset phrase. An audio-only track repeats slices of
 /// its first recording, while an instrument track revoices its seed pitches.
 pub fn apply_e8_quasicrystal_rhythm(
@@ -803,7 +901,7 @@ pub fn apply_e8_quasicrystal_rhythm(
         .get(track)
         .ok_or_else(|| format!("No track named {track:?}"))?;
     // Composition helpers write editable events, with a bounded per-edit event budget.
-    if !(1..=4096).contains(&bars) {
+    if !(1..=MAX_WRITTEN_E8_BARS).contains(&bars) {
         return Err("Quasicrystal rhythm needs 1..4096 four-beat bars".into());
     }
     let start = clip_end(target);

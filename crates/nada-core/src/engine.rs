@@ -313,6 +313,11 @@ enum TideFxWarp {
     },
 }
 
+/// Depth/Light attenuation used by the audio strip and the live Horizon.
+pub fn depth_light_db(depth: f64, light: f64) -> f64 {
+    -10.0 * depth - 18.0 * (1.0 - light) * (1.0 - depth / 0.45).max(0.0)
+}
+
 struct TrackDepth {
     depth: f64,
     gain: Ramp,
@@ -334,8 +339,7 @@ impl TrackDepth {
     }
 
     fn gain_at(depth: f64, light: f64) -> f64 {
-        let surface = (1.0 - depth / 0.45).max(0.0);
-        amplitude(-10.0 * depth - 18.0 * (1.0 - light) * surface)
+        amplitude(depth_light_db(depth, light))
     }
 
     fn process(&mut self, frame: Frame) -> Frame {
@@ -1375,6 +1379,7 @@ pub struct Engine {
     tide_hop: u8,
     cached_global_tide: f64,
     last_tide: f32,
+    light: f64,
     source_chaos: Vec<Option<f64>>,
     attractor: NeuralAttractor,
     field_warp: FieldWarpMatrix,
@@ -1552,6 +1557,7 @@ impl Engine {
             tide_hop: 0,
             cached_global_tide: init_tide,
             last_tide: init_tide as f32,
+            light: project.light,
             tide: project.tide.clone(),
             source_chaos: vec![None; track_count],
             attractor: NeuralAttractor::new(),
@@ -1617,6 +1623,7 @@ impl Engine {
         }
     }
     pub(crate) fn light(&mut self, light: f64) {
+        self.light = light;
         for source in &mut self.sources {
             if let Some(depth) = &mut source.strip.depth {
                 depth
@@ -1728,6 +1735,67 @@ impl Engine {
     pub fn field_telemetry(&self) -> FieldTelemetry {
         self.attractor.telemetry()
     }
+    pub(crate) fn fill_visual_telemetry(
+        &self,
+        watch: Option<usize>,
+        out: &mut crate::live::VisualTelemetry,
+    ) {
+        let ft = self.field_telemetry();
+        out.field = [
+            ft.flux,
+            ft.predictability,
+            ft.pause_depth,
+            ft.chaos_pull,
+            ft.phase_x,
+            ft.phase_y,
+        ];
+        out.light_depth[0] = self.light as f32;
+        let solo = self.sources.iter().any(|s| s.strip.mixer.solo());
+        let audible = |i: usize, s: &Strip| {
+            !s.mixer.muted()
+                && self.stem.is_none_or(|stem| stem == i)
+                && (!solo || s.mixer.solo() || self.stem.is_some())
+        };
+        let chosen = watch.filter(|&i| i < self.sources.len()).or_else(|| {
+            self.sources
+                .iter()
+                .enumerate()
+                .filter(|(i, source)| audible(*i, &source.strip))
+                .max_by_key(|(i, source)| {
+                    let physics = source
+                        .strip
+                        .effects
+                        .iter()
+                        .zip(&source.strip.bypassed)
+                        .filter(|(_, (off, _))| !off)
+                        .fold(0, |kinds, (fx, _)| kinds | fx.dsp.visual_kind());
+                    let signal = self.peaks[*i][0].max(self.peaks[*i][1]) > 1e-5;
+                    (
+                        signal && physics & crate::live::AUDIBLE_E8 != 0,
+                        signal && physics & crate::live::AUDIBLE_BRIDGE != 0,
+                        signal,
+                        physics != 0,
+                        std::cmp::Reverse(*i),
+                    )
+                })
+                .map(|(i, _)| i)
+        });
+        let Some(i) = chosen else {
+            return;
+        };
+        let strip = &self.sources[i].strip;
+        out.light_depth[1] = strip.depth.as_ref().map_or(0.0, |d| d.depth as f32);
+        if self.panic_idle || self.master.mixer.muted() || !audible(i, strip) {
+            return;
+        }
+        for (fx, (bypass, _)) in strip.effects.iter().zip(&strip.bypassed) {
+            let flag = fx.dsp.visual_kind();
+            if flag != 0 && !bypass && out.flags & flag == 0 && fx.dsp.fill_visual(out) {
+                out.flags |= flag;
+            }
+        }
+    }
+
     pub fn meter_peaks(&self) -> (&[Frame], Frame) {
         (&self.peaks, self.master_peak)
     }

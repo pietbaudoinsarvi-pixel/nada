@@ -8,7 +8,7 @@ use eframe::egui::Context;
 use nada_core::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
-    live::{self, Input, Live},
+    live::{self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, Live, VisualTelemetry},
 };
 use std::{
     collections::BTreeMap,
@@ -52,6 +52,7 @@ pub enum AudioCommand {
     Metronome(Option<f64>),
     /// Read gain reduction for these named effects on this channel.
     Watch(Option<Channel>, Vec<String>),
+    Visuals(bool),
     /// Capture the last few seconds of master output (Shesha remainder).
     CaptureRemainder(f32),
     /// Drop a stone into a Kala track's pool at x, y (0..1, y down) with a velocity.
@@ -78,10 +79,12 @@ pub struct Position {
     pub kala: Option<Box<KalaSnapshot>>,
     /// Live neural attractor telemetry (`flux`, `predictability`, `pause_depth`, `chaos_pull`, `phase_x`, `phase_y`).
     pub field: nada_core::field_warp::FieldTelemetry,
+    pub glyph_motion: [u8; 3],
 }
 
 pub enum Event {
     Position(Position),
+    Visual(Box<VisualTelemetry>),
     Note(String, Pitch, Option<f64>, f64),
     Light(std::path::PathBuf, f64),
     Devices(live::Devices, Vec<String>),
@@ -120,7 +123,7 @@ pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
             }
-            if last.elapsed() >= Duration::from_millis(16) {
+            if last.elapsed() >= Duration::from_secs_f64(1.0 / 60.0) {
                 if let Err(e) = audio.tick(&emit) {
                     emit(Event::Error(e));
                 }
@@ -194,6 +197,9 @@ struct Audio {
     metronome: Option<Metronome>,
     watch: Option<(Channel, Vec<String>)>,
     scratch: Vec<Frame>,
+    visual_on: bool,
+    visual_previous: Option<VisualTelemetry>,
+    visual_sent: Option<Instant>,
 }
 
 impl Audio {
@@ -275,6 +281,13 @@ impl Audio {
                 } else if let Some(light) = self.light_override {
                     self.live.as_mut().unwrap().set_light(light)?;
                 }
+                self.live
+                    .as_ref()
+                    .unwrap()
+                    .watch_visual_track(self.selected.as_deref());
+                if reset {
+                    self.visual_previous = None;
+                }
                 self.set_loop()?;
             }
             AudioCommand::Setup(prefs) => {
@@ -341,7 +354,17 @@ impl Audio {
                 let channels = Input::channel_count(input.as_deref());
                 emit(Event::InputChannels(input, channels));
             }
-            AudioCommand::Select(track) => self.selected = track,
+            AudioCommand::Select(track) => {
+                self.selected = track;
+                if let Some(live) = &self.live {
+                    live.watch_visual_track(self.selected.as_deref());
+                }
+            }
+            AudioCommand::Visuals(on) => {
+                self.visual_on = on;
+                self.visual_previous = None;
+                self.visual_sent = None;
+            }
             AudioCommand::Key(pitch, value) => self.key(0, pitch, value, emit),
             AudioCommand::ComputerKey(pitch, value) => self.key(1, pitch, value, emit),
             AudioCommand::Midi(source, pitch, value) => self.key(source, pitch, value, emit),
@@ -797,6 +820,35 @@ impl Audio {
             .or(self.monitor_input.as_ref())
             .map(Input::input_peaks);
         if let Some(live) = &self.live {
+            let visual = live.visual_telemetry();
+            let rms = visual.rms_history[63];
+            if self.visual_on
+                && self
+                    .visual_sent
+                    .is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0 / 60.0)
+            {
+                let active = |v: &VisualTelemetry| {
+                    v.flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE) != 0
+                        || v.rms_history.iter().rev().take(4).any(|r| *r > 1e-4)
+                        || v.master.iter().any(|band| band[0] > 1e-4)
+                        || (v.release_frame != u64::MAX
+                            && v.frame.saturating_sub(v.release_frame)
+                                <= 4 * u64::from(SAMPLE_RATE))
+                };
+                if self.visual_previous.as_ref().is_none_or(|old| {
+                    visual.frame != old.frame
+                        && (active(&visual)
+                            || active(old)
+                            || visual.watch_generation != old.watch_generation
+                            || visual.light_depth != old.light_depth
+                            || visual.flags != old.flags)
+                }) {
+                    self.visual_previous = Some(visual);
+                    self.visual_sent = Some(Instant::now());
+                    emit(Event::Visual(Box::new(visual)));
+                }
+            }
+            let quantize = |v: f32| (32.0 * v.clamp(0.0, 1.0)).round() as u8;
             let master = live.take_meter(None).unwrap_or_default();
             let tracks: Vec<_> = self
                 .tracks
@@ -844,6 +896,11 @@ impl Audio {
                     .and_then(|track| live.take_kala_snapshot(track))
                     .map(Box::new),
                 field: live.field_telemetry(),
+                glyph_motion: [
+                    quantize(visual.slow.into_iter().fold(0.0, f32::max).sqrt()),
+                    quantize(visual.body_energy.into_iter().sum::<f32>().sqrt()),
+                    quantize(2.0 * rms),
+                ],
             };
             let decay = |next: &mut Frame, before: Frame| {
                 for (value, old) in next.iter_mut().zip(before) {

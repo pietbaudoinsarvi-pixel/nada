@@ -7,8 +7,9 @@ use eframe::egui::{
     Align, Align2, Color32, Frame, Layout, RichText, ScrollArea, Stroke, Ui, Vec2, vec2,
 };
 use nada_core::songkits::{
-    InfluenceLayers, SongKitBlendOptions, SongKitId, blend_songkits_with_options,
-    blind_alchemy_slots, curated_blends, mutate_project_parallel_universe, profile,
+    InfluenceLayers, SongKitBlendOptions, SongKitId, blend_essences, blend_songkits_with_options,
+    blind_alchemy_slots, curated_blends, drape_songkit_essence, mutate_project_parallel_universe,
+    profile,
 };
 
 const SONGKIT_CYAN: Color32 = Color32::from_rgb(90, 212, 232);
@@ -23,6 +24,8 @@ pub struct SongKitsState {
     pub osho_threshold: bool,
     pub alchemy_salt: u64,
     pub last_message: Option<String>,
+    essence_strength: f64,
+    kweek_essence: SongKitId,
 }
 
 impl Default for SongKitsState {
@@ -35,11 +38,58 @@ impl Default for SongKitsState {
             osho_threshold: true,
             alchemy_salt: crate::vibes::fresh_salt(),
             last_message: None,
+            essence_strength: 0.65,
+            kweek_essence: SongKitId::CannonsHurricane,
         }
     }
 }
 
 impl Studio {
+    pub(crate) fn essence_controls(&mut self, ui: &mut Ui, kweek: bool, has_tracks: bool) -> bool {
+        let mut apply = false;
+        ui.horizontal_wrapped(|ui| {
+            if kweek {
+                egui::ComboBox::from_id_salt("kweek essence")
+                    .selected_text(profile(self.songkits.kweek_essence).title)
+                    .show_ui(ui, |ui| {
+                        for id in SongKitId::ALL {
+                            ui.selectable_value(&mut self.songkits.kweek_essence, id, profile(id).title);
+                        }
+                    });
+            }
+            let slider = ui.add(egui::Slider::new(&mut self.songkits.essence_strength, 0.0..=1.0)
+                .text("Sterkte").fixed_decimals(2));
+            self.note_hover(&slider, "Sterkte", "Bepaalt hoeveel het stuk overneemt van het licht, de diepte, de resonantie en de vorm van de gekozen Songkit.", None);
+            let enabled = has_tracks && !self.pending && (kweek || !self.songkits.slots.is_empty())
+                && self.songkits.essence_strength > 0.0;
+            let response = ui.add_enabled(enabled, egui::Button::new("Drapeer Essentie (Heel Stuk)"));
+            self.note_hover(&response, "Drapeer Essentie (Heel Stuk)",
+                "Pas de resonantie, het loslaten, licht, diepte en vorm van de Songkit toe op je bestaande sporen. Noten en opnamen blijven behouden.",
+                Some(if kweek { "Luister in de Staging Tray naar Voor en Na en kies Behoud." } else { "Kies één tot drie Songkits. Pas de laag toe in één stap die je kunt terugdraaien." }));
+            apply = response.clicked();
+        });
+        apply
+    }
+
+    pub(crate) fn essence_project(&self, source: &Project, kweek: bool) -> Result<Project, String> {
+        let slots = if kweek {
+            vec![(self.songkits.kweek_essence, 1.0)]
+        } else {
+            self.songkits
+                .slots
+                .iter()
+                .map(|(id, _)| (*id, 1.0))
+                .collect()
+        };
+        let plan = blend_essences(&slots)?;
+        drape_songkit_essence(
+            source,
+            &plan,
+            self.songkits.essence_strength,
+            &Default::default(),
+        )
+    }
+
     /// Centered modal window for Songkits blending in Studio mode.
     pub(crate) fn songkits_window(&mut self, ctx: &Context) {
         if !self.songkits_open {
@@ -100,6 +150,7 @@ impl Studio {
         close_on_blend: bool,
     ) {
         let mut blend_now = false;
+        let mut drape_now = false;
         let mut blind_collide = false;
         let mut mutate_now = false;
         let mut trigger_sample: Option<(String, String)> = None;
@@ -395,6 +446,8 @@ impl Studio {
                             }
                         });
 
+                        drape_now = self.essence_controls(ui, false, !doc.project.tracks.is_empty());
+
                         if let Some(msg) = &self.songkits.last_message {
                             ui.label(RichText::new(format!("● {msg}")).size(11.2).color(SONGKIT_CYAN));
                         }
@@ -495,6 +548,18 @@ impl Studio {
             self.notice(msg.clone());
             if self.main_mode == crate::MainMode::Guide {
                 self.guide.last_applied = Some(msg);
+            }
+        }
+        if drape_now {
+            match self.essence_project(&doc.project, false) {
+                Ok(project) => {
+                    self.stop_guide_audition();
+                    self.edit(doc, project);
+                    let message = "Essentie over het hele stuk gedrapeerd.";
+                    self.songkits.last_message = Some(message.into());
+                    self.notice(message);
+                }
+                Err(error) => self.error(error),
             }
         }
         if blend_now && !self.songkits.slots.is_empty() {

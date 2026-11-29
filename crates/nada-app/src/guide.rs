@@ -1262,13 +1262,14 @@ impl Studio {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = if compact_steps { 5.0 } else { 7.0 };
                     ui.label(strong("GUIDE", 12.5).color(GUIDE_GOLD));
-                    if ui.small_button("▶").on_hover_text("Afspelen · Spatie").clicked() {
+                    use crate::glyphs::{self, Glyph};
+                    if glyphs::icon_button(ui, Glyph::Play, self.running, "Afspelen · Spatie", 0.0).clicked() {
                         self.play(true);
                     }
-                    if ui.small_button("▪").on_hover_text("Stop").clicked() {
+                    if glyphs::icon_button(ui, Glyph::Stop, false, "Stop", 0.0).clicked() {
                         self.transport_stop();
                     }
-                    let silence = ui.small_button("■ Stilte");
+                    let silence = glyphs::button(ui, Glyph::Stilte, "Stilte", false, 0.0);
                     self.note_hover(&silence, "Stilte", "Dempt vastgehouden noten, live invoer en effectstaarten in één gebaar.", Some("Esc"));
                     if silence.clicked() {
                         self.panic_silence();

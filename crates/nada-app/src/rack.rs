@@ -737,6 +737,17 @@ Click to audition · Drop a sound to replace"
             ui.set_min_width(width);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
+                if effect.kind == "bridge" {
+                    use crate::glyphs::{self, Glyph, GlyphState};
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    glyphs::paint_glyph(
+                        ui.painter(),
+                        rect,
+                        Glyph::Bridge,
+                        GlyphState::Idle,
+                        self.glyph_motion(Glyph::Bridge),
+                    );
+                }
                 ui.add(egui::Label::new(strong(pretty(name), 15.)).truncate())
                     .on_hover_text(pretty(name));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -829,11 +840,13 @@ Click to audition · Drop a sound to replace"
                 let mut open = ui
                     .data_mut(|data| data.get_temp::<bool>(id))
                     .unwrap_or(true);
-                let link = ui.link(if open {
-                    "E8 Resonantie-kaart ▾"
-                } else {
-                    "E8 Resonantie-kaart ›"
-                });
+                let link = crate::glyphs::button(
+                    ui,
+                    crate::glyphs::Glyph::E8,
+                    "E8 Resonantie-kaart",
+                    open,
+                    self.glyph_motion(crate::glyphs::Glyph::E8),
+                );
                 self.note_hover(
                     &link,
                     "E8 Resonantie-kaart",

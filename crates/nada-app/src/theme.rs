@@ -188,8 +188,6 @@ pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
 
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    Play,
-    Stop,
     Record,
     Prompt,
 }
@@ -212,21 +210,6 @@ pub fn glyph_button(ui: &mut Ui, glyph: Glyph, active: bool, name: &str) -> egui
 pub fn paint_glyph(ui: &Ui, center: egui::Pos2, glyph: Glyph, color: Color32) {
     let p = ui.painter();
     match glyph {
-        // Optical centering (+1.2 px right) so the Play triangle's visual mass sits dead-center.
-        Glyph::Play => p.add(egui::Shape::convex_polygon(
-            vec![
-                center + vec2(-2.8, -5.),
-                center + vec2(6.2, 0.),
-                center + vec2(-2.8, 5.),
-            ],
-            color,
-            Stroke::NONE,
-        )),
-        Glyph::Stop => p.rect_filled(
-            egui::Rect::from_center_size(center, vec2(8., 8.)),
-            1.,
-            color,
-        ),
         Glyph::Record => p.circle_filled(center, 4.3, color),
         Glyph::Prompt => p.add(egui::Shape::convex_polygon(
             vec![

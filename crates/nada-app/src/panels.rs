@@ -1,5 +1,9 @@
 use super::*;
-use crate::{dialogs, project_io::Staged};
+use crate::{
+    dialogs,
+    glyphs::{self, Glyph as Mark},
+    project_io::Staged,
+};
 use eframe::egui::{
     Align, Color32, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
     TextEdit, pos2,
@@ -217,33 +221,38 @@ impl Studio {
             if self.doc.is_none() && ui.link("Start").clicked() {
                 self.switch_main_mode(MainMode::Studio);
             }
-            for (mode, label, help) in [
+            for (mode, mark, label, help) in [
                 (
                     MainMode::Guide,
+                    Mark::Guide,
                     "Guide",
                     "Bouw je stuk één muzikale stap tegelijk.",
                 ),
                 (
                     MainMode::Studio,
+                    Mark::Studio,
                     "Studio",
                     "Bewerk je arrangement, sporen en effecten.",
                 ),
                 (
                     MainMode::Kweek,
+                    Mark::Kweek,
                     "Kweek",
                     "Kruis lijnen en luister naar hun nakomelingen.",
                 ),
             ] {
-                let color = if mode == self.main_mode { GOLD } else { MUTED };
-                let tab = ui.add_enabled(
-                    self.doc.is_some() || mode == MainMode::Kweek,
-                    egui::Link::new(RichText::new(label).color(color)),
-                );
+                let tab = ui
+                    .add_enabled_ui(self.doc.is_some() || mode == MainMode::Kweek, |ui| {
+                        glyphs::button(ui, mark, label, mode == self.main_mode, 0.0)
+                    })
+                    .inner;
                 self.note_hover(&tab, label, help, None);
                 if tab.clicked() {
                     self.switch_main_mode(mode);
                 }
             }
+            ui.separator();
+            self.visuals_toggle(ui);
         });
     }
 
@@ -383,13 +392,20 @@ impl Studio {
                 if self.main_mode == crate::MainMode::Kweek {
                     if self.doc.is_some() {
                         ui.separator();
-                        let play = glyph_button(ui, Glyph::Play, self.running, "Play · Space");
+                        let play = glyphs::icon_button(ui, Mark::Play, self.running, "Play · Space", 0.0);
                         self.note_hover(&play, "Play", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
                             self.stop_kweek_audition();
                             self.play(!self.running);
                         }
-                        if ui.link("Stilte").clicked() {
+                        let stop = glyphs::icon_button(ui, Mark::Stop, false, "Stop", 0.0);
+                        if stop.clicked() {
+                            self.stop_kweek_audition();
+                            self.transport_stop();
+                        }
+                        let silence = glyphs::button(ui, Mark::Stilte, "Stilte", false, 0.0);
+                        self.note_hover(&silence, "Stilte", "Dempt vastgehouden noten, invoer en effectstaarten.", Some("Esc"));
+                        if silence.clicked() {
                             self.panic_silence();
                         }
                         if ui.link("Undo").clicked() {
@@ -401,7 +417,7 @@ impl Studio {
                             self.enter_stillness();
                         }
                     }
-                    if self.doc.is_none() && self.kweek.is_auditioning() && ui.link("Stop luisteren").clicked() {
+                    if self.doc.is_none() && self.kweek.is_auditioning() && glyphs::button(ui, Mark::Stop, "Stop luisteren", false, 0.0).clicked() {
                         self.stop_kweek_audition();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -420,17 +436,17 @@ impl Studio {
                     return;
                 };
                 ui.separator();
-                let play = glyph_button(ui, Glyph::Play, self.running, "Play · Space");
+                let play = glyphs::icon_button(ui, Mark::Play, self.running, "Play · Space", 0.0);
                 self.note_hover(&play, "Play", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
                 if play.clicked() {
                     self.play(!self.running);
                 }
-                let stop = glyph_button(ui, Glyph::Stop, false, "Stop");
+                let stop = glyphs::icon_button(ui, Mark::Stop, false, "Stop", 0.0);
                 self.note_hover(&stop, "Stop", "Pauzeer het arrangement en keer terug naar het startpunt. Druk nog eens om alle staarten te dempen en naar het begin te gaan.", None);
                 if stop.clicked() {
                     self.transport_stop();
                 }
-                let panic = ui.small_button("■ Stilte");
+                let panic = glyphs::button(ui, Mark::Stilte, "Stilte", false, 0.0);
                 self.note_hover(&panic, "Stilte", "Dempt vastgehouden noten, microfoon en effectstaarten.", Some("Esc of druk tweemaal op Stop."));
                 if panic.clicked() {
                     self.panic_silence();
@@ -461,7 +477,7 @@ impl Studio {
                     self.looping = !self.looping;
                     self.set_loop();
                 }
-                let keys = action(ui, "Organism Keys", self.organism_keys);
+                let keys = glyphs::button(ui, Mark::OrganismKeys, "Organism Keys", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
                 self.note_hover(&keys, "Organism Keys", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
                 if keys.clicked() {
                     self.organism_keys = !self.organism_keys;
@@ -600,7 +616,13 @@ impl Studio {
             .wheel_light
             .map_or(doc.project.light, |(light, _)| light);
         let day = light >= 0.5;
-        let response = ui.link(if day { "Day" } else { "Night" });
+        let response = glyphs::button(
+            ui,
+            Mark::DayNight,
+            if day { "Day" } else { "Night" },
+            !day,
+            (1.0 - light) as f32,
+        );
         self.note_hover(
             &response,
             "Light · Day/Night",
@@ -618,7 +640,8 @@ impl Studio {
         if let Some(Channel::Track(name)) = self.track.clone()
             && let Some(track) = doc.project.tracks.get(&name)
         {
-            let menu = ui.menu_button("Depth", |ui| {
+            let depth_button = glyphs::button(ui, Mark::Depth, "Depth", false, 0.0);
+            egui::Popup::menu(&depth_button).show(|ui| {
                 for (label, depth) in [
                     ("Oppervlak", 0.),
                     ("Ondiep", 0.22),
@@ -636,7 +659,7 @@ impl Studio {
                     }
                 }
             });
-            self.note_hover(&menu.response, "Depth", "Plaats dit spoor verder van het oppervlak. Met meer diepte klinkt het zachter en donkerder en blijft het beter hoorbaar in Night.", None);
+            self.note_hover(&depth_button, "Depth", "Plaats dit spoor verder van het oppervlak. Met meer diepte klinkt het zachter en donkerder en blijft het beter hoorbaar in Night.", None);
         }
     }
 
@@ -1126,11 +1149,12 @@ impl Studio {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 7.;
-                                if glyph_button(
+                                if glyphs::icon_button(
                                     ui,
-                                    if playing { Glyph::Stop } else { Glyph::Play },
+                                    if playing { Mark::Stop } else { Mark::Play },
                                     playing,
                                     &format!("Audition {name}"),
+                                    0.0,
                                 )
                                 .clicked()
                                 {
@@ -1450,11 +1474,12 @@ impl Studio {
                     let seconds = take.frames.len() as f64 / f64::from(nada_core::SAMPLE_RATE);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.;
-                        if glyph_button(
+                        if glyphs::icon_button(
                             ui,
-                            if playing { Glyph::Stop } else { Glyph::Play },
+                            if playing { Mark::Stop } else { Mark::Play },
                             playing,
                             &format!("Audition {}", take.name),
+                            0.0,
                         )
                         .clicked()
                         {

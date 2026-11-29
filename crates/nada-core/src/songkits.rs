@@ -11,6 +11,12 @@
 use crate::project::{Clip, Device, NoteClip, Project, Setting, TidePoint, Track, WarpLink};
 use std::collections::BTreeMap;
 
+mod essence;
+pub use essence::{
+    BridgeProfile, EssencePlan, FormAlgo, ResonanceBlend, SONGKIT_ESSENCES, SongKitEssence,
+    TrackRole, blend_essences, drape_songkit_essence, infer_track_role, songkit_essence,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SongKitId {
     CannonsHurricane,

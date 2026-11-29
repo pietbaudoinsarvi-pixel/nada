@@ -409,10 +409,17 @@ impl Studio {
     pub(crate) fn painting_walk(&mut self, ui: &mut Ui) {
         let mut redraft = false;
         ui.horizontal_wrapped(|ui| {
-            let choose = ui.add_enabled(
-                self.kweek.image_chooser.is_none(),
-                egui::Link::new("Kies beeld"),
-            );
+            let choose = ui
+                .add_enabled_ui(self.kweek.image_chooser.is_none(), |ui| {
+                    crate::glyphs::button(
+                        ui,
+                        crate::glyphs::Glyph::PaintingWalk,
+                        "Kies beeld",
+                        self.kweek.painting.is_some(),
+                        self.kweek.painting.as_ref().map_or(0.0, |walk| walk.pin[0]),
+                    )
+                })
+                .inner;
             self.note_hover(
                 &choose,
                 "Painting Walk",

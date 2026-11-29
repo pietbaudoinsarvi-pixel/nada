@@ -347,11 +347,14 @@ impl Studio {
         }
         if matches!(step, Substep::Timbre | Substep::Layer) {
             use crate::e8_constellation::{Choice, star_root};
-            let map = ui.link(if self.guide.crafter.resonance_open {
-                "E8 Resonantie-kaart ▾"
-            } else {
-                "E8 Resonantie-kaart ›"
-            });
+            use crate::glyphs::{self, Glyph};
+            let map = glyphs::button(
+                ui,
+                Glyph::E8,
+                "E8 Resonantie-kaart",
+                self.guide.crafter.resonance_open,
+                self.glyph_motion(Glyph::E8),
+            );
             self.note_hover(
                 &map,
                 "E8 Resonantie-kaart",

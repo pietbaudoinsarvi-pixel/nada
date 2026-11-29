@@ -1,0 +1,315 @@
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
+use std::f32::consts::{PI, TAU};
+
+pub(crate) const ASH: Color32 = Color32::from_rgb(0x8D, 0x86, 0x7B);
+pub(crate) const BONE: Color32 = Color32::from_rgb(0xE8, 0xE2, 0xD6);
+pub(crate) const SAFFRON: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
+pub(crate) const EMBER: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x3A);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Glyph {
+    Play,
+    Stop,
+    Stilte,
+    Kweek,
+    Guide,
+    Studio,
+    E8,
+    Bridge,
+    Depth,
+    DayNight,
+    OrganismKeys,
+    Ear,
+    PaintingWalk,
+    AgentNada,
+    Info,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GlyphState {
+    Idle,
+    Hover,
+    Active,
+}
+
+pub(crate) fn paint_glyph(p: &Painter, rect: Rect, glyph: Glyph, state: GlyphState, live: f32) {
+    let dpi = p.pixels_per_point();
+    let pixels = dpi.round().max(1.0);
+    let bias = if pixels as u32 % 2 == 1 { 0.5 } else { 0.0 };
+    let snap = |x: f32| ((x * dpi - bias).round() + bias) / dpi;
+    let center = rect.center();
+    let origin = pos2(snap(center.x - 8.0), snap(center.y - 8.0));
+    let raw = |x: f32, y: f32| origin + vec2(x, y);
+    let grid = |x: f32, y: f32| pos2(snap(origin.x + x), snap(origin.y + y));
+    let ink = match state {
+        GlyphState::Idle => ASH,
+        GlyphState::Hover | GlyphState::Active => BONE,
+    };
+    let accent = match state {
+        GlyphState::Active => SAFFRON,
+        _ => ink,
+    };
+    let stroke = Stroke::new(pixels / dpi, ink);
+    let live = if live.is_finite() {
+        live.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let line = |x, y, a, b| p.line_segment([grid(x, y), grid(a, b)], stroke);
+    let curve = |points: Vec<Pos2>| p.add(Shape::line(points, stroke));
+    let arc = |x, y, rx, ry, a: f32, b: f32| {
+        curve(
+            (0..=16)
+                .map(|i| {
+                    let t = a + (b - a) * i as f32 / 16.0;
+                    raw(x + rx * t.cos(), y + ry * t.sin())
+                })
+                .collect(),
+        )
+    };
+    let square = |x, y, side, color| {
+        let q = raw(x, y);
+        let pixel_edge = |v: f32| (v * dpi).round() / dpi;
+        let lo = pos2(pixel_edge(q.x - side * 0.5), pixel_edge(q.y - side * 0.5));
+        let hi = lo + vec2(pixel_edge(side), pixel_edge(side));
+        p.rect_filled(Rect::from_min_max(lo, hi), 0, color)
+    };
+    let seed = |x, y| square(x, y, 2.0, accent);
+    let wave = |start: f32, end: f32, y: f32, height: f32| {
+        curve(
+            (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    raw(start + (end - start) * t, y + (TAU * t).sin() * height)
+                })
+                .collect(),
+        )
+    };
+    match glyph {
+        Glyph::Play => {
+            p.add(Shape::convex_polygon(
+                vec![grid(5., 3.), grid(14., 8.), grid(5., 13.)],
+                accent,
+                Stroke::NONE,
+            ));
+        }
+        Glyph::Stop => {
+            square(8., 8., 8., accent);
+        }
+        Glyph::Stilte => {
+            curve(
+                (0..=16)
+                    .map(|i| {
+                        let t = i as f32 / 16.0;
+                        raw(2. + 9. * t, 8. - (TAU * 1.5 * t).sin() * 3.1 * (1. - t))
+                    })
+                    .collect(),
+            );
+            p.line_segment(
+                [grid(12., 3.), grid(12., 13.)],
+                Stroke::new(stroke.width, EMBER),
+            );
+        }
+        Glyph::Kweek => {
+            p.circle_stroke(raw(6.2, 8.), 3.8, stroke);
+            p.circle_stroke(raw(9.8, 8.), 3.8, stroke);
+            seed(8., 8.);
+        }
+        Glyph::Guide => {
+            line(2., 12., 6., 12.);
+            line(6., 8., 10., 8.);
+            line(10., 4., 14., 4.);
+        }
+        Glyph::Studio => {
+            for y in [4., 8., 12.] {
+                line(2., y, 14., y);
+            }
+            line(8., 2., 8., 14.);
+        }
+        Glyph::E8 => {
+            for i in 0..8 {
+                let t = -PI * 0.5 + TAU * i as f32 / 8.0 + live * TAU / 30.0;
+                let (sin, cos) = t.sin_cos();
+                p.line_segment(
+                    [
+                        grid(8. + 3. * cos, 8. + 3. * sin),
+                        grid(8. + 6. * cos, 8. + 6. * sin),
+                    ],
+                    if i == 0 {
+                        Stroke::new(stroke.width, accent)
+                    } else {
+                        stroke
+                    },
+                );
+            }
+        }
+        Glyph::Bridge => {
+            arc(8., 11., 5., 3., PI, TAU);
+            curve(
+                (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        raw(2. + t * 12., 8. - (PI * t).sin() * 0.5 * live)
+                    })
+                    .collect(),
+            );
+            seed(8., 8.);
+        }
+        Glyph::Depth => {
+            for r in [2., 4., 6.] {
+                arc(8., 6., r, r, 0., PI);
+            }
+        }
+        Glyph::DayNight => {
+            let d = 3.0 * live;
+            let radius = 6.0;
+            if live < 1.0 {
+                p.circle_stroke(
+                    raw(8.0, 8.0),
+                    radius,
+                    Stroke::new(stroke.width, ink.gamma_multiply(1.0 - live)),
+                );
+            }
+            if live > 0.0 {
+                // The two arcs meet where circles separated by d cross.
+                let outer = (-d / (2.0 * radius)).acos();
+                let inner = (d / (2.0 * radius)).acos();
+                let mut points = Vec::with_capacity(33);
+                for (x, start, end, first) in [(8.0, -outer, outer, 0), (8.0 - d, inner, -inner, 1)]
+                {
+                    points.extend((first..=16).map(|i| {
+                        let t = start + (end - start) * i as f32 / 16.0;
+                        raw(x + radius * t.cos(), 8.0 + radius * t.sin())
+                    }));
+                }
+                p.add(Shape::line(
+                    points,
+                    Stroke::new(stroke.width, ink.gamma_multiply(live)),
+                ));
+            }
+        }
+        Glyph::OrganismKeys => {
+            for x in [4., 8., 12.] {
+                line(x, 4., x, 12.);
+            }
+            wave(2., 14., 8., 1.5 + 0.7 * live);
+        }
+        Glyph::Ear => {
+            for r in [3., 6.] {
+                arc(4., 12., r, r, -PI * 0.5, 0.);
+            }
+            seed(11., 5.5 - live);
+        }
+        Glyph::PaintingWalk => {
+            let point = |t: f32| {
+                let u = 1.0 - t;
+                raw(
+                    3.0 * u.powi(3) + 42.0 * u * u * t + 6.0 * u * t * t + 13.0 * t.powi(3),
+                    13.0 * u.powi(3) + 39.0 * u * u * t + 9.0 * u * t * t + 3.0 * t.powi(3),
+                )
+            };
+            curve((0..=20).map(|i| point(i as f32 / 20.)).collect());
+            let mid = point(0.5 + live * 0.06) - origin;
+            seed(mid.x, mid.y);
+        }
+        Glyph::AgentNada => {
+            let half = 2.0 + 0.5 * live;
+            arc(6., 8., half, 5., PI * 0.5, PI * 1.5);
+            arc(10., 8., half, 5., -PI * 0.5, PI * 0.5);
+            seed(8., 8.);
+        }
+        Glyph::Info => {
+            p.circle_stroke(raw(8., 8.), 6., stroke);
+            line(8., 8., 8., 11.);
+            seed(8., 5.);
+        }
+    }
+}
+
+/// A real egui button keeps the label, vector, and keyboard target together.
+pub(crate) fn button(
+    ui: &mut Ui,
+    glyph: Glyph,
+    text: &str,
+    active: bool,
+    live: f32,
+) -> egui::Response {
+    widget(ui, glyph, text, active, live, false)
+}
+
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    glyph: Glyph,
+    active: bool,
+    name: &str,
+    live: f32,
+) -> egui::Response {
+    let response = widget(ui, glyph, "", active, live, true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    response.on_hover_text(name)
+}
+
+fn widget(
+    ui: &mut Ui,
+    glyph: Glyph,
+    text: &str,
+    active: bool,
+    live: f32,
+    framed: bool,
+) -> egui::Response {
+    let id = egui::IdSalt::new("semantic glyph");
+    let atoms = egui::Atom::custom(id, vec2(16., 16.));
+    let layout = if text.is_empty() {
+        egui::Button::new(atoms).min_size(vec2(28., 25.))
+    } else {
+        let label = egui::RichText::new(text).color(if active { SAFFRON } else { BONE });
+        egui::Button::new((atoms, label)).gap(4.).small()
+    };
+    let result = layout.frame(framed).atom_ui(ui);
+    let response = result.response.clone();
+    if let Some(rect) = result.rect(id) {
+        let state = if active {
+            GlyphState::Active
+        } else if response.hovered() || response.has_focus() {
+            GlyphState::Hover
+        } else {
+            GlyphState::Idle
+        };
+        paint_glyph(ui.painter(), rect, glyph, state, live);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_fifteen_paint_and_tessellate_in_headless_egui() {
+        use Glyph::*;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for glyph in [
+                Play,
+                Stop,
+                Stilte,
+                Kweek,
+                Guide,
+                Studio,
+                E8,
+                Bridge,
+                Depth,
+                DayNight,
+                OrganismKeys,
+                Ear,
+                PaintingWalk,
+                AgentNada,
+                Info,
+            ] {
+                let _ = button(ui, glyph, "Luister", true, 0.43);
+            }
+        });
+        out.textures_delta.clear();
+        assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+    }
+}

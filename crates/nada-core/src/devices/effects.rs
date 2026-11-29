@@ -117,6 +117,22 @@ enum State {
 }
 
 impl Effect {
+    pub(crate) fn visual_kind(&self) -> u32 {
+        match self.0 {
+            State::E8(_) => crate::live::AUDIBLE_E8,
+            State::Bridge(_) => crate::live::AUDIBLE_BRIDGE,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
+        match &self.0 {
+            State::E8(fx) => fx.fill_visual(out),
+            State::Bridge(fx) => fx.fill_visual(out),
+            _ => false,
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         match &mut self.0 {
             State::Eq(filters) => *filters = Default::default(),

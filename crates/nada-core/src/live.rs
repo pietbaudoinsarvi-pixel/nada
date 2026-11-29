@@ -1,6 +1,7 @@
 //! Control calls enqueue bounded commands. Only prepared DSP and atomics cross the callback.
 mod device;
 mod input;
+mod visuals;
 use crate::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
@@ -24,6 +25,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use visuals::{AUDIBLE_BRIDGE, AUDIBLE_E8, VISUAL_HOP, VISUAL_RUNNING, VisualTelemetry};
+use visuals::{VisualReader, VisualWriter, visual_buffer};
 
 const BLOCK: usize = 128;
 const COMMANDS: usize = 256;
@@ -233,9 +236,10 @@ struct Deck {
     meters: Meters,
     fx_gr: FxGrMeters,
     kala_gen: u32,
+    visual_gen: u32,
 }
 impl Deck {
-    fn new(engine: Engine, kala_gen: u32) -> Box<Self> {
+    fn new(engine: Engine, kala_gen: u32, visual_gen: u32) -> Box<Self> {
         let meters = Arc::new(
             (0..=engine.track_names().len() + engine.return_meters().0.len())
                 .map(|_| AtomicChannelMeter::default())
@@ -252,6 +256,7 @@ impl Deck {
             fx_gr,
             edit: None,
             kala_gen,
+            visual_gen,
         })
     }
     fn publish(&mut self, audible_master: Frame, master_rms_sq: [f64; 2], block_frames: usize) {
@@ -375,10 +380,12 @@ struct Player {
     position: Arc<AtomicU64>,
     running: bool,
     range: Option<Range<u64>>,
+    visuals: VisualWriter,
 }
 impl Player {
     fn panic(&mut self) {
         self.running = false;
+        self.visuals.clear();
         self.current.engine.panic_silence();
         self.cut = Declick::default();
         for voice in &mut self.auditions {
@@ -483,7 +490,7 @@ impl Player {
     fn render(&mut self, mut frames: &mut [Frame]) {
         while !frames.is_empty() {
             self.commands();
-            let mut n = frames.len().min(BLOCK);
+            let mut n = frames.len().min(BLOCK).min(self.visuals.until_publish());
             let engine = &mut self.current.engine;
             if self.running
                 && let Some(range) = &self.range
@@ -537,7 +544,13 @@ impl Player {
                 let out = safety(mixed);
                 *frame = out;
                 self.remainder.push(out);
+                self.visuals.observe(out);
             }
+            self.visuals.publish_if_due(
+                &self.current.engine,
+                self.current.visual_gen,
+                self.running,
+            );
             self.current.publish(master, master_rms_sq, block.len());
             let ft = self.current.engine.field_telemetry();
             let vals = [
@@ -614,6 +627,8 @@ pub struct Live {
     retired_monitors: Consumer<Consumer<Frame>>,
     position: Arc<AtomicU64>,
     tracks: Vec<(String, bool, bool)>,
+    visuals: VisualReader,
+    visual_gen: u32,
     kala_gen: u32,
     returns: Vec<String>,
     layout: Arc<EditLayout>,
@@ -639,7 +654,8 @@ impl Live {
             .iter()
             .map(|(o, n, _)| (o.clone(), n.clone()))
             .collect();
-        let deck = Deck::new(engine, 1);
+        let deck = Deck::new(engine, 1, 1);
+        let (visuals, visual_writer) = visual_buffer();
         let tracks = Self::tracks(&deck.engine);
         let position = Arc::new(AtomicU64::new(deck.engine.position()));
         let (commands, rx) = RingBuffer::new(COMMANDS);
@@ -660,6 +676,8 @@ impl Live {
             position: position.clone(),
             tracks,
             kala_gen: 1,
+            visuals,
+            visual_gen: 1,
             returns: deck.engine.return_meters().0.to_vec(),
             layout: deck.engine.layout(),
             meters: deck.meters.clone(),
@@ -692,6 +710,7 @@ impl Live {
             position,
             running: false,
             range: None,
+            visuals: visual_writer,
         };
         (live, NullOutput(player))
     }
@@ -873,13 +892,24 @@ impl Live {
         } else {
             self.kala_gen
         };
-        let mut deck = Deck::new(engine, next_gen);
+        let visual_gen = self.visual_gen.wrapping_add(1);
+        let mut deck = Deck::new(engine, next_gen, visual_gen);
         deck.edit = Some(layout.edit_from(&self.layout));
         let meters = deck.meters.clone();
         let fx_gr = deck.fx_gr.clone();
         self.send(Command::Swap(deck))?;
+        let old_slot = self.visuals.watched_slot();
+        let watched = old_slot
+            .checked_sub(1)
+            .and_then(|i| self.tracks.get(i as usize))
+            .and_then(|(name, _, _)| tracks.iter().position(|(n, _, _)| n == name));
         self.layout = layout;
+        self.visual_gen = visual_gen;
         self.tracks = tracks;
+        self.visuals.watch(visuals::watch_tag(
+            visual_gen,
+            watched.map_or(0, |i| i as u32 + 1),
+        ));
         self.kala_gen = next_gen;
         self.returns = returns;
         self.meters = meters;
@@ -988,6 +1018,20 @@ impl Live {
         self.kala.read(kala_tag(self.kala_gen, slot))
     }
     /// Wait-free snapshot of the live Echo-State neural attractor telemetry.
+    /// Follow a named track. With no track selected, prefer audible physics inserts.
+    pub fn watch_visual_track(&self, track: Option<&str>) {
+        let slot = track
+            .and_then(|name| self.tracks.iter().position(|(n, _, _)| n == name))
+            .map_or(0, |i| i as u32 + 1);
+        self.visuals
+            .watch(visuals::watch_tag(self.visual_gen, slot));
+    }
+
+    /// Latest complete callback snapshot. Read on the control thread.
+    pub fn visual_telemetry(&self) -> VisualTelemetry {
+        self.visuals.read()
+    }
+
     pub fn field_telemetry(&self) -> FieldTelemetry {
         let get = |i: usize| f32::from_bits(self.field_telemetry[i].load(Relaxed));
         FieldTelemetry {
