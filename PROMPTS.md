@@ -481,3 +481,9 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 96
 
 > ja en de agent leert ook langzaam je ervaringsniveau en begint dan complexere tips te geven etc maar lekker langzaam ook op commando als je zegt dit is me te beginner of te basic dan schroeft hij het wat op. Iets waar ik bijvoorbeeld moeite mee heb is HELE nummers componeren en alles automaten enzo dat de volumes goed bewegen en er altijd wat gebeurt. Jij hebt bewezen dat je dat kan met alle 6 de proefnummers dus de agent moet dat ook kunnen maar dan dat hij het mij laat doen met veel verschillende opties en je kan ook altijd tussendoor een vraag stellen als je iets niet weet of extra info wil. Ik denk ook dat er inderdaad een voice opname functie in moet die je ook door kan sturen naar lyria of die ander en die maken dan van je geneurie een volledige instrumentenpartij of solo of wat je hebt gespecificeerd maar dat is even een tweede ding. MAar alle opties die in de volledige studio zitten moeten ook langs kunnen komen in de guide niet altijd allemaal maar potentieel wel en de guide laat je ook weten als je eventueel nog andere effecten erbij kan nemen of dsp's die hij zelf niet in het plan had gezet
+
+### 97
+
+> ok vergeet niet ook af en toe codex sol 6.2 en fable 5.2 in te zetten he. Maar altijd checken met neon en finetunen met neon
+> JA maar je kan guidemode in een selectiescherm selecteren naast de gewone modus en dat bepaalt de rest van je ervaring maar je kan ook switchen naar guidemode of studiomode halverwege en dan hou je je arrangement
+> Ik ga naar bed perfectioneer de guidemode helemaal test hem zelf uit en maak hem echt flawless. Dan sta ik zodadelijk weer op om hem zelf uit te testen
