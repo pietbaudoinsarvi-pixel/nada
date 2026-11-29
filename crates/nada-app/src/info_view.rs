@@ -363,11 +363,12 @@ mod tests {
             ],
             &[
                 "← Terug naar verhaal",
-                "Eerste klank · vraag 1 van 3",
-                "Hout en snaren, dichtbij",
-                "Bamboe, met hoorbare adem",
-                "Glas dat zacht oplicht",
-                "Kies →",
+                "Bouw je eerste klank",
+                "Luister schets",
+                "Verras me",
+                "Herstel",
+                "Alles (18)",
+                "Hout en snaren dichtbij",
             ],
             &["Guide", "Kweek", "Studio", "← Opnieuw kiezen"],
         ];
@@ -401,7 +402,9 @@ mod tests {
                         for name in breadcrumb
                             .into_iter()
                             .chain(controls.iter().copied())
-                            .chain(["Houd ingedrukt en laat los — zo klinkt je eerste toon."])
+                            .chain((step != "2. Eerste klank").then_some(
+                                "Houd ingedrukt en laat los — zo klinkt je eerste toon.",
+                            ))
                         {
                             let control = text_rect(&frame, name);
                             assert!(
@@ -419,13 +422,47 @@ mod tests {
                             }
                         }
                         for id in ["start_ink", "obsidian_story", "obsidian_answer"] {
-                            if let Some(response) = ui.ctx.read_response(egui::Id::unique(id)) {
+                            if let Some(response) = ui.ctx.read_response(egui::Id::unique(id))
+                                && response.interact_rect.is_positive()
+                            {
                                 assert!(!card.intersects(response.interact_rect), "{step}: {id}");
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn start_sculptor_info_view_leaves_scrolled_controls_and_the_next_action_reachable() {
+        for size in [vec2(1080., 620.), vec2(1280., 760.)] {
+            let mut ui = TestUi::new();
+            ui.size = size;
+            ui.studio.info_view = true;
+            let first = ui.draw(vec![]);
+            ui.click(text_rect(&first, "2. Eerste klank").center());
+            let frame = ui.draw(vec![]);
+            ui.click(text_rect(&frame, "Glas, Piano & Orgel").center());
+            let frame = ui.draw(vec![]);
+            let start = text_rect(&frame, "Glas dat zacht oplicht").center();
+            let frame = ui.scroll(start, -1000.);
+            let next = text_rect(&frame, "Verder naar werkplek →");
+            ui.draw(vec![egui::Event::PointerMoved(next.center())]);
+            let frame = ui.draw(vec![]);
+            text_rect(&frame, "Verder naar werkplek");
+            let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
+                .unwrap()
+                .rect();
+            let words = ui
+                .ctx
+                .read_response(egui::Id::unique("obsidian_answer"))
+                .unwrap();
+            assert!(words.interact_rect.is_positive());
+            assert!(!card.intersects(words.interact_rect));
+            assert!(next.bottom() < card.top());
+            ui.click(next.center());
+            text_rect(&ui.draw(vec![]), "Kweek");
         }
     }
 

@@ -38,10 +38,10 @@ const ARCHETYPES: [&str; 15] = [
 const ORBITS: [&str; 4] = ["lissajous", "figure8", "drift", "chaos"];
 
 /// Deterministic splitmix64 PRNG so every seed is reproducible in tests and unique in use.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
     }
 
@@ -61,12 +61,12 @@ impl Rng {
         }
     }
 
-    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
         let u = (self.next_u64() >> 11) as f64 / ((1_u64 << 53) as f64);
         lo + (hi - lo) * u
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.usize(items.len())]
     }
 }

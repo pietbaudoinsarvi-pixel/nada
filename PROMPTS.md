@@ -1086,3 +1086,94 @@ Redesign the Start Page (`crates/nada-app/src/obsidian_page.rs`, plus tiny match
    - Assert Info View clears all controls on Start at both `1080x620` and `1280x760`.
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-app`!
+
+### 158
+
+er moeten veeeeeel meer voorbeeldklanken bij de eerste klank zitten.
+
+### 159
+
+Misscien van die eerste klank veel meer een interactief ding van maken met meer knoppen enzo. Het moet wel echt voelen alsof je de eerste klank zelf maakt zegmaar
+
+### 160
+
+kijk hem wel zelf goed na he
+
+### 161
+
+en bedenk ook hoe jij het zelf zou doen ;) ik vertrouw jou meer dan Sol
+
+### 162 — 2026-11-29
+
+Transform **Step 2 (`2. Eerste klank`)** on the Start Page (`crates/nada-app/src/obsidian_page.rs`) + `crates/nada-core/src/rigs.rs` into a **rich, tactile, interactive First-Sound Sculptor** with **18 distinct living sounds** AND real interactive sculpting knobs/controls so the musician truly feels like they are crafting their own first sound! NEVER mention any painter's personal name anywhere!
+
+Note: `crates/nada-core/src/rigs.rs` may already have partial edits from an interrupted run — inspect `git diff crates/nada-core/src/rigs.rs` first and finish or clean it up cleanly!
+
+### Part A — 18 Distinct Living Sounds in `crates/nada-core/src/rigs.rs` (and `guide/crafter.rs`)
+1. Expand `CraftTimbre` cleanly with genuinely distinct physical/chimera/kala instruments (keeping all existing 6 variants intact):
+   - Existing: `WoodStrings`, `WarmTubeGuitar`, `BambooAir`, `GlassBell`, `AnalogBody`, `OrganicVoice`
+   - New variants:
+     - `ShamisenPluck` — `guitar` (`style = "shamisen"`) + crisp `bridge` wood contact
+     - `WarmBass` — `guitar` (`style = "warm_bass"`, octave lower) + warm body
+     - `ThroatChoir` — `chimera` (`corners = ["throat_choir", "bronze_reed", "sub_organ", "breath_voice"]`, slow drift)
+     - `VaporBrass` — `chimera` (`corners = ["vapor_brass", "lovers_pad", "breath_voice", "sub_organ"]`, warm soft attack)
+     - `FeltPiano` — `chimera` (`corners = ["sadness_piano", "wood_contact", "lovers_pad", "breath_voice"]`) + `bridge` felt release
+     - `ElectricBow` — `chimera` (`corners = ["electric_bow", "bowed_glass", "midwest_guitar", "throat_choir"]`, bowed swell)
+     - `SubOrgan` — `chimera` (`corners = ["sub_organ", "lovers_pad", "bronze_reed", "bowed_glass"]`, deep cathedral sustain)
+     - `KalaTabla` — `kala` (`matter = "tabla"`, `law = "cycle"`)
+     - `KalaBronze` — `kala` (`matter = "bronze"`, `law = "weave"`)
+     - `KalaWaterIce` — `kala` (`matter = "ice"`, `law = "drop"`) + subtle `e8` bell color
+     - `AlienShesha` — `chimera` (`corners = ["bowed_glass", "plucked_membrane", "ice_marimba", "throat_choir"]`) + `e8` Spinor root (`128`) + `erosion`
+2. Ensure EVERY `CraftTimbre` variant builds a 100% valid `Project` and renders finite, non-silent, musically distinct audio in `build_crafted_track`!
+3. Support all new `CraftTimbre` variants cleanly in `crates/nada-app/src/guide/crafter.rs` too!
+
+### Part B — Interactive First-Sound Sculptor on Start Step 2 (`crates/nada-app/src/obsidian_page.rs`)
+Keep the calm 1-by-1 Start layout (`1. Verhaal · 2. Eerste klank · 3. Werkplek`) intact! On **Step 2 (`StartStep::Sound`)**, instead of a rigid 3-question multiple-choice quiz, give the musician ONE cohesive, calm, tactile **First-Sound Sculptor** where they truly craft their own sound live:
+
+1. **Top Action & Live Preview Strip**:
+   - Quiet `← Terug naar verhaal` (plus `Lees mijn verhaal` when story is non-empty),
+   - Heading: **`Bouw je eerste klank`**
+   - Tactile live audition bar right at the top:
+     - Primary toggle button: **`▶ Luister schets` / `■ Stop`** (plays a live looping 4-second render of their EXACT sculpted `SoundCraftSpec` via `AuditionOwner::StartSketch`, and **automatically re-renders cleanly (~160 ms debounce) whenever they turn a knob, switch sound, change motion/feeling/key/tempo, or add a layer** while listening!)
+     - **`Verras me`** button (picks a fresh inspiring musical combination of timbre + motion + feeling + knobs + key + optional organic layer and plays it!)
+     - **`Herstel`** subtle link (resets knobs for the active base sound).
+
+2. **18 Living Base Sounds (Cleanly Organized by Family)**:
+   - Compact family filter tabs: **`Alles (18)` · `Snaren & Hout` · `Adem & Stem` · `Glas & Piano` · `Percussie & Vreemd`**
+   - Compact 2-column grid of clickable sound cards/pills (all 18 sounds from the catalog: *Hout en snaren dichtbij*, *Warme buizengitaar*, *Rauwe snaar & drive*, *Shamisen · droge tik*, *Diepe warme bas*, *Bamboe met hoorbare adem*, *Fluisterende stem & nevel*, *Keelzang & bronzen koor*, *Zachte blazers in mist*, *Glas dat zacht oplicht*, *Melancholische viltpiano*, *Elektrische strijkboog*, *Analoge warmte & zaagtand*, *Diep sub-orgel*, *Tabla & kleipot*, *Bronzen bellen & hout*, *IJskristal & waterdruppels*, *Klank uit een ander heelal*).
+   - Clicking a sound selects it as the active starting material (applying its curated default knob character without leaving Step 2!) and triggers a live preview! Hovering a different sound briefly (200 ms) lets you peek/audition it too (when not already looping a knob tweak!).
+   - Highlight the currently selected sound clearly in Gold/Saffron!
+
+3. **Interactive Playable Note Strip (`Speel je klank`)**:
+   - A clean horizontal row of **6 playable tone pads** matched to the active musical key (e.g. `D · E · F# · A · B · D5` in D major, updating automatically when you change key!) — clicking any tone pad renders & plays a crisp 1-note preview using the musician's EXACT currently sculpted timbre, warmth, grit, bridge contact, space & layer!
+
+4. **Tactile Sculpting Knobs & Controls (Organized in 3 Calm Collapsible/Tabbed or Cleanly Grouped Mini-Sections so it stays airy and easy to scan)**:
+   - **Klank vormgeven** (always visible — 4 soulful knobs right at your fingertips):
+     - **`Warmte`** (0..100%)
+     - **`Ruwheid`** (0..100%)
+     - **`Hout & contact`** (`bridge_contact`, 0..100%)
+     - **`Ruimte`** (`space`, 0..100%)
+   - **Beweging & Tempo**:
+     - 6 clickable motion pills (*Ademende pols*, *3-3-2 tred*, *Menselijke swing*, *Osho-stiltes*, *Lange drone*, *Voortstuwend*)
+     - **`Tempo`** slider (`56..160 BPM`), **`Dichtheid`** (0..100%), **`Loslaten`** (`feel_release`, 0..100%)
+   - **Gevoel, Toonsoort & Organische Laag**:
+     - 6 clickable feeling pills (*Stijgende hoop*, *Warme herinnering*, *Open vraag*, *Hypnotisch*, *Bitterzoet*, *Meend-glijders*)
+     - Compact **Toonsoort** selector (`D groot`, `D klein`, `D dorisch`, `A klein`, `F# klein`, `E frygisch`, `C klein`, `G groot`) + **`Spanning`** (0..100%)
+     - **Organische laag** pills (`Geen`, `Houtlichaam`, `Chimera-mist`) + **`Mutatie`** (0..100%) + compact optional **`E8 kleur`** toggle/root picker (off or quick 4 moods: *Uit*, *Hout-bel*, *Koor-nevel*, *Spinor-droom*)!
+
+5. **Intent-Aware Eigen-Woorden + Clear Next CTA**:
+   - Compact singleline box: `"Beschrijf een aanpassing (bijv. warmer, dromeriger, sneller) of stel een vraag…"` + `Pas toe →`
+     - If `looks_like_agent_intent` → routes straight to **Agent Nada**!
+     - Otherwise smartly adjusts the sculpted `SoundCraftSpec` (keywords like `warmer`, `helder`, `ruwer`, `zachter`, `sneller`, `trager`, `dromerig`, `ruimte`, `piano`, `bas`, `tabla`, `koor`, `gitaar`, `fluit`, `stilte`, `swing`, `hypnotisch`, `donker`, `hoop`, `vreemd`) AND previews the updated sound immediately!
+   - One unmistakable Saffron primary button right below: **`Verder naar werkplek →`** (advances to **Step 3 (`3. Werkplek`)**, where `Guide`, `Kweek`, and `Studio` receive the EXACT sculpted `SoundCraftSpec`, tempo, key, story, voice seed, and Agent Nada chat!).
+
+6. **Keep Step 1, Step 3, Info View & Tests Rock-Solid**:
+   - Step 1 (`1. Verhaal`) and Step 3 (`3. Werkplek` with Guide / Kweek / Studio together) stay crystal-clean and 1-focus-at-a-time!
+   - Every control in Step 2 has a plain Dutch *"wat je doet → wat je hoort"* Info View tooltip!
+   - Keep `AuditionCoordinator` clean: leaving Step 2, clicking Stop, starting Voice Mic, or launching Guide/Kweek/Studio stops the Step 2 sketch loop cleanly!
+   - Update & expand tests in `nada-core` (`rigs.rs`: all 17 `CraftTimbre` variants produce valid projects & finite non-silent audio) and `nada-app` (`obsidian_page.rs`, `info_view.rs`, `agent_nada_tests.rs`, `voice_mic.rs`):
+     - Selecting any of the 18 sounds + tweaking Warmte/Ruwheid/Tempo/Toonsoort/Laag updates `crafted_spec()` and carries the exact sculpted spec into `Guide` / `Kweek` / `Studio`!
+     - Clicking a tone pad triggers `AuditionOwner::StartSketch` (or `StartInk`) cleanly; `▶ Luister schets` loops and re-renders on knob changes; `Verras me` changes the sound cleanly!
+     - Info View clears controls cleanly on all 3 Start steps at `1080x620` and `1280x760`!
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core --lib rigs`, and `cargo test -p nada-app`!

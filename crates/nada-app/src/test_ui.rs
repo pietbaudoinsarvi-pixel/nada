@@ -70,6 +70,20 @@ impl TestUi {
         output
     }
 
+    pub fn scroll(&mut self, pos: Pos2, points: f32) -> FullOutput {
+        self.draw(vec![
+            UiEvent::PointerMoved(pos),
+            UiEvent::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., points),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        self.draw(vec![])
+    }
+
     pub fn click(&mut self, pos: Pos2) -> FullOutput {
         let button = |pressed| UiEvent::PointerButton {
             pos,

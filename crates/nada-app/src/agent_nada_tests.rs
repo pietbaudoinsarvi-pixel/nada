@@ -111,9 +111,9 @@ fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
     let requests = mock_worker(&mut ui.studio);
     let answer = r#"Laat de toon uitklinken. <nada-optie label="Meer ruimte">Voeg meer ruimte toe</nada-optie>"#;
     click_text(&mut ui, "Verder naar eerste klank →");
-    click_text(&mut ui, "Hout en snaren, dichtbij");
-    click_text(&mut ui, "Een pols die vrij ademt");
-    click_text(&mut ui, "Hoop die langzaam stijgt");
+    ui.size.y = 1000.;
+    click_text(&mut ui, "Hout en snaren dichtbij");
+    click_text(&mut ui, "3. Werkplek");
     let id = ui.studio.agent_nada.conversation.session_id();
     let prompt = "Hoe geef ik de toon ruimte?";
     type_in(&mut ui, INPUT_ID, prompt);
@@ -367,7 +367,7 @@ fn starter_chips_follow_the_surface_and_navigation_stays_local() {
 }
 
 #[test]
-fn open_en_licht_advances_the_start_picker_and_commands_reach_agent_nada() {
+fn musical_words_sculpt_the_start_sound_and_commands_reach_agent_nada() {
     assert!(!looks_like_agent_intent("Open en licht"));
     assert!(!looks_like_agent_intent("Openlijk en licht"));
     assert!(!looks_like_agent_intent("Open het licht"));
@@ -388,13 +388,15 @@ fn open_en_licht_advances_the_start_picker_and_commands_reach_agent_nada() {
     ui.size = vec2(1280., 760.);
     let requests = mock_worker(&mut ui.studio);
     click_text(&mut ui, "Verder naar eerste klank →");
-    click_text(&mut ui, "Hout en snaren, dichtbij");
-    click_text(&mut ui, "Een pols die vrij ademt");
-    text_rect(&ui.draw(vec![]), "Hoop die langzaam stijgt");
-    type_in(&mut ui, "obsidian_answer", "Open en licht");
-    click_text(&mut ui, "Kies →");
+    type_in(&mut ui, "obsidian_answer", "Piano, warmer en sneller");
+    click_text(&mut ui, "Pas toe →");
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Guide");
+    text_rect(&frame, "Bouw je eerste klank");
+    let sketch = ui.studio.obsidian.project();
+    let spec = ui.studio.obsidian.crafted_spec(&sketch);
+    assert_eq!(spec.timbre, nada_core::rigs::CraftTimbre::FeltPiano);
+    assert!(spec.warmth > 0.8);
+    assert_eq!(sketch.tempo_bpm, 104.);
     assert!(requests.try_recv().is_err());
 }
 
@@ -450,7 +452,7 @@ fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
         )))
         .unwrap();
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Hout en snaren, dichtbij");
+    text_rect(&frame, "Bouw je eerste klank");
     assert!(ui.studio.agent_nada.messages[0].answer.is_empty());
     text_rect(
         &frame,

@@ -246,17 +246,24 @@ pub(crate) struct VoiceSeed {
     pub seconds: f64,
     pub playback: Arc<[Frame]>,
     pub phrase: VoicePhrase,
+    pub assets: nada_core::Assets,
 }
 
 impl VoiceSeed {
     fn new(take: VoiceTake) -> Result<Self, String> {
         let playback = take.playback()?;
         let phrase = VoicePhrase::analyse(&playback);
+        let assets = nada_core::Assets::from_recording(
+            START_SOUND,
+            &voice_sound(START_SOUND).file,
+            playback.clone(),
+        )?;
         Ok(Self {
             wav: crate::project_io::voice_wave(&take)?,
             seconds: take.seconds(),
             playback,
             phrase,
+            assets,
         })
     }
 }
@@ -693,8 +700,7 @@ pub(crate) fn apply_start_voice(
     if spec.vocal_melody.is_empty() {
         spec.vocal_rhythm = seed.phrase.rhythm(tempo);
     }
-    spec.sample_name = Some(START_SOUND.into());
-    spec.organic_layer = nada_core::rigs::OrganicLayer::NeuralSampleWeave;
+    spec.voice_sample_name = Some(START_SOUND.into());
 }
 
 #[cfg(test)]
@@ -910,6 +916,27 @@ mod tests {
     }
 
     #[test]
+    fn starting_a_voice_take_interrupts_a_running_start_sketch() {
+        let mut ui = TestUi::new();
+        ui.studio
+            .audition_loop(AuditionOwner::StartSketch, Arc::from([[0.2; 2]; 24]));
+        assert!(matches!(
+            ui.audio.try_recv(),
+            Ok(AudioCommand::AuditionLoop(_))
+        ));
+        ui.studio.start_voice_mic(VoiceTarget::StartSeed);
+        assert!(ui.studio.audition.owner().is_none());
+        assert!(matches!(
+            ui.audio.try_recv(),
+            Ok(AudioCommand::Audition(None))
+        ));
+        assert!(matches!(
+            ui.audio.try_recv(),
+            Ok(AudioCommand::Capture(None, None, _))
+        ));
+    }
+
+    #[test]
     fn status_bar_stops_the_mic_after_switching_kweek_ground() {
         let mut ui = TestUi::new();
         ui.studio.main_mode = MainMode::Kweek;
@@ -1051,18 +1078,55 @@ mod tests {
                 },
             ))))
             .unwrap();
-        for label in [
-            "Verder naar eerste klank →",
-            &voice_link,
-            "Bamboe, met hoorbare adem",
-            "Een ongelijke tred, drie-drie-twee",
-            "Een warme, dalende herinnering",
-            "Kweek",
-        ] {
+        ui.size.y = 1440.;
+        ui.ctx.all_styles_mut(|style| style.animation_time = 0.);
+        for label in ["Verder naar eerste klank →", &voice_link] {
             let out = ui.draw(vec![]);
             ui.click(text_rect(&out, label).center());
         }
         assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
+        for label in [
+            "Adem & Stem",
+            "Bamboe met hoorbare adem",
+            "Beweging & tempo",
+            "3-3-2 tred",
+            "Sfeer & laag",
+            "Warme herinnering",
+            "D groot",
+            "D klein",
+            "Houtlichaam",
+        ] {
+            let out = ui.draw(vec![]);
+            ui.click(text_rect(&out, label).center());
+        }
+        let draft = ui.studio.obsidian.project();
+        assert_eq!(draft.key, "D minor");
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "D5").center());
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            ui.draw(vec![]);
+            if let Some(frames) = ui.audio.try_iter().find_map(|cmd| match cmd {
+                AudioCommand::Audition(Some(frames))
+                    if frames.len() == (SAMPLE_RATE * 5 / 4) as usize =>
+                {
+                    Some(frames)
+                }
+                _ => None,
+            }) {
+                assert!(frames.iter().flatten().any(|x| x.abs() > 0.01));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "recorded voice pad did not render"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for label in ["3. Werkplek", "Kweek"] {
+            let out = ui.draw(vec![]);
+            ui.click(text_rect(&out, label).center());
+        }
         let (project, mode, wave) = ui
             .commands
             .try_iter()
@@ -1073,7 +1137,7 @@ mod tests {
             .expect("Kweek opens a new project with the Start voice");
         assert_eq!(mode, LaunchMode::StoryKweek);
         assert_eq!(project.story.as_deref(), Some(story));
-        assert_eq!(project.tempo_bpm, 119.);
+        assert_eq!(project.tempo_bpm, 92.);
         assert_eq!(project.key, "D minor");
         let dir = TestProject::new();
         project_io::new_story(&dir.0, &project, Some(&wave)).unwrap();
@@ -1086,6 +1150,10 @@ mod tests {
         let out = ui.draw(vec![]);
         assert_eq!(ui.studio.main_mode, MainMode::Kweek);
         assert_eq!(ui.studio.doc.as_ref().unwrap().project, *project);
+        assert_eq!(
+            ui.studio.guide.crafter.spec.organic_layer,
+            nada_core::rigs::OrganicLayer::WoodBridgeBody
+        );
         assert_eq!(ui.studio.agent_nada.conversation.session_id(), chat_id);
         text_rect(&out, answer);
         text_rect(&out, &format!("van: {}", project.order[0]));

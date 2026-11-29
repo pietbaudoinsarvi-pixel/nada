@@ -159,6 +159,7 @@ impl Studio {
             let now = Instant::now();
             if now >= deadline {
                 self.end_audition(AuditionEnd::Finished);
+                ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(deadline - now);
             }

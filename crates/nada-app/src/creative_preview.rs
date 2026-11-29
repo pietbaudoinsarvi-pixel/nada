@@ -1,7 +1,7 @@
 use crate::project_io::Document;
 use eframe::egui::Context;
 use nada_core::{
-    Engine, Frame, Project, SAMPLE_RATE,
+    Assets, Engine, Frame, Project, SAMPLE_RATE,
     rigs::{SoundCraftSpec, build_crafted_track},
 };
 use std::{
@@ -31,8 +31,11 @@ pub(crate) fn preview_project(source: &Project, spec: &SoundCraftSpec) -> Projec
     project
 }
 
-pub(crate) fn render_sketch(mut engine: Engine) -> Arc<[Frame]> {
-    let len = (SKETCH_SECONDS * SAMPLE_RATE) as usize;
+pub(crate) fn render_sketch(engine: Engine) -> Arc<[Frame]> {
+    render_preview(engine, (SKETCH_SECONDS * SAMPLE_RATE) as usize)
+}
+
+fn render_preview(mut engine: Engine, len: usize) -> Arc<[Frame]> {
     let mut frames = vec![[0.; 2]; len];
     engine.render(&mut frames);
     // End cleanly when a long phrase crosses the four-second listening window.
@@ -48,14 +51,29 @@ pub(crate) fn render_sketch(mut engine: Engine) -> Arc<[Frame]> {
 }
 
 pub(crate) fn sketch(ctx: &Context, base: Option<Arc<Document>>, project: Project) -> SketchJob {
+    audition_render(ctx, base.map(|doc| doc.assets.clone()), project, false)
+}
+
+pub(crate) fn audition_render(
+    ctx: &Context,
+    media: Option<Assets>,
+    project: Project,
+    single_note: bool,
+) -> SketchJob {
     let (send, recv) = mpsc::channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let result = match base {
-            Some(doc) => Engine::with_assets(&project, &doc.assets, None),
+        let result = match media {
+            Some(assets) => Engine::with_assets(&project, &assets, None),
             None => Engine::prepare(&project, Path::new("."), None),
         }
-        .map(render_sketch);
+        .map(|engine| {
+            if single_note {
+                render_preview(engine, (SAMPLE_RATE * 5 / 4) as usize)
+            } else {
+                render_sketch(engine)
+            }
+        });
         let _ = send.send(result);
         ctx.request_repaint();
     });

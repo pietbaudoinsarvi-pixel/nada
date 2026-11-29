@@ -70,6 +70,21 @@ impl Assets {
         Self::load_media_reusing(project, dir, false, None)
     }
 
+    /// Bind a newly recorded, engine-rate sound before it has a project file on disk.
+    pub fn from_recording(name: &str, file: &str, frames: Arc<[Frame]>) -> Result<Self, String> {
+        if frames.is_empty() {
+            return Err("recording has no frames".into());
+        }
+        if frames.iter().flatten().any(|sample| !sample.is_finite()) {
+            return Err("recording samples must be finite".into());
+        }
+        let mut assets = Self::load(&Project::default(), Path::new("."))?;
+        assets.waves = Arc::new(vec![Arc::new(Waveform::new(frames.clone()))]);
+        assets.samples = Arc::new(vec![frames]);
+        assets.files = Arc::new(BTreeMap::from([(name.into(), file.into())]));
+        Ok(assets)
+    }
+
     pub(crate) fn load_media(
         project: &Project,
         dir: &Path,

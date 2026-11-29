@@ -4,8 +4,7 @@ use crate::{
     voice_mic::VoiceTarget,
 };
 use nada_core::rigs::{
-    CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, OrganicLayer, SoundCraftSpec,
-    build_crafted_track,
+    CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec, build_crafted_track,
 };
 use std::sync::mpsc::TryRecvError;
 
@@ -151,42 +150,9 @@ impl Studio {
 
         match step {
             Substep::Timbre => {
-                self.craft_choices(
-                    ui,
-                    &mut spec.timbre,
-                    &[
-                        (
-                            CraftTimbre::WoodStrings,
-                            "Hout & Snaren",
-                            "Hoor de aanzet van een snaar en het hout dat terugspreekt.",
-                        ),
-                        (
-                            CraftTimbre::WarmTubeGuitar,
-                            "Warme Buizengitaar",
-                            "Ronde aanslag met buizencompressie en boventonen.",
-                        ),
-                        (
-                            CraftTimbre::BambooAir,
-                            "Bamboe & Adem",
-                            "Lucht in de aanzet en een toon die geleidelijk opengaat.",
-                        ),
-                        (
-                            CraftTimbre::GlassBell,
-                            "Glas & Klok",
-                            "Een heldere tik met glasachtige resonanties.",
-                        ),
-                        (
-                            CraftTimbre::AnalogBody,
-                            "Analoog Lichaam",
-                            "Een zachte ondertoon en brede, licht ontstemde oscillatoren.",
-                        ),
-                        (
-                            CraftTimbre::OrganicVoice,
-                            "Organische Stem",
-                            "Adem en klinkers vormen samen een bewegende toon.",
-                        ),
-                    ],
-                );
+                let choices = crate::obsidian_page::sculptor::BASE_SOUNDS
+                    .map(|base| (base.timbre, base.name, base.help));
+                self.craft_choices(ui, &mut spec.timbre, &choices);
                 self.craft_slider(
                     ui,
                     "Warmte",
@@ -248,6 +214,11 @@ impl Studio {
                             CraftRhythm::FloatingDrone,
                             "Zwevende Drone",
                             "Lange, spaarzame inzetten zonder nadrukkelijke tel.",
+                        ),
+                        (
+                            CraftRhythm::ForwardDrive,
+                            "Voortstuwend",
+                            "Regelmatige ankers met korte tussennoten trekken de frase vooruit.",
                         ),
                     ],
                 );
@@ -634,7 +605,7 @@ mod tests {
     fn five_substeps_preserve_previous_controls_and_build_a_real_preview() {
         let mut craft = Crafter::default();
         assert_eq!(craft.step, Substep::Timbre);
-        craft.spec.timbre = CraftTimbre::BambooAir;
+        craft.spec.timbre = nada_core::rigs::CraftTimbre::BambooAir;
         craft.spec.bridge_contact = 0.78;
         craft.step = craft.step.next().unwrap();
         assert_eq!(craft.step, Substep::Rhythm);

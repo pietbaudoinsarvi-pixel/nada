@@ -448,8 +448,8 @@ impl Audio {
                     live.seek(frame_at(beat, self.tempo))?;
                 }
             }
-            AudioCommand::Audition(sound) => {
-                if sound.is_some()
+            cmd @ (AudioCommand::Audition(_) | AudioCommand::AuditionLoop(_)) => {
+                if !matches!(cmd, AudioCommand::Audition(None))
                     && self.organism_project.is_none()
                     && (self.live.is_none() || self.reopen)
                 {
@@ -467,12 +467,11 @@ impl Audio {
                     }
                 }
                 if let Some(live) = &mut self.live {
-                    live.audition(sound)?;
-                }
-            }
-            AudioCommand::AuditionLoop(sound) => {
-                if let Some(live) = &mut self.live {
-                    live.audition_loop(sound)?;
+                    match cmd {
+                        AudioCommand::Audition(sound) => live.audition(sound)?,
+                        AudioCommand::AuditionLoop(sound) => live.audition_loop(sound)?,
+                        _ => unreachable!(),
+                    }
                 }
             }
             AudioCommand::Capture(doc, track, beat) => {
@@ -1057,6 +1056,22 @@ fn click(hz: f64, level: f64) -> Arc<[Frame]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loop_audition_opens_audio_before_any_project_is_loaded() {
+        let mut audio = Audio::default();
+        audio.prefs.output = Some("null".into());
+        let (midi, _) = mpsc::channel();
+        audio
+            .command(
+                AudioCommand::AuditionLoop(Arc::from([[0.25; 2]; 48])),
+                &midi,
+                &|_| {},
+            )
+            .unwrap();
+        assert!(audio.live.is_some());
+        assert!(audio.organism_project.is_none());
+    }
 
     #[test]
     fn null_output_rejects_a_standalone_capture_immediately() {
