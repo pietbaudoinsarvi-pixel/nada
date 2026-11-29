@@ -546,3 +546,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 111
 
 > ja blijf checken tot je echt geen fouten meer vind afwisselend met fable 5.2 en sol 6.2 en afsluiten met neon
+
+### 112
+
+> You can do the final final chck on carbon i put you on carbon
