@@ -508,3 +508,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 102
 
 > als je hiermee klaar bent: We gaan "Songkits" maken dat zijn complete profielen van bepaalde artiesten, stijlen en nummers ook gemaakt met arya samples en met neural tech en alle good stuff. Die profielen kan je dan van pakken wat je wil qua invloeden en je kan ze mengen. Laten we een aantal goede nummers pakken: Hurricane van cannons is wel nice. een paar nummers van infected mushroom en van sphongle waaronder star sponghled banner en elation station. adagio for strings van leonard bernstein little wing van jimi hendrix echt hendrix capturen met neurals en ook miles davis zijn style capturen met neurals en intonaties e.d. im on fire van springsteen, een beetje tears for fears erbij wat nirvana specifiek kurts stem distillen een paar avicci style hooks distillen als hook theory run to you van bryan adams gostkeeper van klankkarusel ok dat is wel genoeg voor nu. Zorg dat het handig te gebruiken is en de UX klopt en bouw het erin zowel in studio als guide natuurlijk.
+
+### 103
+
+> EN DAN als je DAARMEE klaar bent ga je betere percussie maken. MAak echt unieke revolutionaire radicaal transformerende percussie functies zoals kala maar ook neural based zodat het organischer klinkt en met allerlei indiase drums erin en met samples maar ook met generated sounds etc gewoon echt gelaagd en revolutionaire kits/functies
