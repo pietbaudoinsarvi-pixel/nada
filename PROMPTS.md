@@ -512,3 +512,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 103
 
 > EN DAN als je DAARMEE klaar bent ga je betere percussie maken. MAak echt unieke revolutionaire radicaal transformerende percussie functies zoals kala maar ook neural based zodat het organischer klinkt en met allerlei indiase drums erin en met samples maar ook met generated sounds etc gewoon echt gelaagd en revolutionaire kits/functies
+
+### 104
+
+> En als je daarmee klaar bent doe je een ronde om die percussie nog meer high end en dynamisch en mooi te maken. En dan als je daarmee klaar bent doe je nog 1 grote ronde en nog een snelheidsronde en dan ben je klaar of heb je zelf nog ideeen dan moet je het nu zeggen
+> En doe ook nog een ronde om de songkits extra high end te maken en nog een ronde om alles echt helemaal perfect te maken heb je ook meerdere percussieengines gemaakt? of in ieder geval een engine met meerdere kits die beter zijn dan kala op alle manieren. En zorg dat alles werkt in guide dan nog een keer en dat alles ook aanroepbaar is en uitvoerbaar door ieder promptwindow
