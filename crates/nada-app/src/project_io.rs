@@ -185,11 +185,14 @@ pub enum LaunchMode {
     Chimera,
     Paint,
     Void,
+    StoryGuide,
+    StoryStudio,
 }
 
 pub enum Command {
     Open(PathBuf),
     New(PathBuf),
+    NewStory(Box<Project>, LaunchMode),
     Example,
     SeedChimera(Option<String>),
     NewPaint,
@@ -202,6 +205,7 @@ pub enum Command {
     Keep(Staged),
     /// Copy WAV files into the project, optionally as clips on a track from a beat.
     Import(Vec<PathBuf>, Option<(String, f64)>),
+    ImportCraft(PathBuf),
     Preview(Arc<Document>, Box<Project>),
     Restore,
     RestartAudio,
@@ -209,7 +213,7 @@ pub enum Command {
     Refresh,
     Barrier(u64, Box<Command>),
     Record(Capture),
-    SavePreferences(crate::panels::Preferences),
+    SavePreferences(crate::preferences::Preferences),
 }
 
 pub struct Capture {
@@ -227,7 +231,8 @@ pub enum Event {
     Failed(String),
     Barrier(u64, Result<(), String>),
     Sketch(String),
-    Preferences(crate::panels::Preferences),
+    CraftSound(String),
+    Preferences(crate::preferences::Preferences),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
 }
@@ -249,7 +254,7 @@ pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Rec
             let _ = events.send(event);
             ctx.request_repaint();
         };
-        emit(Event::Preferences(crate::panels::Preferences::load()));
+        emit(Event::Preferences(crate::preferences::Preferences::load()));
         let mut worker = Worker {
             audio,
             current: None,
@@ -441,6 +446,11 @@ impl Worker {
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Normal, emit)
             }
+            Command::NewStory(project, mode) => {
+                let path = unique_studio_folder("Obsidian")?;
+                nada_core::new_project_from_text(&path, &project.to_text()?)?;
+                self.open(path, mode, emit)
+            }
             Command::Example => self.open(example()?, LaunchMode::Normal, emit),
             Command::SeedChimera(vibe) => {
                 let title = crate::vibes::folder_name_for_vibe(vibe.as_deref());
@@ -482,7 +492,13 @@ impl Worker {
                 Ok(())
             }
             Command::Keep(take) => self.keep(take, emit),
-            Command::Import(files, place) => self.import(files, place, emit),
+            Command::Import(files, place) => self.import(files, place, emit).map(|_| ()),
+            Command::ImportCraft(file) => {
+                for name in self.import(vec![file], None, emit)? {
+                    emit(Event::CraftSound(name));
+                }
+                Ok(())
+            }
             Command::Preview(base, project) => {
                 if let Ok(session) = self.active(&base)
                     && let Ok(engine) = session.preview(&project)
@@ -576,10 +592,11 @@ impl Worker {
         files: Vec<PathBuf>,
         place: Option<(String, f64)>,
         emit: &impl Fn(Event),
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let current = self.fresh(emit)?;
         let mut project = current.project.clone();
         let mut copied = Vec::new();
+        let mut names = Vec::new();
         let mut beat = place.as_ref().map_or(0., |(_, beat)| *beat);
         let result = (|| {
             for file in &files {
@@ -598,6 +615,7 @@ impl Worker {
                     }));
                     beat += length;
                 }
+                names.push(sound.name.clone());
                 project.sounds.insert(sound.name, sound.sound);
             }
             let text = edited_text(&current, &project)?;
@@ -615,7 +633,7 @@ impl Worker {
                 if files.len() == 1 { "" } else { "s" }
             )));
         }
-        result
+        result.map(|()| names)
     }
 
     fn record(&mut self, capture: Capture, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -817,7 +835,7 @@ fn fresh_folder(path: &Path) -> Result<(), String> {
 }
 
 fn unique_studio_folder(base: &str) -> Result<PathBuf, String> {
-    let root = crate::panels::Preferences::folder();
+    let root = crate::preferences::Preferences::folder();
     fs::create_dir_all(&root).map_err(io_error)?;
     let name = crate::model::unique(base, |n| root.join(n).exists());
     Ok(root.join(name))
@@ -832,7 +850,7 @@ pub fn chimera_seed_project() -> Project {
 fn example() -> Result<PathBuf, String> {
     let path = std::env::var_os("NADA_EXAMPLE_PROJECT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::panels::Preferences::folder().join("First Light"));
+        .unwrap_or_else(|| crate::preferences::Preferences::folder().join("First Light"));
     if path.join(PROJECT_FILE).is_file() {
         return Ok(path);
     }

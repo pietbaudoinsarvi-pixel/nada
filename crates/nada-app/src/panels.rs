@@ -2,75 +2,12 @@ use super::*;
 use crate::{dialogs, project_io::Staged};
 use eframe::egui::{
     Align, Color32, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextEdit, UiBuilder, pos2,
+    TextEdit, pos2,
 };
 use nada_agent::{AssistantProvider, SoundProvider};
 use nada_core::live::InputChannels;
 use nada_gen::{GeneratedSound, GenerationRequest, Shape};
-use serde::{Deserialize, Serialize};
 use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Preferences {
-    pub output: Option<String>,
-    pub input: Option<String>,
-    pub input_channels: Option<InputChannels>,
-    pub midi: Option<String>,
-    pub buffer: Option<u32>,
-    pub latency_ms: f64,
-    pub count_in: bool,
-    /// The assistant's provider: auto, anthropic, gemini or openai.
-    pub provider: String,
-    pub model: String,
-    pub effort: String,
-    pub recent: Vec<PathBuf>,
-    /// Adaptive Guide mentor level (`0` = Verkenner, `1` = Bouwer, `2` = Alchemist).
-    pub mentor_level: u8,
-    /// Cumulative Guide actions so mentor depth grows gently over time.
-    pub mentor_xp: u32,
-}
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            output: None,
-            input: None,
-            input_channels: None,
-            midi: None,
-            buffer: None,
-            latency_ms: 0.,
-            count_in: true,
-            provider: "auto".into(),
-            model: String::new(),
-            effort: String::new(),
-            recent: Vec::new(),
-            mentor_level: 0,
-            mentor_xp: 0,
-        }
-    }
-}
-impl Preferences {
-    pub fn folder() -> PathBuf {
-        nada_gen::config_path()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| std::env::temp_dir().join("nada"))
-    }
-    pub fn load() -> Self {
-        fs::read(Self::folder().join("studio.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-    pub fn save(&self) -> Result<(), String> {
-        let folder = Self::folder();
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let temp = folder.join(format!(".studio-{}.tmp", std::process::id()));
-        fs::write(&temp, bytes)
-            .and_then(|()| fs::rename(&temp, folder.join("studio.json")))
-            .map_err(|e| e.to_string())
-    }
-}
 
 #[derive(Clone, Copy)]
 pub enum ProjectAction {
@@ -379,14 +316,16 @@ impl Studio {
                         }
                     }
                     ui.separator();
+                    if ui.button("New Paint").clicked() {
+                        self.send(Command::NewPaint);
+                        ui.close();
+                    }
                     if ui.button("Open First Light").clicked() {
                         self.send(Command::Example);
                         ui.close();
                     }
                     if ui.button("Summon a Chimera").clicked() {
-                        let vibe = (!self.vibe_seed.trim().is_empty())
-                            .then(|| self.vibe_seed.trim().to_owned());
-                        self.send(Command::SeedChimera(vibe));
+                        self.send(Command::SeedChimera(None));
                         ui.close();
                     }
                     if !self.prefs.recent.is_empty() {
@@ -413,20 +352,19 @@ impl Studio {
                     return;
                 };
                 ui.separator();
-                if glyph_button(ui, Glyph::Play, self.running, "Play · Space").clicked() {
+                let play = glyph_button(ui, Glyph::Play, self.running, "Play · Space");
+                self.note_hover(&play, "Play", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
+                if play.clicked() {
                     self.play(!self.running);
                 }
-                if glyph_button(
-                    ui,
-                    Glyph::Stop,
-                    false,
-                    "Stop · press again to silence all sound and return to 0:00",
-                )
-                .clicked()
-                {
+                let stop = glyph_button(ui, Glyph::Stop, false, "Stop");
+                self.note_hover(&stop, "Stop", "Pauzeer het arrangement en keer terug naar het startpunt. Druk nog eens om alle staarten te dempen en naar het begin te gaan.", None);
+                if stop.clicked() {
                     self.transport_stop();
                 }
-                if ui.small_button("■ Stilte").on_hover_text("All Sound Off · Esc").clicked() {
+                let panic = ui.small_button("■ Stilte");
+                self.note_hover(&panic, "Stilte", "Dempt vastgehouden noten, microfoon en effectstaarten.", Some("Esc of druk tweemaal op Stop."));
+                if panic.clicked() {
                     self.panic_silence();
                 }
                 let recording = self.take.is_some() || self.audio_capture == Some(false);
@@ -449,10 +387,21 @@ impl Studio {
                 })
                 .response
                 .on_hover_text("Recording mode");
-                if action(ui, "Loop", self.looping).clicked() {
+                let looping = action(ui, "Loop", self.looping);
+                self.note_hover(&looping, "Loop", "Herhaal het gekozen tijdsbereik en luister hoe de overgang terug naar het begin aanvoelt.", Some("L"));
+                if looping.clicked() {
                     self.looping = !self.looping;
                     self.set_loop();
                 }
+                let keys = action(ui, "Organism Keys", self.organism_keys);
+                self.note_hover(&keys, "Organism Keys", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
+                if keys.clicked() {
+                    self.organism_keys = !self.organism_keys;
+                    self.prefs.organism_keys = self.organism_keys;
+                    self.audio(AudioCommand::OrganismKeys(self.organism_keys));
+                    self.send(Command::SavePreferences(self.prefs.clone()));
+                }
+                self.light_controls(ui, &doc);
                 ui.add_space(if narrow { 2. } else { 5. });
                 let beat = self.position.beat;
                 ui.allocate_ui_with_layout(
@@ -568,12 +517,59 @@ impl Studio {
                     {
                         self.audio(AudioCommand::CaptureRemainder(4.0));
                     }
-                    if crate::stillness::moon_button(ui, self.doc.is_some()).clicked() {
+                    let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
+                    self.note_hover(&stillness, "Stillness", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
+                    if stillness.clicked() {
                         self.enter_stillness();
                     }
                 });
             },
         );
+    }
+
+    fn light_controls(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let light = self
+            .wheel_light
+            .map_or(doc.project.light, |(light, _)| light);
+        let day = light >= 0.5;
+        let response = ui.link(if day { "Day" } else { "Night" });
+        self.note_hover(
+            &response,
+            "Light · Day/Night",
+            "Night dempt de sporen dicht bij het oppervlak. Diepe ankers behouden hun niveau.",
+            Some("Modwiel (CC1) met Organism Keys"),
+        );
+        if response.clicked() {
+            let light = if day { 0. } else { 1. };
+            self.wheel_light = None;
+            self.audio(AudioCommand::ProjectLight(light));
+            let mut project = doc.project.clone();
+            project.light = light;
+            self.edit(doc, project);
+        }
+        if let Some(Channel::Track(name)) = self.track.clone()
+            && let Some(track) = doc.project.tracks.get(&name)
+        {
+            let menu = ui.menu_button("Depth", |ui| {
+                for (label, depth) in [
+                    ("Oppervlak", 0.),
+                    ("Ondiep", 0.22),
+                    ("Anker", 0.45),
+                    ("Diep", 0.75),
+                ] {
+                    if ui
+                        .selectable_label(track.depth.unwrap_or_default() == depth, label)
+                        .clicked()
+                    {
+                        let mut project = doc.project.clone();
+                        project.tracks.get_mut(&name).unwrap().depth = Some(depth);
+                        self.edit(doc, project);
+                        ui.close();
+                    }
+                }
+            });
+            self.note_hover(&menu.response, "Depth", "Plaats dit spoor verder van het oppervlak. Met meer diepte klinkt het zachter en donkerder en blijft het beter hoorbaar in Night.", None);
+        }
     }
 
     fn pulse_fields(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -644,7 +640,7 @@ impl Studio {
             let (mark, _) = ui.allocate_exact_size(vec2(22., 26.), Sense::hover());
             paint_glyph(ui, mark.center(), Glyph::Prompt, SAFFRON);
             ui.vertical(|ui| {
-                ui.label(strong("Assistant", 14.).color(BONE));
+                ui.label(strong("Agent Nada", 14.).color(BONE));
                 ui.label(label("CTRL + L"));
             });
             ui.add_space(5.);
@@ -869,7 +865,7 @@ impl Studio {
                 for (text, editor) in [
                     ("Devices", Editor::Devices),
                     ("Piano roll", Editor::Notes),
-                    ("Conversation", Editor::Conversation),
+                    ("Agent Nada", Editor::Conversation),
                     ("Paint", Editor::Paint),
                 ] {
                     if tab(ui, text, self.editor == editor).clicked() {
@@ -915,7 +911,7 @@ impl Studio {
         }
     }
 
-    fn conversation_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn conversation_panel(&mut self, ui: &mut Ui) {
         let busy = self.ask_job.is_some();
         let last = self.messages.len().saturating_sub(1);
         frame(INK, 18, 8).show(ui, |ui| {
@@ -978,266 +974,7 @@ impl Studio {
         });
     }
     pub fn welcome(&mut self, ui: &mut Ui) {
-        let area = ui.available_rect_before_wrap();
-        let center = pos2(area.center().x + area.width() * 0.20, area.center().y + 4.);
-        let max = (area.width() * 0.25).min(area.height() * 0.56);
-        let painter = ui.painter();
-        for index in 1..=6 {
-            let r = max * index as f32 / 6.;
-            let points = (0..=56)
-                .map(|i| {
-                    let t: f32 = -1.25 + 2.5 * i as f32 / 56.;
-                    center + vec2(r * t.cos(), r * t.sin())
-                })
-                .collect();
-            let color = if index == 4 {
-                GOLD.gamma_multiply(0.32)
-            } else {
-                BONE.gamma_multiply(0.34 - index as f32 * 0.035)
-            };
-            painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
-        }
-        // A quiet golden serpentine wave echoing Nada Shesha's cosmic mark.
-        let wave: Vec<_> = (0..=72)
-            .map(|i| {
-                let u = i as f32 / 72.;
-                let x = center.x - max * 0.85 + u * max * 1.7;
-                let env = (u * std::f32::consts::PI).sin();
-                let y = center.y + (u * std::f32::consts::TAU * 1.5).sin() * max * 0.16 * env;
-                pos2(x, y)
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            wave,
-            Stroke::new(1.6_f32, SAFFRON.gamma_multiply(0.65)),
-        ));
-        painter.circle_filled(center, 11., GOLD.gamma_multiply(0.10));
-        painter.circle_filled(center, 4., SAFFRON);
-        let box_w = (area.width() * 0.78)
-            .clamp(640., 960.)
-            .min(area.width() - 48.);
-        let box_h = (area.height() - 32.).max(320.);
-        let card_min_h = (area.height() - 210.).clamp(230., 310.);
-        let at = pos2(area.center().x - box_w * 0.5, area.top() + 16.);
-        ui.scope_builder(
-            UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(box_w, box_h))),
-            |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                let pad_top = ((box_h - (card_min_h + 185.)) * 0.35).clamp(0., 56.);
-                if pad_top > 1. {
-                    ui.add_space(pad_top);
-                }
-                ui.spacing_mut().item_spacing = vec2(8., 8.);
-                ui.label(strong("Nada Shesha", 42.).color(BONE));
-                ui.label(strong("Sounds from another universe.", 16.5).color(GOLD));
-                ui.label(small(
-                    "Kies je werkmodus — je kunt halverwege een nummer altijd schakelen tussen Guide en Studio zonder iets van je arrangement te verliezen.",
-                ));
-                ui.add_space(10.);
-
-                let guide_cyan = Color32::from_rgb(90, 212, 232);
-                let mut summon_now = false;
-                ui.columns(2, |cols| {
-                    // --- Left Card: Guide Modus (AI Muziek-Mentor) ---
-                    Frame::new()
-                        .fill(Color32::from_rgb(31, 27, 24))
-                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 212, 232, 135)))
-                        .corner_radius(12.)
-                        .inner_margin(18.)
-                        .show(&mut cols[0], |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(card_min_h);
-                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.label(strong("Guide Modus", 20.).color(guide_cyan));
-                            ui.label(
-                                RichText::new("AI Muziek-Mentor · Één rustig scherm tegelijk")
-                                    .size(12.)
-                                    .color(GOLD),
-                            );
-                            ui.add_space(6.);
-                            ui.label(small(
-                                "Vertel wat voor nummer je wilt maken. De Gids maakt een bouwplan op maat, laat je opties live proefluisteren, leert je Nada Shesha op jouw tempo en helpt je hele nummers + levende automation bouwen.",
-                            ));
-                            ui.add_space(10.);
-                            let mut start_guide_now = false;
-                            let gbox = ui.add(
-                                TextEdit::singleline(&mut self.guide.spark_input)
-                                    .desired_width(ui.available_width())
-                                    .margin(vec2(9., 7.))
-                                    .hint_text("Bijv. Math rock × Osho pauzes, of Lovers × Bansuri…"),
-                            );
-                            if gbox.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                start_guide_now = true;
-                            }
-                            ui.add_space(10.);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        strong("Start nieuw nummer in Guide →", 13.)
-                                            .color(guide_cyan),
-                                    )
-                                    .fill(RAISED)
-                                    .stroke(Stroke::new(1.2, guide_cyan)),
-                                )
-                                .clicked()
-                                || start_guide_now
-                            {
-                                let seed = self.guide.spark_input.trim().to_owned();
-                                self.guided_mode = true;
-                                self.guide = crate::guide::GuideState::default();
-                                self.pending_guide_vision = (!seed.is_empty()).then_some(seed);
-                                self.send(Command::NewVoid);
-                            }
-                            ui.add_space(6.);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Open First Light in Guide").clicked() {
-                                    self.guided_mode = true;
-                                    self.guide = crate::guide::GuideState::default();
-                                    self.pending_guide_vision = None;
-                                    self.send(Command::Example);
-                                }
-                                if ui.button("Open project in Guide…").clicked() {
-                                    self.guided_mode = true;
-                                    self.guide = crate::guide::GuideState::default();
-                                    self.pending_guide_vision = None;
-                                    self.project_dialog(ProjectAction::Open);
-                                }
-                            });
-                            });
-                        });
-
-                    // --- Right Card: Studio Modus (Volledige DAW) ---
-                    Frame::new()
-                        .fill(Color32::from_rgb(31, 27, 24))
-                        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 172, 103, 130)))
-                        .corner_radius(12.)
-                        .inner_margin(18.)
-                        .show(&mut cols[1], |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.set_min_height(card_min_h);
-                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.label(strong("Studio Modus", 20.).color(GOLD));
-                            ui.label(
-                                RichText::new("Volledige DAW · Canvas · 2D Field · Paint · Mixer")
-                                    .size(12.)
-                                    .color(MUTED),
-                            );
-                            ui.add_space(6.);
-                            ui.label(small(
-                                "Direct werken op de traditionele tijdlijn (Canvas), het 2D Field Cross-Warp krachtenveld, Paint Canvas, Piano Roll en Mixer.",
-                            ));
-                            ui.add_space(8.);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.;
-                                let vibe_box = ui.add(
-                                    TextEdit::singleline(&mut self.vibe_seed)
-                                        .desired_width((ui.available_width() - 68.).max(140.))
-                                        .margin(vec2(9., 6.))
-                                        .hint_text("Optionele vibe… (bijv. thawing obsidian)"),
-                                );
-                                if vibe_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                    summon_now = true;
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Shuffle").size(11.).color(MUTED),
-                                        )
-                                        .fill(RAISED)
-                                        .stroke(Stroke::new(0.8, LINE)),
-                                    )
-                                    .on_hover_text("Stir fresh word-soup vibes")
-                                    .clicked()
-                                {
-                                    self.vibe_salt = crate::vibes::fresh_salt();
-                                }
-                            });
-                            ui.add_space(4.);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(5., 4.);
-                                for chip in crate::vibes::world_vibe_chips(self.vibe_salt, 4) {
-                                    let chosen = self.vibe_seed.eq_ignore_ascii_case(&chip);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(&chip)
-                                                    .size(11.)
-                                                    .color(if chosen { GOLD } else { MUTED }),
-                                            )
-                                            .fill(if chosen { RAISED } else { DARK })
-                                            .stroke(Stroke::new(
-                                                0.9,
-                                                if chosen { SAFFRON } else { SOFT_LINE },
-                                            )),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.vibe_seed = chip;
-                                        summon_now = true;
-                                    }
-                                }
-                            });
-                            ui.add_space(8.);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                                if ui
-                                    .add(
-                                        egui::Button::new(strong("Summon a Chimera", 12.5).color(GOLD))
-                                            .fill(RAISED)
-                                            .stroke(Stroke::new(1.0_f32, SAFFRON)),
-                                    )
-                                    .clicked()
-                                    || summon_now
-                                {
-                                    self.guided_mode = false;
-                                    let vibe = (!self.vibe_seed.trim().is_empty())
-                                        .then(|| self.vibe_seed.trim().to_owned());
-                                    self.send(Command::SeedChimera(vibe));
-                                }
-                                if action(ui, "Open First Light", true).clicked() {
-                                    self.guided_mode = false;
-                                    self.send(Command::Example);
-                                }
-                                if action(ui, "Paint a Sound", false).clicked() {
-                                    self.guided_mode = false;
-                                    self.send(Command::NewPaint);
-                                }
-                                if ui.button("New Void").clicked() {
-                                    self.guided_mode = false;
-                                    self.send(Command::NewVoid);
-                                }
-                                if ui.button("Open folder…").clicked() {
-                                    self.guided_mode = false;
-                                    self.project_dialog(ProjectAction::Open);
-                                }
-                            });
-                            });
-                        });
-                });
-
-                if let Some(path) = self.prefs.recent.first().cloned() {
-                    let fname = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    ui.add_space(8.);
-                    ui.horizontal(|ui| {
-                        ui.label(small("Laatst geopend:"));
-                        if ui.link(format!("{fname} (Guide)")).clicked() {
-                            self.guided_mode = true;
-                            self.guide = crate::guide::GuideState::default();
-                            self.pending_guide_vision = None;
-                            self.send(Command::Open(path.clone()));
-                        }
-                        ui.label(small("·"));
-                        if ui.link(format!("{fname} (Studio)")).clicked() {
-                            self.guided_mode = false;
-                            self.send(Command::Open(path));
-                        }
-                    });
-                }
-                });
-            },
-        );
+        self.obsidian_page(ui);
     }
 
     pub fn sounds_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -1719,7 +1456,7 @@ impl Studio {
         self.sounds_open = true;
     }
 
-    fn sound_maker(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+    pub(crate) fn sound_maker(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.spacing_mut().item_spacing = vec2(6., 6.);
         ui.label(strong("Make a sound", 18.));
         let busy = self.stage_job.is_some();

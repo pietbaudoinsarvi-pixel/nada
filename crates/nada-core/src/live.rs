@@ -305,7 +305,8 @@ enum Command {
     Panic,
     Seek(u64),
     Loop(Option<Range<u64>>),
-    Note(usize, u8, Option<f64>),
+    Note(usize, u8, f32, Option<f64>),
+    Light(f64),
     Sustain {
         track: usize,
         down: bool,
@@ -321,9 +322,41 @@ enum Command {
         velocity: f32,
     },
     Swap(Box<Deck>),
-    Audition(Option<Arc<[Frame]>>),
+    Audition {
+        lane: usize,
+        sound: Option<Arc<[Frame]>>,
+        repeat: bool,
+    },
     Monitor(Option<Consumer<Frame>>),
 }
+
+#[derive(Default)]
+struct AuditionVoice {
+    sound: Option<Arc<[Frame]>>,
+    cursor: usize,
+    repeat: bool,
+    cut: Declick,
+}
+
+impl AuditionVoice {
+    fn next(&mut self) -> Frame {
+        let sample = self.sound.as_ref().map_or([0.; 2], |frames| {
+            let Some(sample) = frames.get(self.cursor) else {
+                return [0.; 2];
+            };
+            let gain = 0.5 * fade((frames.len() - self.cursor) as f64, EDGE as f64);
+            self.cursor += 1;
+            if self.repeat && self.cursor == frames.len() {
+                self.cursor = 0;
+            }
+            sample.map(|x| x * gain)
+        });
+        self.cut.process(sample)
+    }
+}
+
+const PREVIEW_LANE: usize = 0;
+const CONTACT_LANE: usize = 1;
 
 struct Player {
     current: Box<Deck>,
@@ -332,8 +365,7 @@ struct Player {
     retired: Producer<Box<Deck>>,
     retired_sounds: Producer<Arc<[Frame]>>,
     retired_monitors: Producer<Consumer<Frame>>,
-    audition: Option<(Arc<[Frame]>, usize)>,
-    audition_cut: Declick,
+    auditions: [AuditionVoice; 2],
     monitor_rx: Option<Consumer<Frame>>,
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
@@ -349,10 +381,10 @@ impl Player {
         self.running = false;
         self.current.engine.panic_silence();
         self.cut = Declick::default();
-        self.audition_cut.start(EDGE);
-        if let Some((_, cursor)) = &mut self.audition {
-            // Keep ownership until the next audition can retire it off the callback.
-            *cursor = usize::MAX;
+        for voice in &mut self.auditions {
+            voice.cut.start(EDGE);
+            // Keep ownership until the next sound retires it off the callback.
+            voice.cursor = usize::MAX;
         }
         self.monitor_enabled.store(false, Relaxed);
     }
@@ -362,9 +394,9 @@ impl Player {
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
                 break;
             }
-            if self.audition.is_some()
-                && self.retired_sounds.is_full()
-                && matches!(self.commands.peek(), Ok(Command::Audition(_)))
+            if self.retired_sounds.is_full()
+                && matches!(self.commands.peek(),
+                Ok(Command::Audition { lane, .. }) if self.auditions[*lane].sound.is_some())
             {
                 break;
             }
@@ -388,7 +420,8 @@ impl Player {
                 }
                 Command::Seek(pos) => self.current.engine.seek(pos, self.running, TRANSITION),
                 Command::Loop(range) => self.range = range,
-                Command::Note(i, p, v) => self.current.engine.note(i, p, v),
+                Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
+                Command::Light(light) => self.current.engine.light(light),
                 Command::Sustain { track, down } => self.current.engine.sustain(track, down),
                 Command::PitchBend { track, semitones } => {
                     self.current.engine.pitch_bend(track, semitones)
@@ -399,12 +432,18 @@ impl Player {
                     y,
                     velocity,
                 } => self.current.engine.drop_stone(track, x, y, velocity),
-                Command::Audition(sound) => {
-                    if let Some((previous, _)) = self.audition.take() {
+                Command::Audition {
+                    lane,
+                    sound,
+                    repeat,
+                } => {
+                    let voice = &mut self.auditions[lane];
+                    if let Some(previous) = std::mem::replace(&mut voice.sound, sound) {
                         self.retired_sounds.push(previous).expect("free sound slot");
                     }
-                    self.audition_cut.start(EDGE);
-                    self.audition = sound.map(|samples| (samples, 0));
+                    voice.cut.start(EDGE);
+                    voice.cursor = 0;
+                    voice.repeat = repeat;
                 }
                 Command::Monitor(rx) => {
                     if let Some(previous) = self.monitor_rx.take() {
@@ -480,15 +519,7 @@ impl Player {
             let mut master = [0f32; 2];
             let mut master_rms_sq = [0f64; 2];
             for frame in block.iter_mut() {
-                let audition = self.audition.as_mut().map_or([0.; 2], |(samples, cursor)| {
-                    let Some(sample) = samples.get(*cursor) else {
-                        return [0.; 2];
-                    };
-                    let gain = 0.5 * fade((samples.len() - *cursor) as f64, EDGE as f64);
-                    *cursor += 1;
-                    sample.map(|x| x * gain)
-                });
-                let audition = self.audition_cut.process(audition);
+                let [preview, contact] = self.auditions.each_mut().map(AuditionVoice::next);
                 let mon = if mon_on {
                     self.monitor_rx
                         .as_mut()
@@ -498,7 +529,7 @@ impl Player {
                     [0.; 2]
                 };
                 let signal = self.cut.process(*frame);
-                let mixed = std::array::from_fn(|c| signal[c] + audition[c] + mon[c]);
+                let mixed = std::array::from_fn(|c| signal[c] + preview[c] + contact[c] + mon[c]);
                 for c in 0..2 {
                     master[c] = master[c].max(mixed[c].abs());
                     master_rms_sq[c] += f64::from(mixed[c]) * f64::from(mixed[c]);
@@ -651,8 +682,7 @@ impl Live {
             retired: tx,
             retired_sounds: sound_tx,
             retired_monitors: mon_tx,
-            audition: None,
-            audition_cut: Default::default(),
+            auditions: Default::default(),
             monitor_rx: None,
             monitor_enabled,
             monitor_gain,
@@ -778,8 +808,30 @@ impl Live {
     }
     /// Play a sound at half amplitude without moving the transport.
     pub fn audition(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
-        self.send(Command::Audition(sound))
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            sound,
+            repeat: false,
+        })
     }
+
+    pub fn audition_loop(&mut self, sound: Arc<[Frame]>) -> Result<(), String> {
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            sound: Some(sound),
+            repeat: true,
+        })
+    }
+
+    /// Add a short contact gesture without cutting the current audition.
+    pub fn contact(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
+        self.send(Command::Audition {
+            lane: CONTACT_LANE,
+            sound,
+            repeat: false,
+        })
+    }
+
     pub fn seek(&mut self, frame: u64) -> Result<(), String> {
         if frame > MAX_FRAME {
             return Err("seek must be below frame 2^53".into());
@@ -849,7 +901,13 @@ impl Live {
         }
         Ok(i)
     }
-    fn note(&mut self, track: &str, pitch: u8, velocity: Option<f64>) -> Result<(), String> {
+    fn note(
+        &mut self,
+        track: &str,
+        pitch: u8,
+        cents: f32,
+        velocity: Option<f64>,
+    ) -> Result<(), String> {
         let i = self
             .tracks
             .iter()
@@ -858,13 +916,34 @@ impl Live {
         if !self.tracks[i].1 || pitch > 127 || velocity.is_some_and(|v| !(0.0..=1.).contains(&v)) {
             return Err("note needs an instrument, MIDI 0..127 and velocity 0..1".into());
         }
-        self.send(Command::Note(i, pitch, velocity))
+        self.send(Command::Note(i, pitch, cents, velocity))
     }
     pub fn note_on(&mut self, track: &str, pitch: u8, velocity: f64) -> Result<(), String> {
-        self.note(track, pitch, Some(velocity))
+        self.note_on_tuned(track, pitch, 0.0, velocity)
     }
+    pub fn note_on_tuned(
+        &mut self,
+        track: &str,
+        pitch: u8,
+        cents: f32,
+        velocity: f64,
+    ) -> Result<(), String> {
+        if !(-1200.0..=1200.0).contains(&cents) {
+            return Err("note tuning must be in -1200..=1200 cents".into());
+        }
+        self.note(track, pitch, cents, Some(velocity))
+    }
+
+    /// Move the surface-to-depth balance without replacing the running engine.
+    pub fn set_light(&mut self, light: f64) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&light) {
+            return Err("light must be in 0..=1".into());
+        }
+        self.send(Command::Light(light))
+    }
+
     pub fn note_off(&mut self, track: &str, pitch: u8) -> Result<(), String> {
-        self.note(track, pitch, None)
+        self.note(track, pitch, 0.0, None)
     }
     /// MIDI sustain pedal (CC64) on a playable instrument track.
     pub fn sustain(&mut self, track: &str, down: bool) -> Result<(), String> {
@@ -1012,6 +1091,60 @@ mod tests {
     use super::*;
     use crate::Project;
     use std::path::Path;
+
+    #[test]
+    fn live_light_dims_surface_and_preserves_deep_anchors() {
+        let project = Project::parse(
+            "order = ['surface', 'anchor']
+[tracks.surface]
+depth = 0.0
+[tracks.surface.instrument]
+kind = 'synth'
+[tracks.anchor]
+depth = 0.65
+[tracks.anchor.instrument]
+kind = 'synth'
+",
+        )
+        .unwrap();
+        let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+        let (mut live, mut output) = Live::null(engine);
+        live.note_on_tuned("surface", 60, 33., 0.7).unwrap();
+        live.note_on_tuned("anchor", 60, 33., 0.7).unwrap();
+        let mut block = [[0.; 2]; 8192];
+        output.render(&mut block);
+        live.take_peak(Some("surface"));
+        live.take_peak(Some("anchor"));
+        output.render(&mut block);
+        let day_surface = live.take_peak(Some("surface")).unwrap()[0];
+        let day_anchor = live.take_peak(Some("anchor")).unwrap()[0];
+        live.set_light(0.).unwrap();
+        output.render(&mut block);
+        live.take_peak(Some("surface"));
+        live.take_peak(Some("anchor"));
+        output.render(&mut block);
+        let night_surface = live.take_peak(Some("surface")).unwrap()[0];
+        let night_anchor = live.take_peak(Some("anchor")).unwrap()[0];
+        assert!(night_surface > 0.);
+        assert!(night_surface / day_surface < 0.2);
+        assert!((night_anchor / day_anchor - 1.).abs() < 0.05);
+    }
+
+    #[test]
+    fn repeated_sketch_and_contact_share_output_and_panic_quiets_both() {
+        let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+        let (mut live, mut output) = Live::null(engine);
+        let mut block = [[0.; 2]; 960];
+        live.audition_loop(vec![[0.24; 2]; 512].into()).unwrap();
+        output.render(&mut block);
+        assert!(block[860][0] > 0.10);
+        live.contact(Some(vec![[0.40; 2]; 512].into())).unwrap();
+        output.render(&mut block);
+        assert!(block.iter().any(|frame| frame[0] > 0.24));
+        live.panic().unwrap();
+        output.render(&mut block);
+        assert!(block[480..].iter().all(|frame| *frame == [0.; 2]));
+    }
 
     #[test]
     fn panic_cuts_live_audio_and_audition_while_playing_or_stopped() {

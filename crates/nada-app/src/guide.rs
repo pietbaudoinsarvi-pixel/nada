@@ -14,6 +14,8 @@
 //! 5. **Every full-Studio capability potentially reachable** + calm "Ook mogelijk (buiten het plan)"
 //!    discovery hints for extra DSPs & effects outside the current blueprint.
 
+mod crafter;
+
 use super::*;
 use crate::model::{add_track, device};
 use eframe::egui::{
@@ -87,6 +89,7 @@ pub enum BlueprintKind {
 pub enum ChoiceStep {
     Foundation(BlueprintKind),
     Underlayer,
+    SoundCraft,
     CadenceAndPauses,
 }
 
@@ -154,6 +157,7 @@ pub struct GuideState {
     /// Key of the currently dismissed Wekker whisper chip, if any.
     pub dismissed_whisper: Option<String>,
     pub show_all_studio_tools: bool,
+    pub(crate) crafter: crafter::Crafter,
 }
 
 impl Default for GuideState {
@@ -171,6 +175,7 @@ impl Default for GuideState {
             audition_started_play: false,
             dismissed_whisper: None,
             show_all_studio_tools: false,
+            crafter: crafter::Crafter::default(),
         }
     }
 }
@@ -245,13 +250,13 @@ pub fn build_blueprint(vision: &str) -> SongBlueprint {
 
     let step_tweak = BlueprintStep {
         short: "Klank".into(),
-        title: "Zielknoppen & Effect-palet".into(),
+        title: "Klank vormgeven".into(),
         doing_now: "Je draait live aan de belangrijkste zielknoppen van je spoor en verkent effecten (ook buiten het plan).".into(),
         bigger_picture: "In Nada Shesha sturen 4 tot 6 zielknoppen een diepe fysieke en neurale engine aan — klein gebaar, groots resultaat.".into(),
         lesson_basic: "Probeer eerst de 3 kompas-knoppen (Intiem / Rauw / Chaos) zodat je oren meteen het hele bereik van dit instrument voelen.".into(),
         lesson_builder: "Verbind één karakter-effect (bijv. Neural Amp of Memory) met ruimte (Reverb Shimmer) in plaats van vijf effecten tegelijk te stapelen.".into(),
         lesson_alchemist: "Let op pre-amp intermodulatie (`guitar.grit` → `neural_amp` parallel/series + `mutate`) en gebruik `mirror.antimatter` of `symbiosis` sidechain voor levende interactie.".into(),
-        focus: FocusKind::SoulTweaker(TweakTarget::Track(None)),
+        focus: FocusKind::Choices(ChoiceStep::SoundCraft),
     };
 
     let step_field = BlueprintStep {
@@ -319,6 +324,7 @@ pub fn build_blueprint(vision: &str) -> SongBlueprint {
                 focus: FocusKind::Choices(ChoiceStep::CadenceAndPauses),
             },
             step_underlayer,
+            step_tweak,
             step_field,
             step_arrange,
             step_master,
@@ -830,10 +836,10 @@ pub fn route_tweak_request(
                 FocusKind::SoulTweaker(TweakTarget::Track(found.clone())),
                 match found {
                     Some(name) => format!(
-                        "Spoor '{name}' staat klaar met zielknoppen en kompas-uitersten. Wil je ook noten of variaties laten componeren? Klik dan op 'Vraag AI'."
+                        "Spoor '{name}' staat klaar met zielknoppen en kompas-uitersten. Wil je ook noten of variaties laten componeren? Klik dan op 'Vraag Agent Nada'."
                     ),
                     None => format!(
-                        "Er staat nog geen {label_nl}-spoor in dit project. Klik onderaan op 'Vraag AI' om hem direct muzikaal voor je te laten bouwen, of open '+ Alle Studio-gereedschappen'."
+                        "Er staat nog geen {label_nl}-spoor in dit project. Klik onderaan op 'Vraag Agent Nada' om hem direct muzikaal voor je te laten bouwen, of open '+ Alle Studio-gereedschappen'."
                     ),
                 },
             ));
@@ -1126,6 +1132,7 @@ impl Studio {
     }
 
     fn start_guide_audition(&mut self, doc: &Arc<Document>, card_id: &str, candidate: Project) {
+        self.stop_craft_preview();
         let candidate_end = candidate
             .tracks
             .values()
@@ -1152,6 +1159,7 @@ impl Studio {
     }
 
     pub(crate) fn stop_guide_audition(&mut self) {
+        self.stop_craft_preview();
         if self.guide.auditioning_card.take().is_some() {
             self.send(Command::Restore);
             if std::mem::take(&mut self.guide.audition_started_play) && self.running {
@@ -1255,7 +1263,9 @@ impl Studio {
                     if ui.small_button("▪").on_hover_text("Stop").clicked() {
                         self.transport_stop();
                     }
-                    if ui.small_button("■ Stilte").on_hover_text("Alle klank uit · Esc").clicked() {
+                    let silence = ui.small_button("■ Stilte");
+                    self.note_hover(&silence, "Stilte", "Dempt vastgehouden noten, live invoer en effectstaarten in één gebaar.", Some("Esc"));
+                    if silence.clicked() {
                         self.panic_silence();
                     }
                     ui.separator();
@@ -1266,7 +1276,7 @@ impl Studio {
                         MentorLevel::Bouwer => GUIDE_GOLD,
                         MentorLevel::Alchemist => GUIDE_CYAN,
                     };
-                    if ui
+                    let mentor = ui
                         .add(
                             egui::Button::new(
                                 RichText::new(level.label()).size(10.5).color(lvl_col),
@@ -1274,11 +1284,9 @@ impl Studio {
                             .fill(FIELD)
                             .stroke(Stroke::new(1.0, LINE)),
                         )
-                        .on_hover_text(
-                            "Jouw mentor-niveau (groeit langzaam mee · klik of typ 'te basic'/'simpeler' om direct aan te passen)",
-                        )
-                        .clicked()
-                    {
+                        ;
+                    self.note_hover(&mentor, "Mentorniveau", "Kies hoeveel muzikale uitleg en detail Agent Nada bij elke stap geeft.", Some("Klik om het niveau te wijzigen, of typ ‘simpeler’ in Guide."));
+                    if mentor.clicked() {
                         cycle_mentor = true;
                     }
 
@@ -1476,6 +1484,7 @@ impl Studio {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                         ui.label(RichText::new(step_badge).size(11.0).color(GUIDE_GOLD));
+                        if !matches!(&focus, FocusKind::Choices(ChoiceStep::Foundation(_) | ChoiceStep::Underlayer | ChoiceStep::SoundCraft)) {
                         ui.label(strong(&title, 25.0).color(BONE));
 
                         // Context + Skill-Adapted Musical Mentor Box
@@ -1506,6 +1515,8 @@ impl Studio {
                                 }
                             });
 
+                        }
+
                         // Proactive Wekker Whisper Chip (audio- & project-aware, unobtrusive!)
                         self.guide_wekker_whisper(ui, doc, &focus);
 
@@ -1533,6 +1544,18 @@ impl Studio {
                         // Strictly ONE active focus element
                         match focus {
                             FocusKind::Spark => self.guide_spark_card(ui, doc),
+                            FocusKind::Choices(ChoiceStep::SoundCraft) => {
+                                self.craft_card(ui, doc);
+                                ui.collapsing("Zielknoppen & Effect-palet", |ui| {
+                                    self.guide_tweaker_card(ui, doc, TweakTarget::Track(None), level);
+                                });
+                            }
+                            FocusKind::Choices(step @ (ChoiceStep::Foundation(_) | ChoiceStep::Underlayer)) => {
+                                self.craft_card(ui, doc);
+                                ui.collapsing("Of kies direct een kant-en-klaar startpunt", |ui| {
+                                    self.guide_choices_card(ui, doc, step);
+                                });
+                            }
                             FocusKind::Choices(step) => self.guide_choices_card(ui, doc, step),
                             FocusKind::SoulTweaker(target) => {
                                 self.guide_tweaker_card(ui, doc, target, level)
@@ -1639,7 +1662,7 @@ impl Studio {
                 let mut submit_ai = false;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let box_w = (ui.available_width() - 224.0).max(180.0);
+                    let box_w = (ui.available_width() - 265.0).max(180.0);
                     let resp = ui.add(
                         TextEdit::singleline(&mut self.guide.coach_input)
                             .id(Id::unique("nada_prompt"))
@@ -1679,7 +1702,7 @@ impl Studio {
                         }
                     } else if ui
                         .add(
-                            egui::Button::new(strong("Vraag AI", 12.0).color(GUIDE_GOLD))
+                            egui::Button::new(strong("Vraag Agent Nada", 12.0).color(GUIDE_GOLD))
                                 .fill(RAISED)
                                 .stroke(Stroke::new(1.0, SAFFRON)),
                         )
@@ -2012,6 +2035,7 @@ impl Studio {
                             )
                             .clicked()
                         {
+                            self.stop_craft_preview();
                             self.guide.auditioning_card = None;
                             self.guide.audition_started_play = false;
                             let mut p = doc.project.clone();
@@ -2046,6 +2070,7 @@ impl Studio {
     fn guide_choices_card(&mut self, ui: &mut Ui, doc: &Arc<Document>, step: ChoiceStep) {
         let bpb = doc.project.beats_per_bar();
         match step {
+            ChoiceStep::SoundCraft => {}
             ChoiceStep::Foundation(BlueprintKind::MathRockChaos) => {
                 self.render_choice_option(
                     ui,

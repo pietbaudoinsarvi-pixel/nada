@@ -37,61 +37,7 @@ const ARCHETYPES: [&str; 15] = [
 
 const ORBITS: [&str; 4] = ["lissajous", "figure8", "drift", "chaos"];
 
-/// Curated surreal word-soup fragments for starting a new universe.
-const WORLD_ADJECTIVES: &[&str] = &[
-    "thawing",
-    "submerged",
-    "velvet",
-    "hollow",
-    "molten",
-    "forgotten",
-    "drifting",
-    "silver",
-    "slow",
-    "sleeping",
-    "translucent",
-    "amber",
-    "distant",
-    "tidal",
-    "phosphor",
-    "weathered",
-];
-
-const WORLD_SUBJECTS: &[&str] = &[
-    "obsidian",
-    "cathedral",
-    "monsoon",
-    "glass insects",
-    "cassette",
-    "static",
-    "temple bell",
-    "lightning",
-    "choir",
-    "comet",
-    "bronze",
-    "cedar",
-    "mercury rain",
-    "salt harp",
-    "lantern",
-    "mycelium",
-];
-
-const WORLD_PLACES: &[&str] = &[
-    "underwater",
-    "at dawn",
-    "in orbit",
-    "through bone",
-    "in fog",
-    "over bronze",
-    "in amber",
-    "after rain",
-    "before silence",
-    "inside ice",
-    "under moss",
-    "at dusk",
-];
-
-/// Whisper-quiet vibe suggestions for the Assistant bar inside an open piece.
+/// Whisper-quiet vibe suggestions for the Agent Nada bar inside an open piece.
 const AWAKEN_VIBES: &[&str] = &[
     "pull the floor away for a breath",
     "let only frost and shimmer remain",
@@ -169,33 +115,7 @@ fn hash_str(text: &str) -> u64 {
     })
 }
 
-/// Generate `count` distinct poetic word-soup chips for the Start screen.
-pub fn world_vibe_chips(salt: u64, count: usize) -> Vec<String> {
-    let mut rng = Rng::new(salt ^ 0x51A7_C0DE);
-    let mut out = Vec::with_capacity(count);
-    let mut used_subj = Vec::new();
-    for i in 0..count {
-        let adj = *rng.pick(WORLD_ADJECTIVES);
-        let mut subj = *rng.pick(WORLD_SUBJECTS);
-        for _ in 0..8 {
-            if !used_subj.contains(&subj) {
-                break;
-            }
-            subj = *rng.pick(WORLD_SUBJECTS);
-        }
-        used_subj.push(subj);
-        let phrase = if i % 2 == 0 {
-            let place = *rng.pick(WORLD_PLACES);
-            format!("{subj} {place}")
-        } else {
-            format!("{adj} {subj}")
-        };
-        out.push(phrase);
-    }
-    out
-}
-
-/// Generate `count` distinct whisper-quiet awakening prompts for the Assistant bar.
+/// Generate `count` distinct whisper-quiet awakening prompts for the Agent Nada bar.
 pub fn awaken_vibe_chips(salt: u64, count: usize) -> Vec<String> {
     let mut rng = Rng::new(salt ^ 0xA4A4_E001);
     let mut indices: Vec<usize> = (0..AWAKEN_VIBES.len()).collect();
@@ -869,11 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn word_soup_chips_are_non_empty_and_shift_with_salt() {
-        let a = world_vibe_chips(1, 4);
-        let b = world_vibe_chips(999, 4);
-        assert_eq!(a.len(), 4);
-        assert_ne!(a, b);
+    fn awakening_prompts_fit_the_requested_count() {
         let wake = awaken_vibe_chips(42, 3);
         assert_eq!(wake.len(), 3);
     }

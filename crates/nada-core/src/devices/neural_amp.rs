@@ -3305,11 +3305,11 @@ mod tests {
         engine.render_transport(&mut block, true);
         assert!(block.iter().any(|f| f[0].abs() > 0.02));
         engine.sustain(0, true);
-        engine.note(0, 57, Some(0.92));
+        engine.note(0, 57, 0.0, Some(0.92));
         engine.render_transport(&mut block[..512], true);
-        engine.note(0, 57, None);
+        engine.note(0, 57, 0.0, None);
         // Queue a second strum after a sustained key, then stop before the queued strings fire.
-        engine.note(0, 64, Some(0.9));
+        engine.note(0, 64, 0.0, Some(0.9));
         let last = block[511];
         ALLOC_CALLS.set(Some(0));
         engine.panic_silence();
@@ -3319,7 +3319,7 @@ mod tests {
         assert!(block[480..].iter().all(|f| *f == [0.0; 2]));
 
         // Wake DSP with a muted note to prove the old graph was actually cleared.
-        engine.note(1, 60, Some(0.5));
+        engine.note(1, 60, 0.0, Some(0.5));
         engine.render_transport(&mut block, false);
         let peak = block.iter().flatten().map(|x| x.abs()).fold(0.0, f32::max);
         assert!(

@@ -396,7 +396,7 @@ pub enum OrganicLayer {
 }
 
 /// A single playable part and its optional organic companion. Continuous controls use 0..=1.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SoundCraftSpec {
     pub timbre: CraftTimbre,
     pub warmth: f64,

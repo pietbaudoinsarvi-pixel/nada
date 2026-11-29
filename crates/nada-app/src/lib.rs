@@ -1,15 +1,20 @@
 //! Nada's native studio. The project worker owns file access and preparation.
 mod audio;
 mod cloud;
+mod creative_preview;
 pub mod dialogs;
 mod field;
 mod guide;
+mod info_view;
 pub mod mixer;
 mod model;
+mod obsidian_page;
+mod organism_keys;
 mod paint;
 mod panels;
 mod piano;
 mod pool;
+mod preferences;
 mod project_io;
 mod rack;
 mod songkits_ui;
@@ -20,8 +25,9 @@ mod vibes;
 
 use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
-    model::{Channel, bar_beats, note_text},
-    panels::{Dialog, Preferences, SoundForm},
+    model::{Channel, bar_beats},
+    panels::{Dialog, SoundForm},
+    preferences::Preferences,
     project_io::{Command, Document, Event, LaunchMode},
     theme::*,
 };
@@ -107,8 +113,8 @@ struct CaptureNotes {
     channel: String,
     start: f64,
     count: Option<CountIn>,
-    held: BTreeMap<u8, (f64, f64)>,
-    notes: Vec<Note>,
+    held: BTreeMap<(u8, u32), (f64, f64)>,
+    notes: Vec<nada_core::TunedNote>,
     clip: Option<usize>,
 }
 
@@ -217,6 +223,14 @@ struct Studio {
     staged: Vec<project_io::Staged>,
     audition: Option<(String, Instant)>,
     prefs: Preferences,
+    pub info_view: bool,
+    hover_info: Option<info_view::HoverInfo>,
+    last_hover_info: Option<info_view::HoverInfo>,
+    pub organism_keys: bool,
+    wheel_light: Option<(f64, Instant)>,
+    obsidian: obsidian_page::ObsidianState,
+    agent_open: bool,
+    agent_focus: bool,
     devices: Option<nada_core::live::Devices>,
     input_channels: Option<Result<u16, String>>,
     midi_ports: Vec<String>,
@@ -256,7 +270,6 @@ struct Studio {
     dialog: Option<Dialog>,
     icon: egui::TextureHandle,
     prompt: String,
-    vibe_seed: String,
     vibe_salt: u64,
     messages: Vec<Message>,
     conversation: Conversation,
@@ -279,6 +292,16 @@ impl Studio {
     fn new(ctx: &Context, icon: egui::TextureHandle) -> Self {
         let (audio, playback) = audio::spawn(ctx.clone());
         let (file, incoming) = project_io::spawn(ctx.clone(), audio.clone());
+        Self::with_workers(icon, file, incoming, audio, playback)
+    }
+
+    fn with_workers(
+        icon: egui::TextureHandle,
+        file: Sender<Command>,
+        incoming: Receiver<Event>,
+        audio: Sender<AudioCommand>,
+        playback: Receiver<AudioEvent>,
+    ) -> Self {
         Self {
             doc: None,
             file,
@@ -332,6 +355,14 @@ impl Studio {
             staged: Vec::new(),
             audition: None,
             prefs: Preferences::default(),
+            info_view: true,
+            hover_info: None,
+            last_hover_info: None,
+            organism_keys: false,
+            wheel_light: None,
+            obsidian: obsidian_page::ObsidianState::default(),
+            agent_open: false,
+            agent_focus: false,
             devices: None,
             input_channels: None,
             midi_ports: Vec::new(),
@@ -369,7 +400,6 @@ impl Studio {
             dialog: None,
             icon,
             prompt: String::new(),
-            vibe_seed: String::new(),
             vibe_salt: vibes::fresh_salt(),
             messages: Vec::new(),
             conversation: Conversation::default(),
@@ -392,6 +422,11 @@ impl Studio {
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
+            self.reset_start_audio();
+            self.obsidian.cancel_agent();
+            self.agent_open = false;
+            self.wheel_light = None;
+            self.last_hover_info = None;
             self.pending_refreshes = 0;
             self.pending_record = None;
             if self
@@ -476,6 +511,14 @@ impl Studio {
                     self.editor = Editor::Devices;
                     self.notice("Opened an empty void");
                 }
+                LaunchMode::StoryGuide | LaunchMode::StoryStudio => {
+                    self.guided_mode = mode == LaunchMode::StoryGuide;
+                    self.pulse = false;
+                    self.snap = false;
+                    self.pending_guide_vision = None;
+                    self.guide.crafter.spec = self.obsidian.crafted_spec();
+                    self.notice("Je stuk staat klaar");
+                }
                 LaunchMode::Normal => {
                     self.notice(format!("Opened {}", title(&doc)));
                 }
@@ -536,9 +579,37 @@ impl Studio {
         if self.pending_change.is_some() && self.hear_after {
             self.hear_change(true);
         }
+        self.audio(AudioCommand::OrganismProject(doc.clone()));
         self.send_selected_track();
         if reset && self.guided_mode {
-            if let Some(vision) = self.pending_guide_vision.take() {
+            if mode == LaunchMode::StoryGuide {
+                let vision: String = doc
+                    .project
+                    .story
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .take(14)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(100)
+                    .collect();
+                let blueprint = guide::build_blueprint(&vision);
+                self.guide.step_index = blueprint
+                    .steps
+                    .iter()
+                    .position(|step| {
+                        matches!(
+                            step.focus,
+                            guide::FocusKind::Choices(
+                                guide::ChoiceStep::Foundation(_) | guide::ChoiceStep::Underlayer
+                            )
+                        )
+                    })
+                    .unwrap_or(1);
+                self.guide.blueprint = Some(blueprint);
+            } else if let Some(vision) = self.pending_guide_vision.take() {
                 self.start_blueprint_from_vision(&doc, vision);
             } else if !doc.project.order.is_empty() {
                 self.adopt_existing_project_in_guide(&doc);
@@ -666,6 +737,9 @@ impl Studio {
                     }
                 }
                 Event::Failed(text) => {
+                    self.start_create_failed();
+                    self.guide.crafter.keep = None;
+                    self.guide.crafter.recording = false;
                     self.error(text);
                     if self.pending_refreshes > 0 {
                         self.pending_refreshes -= 1;
@@ -679,15 +753,27 @@ impl Studio {
                 }
                 Event::Kept(path, name) => {
                     self.staged.retain(|take| take.path != path);
+                    if self.guide.crafter.keep.as_ref() == Some(&path) {
+                        self.guide.crafter.keep = None;
+                        self.guide.crafter.attach(name.clone());
+                    }
                     self.notice(format!("Kept {name} · drag it onto the timeline"));
                 }
                 Event::Sketch(name) => {
-                    self.sound.sources[0] = name;
-                    self.sound.mode = panels::Mode::Sketch;
-                    self.sound.composer = true;
+                    if std::mem::take(&mut self.guide.crafter.recording) {
+                        self.guide.crafter.attach(name);
+                    } else {
+                        self.sound.sources[0] = name;
+                        self.sound.mode = panels::Mode::Sketch;
+                        self.sound.composer = true;
+                    }
                 }
+                Event::CraftSound(name) => self.guide.crafter.attach(name),
                 Event::Preferences(prefs) => {
                     self.audio(AudioCommand::Setup(prefs.clone()));
+                    self.info_view = prefs.info_view;
+                    self.organism_keys = prefs.organism_keys;
+                    self.audio(AudioCommand::OrganismKeys(self.organism_keys));
                     self.prefs = prefs;
                 }
             }
@@ -697,6 +783,11 @@ impl Studio {
                 AudioEvent::Position(position) => self.position = position,
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
+                }
+                AudioEvent::Light(dir, light) => {
+                    if self.doc.as_ref().is_some_and(|doc| doc.dir == dir) {
+                        self.wheel_light = Some((light, Instant::now()));
+                    }
                 }
                 AudioEvent::Devices(devices, midi) => {
                     self.devices = Some(devices);
@@ -713,6 +804,9 @@ impl Studio {
                     self.send(Command::RestartAudio);
                 }
                 AudioEvent::Error(text) => {
+                    if self.audio_capture.is_none() {
+                        self.guide.crafter.recording = false;
+                    }
                     self.error(text);
                 }
                 AudioEvent::Capturing => {
@@ -2805,6 +2899,7 @@ impl Studio {
         }
     }
     fn panic_silence(&mut self) {
+        self.reset_start_audio();
         self.running = false;
         self.monitoring = false;
         self.audio(AudioCommand::Panic);
@@ -2816,6 +2911,7 @@ impl Studio {
     }
 
     fn transport_stop(&mut self) {
+        self.stop_craft_preview();
         if self.running {
             self.play(false);
         } else {
@@ -2954,7 +3050,13 @@ impl Studio {
         }
     }
 
-    fn record_event(&mut self, channel: &str, pitch: u8, value: Option<f64>, beat: f64) {
+    fn record_event(
+        &mut self,
+        channel: &str,
+        pitch: organism_keys::Pitch,
+        value: Option<f64>,
+        beat: f64,
+    ) {
         let time = beat;
         let min = 0.001;
         let loop_range = self.looping.then(|| self.loop_range.clone());
@@ -2965,17 +3067,19 @@ impl Studio {
         else {
             return;
         };
+        let key = (pitch.note, pitch.cents.to_bits());
         if let Some(velocity) = value {
-            take.held.insert(pitch, (time, velocity));
-        } else if let Some((start, velocity)) = take.held.remove(&pitch) {
+            take.held.insert(key, (time, velocity));
+        } else if let Some((start, velocity)) = take.held.remove(&key) {
             let end = if time < start {
                 loop_range.map_or(time, |r| r.end)
             } else {
                 time
             };
-            take.notes.push(Note {
+            take.notes.push(nada_core::TunedNote {
                 start_beats: start,
-                pitch,
+                pitch: pitch.note,
+                cents: pitch.cents,
                 length_beats: (end - start).max(min),
                 velocity,
             });
@@ -2996,10 +3100,11 @@ impl Studio {
         };
         let end = self.position.beat;
         let min = 0.001;
-        for (pitch, (start, velocity)) in take.held {
-            take.notes.push(Note {
+        for ((pitch, cents), (start, velocity)) in take.held {
+            take.notes.push(nada_core::TunedNote {
                 start_beats: start,
                 pitch,
+                cents: f32::from_bits(cents),
                 length_beats: (end - start).max(min),
                 velocity,
             });
@@ -3025,8 +3130,13 @@ impl Studio {
             for mut note in take.notes {
                 note.start_beats = (note.start_beats - clip.start_beats).max(0.);
                 clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
-                notes.push(note);
-                cents.push(0.);
+                notes.push(Note {
+                    start_beats: note.start_beats,
+                    pitch: note.pitch,
+                    length_beats: note.length_beats,
+                    velocity: note.velocity,
+                });
+                cents.push(note.cents);
             }
             clip.notes = model::tuned_text(&notes, &cents);
         } else {
@@ -3043,10 +3153,25 @@ impl Studio {
                 length = length.max(note.start_beats + note.length_beats);
             }
             let index = track.clips.len();
+            let (notes, cents): (Vec<_>, Vec<_>) = take
+                .notes
+                .into_iter()
+                .map(|note| {
+                    (
+                        Note {
+                            start_beats: note.start_beats,
+                            pitch: note.pitch,
+                            length_beats: note.length_beats,
+                            velocity: note.velocity,
+                        },
+                        note.cents,
+                    )
+                })
+                .unzip();
             track.clips.push(Clip::Notes(NoteClip {
                 start_beats: start,
                 length_beats: length,
-                notes: note_text(&take.notes),
+                notes: model::tuned_text(&notes, &cents),
                 ..Default::default()
             }));
             self.select(Channel::Track(take.channel), Some(index));
@@ -3082,6 +3207,7 @@ impl Studio {
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
             && !self.settings
+            && !self.agent_focus
             && !self.songkits_open
             && self.dialog.is_none()
             && self.export.is_none()
@@ -3159,6 +3285,7 @@ impl Studio {
     }
 
     fn cancel_gestures(&mut self) {
+        self.stop_craft_preview();
         self.arrange_gesture = None;
         self.ruler_zoom = None;
         self.hand_pan = false;
@@ -3198,6 +3325,24 @@ impl Studio {
         }
         self.audio(AudioCommand::Key(pitch, Some(0.8)));
         self.audition_note = Some((pitch, Instant::now() + Duration::from_millis(140)));
+    }
+
+    fn settle_light(&mut self, ctx: &Context) {
+        if let Some((light, at)) = self.wheel_light {
+            let settle = Duration::from_millis(240);
+            if at.elapsed() < settle || self.pending {
+                ctx.request_repaint_after(
+                    settle
+                        .saturating_sub(at.elapsed())
+                        .max(Duration::from_millis(16)),
+                );
+            } else if let Some(doc) = self.doc.clone() {
+                self.wheel_light = None;
+                let mut project = doc.project.clone();
+                project.light = light;
+                self.edit(&doc, project);
+            }
+        }
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
@@ -3446,26 +3591,74 @@ impl Studio {
             (Key::J, 71),
             (Key::K, 72),
         ];
+        if self.organism_keys
+            && enabled
+            && self.doc.is_some()
+            && !self.stillness
+            && ctx.input(|i| i.focused && !i.modifiers.any())
+        {
+            let changes = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                            ..
+                        } => keyboard.iter().find_map(|(mapped, pitch)| {
+                            (*mapped == *key).then_some((*pitch, *pressed))
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (pitch, pressed) in changes {
+                let changed = if pressed {
+                    self.held_keys.insert(pitch)
+                } else {
+                    self.held_keys.remove(&pitch)
+                };
+                if changed {
+                    self.audio(AudioCommand::ComputerKey(pitch, pressed.then_some(0.8)));
+                }
+            }
+        }
         let down = ctx.input(|i| {
             keyboard
                 .iter()
-                .filter(|(key, _)| enabled && i.focused && !i.modifiers.any() && i.key_down(*key))
+                .filter(|(key, _)| {
+                    enabled
+                        && self.doc.is_some()
+                        && !self.stillness
+                        && i.focused
+                        && !i.modifiers.any()
+                        && i.key_down(*key)
+                })
                 .map(|(_, note)| *note)
                 .collect::<BTreeSet<_>>()
         });
-        for pitch in down.difference(&self.held_keys) {
-            self.audio(AudioCommand::Key(*pitch, Some(0.8)));
+        if !self.organism_keys {
+            for pitch in down.difference(&self.held_keys) {
+                self.audio(AudioCommand::ComputerKey(*pitch, Some(0.8)));
+            }
         }
         for pitch in self.held_keys.difference(&down) {
-            self.audio(AudioCommand::Key(*pitch, None));
+            self.audio(AudioCommand::ComputerKey(*pitch, None));
         }
-        self.held_keys = down;
+        if self.organism_keys {
+            self.held_keys.retain(|pitch| down.contains(pitch));
+        } else {
+            self.held_keys = down;
+        }
     }
 }
 
 impl Drop for Studio {
     fn drop(&mut self) {
         self.cancel_ask();
+        self.obsidian.cancel_agent();
         self.audio(AudioCommand::Shutdown);
     }
 }
@@ -3473,8 +3666,11 @@ impl Drop for Studio {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.hover_info = None;
         self.paint_tick(&ctx);
         self.poll(&ctx);
+        self.info_shortcut(&ctx);
+        self.settle_light(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
         if !self.stillness
@@ -3483,7 +3679,13 @@ impl eframe::App for Studio {
         {
             self.panic_silence();
         }
+        Panel::bottom("status")
+            .exact_size(27.)
+            .frame(frame(PANEL, 13, 0))
+            .show(ui, |ui| self.status_bar(ui));
         if self.stillness_frame(ui) {
+            self.show_info_view(&ctx);
+            self.agent_window(&ctx);
             return;
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -3541,11 +3743,16 @@ impl eframe::App for Studio {
             self.dropped_files(&ctx);
         } else {
             egui::CentralPanel::default()
-                .frame(frame(INK, 0, 0))
+                .frame(frame(OBSIDIAN, 0, 0))
                 .show(ui, |ui| self.welcome(ui));
         }
         self.dialogs(&ctx);
         self.songkits_window(&ctx);
+        if !self.guided_mode {
+            self.stop_craft_preview();
+        }
+        self.show_info_view(&ctx);
+        self.agent_window(&ctx);
         if self.editor_keys(&ctx)
             && self.doc.is_some()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))

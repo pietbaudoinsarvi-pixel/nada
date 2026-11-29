@@ -1,0 +1,271 @@
+use super::*;
+use egui::{Align2, Area, Frame, Order, Response, RichText, Stroke};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HoverInfo {
+    pub title: String,
+    pub body: String,
+    pub tip: Option<String>,
+}
+
+impl HoverInfo {
+    pub(crate) fn record(
+        slot: &mut Option<Self>,
+        response: &Response,
+        title: &str,
+        body: &str,
+        tip: Option<&str>,
+    ) {
+        if (response.hovered() || slot.is_none())
+            && let Some(info) = hover_info(response, title, body, tip)
+        {
+            *slot = Some(info);
+        }
+    }
+}
+
+fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Option<HoverInfo> {
+    (resp.hovered() || resp.has_focus()).then(|| HoverInfo {
+        title: title.into(),
+        body: body.into(),
+        tip: tip.map(str::to_owned),
+    })
+}
+
+fn info_shortcut(ctx: &Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::F1,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                    ..
+                }
+            )
+        })
+    })
+}
+
+impl Studio {
+    pub(crate) fn note_hover(
+        &mut self,
+        resp: &Response,
+        title: &str,
+        body: &str,
+        tip: Option<&str>,
+    ) {
+        if self.info_view {
+            HoverInfo::record(&mut self.hover_info, resp, title, body, tip);
+        }
+    }
+
+    pub(crate) fn info_shortcut(&mut self, ctx: &Context) {
+        if info_shortcut(ctx) {
+            self.toggle_info_view();
+        }
+    }
+
+    fn toggle_info_view(&mut self) {
+        self.info_view = !self.info_view;
+        self.prefs.info_view = self.info_view;
+        self.send(Command::SavePreferences(self.prefs.clone()));
+    }
+
+    pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            let info = ui.link(if self.info_view {
+                RichText::new("? Info").color(GOLD)
+            } else {
+                RichText::new("? Info").color(MUTED)
+            });
+            if info.clicked() {
+                self.toggle_info_view();
+            }
+            self.note_hover(
+                &info,
+                "Info View",
+                "Lees wat een bediening muzikaal doet terwijl je die aanwijst.",
+                Some("F1"),
+            );
+            ui.separator();
+            if ui.link("Agent Nada").clicked() {
+                self.agent_open = !self.agent_open;
+                self.agent_focus = self.agent_open;
+            }
+            let status = self.status.lines().next().unwrap_or_default();
+            if !status.is_empty() {
+                ui.separator();
+                ui.label(
+                    RichText::new(status)
+                        .color(if self.fault { GOLD } else { FAINT })
+                        .size(11.),
+                )
+                .on_hover_text(&self.status);
+            }
+            if self.pending {
+                ui.label(small("Opslaan…"));
+            }
+        });
+    }
+
+    pub(crate) fn show_info_view(&mut self, ctx: &Context) {
+        if !self.info_view {
+            self.last_hover_info = None;
+            return;
+        }
+        if let Some(info) = &self.hover_info {
+            self.last_hover_info = Some(info.clone());
+        }
+        let Some(info) = self.last_hover_info.as_ref() else {
+            return;
+        };
+        let mut ask = false;
+        Area::new(egui::Id::unique("nada_info_view"))
+            .anchor(Align2::LEFT_BOTTOM, vec2(12., -34.))
+            .order(Order::Foreground)
+            .movable(false)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(OBSIDIAN)
+                    .stroke(Stroke::new(1., LINE))
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_width(276.);
+                        ui.label(strong(&info.title, 14.));
+                        ui.label(RichText::new(&info.body).color(MUTED));
+                        if let Some(tip) = &info.tip {
+                            ui.label(small(tip));
+                        }
+                        ask = ui.link("Vraag Agent Nada →").clicked();
+                    });
+            });
+        if ask {
+            self.prompt = format!(
+                "Leg uit hoe {} muzikaal werkt in Nada Shesha en hoe ik het creatief kan inzetten.",
+                info.title
+            );
+            self.agent_open = true;
+            self.agent_focus = true;
+        }
+    }
+
+    pub(crate) fn agent_window(&mut self, ctx: &Context) {
+        if !self.agent_open {
+            return;
+        }
+        let mut open = self.agent_open;
+        egui::Window::new("Agent Nada")
+            .id(egui::Id::unique("nada_agent_window"))
+            .open(&mut open)
+            .default_width(460.)
+            .default_pos(egui::pos2(
+                (ctx.content_rect().right() - 500.).max(16.),
+                88.,
+            ))
+            .show(ctx, |ui| {
+                if self.doc.is_some() {
+                    egui::ScrollArea::vertical()
+                        .max_height(290.)
+                        .show(ui, |ui| self.conversation_panel(ui));
+                } else if let Some(reply) = &self.obsidian.agent_reply {
+                    ui.label(RichText::new(reply).color(MUTED));
+                }
+                let busy = self.ask_job.is_some() || self.obsidian.agent_busy();
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut self.prompt)
+                        .id(egui::Id::unique("nada_agent_text"))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3)
+                        .hint_text("Wat wil je muzikaal onderzoeken?"),
+                );
+                if std::mem::take(&mut self.agent_focus) {
+                    response.request_focus();
+                }
+                if busy {
+                    if ui.link("Stop").clicked() {
+                        self.cancel_ask();
+                        self.obsidian.cancel_agent();
+                    }
+                } else if ui.link("Vraag →").clicked() && !self.prompt.trim().is_empty() {
+                    if self.doc.is_some() {
+                        self.launch_ask(ctx);
+                    } else {
+                        self.ask_from_obsidian(ctx);
+                    }
+                }
+            });
+        self.agent_open = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, RawInput};
+
+    #[test]
+    fn hover_captures_title_body_and_tip() {
+        let ctx = Context::default();
+        let render = |ui: &mut Ui| {
+            let response = ui.label("Depth");
+            (
+                response.rect.center(),
+                hover_info(&response, "Depth", "Balance", Some("Night")),
+            )
+        };
+        let mut at = egui::Pos2::ZERO;
+        ctx.run_ui(RawInput::default(), |ui| at = render(ui).0)
+            .textures_delta
+            .clear();
+        ctx.run_ui(
+            RawInput {
+                events: vec![Event::PointerMoved(at)],
+                ..Default::default()
+            },
+            |ui| {
+                let info = render(ui).1.unwrap();
+                assert_eq!(info.title, "Depth");
+                assert_eq!(info.body, "Balance");
+                assert_eq!(info.tip.as_deref(), Some("Night"));
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn f1_toggles_on_press_and_preferences_round_trip() {
+        let ctx = Context::default();
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.info_view);
+        for repeat in [false, true] {
+            ctx.run_ui(
+                RawInput {
+                    events: vec![Event::Key {
+                        key: Key::F1,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {
+                    if info_shortcut(&ctx) {
+                        prefs.info_view = !prefs.info_view;
+                    }
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        prefs.organism_keys = true;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let loaded: Preferences = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.info_view);
+        assert!(loaded.organism_keys);
+    }
+}

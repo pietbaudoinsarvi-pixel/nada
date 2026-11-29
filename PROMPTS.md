@@ -634,3 +634,27 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 128
 
 > Ik wil dat je in de guide mode veel gedetailleerder de sounds zelf samenstelt met knoppen en opties en gevoelens etc het is nu te grote stappen en voelt niet als een creatieproces. Iedere stap moet in een aantal substappen gedeelt worden. Iets van eerst een klankkleur uitkiezen dan een ritme dan een melodie dan een harmonie dan. Misschien kan daar nog wel op verbeterd worden. Het moet ook goed klinken he iedereen moet het leuk vinden wat we ermee maken. Ik vond die mathrock sounds nog niet echt vet. Kunnen we niet echtere sounds samplen en die neuraal layeren ofzo. en organisch muteren. Zonder dat het leeg en digitaal gaat klinken
+
+### 129
+
+> maar kan je mij uitleggen wat neuraal nou echt inhoud want ik gebruik dat woord wel omdat ik weet dat het een organische complexiteit veroorzaakt die ik zoek in muziek maar hoe werkt het
+
+### 130
+
+> ok zijn er nog complexere organische algoritmes te bedenken dan neurale algoritmes
+
+### 131
+
+> waarom heet het latente ruimte wat betekend dat
+
+### 132
+
+> ken je E8
+
+### 133
+
+> ja maar denk je dus dat je daar niet veel interessantere latente ruimtes mee kan maken. Bijv hout metaal etc het is zo doodgegooid al. Je hebt veel bijzonderdere resonanties we moeten een nieuwe resonantie ontologie maken en daarmee een E8 latente space populaten en dan daarmee die neurale magie doen. En dus die andere organische algoritmes die je eerder hebt gevonden. Pas het hele patroon wat we nu hebben uncovered op alle relevante manieren toe ik denk dat we dan veel interessanter geluid krijgen
+
+### 134
+
+> klinkt al goed maar doe een spar estaftte over de ontologie

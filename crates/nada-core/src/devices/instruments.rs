@@ -19,6 +19,7 @@ struct Voice {
     ratio: f64,
     sound: usize,
     pitch: u8,
+    cents: f32,
     cursor: f64,
     phases: [[f64; 2]; 8],
     sub_phase: f64,
@@ -340,6 +341,7 @@ impl Instrument {
             self.voices[index] = Voice {
                 active: true,
                 pitch,
+                cents,
                 velocity,
                 gate: duration,
                 event,
@@ -413,6 +415,7 @@ impl Instrument {
             active: true,
             sustained: false,
             pitch,
+            cents,
             velocity,
             ratio,
             gate: if matches!(self.kind, Kind::Sampler(..))
@@ -438,7 +441,7 @@ impl Instrument {
             };
         }
     }
-    pub(crate) fn held_keys(&self) -> impl Iterator<Item = (u8, f64)> + '_ {
+    pub(crate) fn held_keys(&self) -> impl Iterator<Item = (u8, f32, f64)> + '_ {
         self.voices
             .iter()
             .filter(|v| {
@@ -447,7 +450,7 @@ impl Instrument {
                     && v.age < v.gate
                     && !matches!(self.kind, Kind::Drums(..))
             })
-            .map(|v| (v.pitch, v.velocity))
+            .map(|v| (v.pitch, v.cents, v.velocity))
     }
 
     pub(crate) fn release(&mut self, pitch: u8, p: &[f64]) {

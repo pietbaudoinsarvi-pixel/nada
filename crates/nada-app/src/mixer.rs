@@ -410,6 +410,17 @@ pub fn draw_mixer(
     selected: Option<&Channel>,
     armed: Option<&str>,
 ) -> Vec<MixerAction> {
+    draw_mixer_with_info(ui, project, meters, selected, armed, &mut None)
+}
+
+pub(crate) fn draw_mixer_with_info(
+    ui: &mut Ui,
+    project: &Project,
+    meters: &mut MixerMeterState,
+    selected: Option<&Channel>,
+    armed: Option<&str>,
+    info: &mut Option<crate::info_view::HoverInfo>,
+) -> Vec<MixerAction> {
     let mut actions = Vec::new();
     let returns: Vec<&String> = project.ordered_returns().collect();
     let send_rows = returns.len().div_ceil(SENDS_PER_ROW);
@@ -422,6 +433,7 @@ pub fn draw_mixer(
         returns: &returns,
         send_rows,
         actions: &mut actions,
+        info,
     };
     ScrollArea::both()
         .id_salt("mixer")
@@ -505,9 +517,14 @@ struct Console<'a> {
     returns: &'a [&'a String],
     send_rows: usize,
     actions: &'a mut Vec<MixerAction>,
+    info: &'a mut Option<crate::info_view::HoverInfo>,
 }
 
 impl Console<'_> {
+    fn info(&mut self, response: &egui::Response, title: &str, body: &str, tip: Option<&str>) {
+        crate::info_view::HoverInfo::record(self.info, response, title, body, tip);
+    }
+
     fn strip(&mut self, ui: &mut Ui, channel: &Channel, color: Color32, width: f32) {
         let (gain, pan, mute, solo) = channel.mixer(self.project);
         let (rect, _) =
@@ -597,6 +614,12 @@ impl Console<'_> {
             FontId::proportional(10.),
             if active { BONE } else { MUTED },
         );
+        self.info(
+            &response,
+            "Pan",
+            "Geef het spoor meer plek links of rechts in het stereobeeld.",
+            Some("Shift voor fijnregeling. Dubbelklik voor midden."),
+        );
         response.on_hover_text("Pan · drag, Shift for fine, double-click to centre");
         match edit {
             DragEdit::Preview(v) => self
@@ -671,6 +694,7 @@ impl Console<'_> {
             ],
             Stroke::new(1.5_f32, if active { GOLD } else { BONE }),
         );
+        self.info(&response, "Fader", "Bepaal hoeveel van dit spoor je in de mix hoort. Zet belangrijke gebaren iets naar voren.", Some("Shift voor fijnregeling. Dubbelklik voor 0 dB."));
         response.on_hover_text("Level · drag, Shift for fine, double-click for 0 dB");
         match edit {
             DragEdit::Preview(v) => self
@@ -718,6 +742,12 @@ impl Console<'_> {
                 FontId::proportional(9.5),
                 if active { BONE } else { FAINT },
             );
+            self.info(
+                &response,
+                "Send",
+                "Stuur een deel van dit spoor naar een gedeeld effect, zoals een ruimte of echo.",
+                Some("Shift voor fijnregeling."),
+            );
             response.on_hover_text(format!(
                 "Send to {to} · {} · drag, Shift for fine, double-click for 0 dB",
                 gain_text(shown)
@@ -757,7 +787,14 @@ impl Console<'_> {
                 .fill(if on { SAFFRON } else { RAISED })
                 .stroke(Stroke::new(1.0_f32, if on { SAFFRON } else { LINE }))
                 .min_size(rect.size());
-            if ui.put(rect, button).on_hover_text(hint).clicked() {
+            let response = ui.put(rect, button).on_hover_text(hint);
+            let body = match text {
+                "M" => "Maak dit spoor stil en luister wat de rest zelf draagt.",
+                "S" => "Hoor dit spoor zonder de andere, tenzij je die ook solo zet.",
+                _ => "Laat een nieuwe opname naar dit spoor gaan.",
+            };
+            self.info(&response, hint, body, None);
+            if response.clicked() {
                 self.actions.push(action);
             }
         }

@@ -304,6 +304,7 @@ enum TideFxWarp {
 }
 
 struct TrackDepth {
+    depth: f64,
     gain: Ramp,
     tilt: Ramp,
     pole: Ramp,
@@ -312,14 +313,19 @@ struct TrackDepth {
 
 impl TrackDepth {
     fn new(depth: f64, light: f64) -> Self {
-        let surface = (1.0 - depth / 0.45).max(0.0);
         let cutoff = 20_000.0_f64 * 0.11_f64.powf(depth);
         Self {
-            gain: Ramp::new(amplitude(-10.0 * depth - 18.0 * (1.0 - light) * surface)),
+            depth,
+            gain: Ramp::new(Self::gain_at(depth, light)),
             tilt: Ramp::new(0.84 * depth.sqrt()),
             pole: Ramp::new(-(-std::f64::consts::TAU * cutoff / f64::from(SAMPLE_RATE)).exp_m1()),
             low: [0.0; 2],
         }
+    }
+
+    fn gain_at(depth: f64, light: f64) -> f64 {
+        let surface = (1.0 - depth / 0.45).max(0.0);
+        amplitude(-10.0 * depth - 18.0 * (1.0 - light) * surface)
     }
 
     fn process(&mut self, frame: Frame) -> Frame {
@@ -1590,17 +1596,27 @@ impl Engine {
             .and_then(|s| s.strip.instrument.as_ref())
             .is_some_and(|inst| inst.dsp.is_kala())
     }
-    pub(crate) fn note(&mut self, track: usize, pitch: u8, velocity: Option<f64>) {
+    pub(crate) fn note(&mut self, track: usize, pitch: u8, cents: f32, velocity: Option<f64>) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
             if let Some(v) = velocity {
                 self.panic_idle = false;
                 inst.dsp
-                    .note_on(pitch, 0.0, v, u64::MAX, &inst.values, &self.roots, None);
+                    .note_on(pitch, cents, v, u64::MAX, &inst.values, &self.roots, None);
             } else {
                 inst.dsp.release(pitch, &inst.values);
             }
         }
     }
+    pub(crate) fn light(&mut self, light: f64) {
+        for source in &mut self.sources {
+            if let Some(depth) = &mut source.strip.depth {
+                depth
+                    .gain
+                    .set(TrackDepth::gain_at(depth.depth, light), true);
+            }
+        }
+    }
+
     pub(crate) fn drop_stone(&mut self, track: usize, x: f32, y: f32, velocity: f32) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
             self.panic_idle = false;

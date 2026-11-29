@@ -1,0 +1,59 @@
+use crate::project_io::Document;
+use eframe::egui::Context;
+use nada_core::{
+    Engine, Frame, Project, SAMPLE_RATE,
+    rigs::{SoundCraftSpec, build_crafted_track},
+};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+};
+
+pub(crate) const SKETCH_SECONDS: u32 = 4;
+pub(crate) type SketchJob = Receiver<Result<Arc<[Frame]>, String>>;
+
+pub(crate) fn preview_project(source: &Project, spec: &SoundCraftSpec) -> Project {
+    let mut project = Project {
+        tempo_bpm: source.tempo_bpm,
+        key: source.key_at(0.).into(),
+        time_signature: source.time_signature,
+        sounds: source.sounds.clone(),
+        ..Project::default()
+    };
+    build_crafted_track(&mut project, spec);
+    project
+}
+
+pub(crate) fn render_sketch(mut engine: Engine) -> Arc<[Frame]> {
+    let len = (SKETCH_SECONDS * SAMPLE_RATE) as usize;
+    let mut frames = vec![[0.; 2]; len];
+    engine.render(&mut frames);
+    // End cleanly when a long phrase crosses the four-second listening window.
+    let lead = (SAMPLE_RATE / 200) as usize;
+    for (index, frame) in frames[..lead].iter_mut().enumerate() {
+        *frame = frame.map(|sample| sample * index as f32 / lead as f32);
+    }
+    let edge = (SAMPLE_RATE / 20) as usize;
+    for (index, frame) in frames[len - edge..].iter_mut().rev().enumerate() {
+        *frame = frame.map(|sample| sample * index as f32 / edge as f32);
+    }
+    frames.into()
+}
+
+pub(crate) fn sketch(ctx: &Context, base: Option<Arc<Document>>, project: Project) -> SketchJob {
+    let (send, recv) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = match base {
+            Some(doc) => Engine::with_assets(&project, &doc.assets, None),
+            None => Engine::prepare(&project, Path::new("."), None),
+        }
+        .map(render_sketch);
+        let _ = send.send(result);
+        ctx.request_repaint();
+    });
+    recv
+}

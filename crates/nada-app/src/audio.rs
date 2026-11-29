@@ -1,6 +1,7 @@
+use crate::organism_keys::{self, KeySound, Pitch};
 use crate::{
     model::Channel,
-    panels::Preferences,
+    preferences::Preferences,
     project_io::{Capture, Document},
 };
 use eframe::egui::Context;
@@ -28,8 +29,14 @@ pub enum AudioCommand {
     Loop(Option<Range<f64>>),
     Select(Option<String>),
     Key(u8, Option<f64>),
-    Midi(u8, Option<f64>),
+    Midi(u16, u8, Option<f64>),
+    ComputerKey(u8, Option<f64>),
+    OrganismKeys(bool),
+    OrganismProject(Arc<Document>),
+    ModWheel(u8),
+    ProjectLight(f64),
     Audition(Option<Arc<[Frame]>>),
+    AuditionLoop(Arc<[Frame]>),
     Inspect,
     InspectInput(Option<String>),
     Setup(Preferences),
@@ -37,6 +44,7 @@ pub enum AudioCommand {
     FinishCapture,
     /// Pitch bend in semitones on the selected track: MIDI wheel or a note bent by hand.
     Bend(f64),
+    MidiBend(f64),
     Sustain(bool),
     /// Hear the input live through the output.
     Monitor(bool),
@@ -74,7 +82,8 @@ pub struct Position {
 
 pub enum Event {
     Position(Position),
-    Note(String, u8, Option<f64>, f64),
+    Note(String, Pitch, Option<f64>, f64),
+    Light(std::path::PathBuf, f64),
     Devices(live::Devices, Vec<String>),
     InputChannels(Option<String>, Result<u16, String>),
     Info(String),
@@ -152,6 +161,15 @@ struct Take {
     interval: Duration,
 }
 
+struct HeldNote {
+    track: Option<String>,
+    pitch: Pitch,
+    started: Instant,
+    velocity: f64,
+    overlap: bool,
+    organism: bool,
+}
+
 #[derive(Default)]
 struct Audio {
     live: Option<Live>,
@@ -160,7 +178,10 @@ struct Audio {
     tempo: f64,
     playing: bool,
     selected: Option<String>,
-    held: BTreeMap<(bool, u8), String>,
+    held: BTreeMap<(u16, u8), HeldNote>,
+    organism: bool,
+    organism_project: Option<Arc<Document>>,
+    light_override: Option<f64>,
     prefs: Preferences,
     reopen: bool,
     silent_fallback: bool,
@@ -185,8 +206,10 @@ impl Audio {
         match command {
             AudioCommand::Engine(engine, reset) => {
                 if reset && let Some(live) = &mut self.live {
-                    for ((_, pitch), track) in &self.held {
-                        let _ = live.note_off(track, *pitch);
+                    for note in self.held.values() {
+                        if let Some(track) = &note.track {
+                            let _ = live.note_off(track, note.pitch.note);
+                        }
                     }
                 }
                 let tempo = engine.tempo_bpm();
@@ -244,7 +267,13 @@ impl Audio {
                     let live = self.live.as_mut().unwrap();
                     live.stop()?;
                     live.audition(None)?;
+                    live.contact(None)?;
                     live.seek(0)?;
+                }
+                if reset {
+                    self.light_override = None;
+                } else if let Some(light) = self.light_override {
+                    self.live.as_mut().unwrap().set_light(light)?;
                 }
                 self.set_loop()?;
             }
@@ -255,12 +284,14 @@ impl Audio {
                     || self.prefs.input_channels != prefs.input_channels;
                 self.silent_fallback = false;
                 self.prefs = prefs;
+                self.release_keys(|source| source >= 2, emit);
                 self.connect_midi(midi);
                 if input_changed && self.monitor {
                     self.restart_monitor(emit);
                 }
             }
-            AudioCommand::Bend(semitones) => {
+            AudioCommand::MidiBend(_) if self.organism => {}
+            AudioCommand::Bend(semitones) | AudioCommand::MidiBend(semitones) => {
                 if let (Some(live), Some(track)) = (&mut self.live, &self.selected) {
                     let _ = live.pitch_bend(track, semitones.clamp(-24., 24.));
                 }
@@ -311,8 +342,49 @@ impl Audio {
                 emit(Event::InputChannels(input, channels));
             }
             AudioCommand::Select(track) => self.selected = track,
-            AudioCommand::Key(pitch, value) => self.key(false, pitch, value, emit),
-            AudioCommand::Midi(pitch, value) => self.key(true, pitch, value, emit),
+            AudioCommand::Key(pitch, value) => self.key(0, pitch, value, emit),
+            AudioCommand::ComputerKey(pitch, value) => self.key(1, pitch, value, emit),
+            AudioCommand::Midi(source, pitch, value) => self.key(source, pitch, value, emit),
+            AudioCommand::OrganismKeys(enabled) => {
+                if self.organism != enabled {
+                    self.release_keys(|source| source != 0, emit);
+                    self.organism = enabled;
+                    if enabled && let (Some(live), Some(track)) = (&mut self.live, &self.selected) {
+                        let _ = live.pitch_bend(track, 0.);
+                    }
+                }
+            }
+            AudioCommand::OrganismProject(doc) => {
+                if self
+                    .organism_project
+                    .as_ref()
+                    .is_some_and(|previous| previous.dir != doc.dir)
+                    && self.light_override.take().is_some()
+                    && let Some(live) = &mut self.live
+                {
+                    live.set_light(doc.project.light)?;
+                }
+                if self.light_override == Some(doc.project.light) {
+                    self.light_override = None;
+                }
+                self.organism_project = Some(doc);
+            }
+            AudioCommand::ProjectLight(light) => {
+                self.light_override = None;
+                if let Some(live) = &mut self.live {
+                    live.set_light(light)?;
+                }
+            }
+            AudioCommand::ModWheel(value) => {
+                if self.organism
+                    && let (Some(live), Some(doc)) = (&mut self.live, &self.organism_project)
+                {
+                    let light = organism_keys::wheel_light(value);
+                    live.set_light(light)?;
+                    self.light_override = Some(light);
+                    emit(Event::Light(doc.dir.clone(), light));
+                }
+            }
             AudioCommand::Loop(range) => {
                 self.loop_range = range;
                 self.set_loop()?;
@@ -342,8 +414,30 @@ impl Audio {
                 }
             }
             AudioCommand::Audition(sound) => {
+                if sound.is_some()
+                    && self.organism_project.is_none()
+                    && (self.live.is_none() || self.reopen)
+                {
+                    let engine = || {
+                        Engine::prepare(
+                            &nada_core::Project::default(),
+                            std::path::Path::new("."),
+                            None,
+                        )
+                        .map(|engine| AudioCommand::Engine(Box::new(engine), true))
+                    };
+                    self.command(engine()?, midi, emit)?;
+                    if self.live.is_none() && self.silent_fallback {
+                        self.command(engine()?, midi, emit)?;
+                    }
+                }
                 if let Some(live) = &mut self.live {
                     live.audition(sound)?;
+                }
+            }
+            AudioCommand::AuditionLoop(sound) => {
+                if let Some(live) = &mut self.live {
+                    live.audition_loop(sound)?;
                 }
             }
             AudioCommand::Capture(doc, track, beat) => {
@@ -388,23 +482,150 @@ impl Audio {
         Ok(())
     }
 
-    fn key(&mut self, midi: bool, pitch: u8, value: Option<f64>, emit: &impl Fn(Event)) {
+    fn key(&mut self, source: u16, key: u8, value: Option<f64>, emit: &impl Fn(Event)) {
         let beat = self.position();
-        let Some(live) = &mut self.live else {
-            return;
-        };
-        let key = (midi, pitch);
+        let Some(live) = &mut self.live else { return };
+        let physical = (source, key);
         if let Some(velocity) = value {
-            let Some(track) = &self.selected else {
+            if self.held.contains_key(&physical) {
                 return;
-            };
-            if live.note_on(track, pitch, velocity).is_ok() {
-                self.held.insert(key, track.clone());
-                emit(Event::Note(track.clone(), pitch, value, beat));
             }
-        } else if let Some(track) = self.held.remove(&key) {
-            let _ = live.note_off(&track, pitch);
-            emit(Event::Note(track, pitch, None, beat));
+            let organism = source != 0 && self.organism;
+            let sound = if organism && let Some(doc) = &self.organism_project {
+                organism_keys::key_sound(key, &organism_keys::piece_pitches(&doc.project, beat))
+            } else {
+                KeySound::Note(Pitch {
+                    note: key,
+                    cents: 0.,
+                })
+            };
+            let pitch = match sound {
+                KeySound::Note(pitch) => pitch,
+                KeySound::Bridge(left, right) => {
+                    let pitch = if velocity < 0.5 { left } else { right };
+                    Self::contact(live, pitch, velocity, 0.035, true, false);
+                    return;
+                }
+            };
+            let track = if organism {
+                let playable = |name: &str| {
+                    self.organism_project.as_ref().is_some_and(|doc| {
+                        doc.project
+                            .tracks
+                            .get(name)
+                            .and_then(|track| track.instrument.as_ref())
+                            .is_some_and(|device| !matches!(device.kind.as_str(), "drums" | "kit"))
+                    })
+                };
+                self.selected
+                    .as_ref()
+                    .filter(|name| playable(name))
+                    .or_else(|| {
+                        self.organism_project
+                            .as_ref()?
+                            .project
+                            .order
+                            .iter()
+                            .find(|name| playable(name))
+                    })
+            } else {
+                self.selected.as_ref()
+            };
+            if let Some(track) = track {
+                if live
+                    .note_on_tuned(track, pitch.note, pitch.cents, velocity)
+                    .is_err()
+                {
+                    return;
+                }
+                emit(Event::Note(track.clone(), pitch, value, beat));
+            } else if organism {
+                Self::contact(live, pitch, velocity, 0.09, false, false);
+            } else {
+                return;
+            }
+            let mut overlap = false;
+            if organism {
+                for (&(_, previous), held) in &mut self.held {
+                    if held.organism && organism_keys::seam_neighbors(previous, key) {
+                        held.overlap = true;
+                        overlap = true;
+                    }
+                }
+            }
+            self.held.insert(
+                physical,
+                HeldNote {
+                    track: track.cloned(),
+                    pitch,
+                    started: Instant::now(),
+                    velocity,
+                    overlap,
+                    organism,
+                },
+            );
+        } else if let Some(note) = self.held.remove(&physical) {
+            if let Some(track) = note.track {
+                let held_for_pitch = || {
+                    self.held.values().filter(|other| {
+                        other.track.as_ref() == Some(&track) && other.pitch.note == note.pitch.note
+                    })
+                };
+                if held_for_pitch().next().is_none() {
+                    let _ = live.note_off(&track, note.pitch.note);
+                }
+                if !held_for_pitch().any(|other| other.pitch == note.pitch) {
+                    emit(Event::Note(track, note.pitch, None, beat));
+                }
+            }
+            if note.organism {
+                let hold = note.started.elapsed().as_secs_f32();
+                Self::contact(
+                    live,
+                    note.pitch,
+                    note.velocity,
+                    hold,
+                    note.overlap || hold < 0.085,
+                    true,
+                );
+            }
+        }
+    }
+
+    fn contact(live: &mut Live, pitch: Pitch, velocity: f64, hold: f32, cut: bool, release: bool) {
+        let hold = hold.clamp(0.025, 0.65);
+        let mut frames = nada_core::devices::bridge::render_knock_release_preview(
+            hold,
+            cut,
+            pitch.hz(),
+            (0.16 + 0.42 * velocity) as f32,
+        );
+        if release {
+            let edge = (hold * SAMPLE_RATE as f32).round() as usize;
+            frames.drain(..edge.saturating_sub(300));
+        }
+        let gain = (velocity * 0.64) as f32;
+        for frame in &mut frames {
+            *frame = frame.map(|sample| sample * gain);
+        }
+        let _ = live.contact(Some(frames.into()));
+    }
+
+    fn release_keys(&mut self, matches: impl Fn(u16) -> bool, emit: &impl Fn(Event)) {
+        let keys: Vec<_> = self
+            .held
+            .keys()
+            .copied()
+            .filter(|(source, _)| matches(*source))
+            .collect();
+        for (source, pitch) in keys {
+            if let Some(note) = self.held.get_mut(&(source, pitch)) {
+                note.organism = false;
+                if let (Some(live), Some(track)) = (&mut self.live, &note.track) {
+                    let _ = live.sustain(track, false);
+                }
+            }
+            self.key(source, pitch, None, emit);
         }
     }
 
@@ -413,7 +634,7 @@ impl Audio {
         let Ok(input) = midir::MidiInput::new("Nada") else {
             return;
         };
-        for port in input.ports() {
+        for (index, port) in input.ports().into_iter().enumerate() {
             let name = input.port_name(&port).unwrap_or_default();
             if self
                 .prefs
@@ -432,15 +653,17 @@ impl Audio {
                 "Nada notes",
                 move |_, bytes, _| {
                     if let [status, data, value] = bytes {
+                        let source = 2 + (index.min(4094) as u16) * 16 + u16::from(status & 0x0f);
                         let command = match (status & 0xf0, *data, *value) {
                             (0x90, pitch, v) if v != 0 => {
-                                AudioCommand::Midi(pitch, Some(f64::from(v) / 127.))
+                                AudioCommand::Midi(source, pitch, Some(f64::from(v) / 127.))
                             }
-                            (0x80 | 0x90, pitch, _) => AudioCommand::Midi(pitch, None),
+                            (0x80 | 0x90, pitch, _) => AudioCommand::Midi(source, pitch, None),
+                            (0xB0, 1, v) => AudioCommand::ModWheel(v),
                             (0xB0, 64, v) => AudioCommand::Sustain(v >= 64),
                             (0xE0, lsb, msb) => {
                                 let bend = (i32::from(msb) << 7 | i32::from(lsb)) - 8192;
-                                AudioCommand::Bend(f64::from(bend) / 8192. * 2.)
+                                AudioCommand::MidiBend(f64::from(bend) / 8192. * 2.)
                             }
                             _ => return,
                         };
@@ -725,4 +948,34 @@ fn click(hz: f64, level: f64) -> Arc<[Frame]> {
         })
         .collect::<Vec<_>>()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_white_keys_mark_both_sides_of_a_seam_and_clear_on_release() {
+        let project = nada_core::Project::default();
+        let engine = Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+        let (live, _output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            organism: true,
+            ..Audio::default()
+        };
+        for (left, right) in [(64, 65), (71, 72)] {
+            audio.key(1, left, Some(0.4), &|_| {});
+            assert!(!audio.held[&(1, left)].overlap);
+            audio.key(2, right, Some(0.9), &|_| {});
+            assert!(audio.held[&(1, left)].overlap);
+            assert!(audio.held[&(2, right)].overlap);
+            audio.key(1, left, None, &|_| {});
+            audio.key(2, right, None, &|_| {});
+            assert!(audio.held.is_empty());
+            audio.key(1, right, Some(0.5), &|_| {});
+            assert!(!audio.held[&(1, right)].overlap);
+            audio.key(1, right, None, &|_| {});
+        }
+    }
 }

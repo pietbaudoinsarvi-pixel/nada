@@ -156,12 +156,13 @@ impl Studio {
 
     fn mixer_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         self.feed_meters();
-        let actions = mixer::draw_mixer(
+        let actions = mixer::draw_mixer_with_info(
             ui,
             &doc.project,
             &mut self.meters,
             self.track.as_ref(),
             self.armed.as_deref(),
+            &mut self.hover_info,
         );
         for action in actions {
             match &action {
@@ -211,10 +212,14 @@ impl Studio {
                         (field_label.as_str(), View::Field),
                         ("Mixer", View::Mixer),
                     ] {
-                        if tab(ui, text, self.view == view)
-                            .on_hover_text("Switch view · M")
-                            .clicked()
-                        {
+                        let response = tab(ui, text, self.view == view);
+                        let (title, body) = match view {
+                            View::Arrangement => ("Canvas", "Plaats en verplaats noten- en audioclips in de tijd."),
+                            View::Field => ("Field", "Laat sporen elkaars klank en ritme beïnvloeden door ze te verbinden of dichter bij elkaar te brengen."),
+                            View::Mixer => ("Mixer", "Geef elk spoor zijn plek met niveau, plaats in stereo en de hoeveelheid gedeeld effect."),
+                        };
+                        self.note_hover(&response, title, body, Some("M wisselt van weergave."));
+                        if response.clicked() {
                             self.view = view;
                         }
                     }
@@ -233,7 +238,7 @@ impl Studio {
                         self.toggle_guide_mode();
                     }
                     ui.add_space(4.);
-                    if ui
+                    let songkits = ui
                         .add(
                             egui::Button::new(
                                 strong("Songkits", 12.)
@@ -241,12 +246,9 @@ impl Studio {
                             )
                             .fill(if self.songkits_open { SAFFRON } else { RAISED })
                             .stroke(Stroke::new(1., SAFFRON)),
-                        )
-                        .on_hover_text(
-                            "Meng tot 3 van de 15 neurale artiest- & stijl-Songkits met modulaire lagen en Arya/Lyria sample-recepten",
-                        )
-                        .clicked()
-                    {
+                        );
+                    self.note_hover(&songkits, "Songkits", "Combineer muzikale bouwstenen uit maximaal drie kits. Kies welke lagen hun ritme, klank en beweging bijdragen.", None);
+                    if songkits.clicked() {
                         self.songkits_open = !self.songkits_open;
                     }
                     ui.add_space(4.);

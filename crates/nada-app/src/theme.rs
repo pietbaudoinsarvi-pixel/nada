@@ -4,6 +4,7 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+pub const OBSIDIAN: Color32 = Color32::from_rgb(22, 20, 19);
 pub const INK: Color32 = Color32::from_rgb(34, 30, 27);
 pub const DARK: Color32 = Color32::from_rgb(26, 23, 21);
 pub const PANEL: Color32 = Color32::from_rgb(41, 36, 32);

@@ -217,17 +217,15 @@ impl Studio {
             |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if action(ui, "Move", !self.field.link_mode)
-                        .on_hover_text("Drag track nodes to sculpt proximity and Structure ↔ Chaos position")
-                        .clicked()
-                    {
+                    let move_node = action(ui, "Move", !self.field.link_mode);
+                    self.note_hover(&move_node, "Move", "Schuif sporen naar elkaar toe om ze dichter in elkaars klankveld te brengen.", None);
+                    if move_node.clicked() {
                         self.field.link_mode = false;
                         self.field.drag_link_from = None;
                     }
-                    if action(ui, "Link A → B", self.field.link_mode)
-                        .on_hover_text("Drag from one track node to another to wire live Sound & Cadence warp (or Shift+drag anytime)")
-                        .clicked()
-                    {
+                    let link = action(ui, "Link A → B", self.field.link_mode);
+                    self.note_hover(&link, "Field Link", "Laat één spoor de klankkleur of timing van een ander spoor beïnvloeden.", Some("Sleep van A naar B. Shift-sleep werkt ook in Move."));
+                    if link.clicked() {
                         self.field.link_mode = true;
                         self.field.drag_node = None;
                     }
@@ -255,6 +253,7 @@ impl Studio {
                         .on_hover_text(
                             "Proximity magnetism · nearby tracks automatically warp into each other's timbre & cadence · click or drag 0–100% · double-click off",
                         );
+                    self.note_hover(&gr, "Gravity", "Bepaal hoe sterk nabije sporen elkaars klankkleur en beweging overnemen.", Some("Sleep voor sterkte. Dubbelklik om uit te zetten."));
                     let set_grav = |g: f64| {
                         let mut p = doc.project.clone();
                         p.field_gravity = (g.clamp(0.0, 1.0) * 100.0).round() / 100.0;

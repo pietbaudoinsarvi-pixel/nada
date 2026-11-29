@@ -220,10 +220,20 @@ fn clock(seconds: f64) -> String {
 }
 
 /// Paint the stillness over all of `ui` and say what the listener asked for.
-pub fn draw_stillness(
+#[cfg(test)]
+fn draw_stillness(
     ui: &mut Ui,
     state: &mut StillnessState,
     scene: &StillnessScene,
+) -> Vec<StillnessAction> {
+    draw_stillness_with_info(ui, state, scene, &mut None)
+}
+
+fn draw_stillness_with_info(
+    ui: &mut Ui,
+    state: &mut StillnessState,
+    scene: &StillnessScene,
+    info: &mut Option<crate::info_view::HoverInfo>,
 ) -> Vec<StillnessAction> {
     use StillnessAction::*;
     let mut actions = Vec::new();
@@ -236,7 +246,7 @@ pub fn draw_stillness(
         (Key::Tab, Exit),
         (Key::Escape, Exit),
     ] {
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+        if !ui.ctx().text_edit_focused() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
             actions.push(action);
         }
     }
@@ -360,6 +370,24 @@ pub fn draw_stillness(
         if awake {
             ghost = ghost.on_hover_cursor(CursorIcon::PointingHand);
         }
+        let (title, body, tip) = match action {
+            TogglePlay => (
+                "Play",
+                "Luister naar hoe de klank zich ontvouwt in de ruimte.",
+                "Spatie",
+            ),
+            CaptureRemainder => (
+                "Capture Remainder",
+                "Bewaar de laatste vier seconden van het geluid als nieuwe opname.",
+                "R",
+            ),
+            _ => (
+                "Stillness",
+                "Keer terug naar de weergave van je stuk.",
+                "Tab",
+            ),
+        };
+        crate::info_view::HoverInfo::record(info, &ghost, title, body, Some(tip));
         if ghost.clicked() {
             actions.push(action);
         }
@@ -602,7 +630,12 @@ impl Studio {
         let actions = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(OBSIDIAN))
             .show(ui, |ui| {
-                draw_stillness(ui, &mut self.stillness_state, &scene)
+                draw_stillness_with_info(
+                    ui,
+                    &mut self.stillness_state,
+                    &scene,
+                    &mut self.hover_info,
+                )
             })
             .inner;
         for action in actions {

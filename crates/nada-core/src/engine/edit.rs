@@ -368,11 +368,11 @@ impl Engine {
                     }
                 } else {
                     if let Some(inst) = &before.strip.instrument {
-                        for (pitch, velocity) in inst.dsp.held_keys() {
+                        for (pitch, cents, velocity) in inst.dsp.held_keys() {
                             if let Some(next) = &mut next.strip.instrument {
                                 next.dsp.note_on(
                                     pitch,
-                                    0.0,
+                                    cents,
                                     velocity,
                                     u64::MAX,
                                     &next.values,

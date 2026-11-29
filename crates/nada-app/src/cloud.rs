@@ -24,7 +24,7 @@ pub fn ask(
     dir: PathBuf,
     mut conversation: Conversation,
     prompt: String,
-    settings: crate::panels::Preferences,
+    settings: crate::preferences::Preferences,
     direction: Direction,
     cancel: Arc<AtomicBool>,
 ) -> Receiver<Reply> {
@@ -147,4 +147,57 @@ pub fn analysis_key(text: &str) -> Option<String> {
         "{} major",
         NAMES[((tonic + relative) % 12) as usize]
     ))
+}
+
+/// Ask for language and musical direction from a temporary, isolated sketch.
+pub(crate) fn start_advice(
+    ctx: Context,
+    project: nada_core::Project,
+    prompt: String,
+    provider: nada_agent::Provider,
+    settings: crate::preferences::Preferences,
+    cancel: Arc<AtomicBool>,
+) -> Receiver<Result<String, String>> {
+    let (send, recv) = mpsc::channel();
+    thread::spawn(move || {
+        let reply = (|| {
+            let dir = nada_core::export::create_exclusive_staging_dir(
+                &std::env::temp_dir(),
+                "nada-start",
+            )?;
+            let result = (|| {
+                std::fs::write(dir.join(nada_core::PROJECT_FILE), project.to_text()?)
+                    .map_err(|e| e.to_string())?;
+                let fake = std::env::var("NADA_FAKE_AI")
+                    .ok()
+                    .map(|root| format!("{root}/v1/messages"));
+                let outcome = Conversation::default().ask_directed(
+                    &dir,
+                    &prompt,
+                    AskOptions {
+                        model: (!settings.model.is_empty()).then_some(settings.model.as_str()),
+                        effort: (!settings.effort.is_empty()).then_some(settings.effort.as_str()),
+                        cancel: Some(&cancel),
+                        fake_endpoint: fake.as_deref(),
+                    },
+                    &Direction {
+                        provider,
+                        preview_only: true,
+                        ..Direction::default()
+                    },
+                    |_| Err("The Start margin only asks for words and musical direction.".into()),
+                    |_| {},
+                )?;
+                if let Some(draft) = outcome.pending {
+                    draft.discard();
+                }
+                Ok(outcome.answer)
+            })();
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        })();
+        let _ = send.send(reply);
+        ctx.request_repaint();
+    });
+    recv
 }

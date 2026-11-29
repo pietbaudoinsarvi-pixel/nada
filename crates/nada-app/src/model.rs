@@ -199,10 +199,6 @@ pub fn set_start(c: &mut Clip, beat: f64) {
         Clip::Notes(c) => c.start_beats = beat,
     }
 }
-pub fn note_text(notes: &[Note]) -> String {
-    tuned_text(notes, &[])
-}
-
 /// Notes with their cents beside them by index. A note without cents keeps the plain format.
 pub fn tuned_text(notes: &[Note], cents: &[f32]) -> String {
     notes
@@ -400,7 +396,10 @@ mod tests {
             tuned_text(&notes, &cents),
             "0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n"
         );
-        assert_eq!(note_text(&notes), "0 62 1 0.8\n1 64 1 0.8\n2 65 1 0.8\n");
+        assert_eq!(
+            tuned_text(&notes, &[]),
+            "0 62 1 0.8\n1 64 1 0.8\n2 65 1 0.8\n"
+        );
         let removed = [notes[0], notes[2]];
         assert_eq!(carry_cents(&notes, &cents, &removed), [35., -12.5]);
         let mut appended = notes.clone();

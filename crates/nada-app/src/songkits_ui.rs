@@ -162,12 +162,15 @@ impl Studio {
                                         .color(SONGKIT_GOLD),
                                     );
                                     ui.add_space(2.0);
-                                    ui.label(small(prof.tagline));
+                                    let description = ui.label(small(prof.tagline));
+                                    self.note_hover(&description, prof.title, prof.tagline, Some("Kies de kit en gebruik de laagknoppen om zijn rol te bepalen."));
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if selected {
-                                                if action(ui, "Geselecteerd ×", true).clicked() {
+                                                let remove = action(ui, "Geselecteerd ×", true);
+                                                self.note_hover(&remove, "Songkit verwijderen", "Haal deze kit uit de combinatie. Je arrangement verandert pas als je de combinatie toepast.", None);
+                                                if remove.clicked() {
                                                     toggle_kit = Some(id);
                                                 }
                                             } else if ui

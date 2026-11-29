@@ -56,6 +56,7 @@ impl Param {
 pub struct Spec {
     category: Category,
     pub name: &'static str,
+    pub description: &'static str,
     pub params: &'static [Param],
 }
 
@@ -91,7 +92,7 @@ macro_rules! scale {
     };
 }
 macro_rules! devices {
-    ($( $category:ident $device:ident { $( $knob:ident ($unit:literal, $min:expr, $max:expr, $default:expr, $desc:literal $(, $style:tt)? ) ),* $(,)? } )*) => {
+    ($( $category:ident $device:ident $description:literal { $( $knob:ident ($unit:literal, $min:expr, $max:expr, $default:expr, $desc:literal $(, $style:tt)? ) ),* $(,)? } )*) => {
         // Knob modules share their device's name. A DSP module of the same name
         // (such as `chimera`) shadows the glob import; reach its knobs as `knobs::chimera`.
         pub(crate) mod knobs { $(pub(crate) mod $device {
@@ -100,7 +101,7 @@ macro_rules! devices {
             #[allow(non_camel_case_types, dead_code)]
             pub(crate) enum Slot { $( $knob ),* }
             pub(crate) const SPEC: Spec = Spec {
-                category: Category::$category, name: stringify!($device), params: &[$(Param {
+                category: Category::$category, name: stringify!($device), description: $description, params: &[$(Param {
                     name: stringify!($knob), unit:$unit, min:$min, max:$max, default:$default,
                     description:$desc, control:control!($($style)?), scale:scale!($($style)?),
                 }),*],
@@ -112,23 +113,23 @@ macro_rules! devices {
 }
 
 devices! {
-    Strip mixer {
+    Strip mixer "Set the level and stereo balance of a channel." {
         gain_db("dB", -96., 24., 0., "Sets the output level after the insert effects."),
         pan("balance", -1., 1., 0., "Moves the stereo balance from left to right."),
         mute("switch", 0., 1., 0., "Silences this channel.", switch),
         solo("switch", 0., 1., 0., "Isolates this channel.", switch),
     }
-    Strip pad {
+    Strip pad "Shape a single playable hit in a drum instrument." {
         gain_db("dB", -96., 24., 0., "Sets the level of this drum hit."),
         pitch_semitones("semitones", -36., 36., 0., "Raises or lowers the pitch of this hit."),
         pan("balance", -1., 1., 0., "Places this hit to the left or right."),
         decay_ms("ms", 0., 10000., 0., "Shortens the hit with a falling envelope. Zero plays the whole sample.", log),
         choke_group("group", 0., 16., 0., "Silences earlier hits in the same group. Zero leaves them ringing.", integer),
     }
-    Strip send {
+    Strip send "Feed a copy of the channel into a shared return." {
         gain_db("dB", -96., 12., 0., "Sets how much of the channel reaches this return."),
     }
-    Instrument sampler {
+    Instrument sampler "Play a recording at different pitches, with optional looping." {
         attack_ms("ms", 0., 5000., 3., "Fades a note in from silence.", log),
         decay_ms("ms", 0., 5000., 120., "Sets the time from the attack peak to the held level.", log),
         sustain("fraction", 0., 1., 1., "Sets the level while the key stays down."),
@@ -154,10 +155,10 @@ devices! {
         one_shot("switch", 0., 1., 0., "Plays through key release to the end of the sample.", switch),
         loop_xfade_ms("ms", 0., 250., 15., "Crossfade length at loop boundaries.", log),
     }
-    Instrument drums {
+    Instrument drums "Play a separate recorded hit from each mapped pad." {
         gain_db("dB", -96., 24., 0., "Raises or lowers the whole kit; hits play through to their end."),
     }
-    Instrument texture {
+    Instrument texture "Scatter parts of a recording into a cloud of grains." {
         position("fraction", 0., 1., 0.5, "Chooses the center of the region that grains come from."),
         grain_ms("ms", 8., 400., 120., "Sets the length of each soft-edged grain.", log),
         density_hz("Hz", 1., 50., 18., "Sets how many new grains start each second.", log),
@@ -171,7 +172,7 @@ devices! {
         reverse_probability("fraction", 0., 1., 0., "Sets the chance that a grain runs backwards."),
         freeze("switch", 0., 1., 0., "Freezes the grain playhead position for infinite evolving clouds.", switch),
     }
-    Instrument synth {
+    Instrument synth "Blend oscillators and shape their overtones with a filter." {
         osc_mix("fraction", 0., 1., 0.35, "Blends the first oscillator into the second."),
         detune_cents("cents", -100., 100., 7., "Tunes the second oscillator relative to the first."),
         cutoff_hz("Hz", 20., 22000., 2200., "Darkens or brightens both oscillators.", log),
@@ -202,7 +203,7 @@ devices! {
         filter_mode("mode", 0., 3., 0., "Pass lows (12 or 24 dB/oct), a band or highs around the cutoff.", ["low_pass", "low_pass_24", "band_pass", "high_pass"]),
         velocity_filter("octaves", 0., 4., 0., "Darkens the filter on softer key strikes."),
     }
-    Instrument chimera {
+    Instrument chimera "Morph the colour, noise and attack of four sound sources." {
         morph_x("fraction", 0., 1., 0.5, "Moves the morph point from the left corners (A, C) to the right corners (B, D)."),
         morph_y("fraction", 0., 1., 0.5, "Moves the morph point from the top corners (A, B) to the bottom corners (C, D)."),
         attack_graft("fraction", 0., 1., 0., "Lends the attack of attack_corner to the morphed body, e.g. a pluck onset on a choir."),
@@ -224,7 +225,7 @@ devices! {
         glide_ms("ms", 0., 1000., 0., "Slides into a note from the pitch of the one before.", log),
         faces("bands", 0., 64., 0., "Splits envelope from fine structure across N bands (0 off; 2=wood/rhythm wins, 8+=voice/envelope surfaces).", integer),
     }
-    Instrument kala {
+    Instrument kala "Strike a pool of resonant bodies whose rhythm evolves." {
         law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
         matter("matter", 0., 7., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle, tabla rings with Syahi harmonic lock and Bayan vocal bend, clay resonates like an Indian Ghatam/Udu pot.", ["skin", "wood", "bronze", "obsidian", "water", "ice", "tabla", "clay"]),
         cohesion("fraction", 0., 1., 0.6, "Pulls the six swarm nodes toward one shared pulse; low values let each drift in its own time."),
@@ -239,7 +240,7 @@ devices! {
         decay_ms("ms", 30., 3000., 420., "Sets how long each strike rings.", log),
         autonomous("switch", 0., 1., 1., "Lets Kala play by itself while the transport runs. Off, it only answers notes and stones.", switch),
     }
-    Instrument guitar {
+    Instrument guitar "Excite a physical string and hear the wood and bridge respond." {
         style("style", 0., 3., 0., "Chooses the string world: twinkly Midwest Emo clean electric, sharp Japanese shamisen, warm indie bass, or aggressive overdriven Midwest Emo / post-hardcore pickup bite.", ["midwest_emo", "shamisen", "warm_bass", "emo_drive"]),
         pick_pos("fraction", 0.05, 0.5, 0.22, "Moves the pluck point from bridge snap toward warm neck chime."),
         twang("fraction", 0., 1., 0.55, "Brings out single-coil chime, emo upper-mid snarl, or shamisen sawari."),
@@ -253,7 +254,7 @@ devices! {
         strum_ms("ms", 0., 80., 20., "Rakes the pick across chord strings with alternating down/up strokes."),
         grit("fraction", 0., 1., 0., "Adds warm asymmetric pre-amp crunch so maj7/add9 intervals snarl richly into neural_amp."),
     }
-    Instrument bansuri {
+    Instrument bansuri "Shape the air and sliding pitch of a bamboo flute." {
         style("style", 0., 1., 0., "Chooses Indian bamboo bansuri warmth or darker breathy Japanese shakuhachi.", ["bansuri", "shakuhachi"]),
         breath("fraction", 0., 1., 0.38, "Blends continuous woody bamboo air into the tone."),
         chiff("fraction", 0., 1., 0.45, "Sets the airy embouchure puff at note onset."),
@@ -266,7 +267,7 @@ devices! {
         attack_ms("ms", 5., 800., 55., "Sets how softly each breath enters.", log),
         release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
     }
-    Instrument kit {
+    Instrument kit "Play a collection of resonant drums and percussion bodies." {
         style("style", 0., 5., 0., "Chooses the percussion world: midwest_emo, imagine_lovers, naruto_taiko, indian_sacred (Tabla Bayan/Dayan, Mridangam, Ghatam, Dhol, Kanjira, Ghungroo), neural_ritual (evolving 6-neuron reservoir kit), or psy_shpongle.", ["midwest_emo", "imagine_lovers", "naruto_taiko", "indian_sacred", "neural_ritual", "psy_shpongle"]),
         punch("fraction", 0., 1., 0.62, "Adds transient snap and chest weight."),
         tone("tone", -1., 1., 0., "Tilts the whole kit darker (negative) or brighter (positive)."),
@@ -276,7 +277,7 @@ devices! {
         neural_morph("fraction", 0., 1., 0.25, "Engages the 6-neuron Echo-State percussion reservoir so hits breathe, saturate, and evolve organically across bars."),
         gain_db("dB", -24., 18., 0., "Sets the overall kit level."),
     }
-    Effect eq {
+    Effect eq "Give selected frequency regions more or less presence." {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),
         mid_db("dB", -24., 24., 0., "Boosts or cuts the first swept bell."),
         high_db("dB", -24., 24., 0., "Boosts or cuts the treble above the high shelf frequency."),
@@ -290,12 +291,12 @@ devices! {
         bell2_db("dB", -24., 24., 0., "Boosts or cuts the second bell."),
         bell2_q("Q", 0.1, 12., 0.707, "Narrows the second bell as the value rises.", log),
     }
-    Effect filter {
+    Effect filter "Darken, thin or isolate part of the spectrum." {
         cutoff_hz("Hz", 20., 22000., 3500., "Moves the filter edge up or down.", log),
         resonance("Q", 0.5, 12., 0.707, "Emphasizes frequencies around the edge."),
         mode("mode", 0., 2., 0., "Pass lows, highs or a band around the cutoff.", ["low_pass", "high_pass", "band_pass"]),
     }
-    Effect compressor {
+    Effect compressor "Shape the distance between the loud and quiet parts of a sound." {
         threshold_db("dB", -60., 0., -18., "Sets the level where peaks begin getting softer."),
         ratio("ratio", 1., 20., 4., "Controls how strongly loud passages are reduced."),
         attack_ms("ms", 0.1, 200., 10., "Lets a short attack through before gain reduction.", log),
@@ -305,13 +306,13 @@ devices! {
         mix("fraction", 0., 1., 1., "Blends the compressed signal with the original."),
         sc_hp_hz("Hz", 0., 400., 80., "Sidechain high-pass to stop sub-bass pumping.", log),
     }
-    Effect saturation {
+    Effect saturation "Round peaks and add overtones by driving the signal." {
         drive_db("dB", 0., 36., 6., "Pushes the signal harder into distortion."),
         mix("fraction", 0., 1., 0.5, "Blends the saturated tone with the original."),
         character("mode", 0., 3., 0., "Chooses how the peaks break up.", ["tape", "tube", "hard_clip", "fold"]),
         tone_hz("Hz", 100., 22000., 22000., "Rolls off brightness after distortion. Maximum leaves it open.", log),
     }
-    Effect delay {
+    Effect delay "Repeat gestures in time and place the echoes across stereo." {
         time_ms("ms", 1., 4000., 320., "Sets the echo spacing when sync is off.", log),
         sync("switch", 0., 1., 1., "Locks the echo spacing to the project tempo.", switch),
         time_beats("beats", 0.015625, 2., 0.5, "Sets echo spacing in quarter-note beats when synced."),
@@ -321,7 +322,7 @@ devices! {
         feedback_cutoff_hz("Hz", 20., 22000., 22000., "Darkens each repeat. Maximum leaves it clear.", log),
         freeze("switch", 0., 1., 0., "Holds the delay buffer in an infinite loop.", switch),
     }
-    Effect reverb {
+    Effect reverb "Let a sound continue in a space after the source goes quiet." {
         size("fraction", 0., 1., 0.65, "Changes the room dimensions and spacing of reflections."),
         decay_s("s", 0.15, 14., 2.8, "Sets how long the reverberation takes to fade by about 60 dB.", log),
         damping("fraction", 0., 1., 0.42, "Softens the high end of successive reflections."),
@@ -334,7 +335,7 @@ devices! {
         freeze("switch", 0., 1., 0., "Freezes the reverb tail into an infinite ambient drone.", switch),
         shimmer("fraction", 0., 1., 0., "Blends an octave-up pitch-shifted layer into the feedback tail."),
     }
-    Effect modulation {
+    Effect modulation "Move the sound with a cyclic, time-varying delay." {
         mode("mode", 0., 4., 0., "Choose a moving double, comb sweep, phase sweep, ring mod or frequency shift.", ["chorus", "flanger", "phaser", "ring_mod", "freq_shift"]),
         rate_hz("Hz", 0.02, 2000., 0.4, "Sets how quickly the sound sweeps or carrier rate for ring_mod.", log),
         depth("fraction", 0., 1., 0.55, "Widens the pitch movement, filter sweep or modulation depth."),
@@ -342,15 +343,15 @@ devices! {
         feedback("fraction", -0.95, 0.95, 0.2, "Feeds the moving signal back for a deeper sweep."),
         shift_hz("Hz", -500., 500., 0., "Linear frequency shift in Hz for freq_shift mode."),
     }
-    Effect width {
+    Effect width "Change how far the sides of the stereo image spread." {
         width("ratio", 0., 2., 1., "Sets stereo spread. Zero centers the entire signal."),
         mono_below_hz("Hz", 0., 2000., 0., "Centers bass below this frequency. Zero preserves stereo bass.", log),
     }
-    Effect limiter {
+    Effect limiter "Catch peaks above the ceiling and protect the output." {
         ceiling_db("dB", -30., 0., -1., "Caps the absolute sample peak on both channels."),
         release_ms("ms", 5., 3000., 90., "Sets how quickly gain recovers after limiting.", log),
     }
-    Effect neural_amp {
+    Effect neural_amp "Blend two modelled amplifiers and let the speaker shape the result." {
         input_db("dB", -24., 24., 0., "Drives the signal harder into both amp models."),
         morph("fraction", 0., 1., 0., "Blends from model_a (0) to model_b (1) inside the neural stages."),
         route("route", 0., 2., 0., "Runs the two amps side by side, one into the other, or ring-crossed.", ["parallel", "series", "ring_cross"]),
@@ -362,42 +363,42 @@ devices! {
         output_db("dB", -24., 24., 0., "Sets the level after the amp and cabinet."),
         mix("fraction", 0., 1., 1., "Blends the amp with the original."),
     }
-    Effect memory {
+    Effect memory "Hold traces of earlier sound and bring them back into the present." {
         forgetting("fraction", 0., 1., 0.55, "Turns familiar, repeated material into a soft, darkened haze."),
         vividness("fraction", 0., 1., 0.65, "Makes surprising new sounds recur bright, wide and present."),
         drift_cents("cents", 0., 80., 18., "Lets each recollection wander in pitch, like a fading memory."),
         span_ms("ms", 120., 2400., 680., "Sets how far back the four recollections reach.", log),
         mix("fraction", 0., 1., 0.5, "Blends the remembered sound with the original."),
     }
-    Effect gravity {
+    Effect gravity "Warp the pitch and motion of passing sound." {
         mass("fraction", 0., 1., 0.6, "Sets how strongly loud bass pulls the six frequency bands toward the center."),
         orbit("fraction", 0., 1., 0.45, "Sets the swing of each band around its anchor in the stereo field."),
         doppler("fraction", 0., 1., 0.5, "Bends the pitch of moving bands as they fall in and slingshot out."),
         damping("fraction", 0.05, 1., 0.35, "Calms the orbits; low values keep bands circling long after a hit."),
         mix("fraction", 0., 1., 0.7, "Blends the orbiting bands with the original."),
     }
-    Effect erosion {
+    Effect erosion "Wear away the signal with texture, grit and filtering." {
         material("material", 0., 3., 1., "Chooses how the sound weathers: rust crackles, frost glitters, wind hollows, moss softens.", ["rust", "frost", "wind", "moss"]),
         age("fraction", 0., 1., 0.35, "Sets the weathering the sound carries even when quiet."),
         exposure("fraction", 0., 1., 0.6, "Sets how quickly loud playing wears the sound down further."),
         heal("fraction", 0., 1., 0.35, "Sets how quickly the sound recovers in quiet passages."),
         mix("fraction", 0., 1., 0.55, "Blends the weathered sound with the original."),
     }
-    Effect mirror {
+    Effect mirror "Reflect the signal into a shifting companion." {
         fold_ms("ms", 60., 1600., 380., "Sets the length of each palindrome folded around an onset.", log),
         sensitivity("fraction", 0., 1., 0.55, "Sets how readily an onset triggers a new fold."),
         antimatter("fraction", 0., 1., 0.4, "Adds a frequency-shifted shadow of each reflection."),
         glide("glide", -1., 1., 0., "Glides each reflection's pitch down (negative) or up (positive) and back."),
         mix("fraction", 0., 1., 0.55, "Blends the reflections with the original."),
     }
-    Effect symbiosis {
+    Effect symbiosis "Let another sound steer the movement of this one." {
         bond("bond", 0., 2., 1., "Chooses how this track lives with its sidechain partner: hunting it, resonating with it, or feeding on its onsets.", ["predator", "mutual", "parasite"]),
         metabolism("fraction", 0.05, 1., 0.45, "Sets how fast the predator-prey populations rise and fall."),
         appetite("fraction", 0., 1., 0.6, "Sets how strongly the partner track drives this one."),
         resonance("fraction", 0., 1., 0.55, "Sets the ring of the formants, sympathetic strings and carrier."),
         mix("fraction", 0., 1., 0.6, "Blends the living ecosystem with the original."),
     }
-    Effect bridge {
+    Effect bridge "Couple a sound to a resonant wooden bridge and damp it on release." {
         contact("fraction", 0., 1., 0.35, "Presses the vibrating body into a curved bridge for a woody buzz."),
         felt_release("fraction", 0., 1., 0.45, "Damps one body as input falls away, letting its partner ring through."),
         wear("fraction", 0., 1., 0.40, "Softens upper modes under hard strikes and recovers in the quiet."),

@@ -53,6 +53,7 @@ struct Knob<'a> {
     slot: Slot<'a>,
     path: &'a str,
     param: &'static Param,
+    description: &'static str,
 }
 
 impl Knob<'_> {
@@ -704,6 +705,7 @@ Click to audition · Drop a sound to replace"
                                         slot: Slot::Pad(&key),
                                         path: &format!("instrument.pads.{key}.{}", param.name),
                                         param,
+                                        description: spec("pad").unwrap().description,
                                     },
                                     value,
                                 );
@@ -1262,6 +1264,7 @@ Inner tint · Stereo spread",
                             slot: Slot::Send(name),
                             path: &format!("sends.{name}.gain_db"),
                             param,
+                            description: spec("send").unwrap().description,
                         },
                         *value,
                     );
@@ -1379,6 +1382,7 @@ Inner tint · Stereo spread",
                             slot,
                             path: &path,
                             param,
+                            description: spec(&device.kind).map_or("", |spec| spec.description),
                         },
                         value,
                     );
@@ -1432,7 +1436,18 @@ Inner tint · Stereo spread",
                 galley,
                 MUTED,
             );
-            let title = title.on_hover_text(p.description);
+            let info = |this: &mut Self, response: &egui::Response| {
+                if response.hovered() || response.has_focus() {
+                    let body = format!("{} {}", p.description, knob.description);
+                    this.note_hover(
+                        response,
+                        &param_name(p),
+                        &body,
+                        Some("Rechtsklik voor automatisering en standaardwaarde."),
+                    );
+                }
+            };
+            info(self, &title);
             title.context_menu(|ui| {
                 if ui.button("Show automation").clicked() {
                     select_lane = true;
@@ -1452,6 +1467,7 @@ Inner tint · Stereo spread",
                     } else if r.clicked() {
                         updated = Some(if value == 0. { 1. } else { 0. });
                     }
+                    info(self, &r);
                     knob_menu(r, p, &mut select_lane, &mut updated);
                 }
                 Control::Choice(choices) => {
@@ -1471,6 +1487,7 @@ Inner tint · Stereo spread",
                                 }
                             }
                         });
+                    info(self, &r.response);
                     knob_menu(r.response, p, &mut select_lane, &mut updated);
                 }
                 _ => {
@@ -1548,6 +1565,7 @@ Inner tint · Stereo spread",
                         .filter(|drag| drag.id == id)
                         .map_or(value, |drag| drag.value);
                     dial_painter(ui, dial, unit(p, shown), r.hovered() || r.dragged());
+                    info(self, &r);
                     knob_menu(r, p, &mut select_lane, &mut updated);
                     let shown_value = display_value(p, shown);
                     if let Some(text) = text_field(ui, id.with("value"), &shown_value, 62., "") {
