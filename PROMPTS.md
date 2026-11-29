@@ -521,3 +521,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 105
 
 > oh doe voor de songkits ook een aantal van thievery coorporation!! oa la femme parallel
+
+### 106
+
+> laat alles nog een keer checken door 6.2 sol en check het daarna zelf nog een keer aan het eind
