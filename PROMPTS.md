@@ -562,3 +562,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 115
 
 > jij staat nu op neon je checked zelf op neon en wisselt af met fable en astra 6.2
+
+### 116
+
+> Dont just review also think of improvements, but within the original vision don't go adding time signatures and such catch my drift? Only make it even better at creating "New" music or make it more robust etc
