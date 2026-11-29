@@ -696,6 +696,38 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > Oh als je tijd over hebt: Ik denk dat we met onze huidige tech ook die 15 nummers/stijlen/artiesten veel beter kunnen capturen in hun essentie. Ga daar diep op in hoe we dat gaan doen als informatielaag die je hele nummer beinvloed. doe de estaffette en bouw nadat je klaar bent
 
+### 144
+
+> als er 11 echte bugs zaten zitten er vast nog meer. Daarnaast ik denk dat microfoonknopjes om je stem op te nemen om iets te neurieeen er heel veel moeten zijn op alle plekken waar je stem een plek heeft maar maak het zo makkelijk mogelijk. Op alle plekken waar je stem gebruikt kan worden.
+
+### 145
+
+> ok als je helemaal klaar bent dan mag je nog ff controleren je laatste  werk en dan is het genoeg
+
+### 146
+
+> oh en die refactor waar je het eerder over had die kan je ook doen! gebruik zoveel agents van claude en codex als je wil zoals jij het voor je ziet!
+
+### 147
+
+> Ik vroeg hem net wat lift when you want to sing betekende op het hoofdmenu en toen begon hij was het niet duidelijk dat hij aan het denken was
+
+### 148
+
+> ja en hij vroeg meteen nog iets ipv antwoord te geven
+
+### 149
+
+> Daarna gaf hij antwoord maar dat was alsnog vrij abstract het is af en toe een beetje moeilijk te begrijpen wat alles doet ik ben niet zo eloquent als een super llm zoals jij he.
+
+### 150
+
+> agent nada is ieder promptschermpje er moet een persistant agent zijn (denk ik tenzij jij een nog betere architectuur kan bedenken) voor de agent. We hebben te snel teveel gebouwd. Ga alles na maar dan uitgebreid. Bouw het echt GOED want dit zijn makkelijke fouten maar sol heeft agent nada in 1 beurt samen met andere dingen gebouwt dus waaarscijnlijk is het gewoon ruk
+
+### 151
+
+> Ik ga je hebt alle vrijheid werk door zet agents aan maar focus op iets tot het goed is ga niet 10 taken heel snel afronden
+
 
 ### 144 · 2026-11-29
 
@@ -736,3 +768,28 @@ Implement cleanly across `nada-core` and `nada-app`:
      - `apply_e8_drum_warp` on both `drums` (pads 36/38) and `kit`, and `apply_e8_composition_arc` (`[15, 12, 5, 15]` round-trip + atomic rejection of root `240`)!
      - `glyphs.rs` smoke test painting all 15 glyphs cleanly in headless egui without panic!
    - Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app`!
+
+### 152
+
+ik heb liever dat je neon de architectuur audit laat doen
+
+### 153
+
+maar dat zijn al wel goede punten
+Ja die persistente agent nada sessie is het hart van de DAW die doet alles voor je Opties kan hij ook tevoorschijn toveren in zijn chatscherm of op het scherm whatever : FLEXIBILITEIT
+
+### 154
+
+Kijk ook over de hele app of de architectuur wel goed is. Niet alleen naar de agent. Ik heb je nu heel veel taken gegeven voer ze echt uitgebreid uit je hebt alle tijd en usage doe meerdere rondes over alles maak het echt goed doe adverserial checks enzo voor de zekerheid maar niet van die adverserial checks die loopholes vinden die nooit voorkomen maar meer de abstracte flow van het programma higher level architecture enzo en de USer flow. Snap je? Heb je nog vragen voor mij
+
+### 155
+
+Antwoorden op architectuurvragen:
+1. Houd Kweek + Guide + Studio helder gescheiden, maar geef elke modus 1 duidelijke taak in gewoon Nederlands (Kweek = spelen/kruisen, Guide = stap-voor-stap opbouwen, Studio = volledige DAW).
+2. Agent Nada standaard open als slanke rechterbalk (1 klik of Ctrl+L om in te klappen). Promptschermpjes die op het main screen staan moeten ook reageren op vragen zelfs als ze ergens anders voor staan — ze moeten intentie doorhebben. Optimaliseer de reactietijd van de CLI (warmgedraaid houden en klaar om te antwoorden; kijk evt in afkijk folder voor architectuurstructuren van managed agents / open source projecten). FLEXIBILITEIT.
+3. Consequent gewoon Nederlands overal, maar herkenbare DAW-termen (Mixer, Reverb, Delay, BPM, Tracks) gewoon laten staan.
+
+### 156
+
+neon leid de rest voert uit
+en de high level taken ook aan neon geven

@@ -608,8 +608,7 @@ impl Studio {
             self.doc = Some(doc.clone());
         }
         if let Some(project) = queued {
-            self.edit(&doc, project.clone());
-            self.doc = Some(Arc::new(doc.with_project(project)));
+            self.edit(&doc, project);
         }
         if self.pending_change.is_some() && self.hear_after {
             self.hear_change(true);
@@ -707,13 +706,12 @@ impl Studio {
                     }
                     Err(error) => {
                         self.error(error);
+                        self.doc = self.saved.clone();
+                        self.queued = false;
                         if self.pending_refreshes > 0 {
                             self.pending_refreshes -= 1;
                         } else {
                             self.pending = false;
-                            if std::mem::take(&mut self.queued) {
-                                self.doc = self.saved.clone();
-                            }
                         }
                         if self
                             .pending_post_load_actions
@@ -776,14 +774,13 @@ impl Studio {
                     self.guide.crafter.keep = None;
                     self.guide.crafter.recording = false;
                     self.error(text);
+                    self.doc = self.saved.clone();
+                    self.queued = false;
                     if self.pending_refreshes > 0 {
                         self.pending_refreshes -= 1;
                     } else {
                         self.pending = false;
                         self.pending_record = None;
-                        if std::mem::take(&mut self.queued) {
-                            self.doc = self.saved.clone();
-                        }
                     }
                 }
                 Event::Kept(path, name) => {
@@ -2855,13 +2852,15 @@ impl Studio {
     fn edit(&mut self, base: &Arc<Document>, project: Project) {
         if project == base.project {
             self.send(Command::Restore);
-        } else if self.pending {
-            // Show it now and save it once the edit in flight has landed.
-            self.queued = true;
-            self.doc = Some(Arc::new(base.with_project(project)));
         } else {
-            self.pending = true;
-            self.send(Command::Edit(base.clone(), Box::new(project)));
+            // The next edit starts from what the interface already shows.
+            self.doc = Some(Arc::new(base.with_project(project.clone())));
+            if self.pending {
+                self.queued = true;
+            } else {
+                self.pending = true;
+                self.send(Command::Edit(base.clone(), Box::new(project)));
+            }
         }
         self.preview_at = None;
     }

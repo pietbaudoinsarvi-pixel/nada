@@ -249,10 +249,15 @@ mod tests {
 
         assert!(ui.studio.pending);
         assert_eq!(ui.studio.track, Some(model::Channel::Track("Ear".into())));
-        assert!(std::sync::Arc::ptr_eq(
-            ui.studio.doc.as_ref().unwrap(),
-            &original
-        ));
+        assert!(
+            ui.studio
+                .doc
+                .as_ref()
+                .unwrap()
+                .project
+                .tracks
+                .contains_key("Ear")
+        );
         assert!(ui.commands.try_iter().any(|command| matches!(
             command, crate::Command::Edit(_, project) if project.tracks.contains_key("Ear")
         )));

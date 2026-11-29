@@ -130,7 +130,6 @@ record!(TidePoint {
 record!(WarpLink {
     from: String = String::new(), true;
     to: String = String::new(), true;
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
     sound_warp: f64 = 0.5, false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     cadence_warp: f64 = 0.0, false;
@@ -668,6 +667,26 @@ impl Default for Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cadence_only_warp_link_round_trips() {
+        let project = Project::parse(
+            r#"
+order = ["a", "b"]
+[[links]]
+from = "a"
+to = "b"
+sound_warp = 0.0
+cadence_warp = 0.7
+[tracks.a]
+[tracks.b]
+"#,
+        )
+        .unwrap();
+        let round_trip = Project::parse(&project.to_text().unwrap()).unwrap();
+        assert_eq!(round_trip.links, project.links);
+    }
+
     #[test]
     fn story_light_and_depth_round_trip_and_omit_defaults() {
         let legacy = "order = [\"wood\"]\n[tracks.wood]\n";
@@ -694,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn all_bundled_projects_keep_the_legacy_fields_and_canonical_round_trip() {
+    fn all_bundled_projects_keep_omitted_defaults_and_round_trip_canonically() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let books = ["examples", "songs"].into_iter().flat_map(|dir| {
             std::fs::read_dir(root.join(dir))
@@ -706,8 +725,18 @@ mod tests {
             let before = std::fs::read_to_string(&path).unwrap();
             let project = Project::parse(&before)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            assert!(project.story.is_none() && project.light == 1.0);
-            assert!(project.tracks.values().all(|track| track.depth.is_none()));
+            let source: Value = toml::from_str(&before).unwrap();
+            if source.get("story").is_none() {
+                assert!(project.story.is_none());
+            }
+            if source.get("light").is_none() {
+                assert_eq!(project.light, 1.0);
+            }
+            for (name, track) in &project.tracks {
+                if source["tracks"][name.as_str()].get("depth").is_none() {
+                    assert!(track.depth.is_none());
+                }
+            }
             let canonical = project.to_text().unwrap();
             let round_trip = Project::parse(&canonical).unwrap();
             assert_eq!(round_trip, project);

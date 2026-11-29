@@ -1168,7 +1168,11 @@ impl Studio {
     pub(crate) fn stop_guide_audition(&mut self) {
         self.stop_craft_preview();
         if self.guide.auditioning_card.take().is_some() {
-            self.send(Command::Restore);
+            if self.pending_change.is_some() {
+                self.hear_change(self.hear_after);
+            } else {
+                self.send(Command::Restore);
+            }
             if std::mem::take(&mut self.guide.audition_started_play) && self.running {
                 self.play(false);
             }
@@ -3547,6 +3551,33 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_card_audition_returns_to_the_selected_draft_preview() {
+        for after in [false, true] {
+            let mut ui = crate::test_ui::TestUi::new();
+            let doc = ui.open_empty_project();
+            let proposed = "tempo_bpm = 123";
+            ui.studio.pending_change = Some(Box::new(crate::PendingChange {
+                dir: doc.dir.clone(),
+                original_text: doc.text.clone(),
+                proposed_text: proposed.into(),
+                generated_files: vec![],
+                diff: nada_agent::ProjectDiff::between(&doc.text, proposed),
+                wrote_full_project: false,
+            }));
+            ui.studio.hear_after = after;
+            ui.studio.guide.auditioning_card = Some("card".into());
+            ui.studio.stop_guide_audition();
+            let command = ui.commands.try_recv().unwrap();
+            if after {
+                assert!(matches!(command, Command::PreviewText(text) if text == proposed));
+            } else {
+                assert!(matches!(command, Command::Restore));
+            }
+            assert_eq!(ui.studio.hear_after, after);
+        }
+    }
 
     #[test]
     fn blueprint_adapts_skill_commands_route_and_whole_song_arc_automates_every_track() {

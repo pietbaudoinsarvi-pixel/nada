@@ -1,6 +1,6 @@
 //! A bounded input stream. Drain it on the control thread while recording.
 use super::device::enable_ftz_daz;
-use crate::Frame;
+use crate::{Frame, SAMPLE_RATE};
 use cpal::{
     Device, Sample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -9,7 +9,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    atomic::{
+        AtomicBool, AtomicU32,
+        Ordering::{Acquire, Relaxed, Release},
+    },
 };
 
 /// One-based input numbers, in the order they should appear in the take.
@@ -155,10 +158,12 @@ impl Input {
         ]
     }
 
+    /// Append buffered frames before reporting a capture fault.
     pub fn drain(&mut self, target: &mut Vec<Frame>) -> Result<(), String> {
         drain(&mut self.queue, &self.failed, target)
     }
 
+    /// Close the stream and append any remaining frames, including after a fault.
     pub fn finish(mut self, target: &mut Vec<Frame>) -> Result<(), String> {
         // Closing the stream stops the callback even on devices that cannot pause.
         drop(self.stream);
@@ -171,24 +176,79 @@ fn drain(
     failed: &AtomicBool,
     target: &mut Vec<Frame>,
 ) -> Result<(), String> {
-    if failed.load(Relaxed) {
-        return Err("Audio capture stopped or samples were dropped.".into());
-    }
     let count = queue.slots();
     let chunk = queue.read_chunk(count).expect("available frames");
     let (a, b) = chunk.as_slices();
     target.extend_from_slice(a);
     target.extend_from_slice(b);
     chunk.commit_all();
+    if failed.load(Acquire) {
+        return Err("Audio capture stopped or samples were dropped.".into());
+    }
     Ok(())
+}
+
+struct InputFeed {
+    queue: Producer<Frame>,
+    monitor: Option<Monitor>,
+    peaks: Arc<[AtomicU32; 2]>,
+    failed: Arc<AtomicBool>,
+}
+
+impl InputFeed {
+    fn record(&mut self, frames: impl Iterator<Item = Frame>) {
+        let mut peak = [0.0f32; 2];
+        for frame in frames {
+            if self.failed.load(Acquire) {
+                break;
+            }
+            if self.queue.push(frame).is_err() {
+                self.failed.store(true, Release);
+                break;
+            }
+            peak[0] = peak[0].max(frame[0].abs());
+            peak[1] = peak[1].max(frame[1].abs());
+            if let Some(monitor) = &mut self.monitor {
+                monitor.push(frame);
+            }
+        }
+        self.peaks[0].fetch_max(peak[0].to_bits(), Relaxed);
+        self.peaks[1].fetch_max(peak[1].to_bits(), Relaxed);
+    }
+}
+
+struct Monitor {
+    queue: Producer<Frame>,
+    input_rate: u64,
+    phase: u64,
+    previous: Option<Frame>,
+}
+
+impl Monitor {
+    fn push(&mut self, frame: Frame) {
+        if self.input_rate == u64::from(SAMPLE_RATE) {
+            let _ = self.queue.push(frame);
+            return;
+        }
+        // Use one input frame of latency so interpolation needs no lookahead.
+        // Carry the fractional phase across callbacks without rounding drift.
+        let previous = self.previous.replace(frame).unwrap_or(frame);
+        self.phase += u64::from(SAMPLE_RATE);
+        while self.phase >= self.input_rate {
+            self.phase -= self.input_rate;
+            let back = self.phase as f32 / SAMPLE_RATE as f32;
+            let sample = std::array::from_fn(|i| (1.0 - back) * frame[i] + back * previous[i]);
+            let _ = self.queue.push(sample);
+        }
+    }
 }
 
 fn stream<T: SizedSample>(
     device: &Device,
     config: StreamConfig,
     indices: [usize; 2],
-    mut queue: Producer<Frame>,
-    mut monitor: Option<Producer<Frame>>,
+    queue: Producer<Frame>,
+    monitor: Option<Producer<Frame>>,
     peaks: Arc<[AtomicU32; 2]>,
     failed: Arc<AtomicBool>,
 ) -> Result<Stream, String>
@@ -202,7 +262,17 @@ where
             indices
         ));
     }
-    let overrun = failed.clone();
+    let mut feed = InputFeed {
+        queue,
+        monitor: monitor.map(|queue| Monitor {
+            queue,
+            input_rate: u64::from(config.sample_rate),
+            phase: 0,
+            previous: None,
+        }),
+        peaks,
+        failed: failed.clone(),
+    };
     let mut ftz_set = false;
     device
         .build_input_stream(
@@ -212,22 +282,9 @@ where
                     enable_ftz_daz();
                     ftz_set = true;
                 }
-                let mut peak = [0.0f32; 2];
-                for frame in select_frames(samples, channels, indices) {
-                    peak[0] = peak[0].max(frame[0].abs());
-                    peak[1] = peak[1].max(frame[1].abs());
-                    if let Some(mon) = &mut monitor {
-                        let _ = mon.push(frame);
-                    }
-                    if queue.push(frame).is_err() {
-                        overrun.store(true, Relaxed);
-                        break;
-                    }
-                }
-                peaks[0].fetch_max(peak[0].to_bits(), Relaxed);
-                peaks[1].fetch_max(peak[1].to_bits(), Relaxed);
+                feed.record(select_frames(samples, channels, indices));
             },
-            move |_| failed.store(true, Relaxed),
+            move |_| failed.store(true, Release),
             None,
         )
         .map_err(|e| e.to_string())
@@ -252,6 +309,80 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draining_after_an_input_fault_keeps_the_buffered_prefix() {
+        let (mut producer, mut queue) = RingBuffer::new(3);
+        producer.push([2.0; 2]).unwrap();
+        producer.push([3.0; 2]).unwrap();
+        let mut take = vec![[1.0; 2]];
+        let failed = AtomicBool::new(true);
+        assert!(drain(&mut queue, &failed, &mut take).is_err());
+        assert_eq!(take, [[1.0; 2], [2.0; 2], [3.0; 2]]);
+        assert_eq!(queue.slots(), 0);
+    }
+
+    #[test]
+    fn overrun_stops_capture_even_after_the_ring_is_drained() {
+        let (producer, mut queue) = RingBuffer::new(2);
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut feed = InputFeed {
+            queue: producer,
+            monitor: None,
+            peaks: Arc::new([AtomicU32::new(0), AtomicU32::new(0)]),
+            failed: failed.clone(),
+        };
+        feed.record([[2.0; 2], [3.0; 2], [4.0; 2]].into_iter());
+        let mut take = vec![[1.0; 2]];
+        assert!(drain(&mut queue, &failed, &mut take).is_err());
+        feed.record([[5.0; 2]].into_iter());
+        assert!(drain(&mut queue, &failed, &mut take).is_err());
+        assert_eq!(take, [[1.0; 2], [2.0; 2], [3.0; 2]]);
+    }
+
+    #[test]
+    fn monitoring_converts_device_rates_without_gaps_or_changing_the_take() {
+        for rate in [44_100, 96_000] {
+            let (producer, mut capture) = RingBuffer::new(rate);
+            let (monitor_out, mut monitor) = RingBuffer::new(SAMPLE_RATE as usize);
+            let failed = Arc::new(AtomicBool::new(false));
+            let mut feed = InputFeed {
+                queue: producer,
+                monitor: Some(Monitor {
+                    queue: monitor_out,
+                    input_rate: rate as u64,
+                    phase: 0,
+                    previous: None,
+                }),
+                peaks: Arc::new([AtomicU32::new(0), AtomicU32::new(0)]),
+                failed: failed.clone(),
+            };
+            let native: Vec<_> = (0..rate)
+                .map(|i| {
+                    let x = i as f32 / rate as f32;
+                    [x, -x]
+                })
+                .collect();
+            let mut sent = 0;
+            for chunk in native.chunks(127) {
+                feed.record(chunk.iter().copied());
+                sent += chunk.len();
+                assert_eq!(monitor.slots(), sent * SAMPLE_RATE as usize / rate);
+            }
+            for i in 1..=SAMPLE_RATE {
+                let [left, right] = monitor.pop().unwrap();
+                let expected = (i as f64 / f64::from(SAMPLE_RATE) - 1.0 / rate as f64).max(0.0);
+                assert!(
+                    (f64::from(left) - expected).abs() < 2e-7,
+                    "{rate} Hz at {i}"
+                );
+                assert_eq!(right, -left);
+            }
+            let mut take = Vec::new();
+            drain(&mut capture, &failed, &mut take).unwrap();
+            assert_eq!(take, native);
+        }
+    }
 
     #[test]
     fn selects_mono_and_ordered_stereo_from_interleaved_input() {

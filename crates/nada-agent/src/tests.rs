@@ -232,6 +232,49 @@ wait
     assert!(begin.elapsed() < Duration::from_secs(3));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_agy_returns_promptly_with_stdout_held_by_a_new_session() {
+    let dir = ProjectDir::new();
+    let api = agy_fixture(
+        &dir,
+        r#"
+setsid sh -c 'printf "%s\n" "$$" > "$1"; exec sleep 2' sh "$0.started" 2>/dev/null &
+"#,
+    );
+    let cancel = AtomicBool::new(false);
+    let marker = dir.0.join("agy.started");
+    let (outcome, cancelled_at) = std::thread::scope(|scope| {
+        let signal = scope.spawn(|| {
+            let start = std::time::Instant::now();
+            while !fs::metadata(&marker).is_ok_and(|file| file.len() > 0)
+                && start.elapsed() < Duration::from_secs(3)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let now = std::time::Instant::now();
+            cancel.store(true, Ordering::Relaxed);
+            now
+        });
+        let outcome = Conversation::default().run_controlled(
+            &dir.0,
+            "Listen",
+            &api,
+            &Direction::default(),
+            |_| unreachable!(),
+            |_| {},
+            Some(&cancel),
+        );
+        (outcome, signal.join().unwrap())
+    });
+    let latency = cancelled_at.elapsed();
+    let pid = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+    // SAFETY: the fixture recorded the PID of its own detached sleeper.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(outcome.err().unwrap().contains("Stopped assistant request"));
+    assert!(latency < Duration::from_secs(1), "Stop took {latency:?}");
+}
+
 fn start() -> Value {
     json!({"type":"message_start","message":{
         "id":"msg_fake","role":"assistant","type":"message","model":DEFAULT_MODEL,"content":[],

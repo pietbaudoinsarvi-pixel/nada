@@ -469,7 +469,7 @@ impl Audio {
                     return Err(error);
                 }
             }
-            AudioCommand::FinishCapture => self.finish(emit)?,
+            AudioCommand::FinishCapture => self.finish(emit),
             AudioCommand::CaptureRemainder(seconds) => {
                 let frames = self
                     .live
@@ -729,19 +729,33 @@ impl Audio {
         Ok(())
     }
 
-    fn finish(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+    fn finish(&mut self, emit: &impl Fn(Event)) {
         let Some(mut take) = self.take.take() else {
-            return Ok(());
+            return;
         };
+        let failure = take.input.take().and_then(|input| {
+            input.finish(&mut take.capture.frames).err().or_else(|| {
+                take.capture
+                    .frames
+                    .is_empty()
+                    .then(|| "There was no input to save.".into())
+            })
+        });
         emit(Event::CaptureEnded);
-        if let Some(input) = take.input.take() {
-            input.finish(&mut take.capture.frames)?;
+        let saved = !take.capture.frames.is_empty();
+        if saved {
             emit(Event::Captured(take.capture));
+        }
+        if let Some(error) = failure {
+            emit(if saved {
+                Event::Info(format!("{error} Saving the recorded audio."))
+            } else {
+                Event::Error(error)
+            });
         }
         if self.monitor {
             self.restart_monitor(emit);
         }
-        Ok(())
     }
 
     /// Open (or reopen) the monitored input. A take opens its own monitored input instead.
@@ -800,10 +814,9 @@ impl Audio {
     }
 
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
-        let result = self.capture_tick(emit);
-        if result.is_err() {
-            self.take = None;
-            emit(Event::CaptureEnded);
+        if let Err(error) = self.capture_tick(emit) {
+            self.finish(emit);
+            emit(Event::Error(error));
         }
         self.metronome_tick()?;
         if let Some(input) = &mut self.monitor_input {
@@ -924,7 +937,7 @@ impl Audio {
                 emit(Event::Position(next));
             }
         }
-        result
+        Ok(())
     }
 
     fn capture_tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -932,7 +945,10 @@ impl Audio {
             return Ok(());
         };
         if let Some(input) = &mut take.input {
-            input.drain(&mut take.capture.frames)?;
+            if input.drain(&mut take.capture.frames).is_err() {
+                self.finish(emit);
+                return Ok(());
+            }
             if let Some(track) = &take.capture.track {
                 emit(Event::CaptureProgress(
                     track.clone(),
@@ -942,7 +958,7 @@ impl Audio {
                 ));
             }
             if take.capture.frames.len() as u64 >= u64::from(input.sample_rate) * 600 {
-                self.finish(emit)?;
+                self.finish(emit);
                 emit(Event::Info("Saved ten-minute recording.".into()));
             }
         } else {
@@ -1010,6 +1026,28 @@ fn click(hz: f64, level: f64) -> Arc<[Frame]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ending_capture_emits_the_buffered_take_and_ends_once() {
+        let doc = crate::test_ui::TestUi::new().open_empty_project();
+        let mut audio = Audio::default();
+        audio.begin(doc, None, 0.0).unwrap();
+        let take = &mut audio.take.as_mut().unwrap().capture;
+        take.rate = 44_100;
+        take.channels = 1;
+        take.frames = vec![[0.25; 2], [0.5; 2]];
+
+        let (send, events) = mpsc::channel();
+        let emit = |event| send.send(event).unwrap();
+        audio.finish(&emit);
+        audio.finish(&emit);
+        let events: Vec<_> = events.try_iter().collect();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::CaptureEnded, Event::Captured(take)]
+                if take.rate == 44_100 && take.frames == [[0.25; 2], [0.5; 2]]
+        ));
+    }
 
     #[test]
     fn overlapping_white_keys_mark_both_sides_of_a_seam_and_clear_on_release() {

@@ -287,11 +287,11 @@ impl Ramp {
         }
     }
     pub(crate) fn follow(&mut self, target: f64) {
-        self.value = if self.left == 0 {
-            target
-        } else {
-            self.value + (target - self.target)
-        };
+        if self.left == 0 {
+            self.value = target;
+        } else if target != self.target {
+            self.step = (target - self.value) / self.left as f64;
+        }
         self.target = target;
     }
     pub(crate) fn next(&mut self) -> f64 {
@@ -364,5 +364,28 @@ impl Update {
             Self::Ramp => ramp.set(value, true),
             Self::Follow => ramp.follow(value),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn following_a_gain_jump_during_a_ramp_stays_bounded() {
+        let low = 10.0_f64.powf(-96.0 / 20.0);
+        let high = 10.0_f64.powf(24.0 / 20.0);
+        let mut ramp = Ramp::with_duration(low, 128);
+        ramp.set(high, true);
+        ramp.follow(high);
+        let first = ramp.next();
+        assert!((low..high).contains(&first));
+        ramp.follow(low);
+        assert_eq!(ramp.value(), first);
+        for _ in 0..127 {
+            let gain = ramp.next();
+            assert!((0.0..=16.0).contains(&gain), "gain {gain}");
+        }
+        assert_eq!(ramp.value(), low);
     }
 }

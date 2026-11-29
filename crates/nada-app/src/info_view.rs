@@ -1,11 +1,18 @@
 use super::*;
 use egui::{Align2, Area, Frame, Order, Response, RichText, Stroke};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardSide {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HoverInfo {
     pub title: String,
     pub body: String,
     pub tip: Option<String>,
+    side: CardSide,
 }
 
 impl HoverInfo {
@@ -25,10 +32,19 @@ impl HoverInfo {
 }
 
 fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Option<HoverInfo> {
-    (resp.hovered() || resp.has_focus()).then(|| HoverInfo {
-        title: title.into(),
-        body: body.into(),
-        tip: tip.map(str::to_owned),
+    (resp.hovered() || resp.has_focus()).then(|| {
+        let x = resp.hover_pos().unwrap_or_else(|| resp.rect.center()).x;
+        let side = if x < resp.ctx.content_rect().center().x {
+            CardSide::Right
+        } else {
+            CardSide::Left
+        };
+        HoverInfo {
+            title: title.into(),
+            body: body.into(),
+            tip: tip.map(str::to_owned),
+            side,
+        }
     })
 }
 
@@ -139,10 +155,9 @@ impl Studio {
             return;
         };
         let mut ask = false;
-        let (corner, x) = if self.stillness || self.main_mode == MainMode::Kweek {
-            (Align2::RIGHT_BOTTOM, -12.)
-        } else {
-            (Align2::LEFT_BOTTOM, 12.)
+        let (corner, x) = match info.side {
+            CardSide::Left => (Align2::LEFT_BOTTOM, 12.),
+            CardSide::Right => (Align2::RIGHT_BOTTOM, -12.),
         };
         Area::new(egui::Id::unique("nada_info_view"))
             .anchor(
@@ -252,7 +267,58 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::test_ui::{TestUi, text_rect};
-    use egui::{Event, RawInput};
+    use egui::{Event, RawInput, Rect};
+
+    #[test]
+    fn info_card_stays_opposite_the_hover_and_can_be_clicked() {
+        let ctx = Context::default();
+        let mut studio = TestUi::new().studio;
+        studio.info_view = true;
+        studio.main_mode = MainMode::Studio;
+        let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(1080., 620.));
+        let id = egui::Id::unique("nada_info_view");
+        let mut render = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(view),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    studio.hover_info = None;
+                    for (x, title) in [(30.0, "Left control"), (1030.0, "Right control")] {
+                        let rect = Rect::from_center_size(egui::pos2(x, 480.0), vec2(40., 30.));
+                        let response =
+                            ui.interact(rect, egui::Id::unique(title), egui::Sense::click());
+                        studio.note_hover(&response, title, "Control help", None);
+                    }
+                    studio.show_info_view(&ctx, view.bottom());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        render(vec![]);
+        for (x, right) in [(30.0, true), (1030.0, false)] {
+            render(vec![Event::PointerMoved(egui::pos2(x, 480.))]);
+            render(vec![]);
+            let rect = egui::AreaState::load(&ctx, id).unwrap().rect();
+            assert_eq!(rect.center().x > view.center().x, right);
+        }
+        let frame = render(vec![]);
+        let link = text_rect(&frame, "Vraag Agent Nada →").center();
+        let button = |pressed| Event::PointerButton {
+            pos: link,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        render(vec![Event::PointerMoved(link)]);
+        render(vec![button(true)]);
+        render(vec![button(false)]);
+        assert!(studio.agent_open);
+        assert!(studio.prompt.contains("Right control"));
+    }
 
     #[test]
     fn info_view_clears_bottom_controls_in_each_mode_at_1080_by_620() {
@@ -262,6 +328,7 @@ mod tests {
             title: "Info View".into(),
             body: "Read about the active control.".into(),
             tip: None,
+            side: CardSide::Right,
         });
         let card = |ctx: &Context| {
             egui::AreaState::load(ctx, egui::Id::unique("nada_info_view"))

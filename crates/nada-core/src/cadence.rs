@@ -97,7 +97,7 @@ pub struct SpeechAnalysis {
 /// and dramatic silence pauses (Osho-style breathing gaps).
 pub fn analyse_audio(frames: &[Frame], tempo_bpm: f64) -> SpeechAnalysis {
     let rate = f64::from(SAMPLE_RATE);
-    let beats_per_sec = tempo_bpm.clamp(20.0, 300.0) / 60.0;
+    let beats_per_sec = tempo_bpm.clamp(1.0, 999.0) / 60.0;
     let total_beats = (frames.len() as f64 / rate) * beats_per_sec;
     if frames.len() < 480 {
         return SpeechAnalysis {
@@ -128,17 +128,21 @@ pub fn analyse_audio(frames: &[Frame], tempo_bpm: f64) -> SpeechAnalysis {
         };
     }
 
-    // Adaptive speech-activity floor based on 20th and 95th percentile energy.
     let mut sorted = rms.clone();
     sorted.sort_by(f32::total_cmp);
-    let p20 = sorted[sorted.len() / 5];
-    let p95 = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
-    if p95 < 1e-4 {
+    let peak = sorted[sorted.len() - 1];
+    const QUIET_FLOOR: f32 = 1e-4;
+    if peak < QUIET_FLOOR {
         return SpeechAnalysis {
             total_beats,
             ..Default::default()
         };
     }
+    // Measure the upper percentile among active windows, even for very sparse speech.
+    let p20 = sorted[sorted.len() / 5];
+    let floor = (p20 * 1.8).max(peak * 0.08).max(QUIET_FLOOR).min(peak);
+    let active = &sorted[sorted.partition_point(|&energy| energy < floor)..];
+    let p95 = active[active.len() * 95 / 100];
     let silence_thresh = (p20 * 1.8).max(p95 * 0.08).min(p95 * 0.35);
 
     // 1. Detect pauses (>= 0.32 s continuous below silence_thresh).
@@ -491,33 +495,7 @@ pub fn apply_pauses_to_tide(
 }
 
 fn project_root_midi(key: &str) -> u8 {
-    let k = key.trim().to_ascii_lowercase();
-    let base: u8 = if k.starts_with("c#") || k.starts_with("db") {
-        61
-    } else if k.starts_with("d#") || k.starts_with("eb") {
-        63
-    } else if k.starts_with("f#") || k.starts_with("gb") {
-        66
-    } else if k.starts_with("g#") || k.starts_with("ab") {
-        68
-    } else if k.starts_with("a#") || k.starts_with("bb") {
-        70
-    } else if k.starts_with('d') {
-        62
-    } else if k.starts_with('e') {
-        64
-    } else if k.starts_with('f') {
-        65
-    } else if k.starts_with('g') {
-        67
-    } else if k.starts_with('a') {
-        69
-    } else if k.starts_with('b') {
-        71
-    } else {
-        62 // Default D (great for Bansuri, Midwest Emo & Imagine)
-    };
-    base
+    (60 + crate::songkits::key_root_semitone(key).unwrap_or(2)) as u8
 }
 
 fn key_scale_intervals(key: &str) -> &'static [i32] {
@@ -1275,6 +1253,36 @@ mod tests {
     use super::*;
     use crate::project::Sound;
     use std::f32::consts::TAU;
+
+    #[test]
+    fn detects_a_short_voiced_phrase_in_ten_seconds_of_quiet() {
+        let rate = SAMPLE_RATE as usize;
+        let mut frames = vec![[0.0; 2]; 10 * rate];
+        assert!(analyse_audio(&frames, 120.0).onsets.is_empty());
+        for (i, frame) in frames[4 * rate..4 * rate + rate / 5].iter_mut().enumerate() {
+            *frame = [(TAU * 140.0 * i as f32 / rate as f32).sin() * 0.3; 2];
+        }
+        let analysis = analyse_audio(&frames, 120.0);
+        assert!(analysis.onsets.iter().any(|onset| {
+            (7.95..8.4).contains(&onset.beat)
+                && onset
+                    .pitch_hz
+                    .is_some_and(|hz| (130.0..150.0).contains(&hz))
+        }));
+        assert_eq!(analysis.pauses.len(), 2);
+    }
+
+    #[test]
+    fn a_six_second_recording_is_one_beat_at_ten_bpm() {
+        let frames = vec![[0.0; 2]; 6 * SAMPLE_RATE as usize];
+        assert_eq!(analyse_audio(&frames, 10.0).total_beats, 1.0);
+    }
+
+    #[test]
+    fn natural_c_keys_use_middle_c() {
+        assert_eq!(project_root_midi("C major"), 60);
+        assert_eq!(project_root_midi("C minor"), 60);
+    }
 
     #[test]
     fn audio_analysis_detects_speech_onsets_pitch_and_osho_pauses() {

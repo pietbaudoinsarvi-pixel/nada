@@ -138,20 +138,33 @@ impl Studio {
             Some("Klik op een ster. Gebruik de pijltoetsen op de kaart om te stappen."),
         );
         let mut choice = None;
-        if map.clicked()
-            && let Some(r) = hovered
-        {
-            state.selected = Some(r);
-            state.motion = None;
-            choice = Some(Choice::Root(r));
+        if map.clicked() {
+            map.request_focus();
+            if let Some(r) = hovered {
+                state.selected = Some(r);
+                state.motion = None;
+                choice = Some(Choice::Root(r));
+            }
         }
         let now = ui.input(|i| i.time);
         if map.has_focus() {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    map.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
             for (key, gesture) in [
                 (egui::Key::ArrowRight, Gesture::Clock),
                 (egui::Key::ArrowUp, Gesture::Neighbor),
             ] {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                    // The focus filter takes effect on the first pass after clicking.
+                    ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
                     choice = Some(Choice::Root(state.step(
                         state.selected.unwrap_or_default(),
                         gesture,
@@ -286,6 +299,67 @@ pub(crate) fn star_root(value: u8) -> RootId {
 mod tests {
     use super::*;
     use nada_core::e8_ontology::dot;
+
+    #[test]
+    fn clicking_a_star_enables_the_clock_and_neighbor_arrow_keys() {
+        let mut test = crate::test_ui::TestUi::new();
+        let id = Id::unique("keyboard constellation");
+        let root = RootId::default();
+        let size = 300.;
+        let origin = egui::pos2(40., 40.);
+        let ctx = test.ctx.clone();
+        let mut render = |events| {
+            let mut choice = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(580., 520.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(egui::Rect::from_min_size(origin, vec2(560., 450.))),
+                        |ui| choice = test.studio.constellation(ui, id, None, size, false),
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            choice
+        };
+        render(vec![]);
+        let map = ctx.read_response(Id::unique((id, "stars"))).unwrap();
+        let [x, y] = coxeter_xy(root);
+        let star = map.rect.center() + vec2(x, -y) * (size * 0.47);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: star,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(vec![egui::Event::PointerMoved(star)]);
+        render(vec![button(true)]);
+        assert_eq!(render(vec![button(false)]), Some(Choice::Root(root)));
+        let next = coxeter_next(root);
+        assert_eq!(
+            render(vec![key(egui::Key::ArrowRight)]),
+            Some(Choice::Root(next))
+        );
+        assert_eq!(
+            render(vec![key(egui::Key::ArrowUp)]),
+            Some(Choice::Root(Gesture::Neighbor.destination(next).0))
+        );
+    }
 
     #[test]
     fn gestures_land_on_exact_roots() {

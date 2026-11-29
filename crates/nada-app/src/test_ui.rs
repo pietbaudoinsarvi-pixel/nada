@@ -6,6 +6,7 @@ pub(crate) struct TestUi {
     pub ctx: Context,
     pub studio: Studio,
     pub commands: Receiver<Command>,
+    pub replies: mpsc::Sender<Event>,
     pub audio: Receiver<AudioCommand>,
     frame: eframe::Frame,
 }
@@ -20,14 +21,15 @@ impl TestUi {
             egui::TextureOptions::NEAREST,
         );
         let (send, commands) = mpsc::channel();
+        let (replies, incoming) = mpsc::channel();
         let (audio_send, audio) = mpsc::channel();
-        let mut studio =
-            Studio::with_workers(icon, send, mpsc::channel().1, audio_send, mpsc::channel().1);
+        let mut studio = Studio::with_workers(icon, send, incoming, audio_send, mpsc::channel().1);
         studio.prefs.provider.clear();
         Self {
             ctx,
             studio,
             commands,
+            replies,
             audio,
             frame: eframe::Frame::_new_kittest(),
         }
@@ -73,6 +75,61 @@ impl TestUi {
         self.draw(vec![UiEvent::PointerMoved(pos)]);
         self.draw(vec![button(true)]);
         self.draw(vec![button(false)])
+    }
+}
+
+#[test]
+fn quick_edits_keep_both_changes_through_worker_reloads() {
+    let mut ui = TestUi::new();
+    let base = ui.open_empty_project();
+    let mut first = base.project.clone();
+    first.tempo_bpm = 97.0;
+    ui.studio.edit(&base, first);
+    let next_base = ui.studio.doc.clone().unwrap();
+    let mut second = next_base.project.clone();
+    second.field_gravity = 0.65;
+    ui.studio.edit(&next_base, second);
+
+    for expected_gravity in [0.0, 0.65] {
+        let Command::Edit(base, project) = ui.commands.try_recv().unwrap() else {
+            panic!("expected an edit to save");
+        };
+        assert_eq!(project.tempo_bpm, 97.0);
+        assert_eq!(project.field_gravity, expected_gravity);
+        let saved = Arc::new(base.with_committed(project.to_text().unwrap(), *project));
+        ui.replies
+            .send(Event::Loaded(saved, false, LaunchMode::Normal))
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+    }
+    let saved = ui.studio.saved.as_ref().unwrap();
+    assert_eq!(saved.project.tempo_bpm, 97.0);
+    assert_eq!(saved.project.field_gravity, 0.65);
+    assert!(!ui.studio.pending);
+}
+
+#[test]
+fn failed_saves_restore_the_committed_document_with_or_without_a_queued_edit() {
+    for barrier in [false, true] {
+        for queued in [false, true] {
+            let mut ui = TestUi::new();
+            let saved = ui.open_empty_project();
+            ui.studio.saved = Some(saved.clone());
+            ui.studio.pending = queued;
+            let mut project = saved.project.clone();
+            project.tempo_bpm = 95.0;
+            ui.studio.edit(&saved, project);
+            assert_eq!(ui.studio.doc.as_ref().unwrap().project.tempo_bpm, 95.0);
+            let event = if barrier {
+                Event::Barrier(1, Err("save failed".into()))
+            } else {
+                Event::Failed("save failed".into())
+            };
+            ui.replies.send(event).unwrap();
+            ui.studio.poll(&ui.ctx);
+            assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &saved));
+            assert!(!ui.studio.queued);
+        }
     }
 }
 

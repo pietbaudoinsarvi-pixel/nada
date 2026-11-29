@@ -126,6 +126,50 @@ mod tests {
             SliderAct::Commit(32.0)
         );
     }
+
+    #[test]
+    fn releasing_gravity_at_its_start_restores_a_throttled_preview() {
+        use crate::test_ui::{TestUi, text_rect};
+        use egui::{Event, PointerButton, RawInput};
+
+        let mut test = TestUi::new();
+        let doc = test.open_empty_project();
+        let render = |studio: &mut Studio, events| {
+            let mut output = test.ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 620.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| studio.field_view(ui, &doc),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let frame = render(&mut test.studio, vec![]);
+        let start = text_rect(&frame, "Gravity").center();
+        let moved = start + vec2(90., 0.);
+        let button = |pressed| Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(&mut test.studio, vec![Event::PointerMoved(start)]);
+        render(&mut test.studio, vec![button(true)]);
+        render(&mut test.studio, vec![Event::PointerMoved(moved)]);
+        assert!(matches!(
+            test.commands.try_recv().unwrap(),
+            Command::Preview(_, project) if project.field_gravity == 0.5
+        ));
+        test.studio.preview_at = Some(Instant::now() + Duration::from_secs(5));
+        render(&mut test.studio, vec![Event::PointerMoved(start)]);
+        render(&mut test.studio, vec![button(false)]);
+        assert!(matches!(
+            test.commands.try_recv().unwrap(),
+            Command::Restore
+        ));
+    }
 }
 
 #[derive(Default)]
@@ -234,8 +278,8 @@ impl Studio {
 
                     // Gravity drag-pill (project.field_gravity)
                     let gid = Id::unique("field_gravity_pill");
-                    let held = ui.data(|d| d.get_temp::<[f64; 2]>(gid));
-                    let grav = held.map_or(doc.project.field_gravity, |[_, now]| now);
+                    let held = ui.data(|d| d.get_temp::<(f64, f32, f64)>(gid));
+                    let grav = held.map_or(doc.project.field_gravity, |(_, _, now)| now);
                     let gpct = (grav * 100.0).round() as u32;
                     let (gtext, gcol) = if gpct > 0 {
                         (format!("Gravity {gpct}%"), FIELD_CYAN)
@@ -256,11 +300,16 @@ impl Studio {
                     self.note_hover(&gr, "Gravity", "Bepaal hoe sterk nabije sporen elkaars klankkleur en beweging overnemen.", Some("Sleep voor sterkte. Dubbelklik om uit te zetten."));
                     let set_grav = |g: f64| {
                         let mut p = doc.project.clone();
-                        p.field_gravity = (g.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                        if g != p.field_gravity {
+                            p.field_gravity = (g.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                        }
                         p
                     };
+                    let gravity_at = |from: f64, origin: f32, x: f32| {
+                        (from + f64::from(x - origin) / 180.0).clamp(0.0, 1.0)
+                    };
                     if gr.double_clicked() && doc.project.field_gravity != 0.0 {
-                        ui.data_mut(|d| d.remove::<[f64; 2]>(gid));
+                        ui.data_mut(|d| d.remove::<(f64, f32, f64)>(gid));
                         self.edit(doc, set_grav(0.0));
                     } else if gr.clicked() && doc.project.field_gravity == 0.0 {
                         self.edit(doc, set_grav(0.65));
@@ -268,18 +317,19 @@ impl Studio {
                         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
                         && let Some(ptr) = gr.interact_pointer_pos()
                     {
-                        let from = held.map_or(doc.project.field_gravity, |[f, _]| f);
-                        let now = (from + f64::from(ptr.x - origin.x) / 180.0).clamp(0.0, 1.0);
-                        ui.data_mut(|d| d.insert_temp(gid, [from, now]));
+                        let from = held.map_or(doc.project.field_gravity, |(from, _, _)| from);
+                        let now = gravity_at(from, origin.x, ptr.x);
+                        ui.data_mut(|d| d.insert_temp(gid, (from, origin.x, now)));
                         if (now * 100.0).round() as u32 != gpct {
                             self.preview(doc, || set_grav(now));
                         }
                     } else if gr.drag_stopped() {
-                        ui.data_mut(|d| d.remove::<[f64; 2]>(gid));
-                        let snapped = (grav * 100.0).round() / 100.0;
-                        if (snapped - doc.project.field_gravity).abs() > 1e-9 {
-                            self.edit(doc, set_grav(snapped));
-                        }
+                        ui.data_mut(|d| d.remove::<(f64, f32, f64)>(gid));
+                        let value = match (held, gr.interact_pointer_pos()) {
+                            (Some((from, origin, _)), Some(ptr)) => gravity_at(from, origin, ptr.x),
+                            _ => grav,
+                        };
+                        self.edit(doc, set_grav(value));
                     }
 
                     // Autonomous Orbit toggle across tracks
