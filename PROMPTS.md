@@ -550,3 +550,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 112
 
 > You can do the final final chck on carbon i put you on carbon
+
+### 113
+
+> hey waar zijn de 3 mp3s van het dogfooden zet eens op het bureablad
