@@ -354,7 +354,7 @@ impl Studio {
             fade_drag: None,
             track_drag: None,
             drop_zone: None,
-            sounds_open: true,
+            sounds_open: false,
             sound: SoundForm::default(),
             stage_job: None,
             staged: Vec::new(),
@@ -452,10 +452,12 @@ impl Studio {
             self.discard_change();
             self.queued = false;
             self.sound.error = None;
-            if matches!(mode, LaunchMode::StoryGuide | LaunchMode::StoryStudio) {
+            if mode == LaunchMode::Normal {
+                self.load_agent_chat(&doc.dir);
+            } else if self.doc.is_none() {
                 self.save_agent_chat(&doc.dir);
             } else {
-                self.load_agent_chat(&doc.dir);
+                self.reset_agent_chat();
             }
             self.export = None;
             self.held_keys.clear();
@@ -513,13 +515,13 @@ impl Studio {
                     self.snap = false;
                     self.editor = Editor::Paint;
                     self.paint.blank(8.);
-                    self.notice("Paint with light, or load an image to hear it");
+                    self.notice("Teken met licht of laad een beeld om het te horen");
                 }
                 LaunchMode::Void => {
                     self.pulse = false;
                     self.snap = false;
                     self.editor = Editor::Devices;
-                    self.notice("Opened an empty void");
+                    self.notice("Leeg stuk geopend");
                 }
                 LaunchMode::StoryGuide | LaunchMode::StoryStudio => {
                     self.main_mode = if mode == LaunchMode::StoryGuide {
@@ -533,8 +535,8 @@ impl Studio {
                     self.guide.crafter.spec = self.obsidian.crafted_spec(&doc.project);
                     self.notice("Je stuk staat klaar");
                 }
-                LaunchMode::Normal | LaunchMode::Kweek => {
-                    self.notice(format!("Opened {}", title(&doc)));
+                LaunchMode::Normal | LaunchMode::New | LaunchMode::Kweek => {
+                    self.notice(format!("{} geopend", title(&doc)));
                 }
             }
         } else if let Some(track) = &self.track {
@@ -769,7 +771,7 @@ impl Studio {
                         self.guide.crafter.keep = None;
                         self.guide.crafter.attach(name.clone());
                     }
-                    self.notice(format!("Kept {name} · drag it onto the timeline"));
+                    self.notice(format!("{name} bewaard · sleep de klank naar de tijdlijn"));
                 }
                 Event::Sketch(name) => {
                     self.sound.sources[0] = name;
@@ -823,7 +825,7 @@ impl Studio {
                     }
                     if !self.voice_mic.busy() {
                         self.capture_started = Some(Instant::now());
-                        self.notice("Recording input");
+                        self.notice("Opnemen…");
                     }
                 }
                 AudioEvent::CaptureProgress(track, start, length) => {
@@ -846,7 +848,7 @@ impl Studio {
                 }
                 AudioEvent::Remainder(frames) => {
                     if frames.is_empty() {
-                        self.notice("Nothing audible in the last 4 seconds to capture");
+                        self.notice("De laatste 4 seconden waren stil");
                     } else if let Some(doc) = self.doc.clone() {
                         match dialogs::save_painted_wav_into_project(
                             &doc.dir,
@@ -862,7 +864,7 @@ impl Studio {
                                 self.edit(&doc, project);
                                 self.sounds_open = true;
                                 self.notice(format!(
-                                    "Captured remainder as {name} — ready for Paint or Chimera"
+                                    "Remainder bewaard als {name} voor Paint of Chimera"
                                 ));
                             }
                             Err(error) => self.error(error),
@@ -1118,6 +1120,7 @@ impl Studio {
         };
         let beats = |b: f64| (b * 1000.).round() / 1000.;
         nada_agent::StudioContext {
+            unsaved_sketch: false,
             selected_device,
             selected_track: self.track.as_ref().map(|t| t.name().to_owned()),
             selected_clips: self
@@ -1279,7 +1282,7 @@ impl Studio {
                     }
                     "discard" => {
                         self.discard_change();
-                        self.notice("Discarded the assistant's change");
+                        self.notice("Voorstel van Agent Nada weggegooid");
                     }
                     "before" => self.hear_change(false),
                     "after" => self.hear_change(true),
@@ -1458,16 +1461,7 @@ impl Studio {
             }
             if let Some(open) = action.open_songkits {
                 if open {
-                    self.stop_all_auditions();
-                    if self.main_mode == MainMode::Guide {
-                        self.guide.detour = Some((
-                            "Songkits — 15 Artiesten & Stijlen Mengen".into(),
-                            "Kies tot 3 Songkits en meng precies de lagen die je wilt.".into(),
-                            guide::FocusKind::SongKits,
-                        ));
-                    } else {
-                        self.songkits_open = true;
-                    }
+                    self.open_songkits();
                 } else {
                     self.songkits_open = false;
                 }
@@ -2592,7 +2586,7 @@ impl Studio {
                 }
                 self.send(Command::Restore);
                 self.send_refresh_if_worker_stale();
-                self.notice("Kept the assistant's change as one undo step");
+                self.notice("Voorstel van Agent Nada bewaard (één stap voor Ongedaan maken)");
                 Some((pre_disk, post_disk))
             }
             Err(error) => {
@@ -2730,6 +2724,7 @@ impl Studio {
         let _ = self.file.send(command);
     }
     fn open_document(&mut self, path: PathBuf) {
+        self.finish_voice_mic();
         self.stop_all_auditions();
         self.send(Command::Open(path));
     }
@@ -2802,6 +2797,11 @@ impl Studio {
     fn play(&mut self, on: bool) {
         if on {
             self.stop_all_auditions();
+        } else if self.audition.guide_card().is_some() {
+            self.stop_all_auditions();
+            if !self.running {
+                return;
+            }
         }
         self.set_transport(on);
     }
@@ -2924,7 +2924,7 @@ impl Studio {
         }
         if sketch || self.capture_mode == CaptureMode::Audio {
             if !sketch && name.is_none() {
-                self.error("Select an audio or instrument track before recording.");
+                self.error("Kies een audio- of instrumentspoor om op te nemen.");
                 return;
             }
             self.stop_all_auditions();
@@ -2939,9 +2939,9 @@ impl Studio {
             ));
             self.audio_capture = Some(sketch);
             self.notice(if self.prefs.count_in && !sketch {
-                "Count-in"
+                "Aftellen"
             } else {
-                "Opening input…"
+                "Invoer openen…"
             });
         } else if let Some(name) = name.filter(|name| {
             doc.project
@@ -2966,7 +2966,7 @@ impl Studio {
             self.locate(start);
             if count.is_none() {
                 self.play(true);
-                self.notice("Recording notes");
+                self.notice("Noten opnemen…");
             }
             self.take = Some(CaptureNotes {
                 channel: name,
@@ -2977,7 +2977,7 @@ impl Studio {
                 clip,
             });
         } else {
-            self.error("Select a track with an instrument to record notes.");
+            self.error("Kies een spoor met een instrument om noten op te nemen.");
         }
     }
 
@@ -3026,7 +3026,7 @@ impl Studio {
         };
         let mut project = doc.project.clone();
         let Some(track) = project.tracks.get_mut(&take.channel) else {
-            self.error("The recording track was removed.");
+            self.error("Het opnamespoor is verwijderd.");
             return;
         };
         let end = self.position.beat;
@@ -3041,7 +3041,7 @@ impl Studio {
             });
         }
         if take.notes.is_empty() {
-            self.notice("No notes recorded");
+            self.notice("Geen noten opgenomen");
             return;
         }
         if let Some(device) = track.instrument.as_ref().filter(|d| d.kind == "drums") {
@@ -3049,7 +3049,7 @@ impl Studio {
                 .retain(|note| device.pads.contains_key(&note.pitch.to_string()));
         }
         if take.notes.is_empty() {
-            self.notice("No mapped drum notes recorded");
+            self.notice("Geen noten voor de drumpads opgenomen");
             return;
         }
         if let Some(index) = take.clip
@@ -3108,7 +3108,7 @@ impl Studio {
             self.select(Channel::Track(take.channel), Some(index));
         }
         self.edit(&doc, project);
-        self.notice("Saved note take");
+        self.notice("Notenopname bewaard");
     }
 
     fn advance_count(&mut self, ctx: &Context) {
@@ -3125,11 +3125,11 @@ impl Studio {
             count.next += count.interval;
             ctx.request_repaint_after(count.next.saturating_duration_since(now));
             self.audition_oneshot(AuditionOwner::CountIn, click);
-            self.notice(format!("Count-in · {remaining}"));
+            self.notice(format!("Aftellen · {remaining}"));
         } else {
             self.take.as_mut().unwrap().count = None;
             self.play(true);
-            self.notice("Recording notes");
+            self.notice("Noten opnemen…");
         }
     }
 
@@ -3282,7 +3282,7 @@ impl Studio {
             if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
                 self.project_dialog(crate::panels::ProjectAction::Export);
             } else if combo(Modifiers::COMMAND, Key::S) {
-                self.notice("Project is auto-saved");
+                self.notice("Je stuk wordt automatisch opgeslagen");
             }
             let redo = combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
                 || combo(Modifiers::COMMAND, Key::Y);
@@ -3596,6 +3596,13 @@ impl eframe::App for Studio {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if !self.stillness && self.editor_keys(&ctx) {
+            // Consume Space before egui can also activate the focused preview button.
+            if self.running
+                && self.audition.guide_card().is_some()
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
+            {
+                self.play(false);
+            }
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.panic_silence();
             }
@@ -3624,7 +3631,7 @@ impl eframe::App for Studio {
             }
         }
         self.agent_drawer(ui);
-        let workspace = ui.available_rect_before_wrap();
+        let mut workspace = ui.available_rect_before_wrap();
         if let Some(bottom_bar_top) = self.stillness_frame(ui) {
             self.visuals_listen(false);
             self.show_info_view(&ctx, workspace, bottom_bar_top);
@@ -3690,7 +3697,17 @@ impl eframe::App for Studio {
             let start = egui::CentralPanel::default()
                 .frame(frame(OBSIDIAN, 0, 0))
                 .show(ui, |ui| self.obsidian_page(ui));
-            start.inner.min(status_bar.response.rect.top())
+            let status_top = status_bar.response.rect.top();
+            if let Some(links) = start.inner {
+                if status_top - links.bottom() >= 132. {
+                    workspace.min.y = links.bottom();
+                    status_top
+                } else {
+                    links.top().min(status_top)
+                }
+            } else {
+                status_top
+            }
         };
         self.dialogs(&ctx);
         self.songkits_window(&ctx);

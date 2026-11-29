@@ -908,6 +908,7 @@ impl Studio {
         if mode == self.main_mode {
             return;
         }
+        self.finish_voice_mic();
         self.stop_all_auditions();
         if self.doc.is_none() {
             self.reset_start_audio();

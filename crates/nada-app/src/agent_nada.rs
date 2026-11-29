@@ -17,6 +17,7 @@ pub(super) struct AgentTurn {
     stopped: bool,
     error: Option<String>,
     cost: Option<String>,
+    start_proposal: Option<Box<Project>>,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,7 @@ struct AgentJob {
     started_at: Instant,
     phase: AgentPhase,
     provider: AssistantProvider,
+    from_sketch: bool,
 }
 
 pub(super) struct AgentNada {
@@ -130,29 +132,58 @@ pub(crate) fn looks_like_agent_intent(text: &str) -> bool {
         .into_iter()
         .find_map(|prefix| words.trim_start().strip_prefix(prefix))
         .unwrap_or_else(|| words.trim_start());
+    let command = command.trim_end();
+    let (verb, target) = command.split_once(' ').unwrap_or((command, ""));
+    let first_target = target.split_whitespace().next().unwrap_or_default();
     question
-        || [
-            "zet me",
-            "zet",
-            "open",
-            "maak een",
-            "voeg",
-            "verander",
-            "speel",
-            "exporteer",
-            "master",
-            "mix",
-            "neem op",
-            "pas aan",
-            "bouw",
-            "schakel",
-        ]
-        .iter()
-        .any(|phrase| {
-            command
-                .strip_prefix(phrase)
-                .is_some_and(|rest| rest.starts_with(' '))
-        })
+        || match verb {
+            "open" => {
+                matches!(
+                    first_target,
+                    "songkits"
+                        | "kweek"
+                        | "studio"
+                        | "guide"
+                        | "instellingen"
+                        | "klankbeeld"
+                        | "project"
+                ) || target.starts_with("een ")
+                    || target == "het project"
+                    || target == "de instellingen"
+            }
+            "zet" | "schakel" => {
+                first_target == "me" || target.ends_with(" aan") || target.ends_with(" uit")
+            }
+            "speel" => first_target == "af" || target.ends_with(" af"),
+            "maak" | "bouw" => {
+                matches!(first_target, "een" | "het" | "dit") && target.contains(' ')
+            }
+            "voeg" => target.ends_with(" toe"),
+            "mix" | "master" => {
+                let subject = ["dit ", "deze ", "het ", "de "]
+                    .iter()
+                    .find_map(|prefix| target.strip_prefix(prefix))
+                    .unwrap_or(target);
+                matches!(
+                    subject.split_whitespace().next(),
+                    Some(
+                        "stuk"
+                            | "nummer"
+                            | "track"
+                            | "spoor"
+                            | "mix"
+                            | "drums"
+                            | "bas"
+                            | "stem"
+                            | "zang"
+                    )
+                ) || target == "dit"
+            }
+            "exporteer" | "verander" => !target.is_empty(),
+            "neem" => target == "op" || target.ends_with(" op"),
+            "pas" => target == "aan" || target.ends_with(" aan"),
+            _ => false,
+        }
 }
 
 pub(super) fn agent_pulse(ctx: &Context) -> f32 {
@@ -235,16 +266,20 @@ impl Studio {
     }
 
     pub(super) fn new_chat(&mut self) {
+        self.reset_agent_chat();
+        if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
+            self.save_agent_chat(&dir);
+        }
+        self.warm_agent_process();
+    }
+
+    pub(super) fn reset_agent_chat(&mut self) {
         self.cancel_ask();
         self.reset_agent_process();
         self.agent_nada.messages.clear();
         self.agent_nada.conversation = Conversation::default();
         self.agent_nada.pinned_info = None;
         self.agent_nada.input.clear();
-        if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
-            self.save_agent_chat(&dir);
-        }
-        self.warm_agent_process();
     }
 
     pub(super) fn cancel_ask(&mut self) {
@@ -347,6 +382,7 @@ impl Studio {
             provider,
             started_at: Instant::now(),
             phase: AgentPhase::Reading,
+            from_sketch: self.doc.is_none(),
         });
         ctx.request_repaint();
         true
@@ -383,6 +419,7 @@ impl Studio {
         };
         context.surface = Some(surface.into());
         if self.doc.is_none() {
+            context.unsaved_sketch = true;
             context.story = nonempty(self.obsidian.story.trim()).map(str::to_owned);
         }
         if let Some(info) = self
@@ -437,15 +474,38 @@ impl Studio {
                     }
                 }
                 cloud::Reply::Done(reply) => {
+                    let from_sketch = job.from_sketch;
                     self.agent_nada.job = None;
                     match reply {
                         Ok(completed) => {
-                            let (conversation, outcome) = completed.take();
+                            let (conversation, mut outcome) = completed.take();
+                            let proposal = if from_sketch {
+                                outcome.pending.take().and_then(|draft| {
+                                    // The agent validated the draft before the temporary
+                                    // sketch directory was removed. Only the project travels.
+                                    let project = Project::parse(&draft.proposed_text);
+                                    draft.discard();
+                                    match project {
+                                        Ok(project) => Some(Box::new(project)),
+                                        Err(error) => {
+                                            self.error(format!(
+                                                "Voorstel kan niet worden geopend. {error}"
+                                            ));
+                                            None
+                                        }
+                                    }
+                                })
+                            } else {
+                                None
+                            };
                             self.agent_nada.conversation = conversation;
                             if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
                                 self.save_agent_chat(&dir);
                             }
                             self.finish_agent_outcome(ctx, outcome);
+                            if let Some(turn) = self.agent_nada.messages.last_mut() {
+                                turn.start_proposal = proposal;
+                            }
                         }
                         Err(error) => {
                             if let Some(prompt) = self
@@ -525,6 +585,9 @@ impl Studio {
         let mut send = None;
         let mut run = None;
         let mut settings = false;
+        let mut switch_mode = None;
+        let mut open_songkits = false;
+        let mut open_proposal = None;
         ScrollArea::vertical()
             .id_salt(self.agent_nada.conversation.session_id())
             .auto_shrink([false, false])
@@ -537,7 +600,16 @@ impl Studio {
                             .color(MUTED),
                     );
                     ui.add_space(6.);
-                    let starters: &[(&str, &str)] = if self.doc.is_none() {
+                    let in_kweek = self.main_mode == MainMode::Kweek;
+                    let starters: &[(&str, &str)] = if in_kweek {
+                        &[
+                            (
+                                "Hoe kruis ik twee lijnen?",
+                                "Hoe kruis ik twee lijnen in Kweek?",
+                            ),
+                            ("Geef een ritme-idee", "Geef me een ritme-idee voor Kweek."),
+                        ]
+                    } else if self.doc.is_none() {
                         &[
                             (
                                 "Wat doet de inktstreek?",
@@ -547,7 +619,6 @@ impl Studio {
                                 "Geef een startidee",
                                 "Geef me drie korte, verschillende muzikale startideeën om vandaag mee te beginnen.",
                             ),
-                            ("Naar Kweek", "Zet me in Kweek om klanken te kruisen."),
                         ]
                     } else {
                         &[
@@ -559,7 +630,6 @@ impl Studio {
                                 "Breek herhaling open",
                                 "Hoe kan ik dit stuk levendiger maken zodat het niet op de automatische piloot gaat?",
                             ),
-                            ("Open Songkits", "Open Songkits zodat ik een sfeer kan kiezen."),
                         ]
                     };
                     ui.horizontal_wrapped(|ui| {
@@ -571,6 +641,15 @@ impl Studio {
                             {
                                 send = Some(prompt.to_owned());
                             }
+                        }
+                        let (label, mode) = match (in_kweek, self.doc.is_none()) {
+                            (true, true) => ("Naar Start", Some(MainMode::Studio)),
+                            (false, true) => ("Naar Kweek", Some(MainMode::Kweek)),
+                            (_, false) => ("Open Songkits", None),
+                        };
+                        if ui.add(chip(label)).clicked() {
+                            switch_mode = mode;
+                            open_songkits = mode.is_none();
                         }
                     });
                     ui.add_space(8.);
@@ -601,6 +680,15 @@ impl Studio {
                         ui.label(RichText::new(parsed.text).color(BONE));
                     }
                     let usable = !busy && turn.error.is_none() && !turn.stopped;
+                    if self.doc.is_none()
+                        && let Some(project) = &turn.start_proposal
+                        && ui.add_enabled(
+                            usable && self.can_launch_story(),
+                            chip("Open dit voorstel als nieuw stuk →"),
+                        ).clicked()
+                    {
+                        open_proposal = Some(project.clone());
+                    }
                     if !parsed.options.is_empty() || !parsed.actions.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             for option in parsed.options {
@@ -647,6 +735,15 @@ impl Studio {
         }
         if let Some(action) = run {
             self.apply_studio_actions_inner(&ctx, &[action], None);
+        }
+        if let Some(mode) = switch_mode {
+            self.switch_main_mode(mode);
+        }
+        if open_songkits {
+            self.open_songkits();
+        }
+        if let Some(project) = open_proposal {
+            self.launch_story(project, LaunchMode::StoryGuide, None);
         }
         if settings {
             self.open_settings();

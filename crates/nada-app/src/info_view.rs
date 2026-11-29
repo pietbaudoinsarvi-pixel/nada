@@ -125,6 +125,7 @@ impl Studio {
             if agent.clicked() {
                 self.toggle_agent_nada(ui.ctx());
             }
+            self.voice_stop_button(ui);
             let status = self.status.lines().next().unwrap_or_default();
             if !status.is_empty() {
                 ui.separator();
@@ -341,6 +342,40 @@ mod tests {
             ui.draw(vec![]);
             let frame = ui.draw(vec![]);
             assert!(card(&ui.ctx).bottom() < text_rect(&frame, "Tik").top());
+        }
+    }
+
+    #[test]
+    fn start_info_card_uses_the_band_below_the_links_at_1280_by_760() {
+        for side in [CardSide::Left, CardSide::Right] {
+            let mut ui = TestUi::new();
+            ui.size = vec2(1280., 760.);
+            ui.studio.info_view = true;
+            ui.studio.last_hover_info = Some(HoverInfo {
+                title: "Inktstreek".into(),
+                body: "Houd de streek vast om te luisteren. Laat los om een klank uit te laten waaieren.".into(),
+                tip: Some("Spatie".into()),
+                side,
+            });
+            ui.draw(vec![]);
+            let frame = ui.draw(vec![]);
+            let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
+                .unwrap()
+                .rect();
+            for control in [
+                "Verhaal",
+                "Neurie of spreek je begin",
+                "Open een project…",
+                "Recent",
+                "Voorbeelden",
+            ] {
+                assert!(
+                    card.top() > text_rect(&frame, control).bottom(),
+                    "{control}"
+                );
+            }
+            assert!(card.top() > text_rect(&frame, "Naar Kweek").bottom());
+            assert!(card.bottom() <= ui.size.y - 27.);
         }
     }
 

@@ -9,6 +9,7 @@ pub(crate) struct TestUi {
     pub replies: mpsc::Sender<Event>,
     pub audio: Receiver<AudioCommand>,
     pub audio_events: mpsc::Sender<AudioEvent>,
+    pub size: Vec2,
     frame: eframe::Frame,
 }
 
@@ -34,6 +35,7 @@ impl TestUi {
             replies,
             audio,
             audio_events,
+            size: vec2(1080., 620.),
             frame: eframe::Frame::_new_kittest(),
         }
     }
@@ -58,7 +60,7 @@ impl TestUi {
     pub fn draw(&mut self, events: Vec<UiEvent>) -> FullOutput {
         let mut output = self.ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 620.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
@@ -137,16 +139,29 @@ fn failed_saves_restore_the_committed_document_with_or_without_a_queued_edit() {
 }
 
 pub(crate) fn text_rect(output: &FullOutput, label: &str) -> Rect {
-    fn find(shape: &Shape, label: &str) -> Option<Rect> {
+    text_rects(output, label)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("expected visible text {label:?}"))
+}
+
+pub(crate) fn text_rects(output: &FullOutput, label: &str) -> Vec<Rect> {
+    fn collect(shape: &Shape, label: &str, rects: &mut Vec<Rect>) {
         match shape {
-            Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
-            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
-            _ => None,
+            Shape::Text(text) if text.galley.text() == label => {
+                rects.push(text.visual_bounding_rect())
+            }
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, label, rects);
+                }
+            }
+            _ => {}
         }
     }
-    output
-        .shapes
-        .iter()
-        .find_map(|shape| find(&shape.shape, label))
-        .unwrap_or_else(|| panic!("expected visible text {label:?}"))
+    let mut rects = Vec::new();
+    for shape in &output.shapes {
+        collect(&shape.shape, label, &mut rects);
+    }
+    rects
 }

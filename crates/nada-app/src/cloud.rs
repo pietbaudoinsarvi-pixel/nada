@@ -4,7 +4,7 @@ use nada_gen::{
     GeneratedSound, GenerationOutcome, GenerationProgress, GenerationRequest, ProviderEndpoints,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::AtomicBool,
@@ -98,23 +98,9 @@ pub(crate) fn ask(ctx: Context, request: Request) -> Receiver<Reply> {
         };
         let result = match project {
             AskProject::Open(dir) => ask(&mut conversation, &dir, false),
-            AskProject::Sketch(project) => (|| {
-                let dir = nada_core::export::create_exclusive_staging_dir(
-                    &std::env::temp_dir(),
-                    "nada-start",
-                )?;
-                let result = (|| {
-                    std::fs::write(dir.join(nada_core::PROJECT_FILE), project.to_text()?)
-                        .map_err(|e| e.to_string())?;
-                    let mut outcome = ask(&mut conversation, &dir, true)?;
-                    if let Some(draft) = outcome.pending.take() {
-                        draft.discard();
-                    }
-                    Ok(outcome)
-                })();
-                let _ = std::fs::remove_dir_all(&dir);
-                result
-            })(),
+            AskProject::Sketch(project) => {
+                ask_sketch(&project, |dir| ask(&mut conversation, dir, true))
+            }
         };
         let _ = send.send(Reply::Done(
             result.map(|outcome| Completed::new(conversation, outcome)),
@@ -122,6 +108,54 @@ pub(crate) fn ask(ctx: Context, request: Request) -> Receiver<Reply> {
         ctx.request_repaint();
     });
     recv
+}
+
+fn ask_sketch(
+    project: &nada_core::Project,
+    ask: impl FnOnce(&Path) -> Result<Outcome, String>,
+) -> Result<Outcome, String> {
+    let text = project.to_text()?;
+    let dir = nada_core::export::create_exclusive_staging_dir(&std::env::temp_dir(), "nada-start")?;
+    let result = std::fs::write(dir.join(nada_core::PROJECT_FILE), text)
+        .map_err(|error| error.to_string())
+        .and_then(|()| ask(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn sketch_worker_keeps_the_pending_draft_after_removing_the_scratch_project() {
+    use nada_agent::{PendingChange, ProjectDiff};
+    use nada_core::{PROJECT_FILE, Project};
+    let original = Project::default();
+    let proposed = Project {
+        tempo_bpm: 104.,
+        ..original.clone()
+    };
+    let outcome = ask_sketch(&original, |dir| {
+        let original_text = std::fs::read_to_string(dir.join(PROJECT_FILE)).unwrap();
+        assert_eq!(Project::parse(&original_text).unwrap(), original);
+        let proposed_text = proposed.to_text()?;
+        Ok(Outcome {
+            answer: "Voorstel".into(),
+            committed: false,
+            pending: Some(Box::new(PendingChange {
+                dir: dir.into(),
+                diff: ProjectDiff::between(&original_text, &proposed_text),
+                original_text,
+                proposed_text,
+                generated_files: vec![],
+                wrote_full_project: true,
+            })),
+            usage: Default::default(),
+            studio_actions: vec![],
+        })
+    })
+    .unwrap();
+    let draft = outcome.pending.unwrap();
+    assert!(!draft.dir.exists());
+    assert_eq!(Project::parse(&draft.proposed_text).unwrap(), proposed);
 }
 
 pub enum Staging {

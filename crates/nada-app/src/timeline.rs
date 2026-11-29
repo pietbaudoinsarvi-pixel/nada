@@ -192,13 +192,13 @@ impl Studio {
     /// The studio header: the piece's name, the Arrangement and Mixer switch, and the
     /// arrangement's own few controls.
     fn view_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, zoom_slider: Option<&mut f32>) {
-        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
-        ui.scope_builder(
-            UiBuilder::new().max_rect(top.shrink2(vec2(14., 5.))),
-            |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.;
-                    ui.label(strong(title(doc), 20.));
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 5))
+            .show(ui, |ui| {
+                ui.set_min_height(39.);
+                ui.spacing_mut().item_spacing = vec2(7., 4.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Label::new(strong(title(doc), 20.)).truncate());
                     ui.add_space(9.);
                     let field_label = if !doc.project.links.is_empty() {
                         format!("Field · {}", doc.project.links.len())
@@ -262,10 +262,29 @@ impl Studio {
                             "Analyze LUFS, true peak, stereo width & spectral balance and audition a live Before/After master",
                         );
                     });
-                    let Some(zoom_slider) = zoom_slider else {
-                        return;
-                    };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                });
+                if let Some(zoom_slider) = zoom_slider {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(small("Zoom"));
+                        ui.spacing_mut().slider_width = 86.;
+                        ui.add(
+                            egui::Slider::new(zoom_slider, 6.0..=400.)
+                                .logarithmic(true)
+                                .show_value(false),
+                        )
+                        .on_hover_text(
+                            "Horizontal zoom · Ctrl+wheel, drag ruler down/up, +/-, Z/X, Ctrl+0 reset",
+                        );
+                        self.alive_pill(ui, doc);
+                        self.tide_pill(ui, doc);
+                        self.warp_pill(ui, doc);
+                        if action(ui, "Follow", self.follow && !self.follow_suspended)
+                            .on_hover_text("Follow playback by pages · Ctrl+Shift+F")
+                            .clicked()
+                        {
+                            self.follow = !self.follow || self.follow_suspended;
+                            self.follow_suspended = false;
+                        }
                         let add = ui.menu_button("+ Track", |ui| {
                             for (label, base, instrument) in [
                                 (
@@ -536,30 +555,9 @@ impl Studio {
                         }
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
-                        if action(ui, "Follow", self.follow && !self.follow_suspended)
-                            .on_hover_text("Follow playback by pages · Ctrl+Shift+F")
-                            .clicked()
-                        {
-                            self.follow = !self.follow || self.follow_suspended;
-                            self.follow_suspended = false;
-                        }
-                        self.warp_pill(ui, doc);
-                        self.tide_pill(ui, doc);
-                        self.alive_pill(ui, doc);
-                        ui.spacing_mut().slider_width = 86.;
-                        ui.add(
-                            egui::Slider::new(zoom_slider, 6.0..=400.)
-                                .logarithmic(true)
-                                .show_value(false),
-                        )
-                        .on_hover_text(
-                            "Horizontal zoom · Ctrl+wheel, drag ruler down/up, +/-, Z/X, Ctrl+0 reset",
-                        );
-                        ui.label(small("Zoom"));
                     });
-                });
-            },
-        );
+                }
+            });
     }
 
     /// Optional continuous Structure ↔ Chaos warp pill (`project.warp` & `project.warp_bars`).

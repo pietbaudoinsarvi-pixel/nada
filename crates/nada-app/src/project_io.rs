@@ -187,6 +187,7 @@ impl Document {
 pub enum LaunchMode {
     #[default]
     Normal,
+    New,
     Chimera,
     Paint,
     Void,
@@ -463,7 +464,7 @@ impl Worker {
                     }),
                 );
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
-                self.open(path, LaunchMode::Normal, emit)
+                self.open(path, LaunchMode::New, emit)
             }
             Command::NewStory(project, mode, voice) => {
                 let path = unique_studio_folder("Obsidian")?;
@@ -502,7 +503,7 @@ impl Worker {
             Command::SaveAs(path) => {
                 let (doc, _) = self.current.as_ref().ok_or("Open a project first.")?;
                 copy_project(doc, &path)?;
-                self.open(path, LaunchMode::Normal, emit)
+                self.open(path, LaunchMode::New, emit)
             }
             Command::Edit(base, project) => self.edit(&base, &project, emit),
             Command::PreviewText(text) => {

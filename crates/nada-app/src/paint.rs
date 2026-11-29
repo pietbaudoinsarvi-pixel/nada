@@ -30,7 +30,7 @@ const BOW_FRAMES: usize = 3072;
 /// The longest stretch of a sound that opens in Paint.
 const LONGEST_SOUND: f32 = 60.;
 const IMAGE_SECONDS: f32 = 16.;
-const REIMAGINE_HINT: &str = "Turn this painted gesture into bowed cello and glass…";
+const REIMAGINE_HINT: &str = "Vorm deze streek om tot gestreken cello en glas…";
 
 /// What to do with the sound as soon as the painting has been made into one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,35 +358,43 @@ fn color(rgb: [f32; 3]) -> Color32 {
 
 /// Colours to paint with: where they sit in the stereo field, how pure, and their light.
 const SWATCHES: [(&str, f32, f32, [f32; 3]); 4] = [
-    ("Warm L", -0.7, 0.9, [0.93, 0.52, 0.27]),
-    ("Gold C", 0.0, 1.0, [0.84, 0.65, 0.34]),
-    ("Cool R", 0.7, 0.9, [0.45, 0.62, 0.86]),
+    ("Warm links", -0.7, 0.9, [0.93, 0.52, 0.27]),
+    ("Goud midden", 0.0, 1.0, [0.84, 0.65, 0.34]),
+    ("Koel rechts", 0.7, 0.9, [0.45, 0.62, 0.86]),
     ("Mist", 0.0, 0.3, [0.96, 0.94, 0.9]),
 ];
 
 const TOOLS: [(&str, BrushTool, &str); 6] = [
-    ("Paint", BrushTool::Paint, "Lay down tone"),
+    ("Schilder", BrushTool::Paint, "Schilder tonen"),
     (
-        "Harmonic",
+        "Boventonen",
         BrushTool::Harmonic,
-        "Paint a note with its overtones",
+        "Schilder een toon met zijn boventonen",
     ),
-    ("Shimmer", BrushTool::Shimmer, "Airy, glittering partials"),
-    ("Erase", BrushTool::Erase, "Take light away"),
-    ("Smear", BrushTool::Smear, "Drag sound along the stroke"),
-    ("Warp", BrushTool::Warp, "Bend pitch along the stroke"),
+    (
+        "Schittering",
+        BrushTool::Shimmer,
+        "Voeg luchtige, glinsterende boventonen toe",
+    ),
+    ("Wis", BrushTool::Erase, "Haal licht en klank weg"),
+    ("Veeg", BrushTool::Smear, "Veeg klank mee met je streek"),
+    (
+        "Buig",
+        BrushTool::Warp,
+        "Buig de toonhoogte langs je streek",
+    ),
 ];
 
 const MODES: [(&str, EmotionalMode); 4] = [
-    ("Lush", EmotionalMode::Lush),
-    ("Organic", EmotionalMode::Organic),
-    ("Atmospheric", EmotionalMode::Atmospheric),
-    ("Crystalline", EmotionalMode::Crystalline),
+    ("Vol", EmotionalMode::Lush),
+    ("Organisch", EmotionalMode::Organic),
+    ("Ruimtelijk", EmotionalMode::Atmospheric),
+    ("Kristalhelder", EmotionalMode::Crystalline),
 ];
 
 const PALETTES: [(&str, SpectralPalette); 3] = [
-    ("Gold", SpectralPalette::MoltenGold),
-    ("Color", SpectralPalette::TrueColor),
+    ("Goud", SpectralPalette::MoltenGold),
+    ("Kleur", SpectralPalette::TrueColor),
     ("Aurora", SpectralPalette::Aurora),
 ];
 
@@ -443,7 +451,7 @@ impl Studio {
             self.paint.opening = None;
             match result {
                 Ok(opened) => {
-                    self.notice(format!("Painting {}", opened.name));
+                    self.notice(format!("{} staat klaar in Paint", opened.name));
                     self.paint.open(opened);
                 }
                 Err(error) => {
@@ -521,18 +529,18 @@ impl Studio {
                 image: Some(Arc::new(image)),
             })
         });
-        self.notice("Opening the picture in Paint…");
+        self.notice("Beeld openen in Paint…");
     }
 
     /// Open a sound of the project in Paint, analysed on a worker thread.
     pub fn paint_sound(&mut self, doc: &Document, name: &str) {
         let Some(frames) = doc.assets.sound_frames(name) else {
-            self.error(format!("{name} has no audio to paint."));
+            self.error(format!("{name} heeft geen audio om te bewerken."));
             return;
         };
         self.release_audition(&AuditionOwner::Paint);
         let name = name.to_owned();
-        self.notice(format!("Opening {name} in Paint…"));
+        self.notice(format!("{name} openen in Paint…"));
         self.paint_opening(move || {
             let end = frames.len().min((LONGEST_SOUND * spectral::RATE) as usize);
             Ok(Opened {
@@ -600,7 +608,9 @@ impl Studio {
                 let index = clips.len() - 1;
                 self.edit(&doc, project);
                 self.select(Channel::Track(track.clone()), Some(index));
-                self.notice(format!("Placed {name} on {track} · one undo step"));
+                self.notice(format!(
+                    "{name} op {track} geplaatst · één stap voor Ongedaan maken"
+                ));
             }
             Then::Chimera => {
                 self.assign_to_chimera(&doc, project, &name);
@@ -609,12 +619,14 @@ impl Studio {
                 self.edit(&doc, project);
                 self.alchemy(panels::Mode::Transform, [name.clone(), String::new()]);
                 self.sound.hint = Some(REIMAGINE_HINT.into());
-                self.notice(format!("Saved {name} · describe what it becomes"));
+                self.notice(format!(
+                    "{name} bewaard · beschrijf hoe de klank mag worden"
+                ));
             }
             Then::Save | Then::Play => {
                 self.edit(&doc, project);
                 self.notice(format!(
-                    "Saved {name} to the project's sounds · one undo step"
+                    "{name} bij de klanken bewaard · één stap voor Ongedaan maken"
                 ));
             }
         }
@@ -646,9 +658,9 @@ impl Studio {
     fn paint_actions(&mut self, ui: &mut Ui) {
         let has_canvas = self.paint.canvas.is_some();
         ui.horizontal(|ui| {
-            ui.menu_button(strong("New", 12.).color(BONE), |ui| {
+            ui.menu_button(strong("Nieuw", 12.).color(BONE), |ui| {
                 for seconds in DURATIONS {
-                    if ui.button(format!("{seconds:.0} s blank canvas")).clicked() {
+                    if ui.button(format!("Leeg canvas van {seconds:.0} s")).clicked() {
                         self.release_audition(&AuditionOwner::Paint);
                         self.paint.blank(seconds);
                         ui.close();
@@ -656,10 +668,10 @@ impl Studio {
                 }
             })
             .response
-            .on_hover_text("A silent canvas to paint on");
+            .on_hover_text("Begin op een stil canvas");
             if ui
-                .add_enabled(self.paint.picker.is_none(), egui::Button::new("Load image…"))
-                .on_hover_text("Hear a PNG or JPEG · or drop one anywhere on Nada Shesha")
+                .add_enabled(self.paint.picker.is_none(), egui::Button::new("Laad beeld…"))
+                .on_hover_text("Hoor een PNG of JPEG · je kunt het beeld ook hierheen slepen")
                 .clicked()
             {
                 self.paint_pick_image(ui.ctx());
@@ -677,7 +689,7 @@ impl Studio {
                 ui,
                 if playing { crate::glyphs::Glyph::Stop } else { crate::glyphs::Glyph::Play },
                 playing,
-                if playing { "Stop" } else { "Play the painting" },
+                if playing { "Stop" } else { "Speel het canvas af" },
             0.0,
 )
             .clicked()
@@ -690,7 +702,7 @@ impl Studio {
             }
             if pill(ui, "Loop", self.paint.looping)
                 .on_hover_text(
-                    "Play the painting round and round; edits are heard on the next pass",
+                    "Herhaal het canvas. Je hoort bewerkingen in de volgende ronde.",
                 )
                 .clicked()
             {
@@ -704,15 +716,15 @@ impl Studio {
             }
             ui.separator();
             if ui
-                .add_enabled(self.paint.history.can_undo(), egui::Button::new("Undo"))
-                .on_hover_text("Undo the last stroke · Ctrl+Z")
+                .add_enabled(self.paint.history.can_undo(), egui::Button::new("Ongedaan"))
+                .on_hover_text("Maak de laatste streek ongedaan · Ctrl+Z")
                 .clicked()
             {
                 self.paint.history_step(false);
             }
             if ui
-                .add_enabled(self.paint.history.can_redo(), egui::Button::new("Redo"))
-                .on_hover_text("Redo the stroke · Ctrl+Shift+Z")
+                .add_enabled(self.paint.history.can_redo(), egui::Button::new("Opnieuw"))
+                .on_hover_text("Herstel de streek · Ctrl+Shift+Z")
                 .clicked()
             {
                 self.paint.history_step(true);
@@ -720,9 +732,9 @@ impl Studio {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if expand_button(ui, self.paint.expanded)
                     .on_hover_text(if self.paint.expanded {
-                        "Collapse"
+                        "Verklein het canvas"
                     } else {
-                        "Expand to paint deeply"
+                        "Vergroot het canvas"
                     })
                     .clicked()
                 {
@@ -731,8 +743,8 @@ impl Studio {
                 let busy = self.paint.then.is_some_and(|then| then != Then::Play);
                 ui.add_enabled_ui(!busy, |ui| {
                     if ui
-                        .button("Re-imagine with AI")
-                        .on_hover_text("Save it, then let the sound maker transform it")
+                        .button("Vorm om met AI")
+                        .on_hover_text("Bewaar de klank en vorm die om in de klankmaker")
                         .clicked()
                     {
                         self.paint.then = Some(Then::Reimagine);
@@ -744,23 +756,23 @@ impl Studio {
                                 .stroke(Stroke::new(1.0_f32, SAFFRON)),
                         )
                         .on_hover_text(
-                            "Save into sounds/ and load straight into a Chimera corner to morph and play",
+                            "Bewaar de klank en laad die in een hoek van Chimera om te spelen en te vervormen",
                         )
                         .clicked()
                     {
                         self.paint.then = Some(Then::Chimera);
                     }
                     if ui
-                        .button("Place on track")
+                        .button("Zet op spoor")
                         .on_hover_text(
-                            "Save it and put it on the selected audio track at the playhead",
+                            "Bewaar de klank en plaats die bij de afspeelkop op het gekozen audiospoor",
                         )
                         .clicked()
                     {
                         self.paint.then = Some(Then::Place);
                     }
-                    if action(ui, "Save sound", false)
-                        .on_hover_text("Add it to the project's sounds as one undo step")
+                    if action(ui, "Bewaar klank", false)
+                        .on_hover_text("Voeg als één stap toe aan de klanken van dit stuk")
                         .clicked()
                     {
                         self.paint.then = Some(Then::Save);
@@ -769,7 +781,7 @@ impl Studio {
                 if self.paint.synthesizing() || self.paint.opening.is_some() {
                     let t = ui.input(|i| i.time) as f32;
                     let glow = 0.55 + 0.45 * (t * 4.).sin();
-                    ui.label(small("Synthesizing…").color(MOLTEN.gamma_multiply(glow)));
+                    ui.label(small("Maakt klank…").color(MOLTEN.gamma_multiply(glow)));
                 } else if let Some(name) = Some(&self.paint.name).filter(|n| !n.is_empty()) {
                     ui.label(label(name.to_uppercase()));
                 }
@@ -779,9 +791,9 @@ impl Studio {
 
     fn paint_pick_image(&mut self, ctx: &Context) {
         let start = self.doc.as_ref().map(|doc| doc.dir.clone());
-        match dialogs::pick_image_file(ctx, "Choose a picture to hear", start.as_deref()) {
+        match dialogs::pick_image_file(ctx, "Kies een beeld om te horen", start.as_deref()) {
             Ok(job) => self.paint.picker = Some(job),
-            Err(_) => self.notice("No file chooser here · drop a PNG or JPEG onto Nada instead"),
+            Err(_) => self.notice("Sleep een PNG of JPEG naar Nada om die te openen"),
         }
     }
 
@@ -798,8 +810,8 @@ impl Studio {
                 }
             }
             ui.separator();
-            slider(ui, "Size", &mut paint.size, 0.0..=1.0);
-            slider(ui, "Strength", &mut paint.brush.strength, 0.05..=1.0);
+            slider(ui, "Grootte", &mut paint.size, 0.0..=1.0);
+            slider(ui, "Sterkte", &mut paint.brush.strength, 0.05..=1.0);
             for (text, pan, purity, tint) in SWATCHES {
                 let active = paint.brush.tint == tint && paint.brush.pan == pan;
                 let (rect, response) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
@@ -823,9 +835,9 @@ impl Studio {
                 }
             }
             ui.separator();
-            retune |= slider(ui, "Warmth", &mut paint.synth.warmth, 0.0..=1.0).changed();
-            retune |= slider(ui, "Shimmer", &mut paint.synth.shimmer, 0.0..=1.0).changed();
-            retune |= slider(ui, "Width", &mut paint.synth.stereo_width, 0.0..=1.5).changed();
+            retune |= slider(ui, "Warmte", &mut paint.synth.warmth, 0.0..=1.0).changed();
+            retune |= slider(ui, "Schittering", &mut paint.synth.shimmer, 0.0..=1.0).changed();
+            retune |= slider(ui, "Breedte", &mut paint.synth.stereo_width, 0.0..=1.5).changed();
             if paint.image.is_some() {
                 ui.separator();
                 let mut reimport = false;
@@ -838,7 +850,7 @@ impl Studio {
                     }
                 }
                 let contrast = slider(ui, "Contrast", &mut paint.contrast, 0.6..=4.0)
-                    .on_hover_text("How much the darker parts of the picture fall silent");
+                    .on_hover_text("Hoe donkerdere delen van het beeld wegsterven");
                 if contrast.drag_stopped() || contrast.changed() && !contrast.dragged() {
                     reimport = true;
                 }
@@ -1005,7 +1017,7 @@ impl Studio {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Paint with the left button · bow with the right to hear",
+                "Schilder met links · strijk met rechts om te luisteren",
                 FontId::proportional(13.),
                 CREAM.gamma_multiply(0.3),
             );
@@ -1034,25 +1046,25 @@ impl Studio {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 0))
             .show(ui, |ui| {
-                ui.label(strong("Paint a sound", 22.).color(CREAM));
+                ui.label(strong("Schilder een klank", 22.).color(CREAM));
                 ui.add_space(2.);
                 ui.label(small(if self.paint.opening.is_some() {
-                    "Opening…"
+                    "Openen…"
                 } else {
-                    "Draw with light, or drop a photograph anywhere on Nada and hear it."
+                    "Teken met licht of sleep een foto naar Nada om die te horen."
                 }));
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
-                    if action(ui, "New blank canvas", true).clicked() {
+                    if action(ui, "Nieuw leeg canvas", true).clicked() {
                         self.paint.blank(self.paint.duration);
                     }
-                    if ui.button("Load image…").clicked() {
+                    if ui.button("Laad beeld…").clicked() {
                         self.paint_pick_image(ui.ctx());
                     }
                 });
                 if !doc.project.sounds.is_empty() {
                     ui.add_space(16.);
-                    ui.label(label("OR PAINT INTO A SOUND"));
+                    ui.label(label("SCHILDER OP EEN KLANK"));
                     ui.add_space(4.);
                     let mut open = None;
                     ui.horizontal_wrapped(|ui| {

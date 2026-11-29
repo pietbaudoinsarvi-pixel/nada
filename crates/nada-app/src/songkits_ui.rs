@@ -91,6 +91,19 @@ impl Studio {
     }
 
     /// Centered modal window for Songkits blending in Studio mode.
+    pub(crate) fn open_songkits(&mut self) {
+        self.stop_all_auditions();
+        if self.main_mode == crate::MainMode::Guide {
+            self.guide.detour = Some((
+                "Songkits".into(),
+                "Kies tot 3 Songkits en meng precies de lagen die je wilt.".into(),
+                crate::guide::FocusKind::SongKits,
+            ));
+        } else {
+            self.songkits_open = true;
+        }
+    }
+
     pub(crate) fn songkits_window(&mut self, ctx: &Context) {
         if !self.songkits_open {
             return;

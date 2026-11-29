@@ -245,6 +245,55 @@ mod tests {
     }
 
     #[test]
+    fn space_stops_a_guide_card_and_restores_the_baseline_project() {
+        use crate::{
+            guide::{ChoiceStep, FocusKind},
+            test_ui::{text_rect, text_rects},
+        };
+        use eframe::egui::{Event, Key, Modifiers};
+        for was_running in [false, true] {
+            let mut ui = TestUi::new();
+            ui.size = eframe::egui::vec2(1280., 760.);
+            let doc = ui.open_empty_project();
+            ui.studio.main_mode = MainMode::Guide;
+            ui.studio.guide.detour = Some((
+                "Kadans".into(),
+                String::new(),
+                FocusKind::Choices(ChoiceStep::CadenceAndPauses),
+            ));
+            ui.studio.running = was_running;
+            let frame = ui.draw(vec![]);
+            ui.click(text_rect(&frame, "Proefluister").center());
+            let frame = ui.draw(vec![]);
+            text_rect(&frame, "▪ Stop");
+            assert!(ui.studio.audition.guide_card().is_some());
+            assert!(
+                matches!(ui.commands.try_recv(), Ok(Command::Preview(base, candidate)) if Arc::ptr_eq(&base, &doc) && *candidate != doc.project)
+            );
+            ui.audio.try_iter().for_each(drop);
+            let frame = ui.draw(vec![Event::Key {
+                key: Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(!ui.studio.running);
+            assert!(ui.studio.audition.guide_card().is_none());
+            assert!(text_rects(&frame, "▪ Stop").is_empty());
+            assert!(matches!(ui.commands.try_recv(), Ok(Command::Restore)));
+            assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &doc));
+            assert_eq!(
+                ui.audio
+                    .try_iter()
+                    .filter(|command| matches!(command, AudioCommand::Play(false)))
+                    .count(),
+                1,
+            );
+        }
+    }
+
+    #[test]
     fn keeping_a_guide_card_hands_its_playback_to_the_arrangement() {
         let mut ui = TestUi::new();
         ui.studio

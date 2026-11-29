@@ -996,3 +996,47 @@ Add focused tests proving:
 4. Silent take or capture error resets cleanly without corrupting the project.
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app`!
+
+## 2026-11-29
+
+Fix ALL 8 high-impact real-user-flow & visual-layout findings from our Final Adversarial + Xvfb Screenshot Audit cleanly and thoroughly, with a focused regression test for each! NEVER mention any painter's personal name anywhere!
+
+### 1. Start Page Agent Nada Honesty + Open Draft as New Piece (`agent_nada.rs`, `cloud.rs`, `nada-agent/src/lib.rs`)
+- On Start (`doc.is_none()`), tell the model explicitly in `Direction::brief()` that no project file is saved yet on disk (it is working on the Start sketch), so it should never claim it already saved a file — AND if a cloud turn produces a valid `pending` draft `Project` on Start, keep that proposed `Project` on the turn and render a crisp 1-click **"Open dit voorstel als nieuw stuk →"** button right inside that turn (which calls `Command::NewStory(Box::new(project), LaunchMode::StoryGuide)`!) instead of silently discarding `outcome.pending` in `cloud.rs`!
+
+### 2. Preserve Start Conversation into Kweek / Pre-Project Ear Hum (`lib.rs`, `project_io.rs`)
+- In `lib.rs` (when a new project opens from `NewStory` OR `NewKweek` when previously `self.doc.is_none()`), keep the ongoing pre-project `self.agent_nada.conversation` and `messages` intact and save them straight to `<dir>/chat.json` (`self.save_agent_chat(&doc.dir)`) instead of wiping them with `load_agent_chat`! Only call `load_agent_chat` when opening an *existing* project! Add a regression test proving Start chat survives `NewKweek`!
+
+### 3. Surface-Aware Instant Starter Chips in Agent Nada Drawer (`agent_nada.rs`)
+- When `self.agent_nada.messages.is_empty()`, tailor starter chips to the actual active surface (`Start` vs `Kweek` vs `Guide`/`Studio`):
+  - On `Start`: `"Wat doet de inktstreek?"` (asks Agent Nada), `"Geef een startidee"` (asks Agent Nada), `"Naar Kweek"` (executes instant `switch_main_mode(MainMode::Kweek)` — zero AI round-trip!).
+  - On `Kweek`: `"Hoe kruis ik twee lijnen?"` (asks Agent Nada), `"Geef een ritme-idee"` (asks Agent Nada), `"Naar Start"` (switches back cleanly if pre-project, or `"Open Songkits"` if project open).
+  - On `Guide`/`Studio`: `"Drie richtingen"` (asks Agent Nada), `"Breek herhaling open"` (asks Agent Nada), `"Open Songkits"` (executes instant `open_songkits`!).
+
+### 4. Voice Mic Safety: Always-Reachable Stop + No Bleed on Start (`voice_mic.rs`, `info_view.rs`, `obsidian_page.rs`, `guide.rs`)
+- Show a glowing Ember **`● Stop opname (Xs)`** button right in the persistent bottom **status bar** (`info_view.rs`) whenever `self.voice_mic.active.is_some()`, so Stop is ALWAYS 1 click away even if the user scrolled or switched Kweek ground/mode!
+- On `switch_main_mode` or opening a project (`voice_document_reset`), stop/finish any active voice capture cleanly (including `StartSeed` when opening a Recent project!) so the mic NEVER stays hot off-screen!
+- In `obsidian_page.rs`, skip `start_hover_sketch` while `self.voice_mic.busy()` so hover previews NEVER bleed into a Start voice recording! Add unit tests!
+
+### 5. Tighten `looks_like_agent_intent` so `"Open en licht"` stays a Start Musical Answer (`agent_nada.rs`, `obsidian_page.rs`)
+- `"open"` is a core Start keyword for Hope (`"Open en licht"`). In `looks_like_agent_intent`, require action verbs (`open`, `zet`, `speel`, `mix`, `bouw`, `master`) to match genuine DAW/assistant commands (e.g. `"open songkits"`, `"open kweek"`, `"open studio"`, `"open guide"`, `"open instellingen"`, `"open klankbeeld"`, `"open een"`, `"zet me"`, `"zet ... aan/uit"`, `"speel af"`, `"maak een"`, `"voeg ... toe"`) instead of hijacking poetic musical answers like `"Open en licht"`! Add a unit test verifying `"Open en licht"` -> `false`, while `"Wat betekent dit?"`, `"Open Songkits"`, `"Zet me in studio mode"` -> `true`!
+
+### 6. Pressing Space During Guide Card Preview Ends the Card Preview Cleanly (`lib.rs`, `audition.rs`)
+- When Space toggles playback off while `AuditionOwner::GuideCard(_)` is active, call `self.stop_all_auditions()` so the card leaves its gold `"▪ Stop"` state and restores the baseline project cleanly! Add a regression test!
+
+### 7. Fix Remaining English Chrome Strings (`lib.rs`, `panels.rs`, `paint.rs`)
+- `"Opened {name}"` → `"{name} geopend"`,
+- `"Kept the assistant's change…"` → `"Voorstel van Agent Nada bewaard (één stap voor Ongedaan maken)"`,
+- `"Recording input"` → `"Opnemen…"`,
+- Transport & Sounds & Paint labels/tooltips: consistent plain Dutch (`"Afspelen · Spatie"`, `"Opnemen · R"`, `"Invoer"`, `"Ongedaan"`, `"Opnieuw"`, `"Sleep naar de tijdlijn of een spoor."`, `"Maak een klank"`, Dutch tooltips on Paint & Sounds controls) while keeping natural DAW terms (`Mixer`, `Reverb`, `Delay`, `BPM`, `Tracks`, `Loop`, `Devices`, `Field`, `Sounds`).
+
+### 8. Fix ALL 3 Visual Layout Collisions Verified in 1280x760 Xvfb Screenshots
+1. **Start Info View card covering `Verhaal` / `"Neurie of spreek je begin"` Mic button (`obsidian_page.rs`, `lib.rs`, `info_view.rs`)**:
+   - Have `obsidian_page` return both `links_top` and `links_bottom` (or compute cleanly): when `status_bar_top - links_bottom >= 132.0`, place Info View in the empty Obsidian band BELOW the `Naar Kweek | Open een project...` row (anchored right above `status_bar_top`) so it NEVER overlaps `Verhaal`, NEVER overlaps `"Neurie of spreek je begin"`, and NEVER overlaps `Naar Kweek`! Keep the `1080x620` clearance test passing too!
+2. **Studio `sounds_open` default + Arrangement Toolbar Overlap (`lib.rs`, `panels.rs` / `timeline.rs`)**:
+   - Set `sounds_open: false` by default so Studio has generous breathing room alongside the default-open Agent Nada drawer on 1080–1280px laptops (still 1 click on `Sounds` in the top bar!).
+   - Make the Studio Arrangement top toolbar (`Canvas / Field / Mixer` + `Zoom / Songkits / Alive / Tide / Warp / Follow / + Track`) lay out cleanly (e.g. two compact rows or `horizontal_wrapped` / non-overlapping layout) so buttons NEVER collide even when BOTH `Sounds` and `Agent Nada` are open at `1280px`!
+3. **Top Transport Bar Pileup at 1280px (`panels.rs`, `lib.rs`)**:
+   - Move `Organism Keys` and `Day/Night` cleanly out of the crowded top `transport` bar into the spacious `main_navigation` bar (right beside `Klankbeeld`, where there is 900px of free width!), so `transport` (`Play`, `Stop`, `Stilte`, `Record`, `Input`, `Loop`, `Remainder`, `Monitor`, `POSITION`, `Undo/Redo`, `MASTER`, `Sounds`, `Instellingen`) NEVER overlaps at `1280px`!
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app -p nada-agent` (focused non-network tests or full workspace)!

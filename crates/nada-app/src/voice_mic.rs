@@ -387,6 +387,25 @@ impl Studio {
         }
     }
 
+    pub(crate) fn voice_stop_button(&mut self, ui: &mut Ui) {
+        let Some(active) = &self.voice_mic.active else {
+            return;
+        };
+        let seconds = active.started_at.elapsed().as_secs_f32();
+        let pulse = (1. + (seconds * std::f32::consts::TAU).sin()) * 0.5;
+        if glyphs::button(
+            ui,
+            Glyph::Mic,
+            &format!("● Stop opname ({}s)", seconds as u64),
+            true,
+            pulse,
+        )
+        .clicked()
+        {
+            self.finish_voice_mic();
+        }
+    }
+
     pub(crate) fn voice_mic_tick(&mut self, ctx: &eframe::egui::Context) {
         if self.voice_mic.active.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -422,8 +441,8 @@ impl Studio {
             && pending.target != VoiceTarget::StartSeed
         {
             pending.discarded = true;
-            self.finish_voice_mic();
         }
+        self.finish_voice_mic();
         if let Some(job) = &mut self.voice_mic.processing {
             job.request.discarded |= job.request.target != VoiceTarget::StartSeed;
         }
@@ -888,6 +907,64 @@ mod tests {
         );
         assert!(ui.studio.voice_mic.active.is_none());
         assert!(ui.studio.voice_mic.busy());
+    }
+
+    #[test]
+    fn status_bar_stops_the_mic_after_switching_kweek_ground() {
+        let mut ui = TestUi::new();
+        ui.studio.main_mode = MainMode::Kweek;
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "Neem je lijn op").center());
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "Melodie").center());
+        assert_eq!(
+            ui.studio.voice_mic.active.as_ref().unwrap().target,
+            VoiceTarget::KweekSpecimen(Ground::Rhythm)
+        );
+        let out = ui.draw(vec![]);
+        let stop = text_with_color(&out, "● Stop opname (", EMBER);
+        assert!(stop.y > ui.size.y - 27.);
+        ui.click(stop);
+        assert!(ui.studio.voice_mic.active.is_none());
+        assert_eq!(
+            ui.audio
+                .try_iter()
+                .filter(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn leaving_start_for_kweek_or_an_existing_project_finishes_its_voice_take() {
+        for leave in [
+            |ui: &mut TestUi| ui.studio.switch_main_mode(MainMode::Kweek),
+            |ui: &mut TestUi| ui.studio.open_document("recent".into()),
+            |ui: &mut TestUi| {
+                // An open sent from another entry point still stops when the document arrives.
+                let mut maker = TestUi::new();
+                let doc = maker.open_empty_project();
+                ui.replies
+                    .send(project_io::Event::Loaded(doc, true, LaunchMode::Normal))
+                    .unwrap();
+                ui.studio.poll(&ui.ctx);
+            },
+        ] {
+            let mut ui = TestUi::new();
+            ui.studio.start_voice_mic(VoiceTarget::StartSeed);
+            leave(&mut ui);
+            assert!(ui.studio.voice_mic.active.is_none());
+            assert_eq!(
+                ui.audio
+                    .try_iter()
+                    .filter(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+                    .count(),
+                1
+            );
+            send_take(&mut ui, hum());
+            assert!(ui.studio.obsidian.voice_seed.is_some());
+            assert!(!ui.studio.voice_mic.busy());
+        }
     }
 
     #[test]

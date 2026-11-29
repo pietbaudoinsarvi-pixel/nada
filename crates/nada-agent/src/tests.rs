@@ -2,6 +2,22 @@
 mod http;
 
 use super::*;
+
+#[test]
+fn direction_tells_agent_the_start_sketch_has_no_saved_user_project() {
+    let mut direction = Direction::default();
+    direction.studio.surface = Some("Start".into());
+    direction.studio.unsaved_sketch = true;
+    let brief = direction.brief().unwrap();
+    assert!(brief.contains("unsaved Start sketch"));
+    assert!(brief.contains("No user project file has been saved to disk yet"));
+    assert!(brief.contains("Never claim you saved or opened a project file"));
+
+    direction.studio.surface = Some("Kweek".into());
+    assert!(direction.brief().unwrap().contains("unsaved Start sketch"));
+    direction.studio.unsaved_sketch = false;
+    assert!(!direction.brief().unwrap().contains("unsaved Start sketch"));
+}
 use crate::messages::DEFAULT_MODEL;
 use http::{Reply, Request, serve};
 use std::{

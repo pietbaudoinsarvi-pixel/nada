@@ -42,11 +42,11 @@ pub enum Mode {
 impl Mode {
     fn title(self) -> &'static str {
         match self {
-            Self::Text => "Text prompt",
-            Self::Transform => "Transform",
-            Self::Blend => "Blend",
-            Self::Sketch => "Voice sketch",
-            Self::Variations => "Variations / Family",
+            Self::Text => "Van tekst naar klank",
+            Self::Transform => "Vorm een klank om",
+            Self::Blend => "Meng twee klanken",
+            Self::Sketch => "Werk vanuit je stem",
+            Self::Variations => "Maak variaties",
         }
     }
 }
@@ -253,6 +253,17 @@ impl Studio {
             }
             ui.separator();
             self.visuals_toggle(ui);
+            if let Some(doc) = self.doc.clone() {
+                let keys = glyphs::button(ui, Mark::OrganismKeys, "Organism Keys", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
+                self.note_hover(&keys, "Organism Keys", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
+                if keys.clicked() {
+                    self.organism_keys = !self.organism_keys;
+                    self.prefs.organism_keys = self.organism_keys;
+                    self.audio(AudioCommand::OrganismKeys(self.organism_keys));
+                    self.send(Command::SavePreferences(self.prefs.clone()));
+                }
+                self.light_controls(ui, &doc);
+            }
         });
     }
 
@@ -348,10 +359,10 @@ impl Studio {
                 ui.add_space(if narrow { 4. } else { 8. });
                 ui.menu_button(strong("Project", 13.), |ui| {
                     for (name, operation, enabled) in [
-                        ("New project…", ProjectAction::New, true),
-                        ("Open folder…", ProjectAction::Open, true),
-                        ("Save as folder…", ProjectAction::SaveAs, self.doc.is_some()),
-                        ("Export…  Ctrl+Shift+R", ProjectAction::Export, self.doc.is_some()),
+                        ("Nieuw project…", ProjectAction::New, true),
+                        ("Open een project…", ProjectAction::Open, true),
+                        ("Opslaan als…", ProjectAction::SaveAs, self.doc.is_some()),
+                        ("Exporteren…  Ctrl+Shift+R", ProjectAction::Export, self.doc.is_some()),
                     ] {
                         if ui
                             .add_enabled(enabled, egui::Button::new(name).frame(false))
@@ -362,7 +373,7 @@ impl Studio {
                         }
                     }
                     ui.separator();
-                    if ui.button("New Paint").clicked() {
+                    if ui.button("Nieuw Paint-canvas").clicked() {
                         self.send(Command::NewPaint);
                         ui.close();
                     }
@@ -370,7 +381,7 @@ impl Studio {
                         self.send(Command::Example);
                         ui.close();
                     }
-                    if ui.button("Summon a Chimera").clicked() {
+                    if ui.button("Roep een Chimera op").clicked() {
                         self.send(Command::SeedChimera(None));
                         ui.close();
                     }
@@ -393,8 +404,8 @@ impl Studio {
                 if self.main_mode == crate::MainMode::Kweek {
                     if self.doc.is_some() {
                         ui.separator();
-                        let play = glyphs::icon_button(ui, Mark::Play, self.running, "Play · Space", 0.0);
-                        self.note_hover(&play, "Play", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
+                        let play = glyphs::icon_button(ui, Mark::Play, self.running, "Afspelen · Spatie", 0.0);
+                        self.note_hover(&play, "Afspelen", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
                             self.play(!self.running);
                         }
@@ -407,7 +418,7 @@ impl Studio {
                         if silence.clicked() {
                             self.panic_silence();
                         }
-                        if ui.link("Undo").clicked() {
+                        if ui.link("Ongedaan").clicked() {
                             self.history(false);
                         }
                         let stillness = crate::stillness::moon_button(ui, true);
@@ -435,8 +446,8 @@ impl Studio {
                     return;
                 };
                 ui.separator();
-                let play = glyphs::icon_button(ui, Mark::Play, self.running, "Play · Space", 0.0);
-                self.note_hover(&play, "Play", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
+                let play = glyphs::icon_button(ui, Mark::Play, self.running, "Afspelen · Spatie", 0.0);
+                self.note_hover(&play, "Afspelen", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
                 if play.clicked() {
                     self.play(!self.running);
                 }
@@ -451,47 +462,29 @@ impl Studio {
                     self.panic_silence();
                 }
                 let recording = self.take.is_some() || self.audio_capture == Some(false);
-                if glyph_button(
-                    ui,
-                    Glyph::Record,
-                    recording,
-                    match self.capture_mode {
-                        CaptureMode::Notes => "Record notes · R",
-                        CaptureMode::Audio => "Record audio · R",
-                    },
-                )
-                .clicked()
+                if glyph_button(ui, Glyph::Record, recording, "Opnemen · R").clicked()
                 {
                     self.record(false);
                 }
-                ui.menu_button("Input", |ui| {
-                    ui.selectable_value(&mut self.capture_mode, CaptureMode::Notes, "Record notes");
-                    ui.selectable_value(&mut self.capture_mode, CaptureMode::Audio, "Record audio");
+                ui.menu_button("Invoer", |ui| {
+                    ui.selectable_value(&mut self.capture_mode, CaptureMode::Notes, "Noten opnemen");
+                    ui.selectable_value(&mut self.capture_mode, CaptureMode::Audio, "Audio opnemen");
                 })
                 .response
-                .on_hover_text("Recording mode");
+                .on_hover_text("Kies wat je opneemt");
                 let looping = action(ui, "Loop", self.looping);
                 self.note_hover(&looping, "Loop", "Herhaal het gekozen tijdsbereik en luister hoe de overgang terug naar het begin aanvoelt.", Some("L"));
                 if looping.clicked() {
                     self.looping = !self.looping;
                     self.set_loop();
                 }
-                let keys = glyphs::button(ui, Mark::OrganismKeys, "Organism Keys", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
-                self.note_hover(&keys, "Organism Keys", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
-                if keys.clicked() {
-                    self.organism_keys = !self.organism_keys;
-                    self.prefs.organism_keys = self.organism_keys;
-                    self.audio(AudioCommand::OrganismKeys(self.organism_keys));
-                    self.send(Command::SavePreferences(self.prefs.clone()));
-                }
-                self.light_controls(ui, &doc);
                 ui.add_space(if narrow { 2. } else { 5. });
                 let beat = self.position.beat;
                 ui.allocate_ui_with_layout(
                     vec2(if narrow { 76. } else { 91. }, 44.),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.label(label("POSITION"));
+                        ui.label(label("POSITIE"));
                         let text = if self.pulse {
                             let bar = bar_beats(&doc.project);
                             let beat_unit = 4. / f64::from(doc.project.time_signature[1]);
@@ -510,8 +503,8 @@ impl Studio {
                 ui.add_space(if narrow { 3. } else { 7. });
                 ui.separator();
                 for (text, pulse, help) in [
-                    ("Free", false, "Free time: seconds, no grid"),
-                    ("Pulse", true, "Pulse: a tempo, beats and a grid"),
+                    ("Free", false, "Vrije tijd in seconden, zonder raster"),
+                    ("Pulse", true, "Werk met tempo, tellen en een raster"),
                 ] {
                     if action(ui, text, self.pulse == pulse)
                         .on_hover_text(help)
@@ -526,86 +519,94 @@ impl Studio {
                     ui.add_space(if narrow { 2. } else { 4. });
                     self.pulse_fields(ui, &doc);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .button("Instellingen")
-                        .on_hover_text("Studio settings · Ctrl+,")
-                        .clicked()
-                    {
-                        self.open_settings();
-                    }
-                    if self.main_mode == crate::MainMode::Studio && action(ui, "Sounds", self.sounds_open).clicked() {
-                        self.sounds_open = !self.sounds_open;
-                    }
-                    let meter_width = if tight {
-                        36.
-                    } else if narrow {
-                        48.
-                    } else {
-                        70.
-                    };
-                    ui.add_space(if narrow { 3. } else { 6. });
-                    ui.allocate_ui_with_layout(
-                        vec2(meter_width + 2., 32.),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.add(egui::Label::new(label("MASTER")).extend());
-                            ui.add_space(4.);
-                            meter(ui, self.position.master, vec2(meter_width, 11.));
-                        },
-                    );
-                    ui.add_space(if narrow { 3. } else { 6. });
-                    if ui
-                        .button("Redo")
-                        .on_hover_text("Redo · Ctrl+Shift+Z or Ctrl+Y")
-                        .clicked()
-                    {
-                        self.history(true);
-                    }
-                    if ui.button("Undo").on_hover_text("Undo · Ctrl+Z").clicked() {
-                        self.history(false);
-                    }
-                    ui.add_space(if narrow { 2. } else { 6. });
-                    if self.position.dropouts > 0 {
-                        ui.label(
-                            RichText::new(format!("Xrun {}", self.position.dropouts))
-                                .size(11.)
-                                .color(CLIP),
-                        )
-                        .on_hover_text(
-                            "Audio dropouts since the output opened. A larger buffer in Studio settings helps.",
-                        );
-                    }
-                    let listening = self.monitoring || self.audio_capture.is_some();
-                    if listening {
-                        meter(ui, self.position.input.unwrap_or_default(), vec2(36., 9.))
-                            .on_hover_text("Input level");
-                    }
-                    if action(ui, if tight { "Mon" } else { "Monitor" }, self.monitoring)
-                        .on_hover_text("Monitor · hear the input live")
-                        .clicked()
-                    {
-                        self.monitoring = !self.monitoring;
-                        self.audio(AudioCommand::Monitor(self.monitoring));
-                    }
-                    if ui
-                        .add_enabled(
-                            self.doc.is_some(),
-                            egui::Button::new(if tight { "Rem" } else { "Remainder" }),
-                        )
-                        .on_hover_text(
-                            "Capture Remainder (Shesha) · freeze the last 4 s of sounding audio into a new sound",
-                        )
-                        .clicked()
-                    {
-                        self.audio(AudioCommand::CaptureRemainder(4.0));
-                    }
-                    let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
-                    self.note_hover(&stillness, "Stillness", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
-                    if stillness.clicked() {
-                        self.enter_stillness();
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 60.),
+                    Layout::top_down(Align::Max),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.), Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button("Instellingen")
+                                .on_hover_text("Studio-instellingen · Ctrl+,")
+                                .clicked()
+                            {
+                                self.open_settings();
+                            }
+                            if self.main_mode == crate::MainMode::Studio && action(ui, "Sounds", self.sounds_open).clicked() {
+                                self.sounds_open = !self.sounds_open;
+                            }
+                            let meter_width = if tight {
+                                36.
+                            } else if narrow {
+                                48.
+                            } else {
+                                70.
+                            };
+                            ui.add_space(if narrow { 3. } else { 6. });
+                            ui.allocate_ui_with_layout(
+                                vec2(meter_width + 2., 32.),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.add(egui::Label::new(label("MASTER")).extend());
+                                    ui.add_space(4.);
+                                    meter(ui, self.position.master, vec2(meter_width, 11.));
+                                },
+                            );
+                            ui.add_space(if narrow { 3. } else { 6. });
+                            if ui
+                                .button("Opnieuw")
+                                .on_hover_text("Opnieuw · Ctrl+Shift+Z of Ctrl+Y")
+                                .clicked()
+                            {
+                                self.history(true);
+                            }
+                            if ui.button("Ongedaan").on_hover_text("Ongedaan · Ctrl+Z").clicked() {
+                                self.history(false);
+                            }
+                        });
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.), Layout::right_to_left(Align::Center), |ui| {
+                            if self.position.dropouts > 0 {
+                                ui.label(
+                                    RichText::new(format!("Xrun {}", self.position.dropouts))
+                                        .size(11.)
+                                        .color(CLIP),
+                                )
+                                .on_hover_text(
+                                    "Aantal haperingen sinds de uitvoer is geopend. Een grotere buffer in Instellingen helpt.",
+                                );
+                            }
+                            let listening = self.monitoring || self.audio_capture.is_some();
+                            if listening {
+                                meter(ui, self.position.input.unwrap_or_default(), vec2(36., 9.))
+                                    .on_hover_text("Invoerniveau");
+                            }
+                            if action(ui, if tight { "Mon" } else { "Monitor" }, self.monitoring)
+                                .on_hover_text("Monitor · hoor de invoer live")
+                                .clicked()
+                            {
+                                self.monitoring = !self.monitoring;
+                                self.audio(AudioCommand::Monitor(self.monitoring));
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.doc.is_some(),
+                                    egui::Button::new(if tight { "Rem" } else { "Remainder" }),
+                                )
+                                .on_hover_text(
+                                    "Remainder (Shesha) · bewaar de laatste 4 seconden als nieuwe klank",
+                                )
+                                .clicked()
+                            {
+                                self.audio(AudioCommand::CaptureRemainder(4.0));
+                            }
+                            let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
+                            self.note_hover(&stillness, "Stillness", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
+                            if stillness.clicked() {
+                                self.enter_stillness();
+                            }
+                        });
+                    },
+                );
             },
         );
     }
@@ -679,13 +680,13 @@ impl Studio {
                         p.tempo_bpm = bpm;
                         self.edit(doc, p);
                     }
-                    _ => self.error("Enter a tempo between 20 and 400 BPM."),
+                    _ => self.error("Kies een tempo tussen 20 en 400 BPM."),
                 }
             }
         });
         if ui
             .small_button("Tap")
-            .on_hover_text("Tap a tempo")
+            .on_hover_text("Tik het tempo aan")
             .clicked()
         {
             let now = Instant::now();
@@ -699,13 +700,13 @@ impl Studio {
             }
         }
         if action(ui, "Snap", self.snap)
-            .on_hover_text("Snap to the quarter-beat grid · G")
+            .on_hover_text("Laat noten en clips op het raster vallen · G")
             .clicked()
         {
             self.snap = !self.snap;
         }
         if action(ui, "Click", self.metronome)
-            .on_hover_text("Metronome while playing")
+            .on_hover_text("Metronoom tijdens het afspelen")
             .clicked()
         {
             self.metronome = !self.metronome;
@@ -832,8 +833,8 @@ impl Studio {
                     "Zing, spreek of beatbox. Je opname staat direct klaar om te beluisteren of naar een spoor te slepen.",
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if action(ui, if self.sound.composer { "−" } else { "+ Make" }, false)
-                        .on_hover_text("Show or hide sound maker")
+                    if action(ui, if self.sound.composer { "−" } else { "+ Maak" }, false)
+                        .on_hover_text("Toon of verberg de klankmaker")
                         .clicked()
                     {
                         self.sound.composer = !self.sound.composer;
@@ -842,9 +843,9 @@ impl Studio {
             });
             ui.add_space(4.);
             ui.label(small(if doc.project.sounds.is_empty() {
-                "Make, record or drop a WAV for your first sound."
+                "Maak of neem een klank op, of sleep een WAV hierheen."
             } else {
-                "Drag to the timeline or a track header."
+                "Sleep naar de tijdlijn of een spoor."
             }));
             ui.add_space(8.);
             if !self.staged.is_empty() || self.stage_job.is_some() {
@@ -882,7 +883,7 @@ impl Studio {
                         let missing = doc.assets.media_error(name);
                         let mut data = vec![missing.map_or_else(
                             || format!("{seconds:.2} s"),
-                            |_| format!("Missing · {}", sound.file),
+                            |_| format!("Ontbreekt · {}", sound.file),
                         )];
                         if let Some(bpm) = sound.source_tempo_bpm {
                             data.push(format!("{bpm:.0} BPM"));
@@ -906,7 +907,7 @@ impl Studio {
                                     ui,
                                     if playing { Mark::Stop } else { Mark::Play },
                                     playing,
-                                    &format!("Audition {name}"),
+                                    &format!("Beluister {name}"),
                                     0.0,
                                 )
                                 .clicked()
@@ -932,23 +933,23 @@ impl Studio {
                                     if !used.contains(name.as_str())
                                         && ui
                                             .small_button("×")
-                                            .on_hover_text("Remove this unused sound")
+                                            .on_hover_text("Verwijder deze ongebruikte klank")
                                             .clicked()
                                     {
                                         remove = Some(name.clone());
                                     }
-                                    ui.menu_button(small("Morph ↓"), |ui| {
-                                        if ui.button("Distill → Playable Chimera").clicked() {
+                                    ui.menu_button(small("Vorm om ↓"), |ui| {
+                                        if ui.button("Maak een speelbare Chimera").clicked() {
                                             chimera = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.button("Voice → Neural Drone Underlayer").clicked()
+                                        if ui.button("Stem → neurale drone").clicked()
                                         {
                                             neural_drone = Some(name.clone());
                                             ui.close();
                                         }
                                         if ui
-                                            .button("Chop / Slice → Neural Chord Sampler")
+                                            .button("Hak in stukjes → Neural Chord Sampler")
                                             .clicked()
                                         {
                                             chop_sampler = Some((name.clone(), seconds));
@@ -956,7 +957,7 @@ impl Studio {
                                         }
                                         if all_sound_names.len() >= 2 {
                                             ui.menu_button(
-                                                "Latent Morph with… (RAVE / STFT)",
+                                                "Vervorm samen met… (RAVE / STFT)",
                                                 |ui| {
                                                     for other in &all_sound_names {
                                                         if other == name {
@@ -975,22 +976,22 @@ impl Studio {
                                             );
                                         }
                                         ui.separator();
-                                        if ui.button("Speech Pauses → Tide Wave").clicked() {
+                                        if ui.button("Spraakpauzes → Tide").clicked() {
                                             speech_pauses = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.button("Speech Cadence → Kala Rhythm").clicked() {
+                                        if ui.button("Spraakritme → Kala").clicked() {
                                             speech_kala = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.button("Speech Melody → Bansuri").clicked() {
+                                        if ui.button("Spraakmelodie → Bansuri").clicked() {
                                             speech_bansuri = Some(name.clone());
                                             ui.close();
                                         }
                                     });
                                     if ui
                                         .small_button(small("Paint"))
-                                        .on_hover_text("Edit in Paint")
+                                        .on_hover_text("Bewerk in Paint")
                                         .clicked()
                                     {
                                         paint = Some(name.clone());
@@ -1011,38 +1012,38 @@ impl Studio {
                                 paint = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.button("Morph in Chimera").clicked() {
+                            if ui.button("Vervorm in Chimera").clicked() {
                                 chimera = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.button("Voice → Neural Drone Underlayer").clicked() {
+                            if ui.button("Stem → neurale drone").clicked() {
                                 neural_drone = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.button("Speech Pauses → Tide Wave").clicked() {
+                            if ui.button("Spraakpauzes → Tide").clicked() {
                                 speech_pauses = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.button("Speech Cadence → Kala Rhythm").clicked() {
+                            if ui.button("Spraakritme → Kala").clicked() {
                                 speech_kala = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.button("Speech Melody → Bansuri").clicked() {
+                            if ui.button("Spraakmelodie → Bansuri").clicked() {
                                 speech_bansuri = Some(name.clone());
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Transform sound…").clicked() {
+                            if ui.button("Vorm klank om…").clicked() {
                                 alchemy = Some((Mode::Transform, name.clone()));
                                 ui.close();
                             }
-                            if ui.button("Variations / Family").clicked() {
+                            if ui.button("Variaties maken").clicked() {
                                 alchemy = Some((Mode::Variations, name.clone()));
                                 ui.close();
                             }
                             if !used.contains(name.as_str()) {
                                 ui.separator();
-                                if ui.button("Delete").clicked() {
+                                if ui.button("Verwijder").clicked() {
                                     remove = Some(name.clone());
                                     ui.close();
                                 }
@@ -1055,7 +1056,7 @@ impl Studio {
                 let mut project = doc.project.clone();
                 project.sounds.remove(&name);
                 self.edit(doc, project);
-                self.notice(format!("Removed {name} · Undo brings it back"));
+                self.notice(format!("{name} verwijderd · Ongedaan zet de klank terug"));
             }
             if let Some((mode, name)) = alchemy {
                 self.alchemy(mode, [name, String::new()]);
@@ -1073,7 +1074,7 @@ impl Studio {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
                         self.notice(format!(
-                            "Created neural drone underlayer {track} from {name}"
+                            "Neurale drone {track} gemaakt van {name}"
                         ));
                     }
                     Err(e) => self.error(e),
@@ -1086,7 +1087,7 @@ impl Studio {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
                         self.notice(format!(
-                            "Sliced {name} into chopped Neural Chord Sampler {track}"
+                            "{name} opgeknipt voor Neural Chord Sampler {track}"
                         ));
                     }
                     Err(e) => self.error(e),
@@ -1106,7 +1107,7 @@ impl Studio {
                     Ok(res) => {
                         self.edit(doc, project);
                         self.notice(format!(
-                            "Morphed {a} ↔ {b} into {} via {}",
+                            "{a} ↔ {b} omgevormd tot {} via {}",
                             res.sound_name, res.backend
                         ));
                     }
@@ -1122,7 +1123,7 @@ impl Studio {
                 self.show_tide = true;
                 self.edit(doc, project);
                 self.notice(format!(
-                    "Mapped {} speech pauses from {name} onto the Tide wave",
+                    "{} spraakpauzes uit {name} omgezet naar Tide",
                     analysis.pauses.len()
                 ));
             }
@@ -1140,7 +1141,7 @@ impl Studio {
                 self.select(Channel::Track(track.clone()), None);
                 self.edit(doc, project);
                 self.notice(format!(
-                    "Extracted {} syllable beats from {name} into {track}",
+                    "{} lettergrepen uit {name} vertaald naar ritme op {track}",
                     analysis.onsets.len()
                 ));
             }
@@ -1158,7 +1159,7 @@ impl Studio {
                 self.select(Channel::Track(track.clone()), None);
                 self.edit(doc, project);
                 self.notice(format!(
-                    "Extracted speech melody from {name} into Bansuri track {track}"
+                    "Spraakmelodie uit {name} op Bansuri-spoor {track} gezet"
                 ));
             }
             if self.sound.composer {
@@ -1187,9 +1188,9 @@ impl Studio {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(label("TO AUDITION"));
+                    ui.label(label("KLAAR OM TE BELUISTEREN"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !self.staged.is_empty() && ui.small_button("Discard all").clicked() {
+                        if !self.staged.is_empty() && ui.small_button("Alles weggooien").clicked() {
                             discard_all = true;
                         }
                     });
@@ -1198,10 +1199,10 @@ impl Studio {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         let text = job.progress.as_ref().map_or_else(
-                            || "Starting…".to_owned(),
+                            || "Starten…".to_owned(),
                             |p| {
                                 format!(
-                                    "Take {} of {} · {}",
+                                    "Take {} van {} · {}",
                                     p.take_index + 1,
                                     p.take_count.max(1),
                                     p.stage
@@ -1224,7 +1225,7 @@ impl Studio {
                             ui,
                             if playing { Mark::Stop } else { Mark::Play },
                             playing,
-                            &format!("Audition {}", take.name),
+                            &format!("Beluister {}", take.name),
                             0.0,
                         )
                         .clicked()
@@ -1239,7 +1240,7 @@ impl Studio {
                                 discard = Some(i);
                             }
                             if action(ui, "Bewaar", true)
-                                .on_hover_text("Add to the project's sounds")
+                                .on_hover_text("Voeg toe aan de klanken van je stuk")
                                 .clicked()
                             {
                                 keep = Some(i);
@@ -1291,7 +1292,7 @@ impl Studio {
 
     pub(crate) fn sound_maker(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         ui.spacing_mut().item_spacing = vec2(6., 6.);
-        ui.label(strong("Make a sound", 18.));
+        ui.label(strong("Maak een klank", 18.));
         let busy = self.stage_job.is_some();
         ui.add_enabled_ui(!busy, |ui| {
             ComboBox::from_id_salt("sound_mode")
@@ -1312,7 +1313,7 @@ impl Studio {
             ui.add(
                 TextEdit::singleline(&mut self.sound.name)
                     .desired_width(width)
-                    .hint_text("Sound name"),
+                    .hint_text("Naam van de klank"),
             );
             let prompt = ui.add(
                 TextEdit::multiline(&mut self.sound.prompt)
@@ -1323,7 +1324,7 @@ impl Studio {
                         self.sound
                             .hint
                             .as_deref()
-                            .unwrap_or("A soft mallet on a ceramic bowl…"),
+                            .unwrap_or("Een zachte slag op een keramieken kom…"),
                     ),
             );
             if std::mem::take(&mut self.sound.focus_prompt) {
@@ -1338,9 +1339,9 @@ impl Studio {
             for (i, source) in self.sound.sources.iter_mut().enumerate().take(count) {
                 let text = if source.is_empty() {
                     if mode == Mode::Variations {
-                        "Source (optional)"
+                        "Bron (optioneel)"
                     } else {
-                        "Choose a source sound"
+                        "Kies een bronklank"
                     }
                 } else {
                     source.as_str()
@@ -1350,7 +1351,7 @@ impl Studio {
                     .width(width)
                     .show_ui(ui, |ui| {
                         if mode == Mode::Variations {
-                            ui.selectable_value(source, String::new(), "No source");
+                            ui.selectable_value(source, String::new(), "Geen bron");
                         }
                         for name in doc.project.sounds.keys() {
                             ui.selectable_value(source, name.clone(), name);
@@ -1363,7 +1364,7 @@ impl Studio {
                     ui.add(
                         egui::Slider::new(&mut self.sound.blend_ratio, 0.0..=1.).show_value(false),
                     )
-                    .on_hover_text("Lean towards the first or the second sound");
+                    .on_hover_text("Geef de eerste of de tweede klank meer gewicht");
                     ui.label(small("B"));
                 });
             }
@@ -1372,9 +1373,9 @@ impl Studio {
                 ui.horizontal(|ui| {
                     if ui
                         .button(if recording {
-                            "Stop sketch"
+                            "Stop de opname"
                         } else {
-                            "Record a hum"
+                            "Neem een neurie op"
                         })
                         .clicked()
                     {
@@ -1389,11 +1390,11 @@ impl Studio {
                     }
                 });
                 ui.label(small(
-                    "Hum, sing or beatbox. The sketch is saved to this project's sounds.",
+                    "Neurie, zing of beatbox. De schets komt bij de klanken van dit stuk.",
                 ));
             }
             ui.horizontal(|ui| {
-                ui.label(small("Length"));
+                ui.label(small("Duur"));
                 ui.add(
                     egui::DragValue::new(&mut self.sound.seconds)
                         .range(0.5..=380.)
@@ -1410,9 +1411,9 @@ impl Studio {
             });
             if mode != Mode::Text {
                 ui.horizontal(|ui| {
-                    ui.label(small("Strength"));
+                    ui.label(small("Sterkte"));
                     ui.add(egui::Slider::new(&mut self.sound.strength, 0.0..=1.).show_value(true))
-                        .on_hover_text("How far the result may move from the source");
+                        .on_hover_text("Hoe sterk de klank mag afwijken van de bron");
                 });
             }
             ComboBox::from_id_salt("sound_provider")
@@ -1435,8 +1436,8 @@ impl Studio {
                 });
             if self.sound.provider == SoundProvider::Lyria {
                 for (text, value) in [
-                    ("Density", &mut self.sound.density),
-                    ("Brightness", &mut self.sound.brightness),
+                    ("Dichtheid", &mut self.sound.density),
+                    ("Helderheid", &mut self.sound.brightness),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(small(text));
@@ -1445,12 +1446,12 @@ impl Studio {
                 }
             }
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.sound.fit_tempo, "Fit tempo")
-                    .on_hover_text("Stretch to the project tempo");
-                ui.checkbox(&mut self.sound.fit_key, "Fit key")
-                    .on_hover_text("Tune into the key at the playhead");
+                ui.checkbox(&mut self.sound.fit_tempo, "Pas tempo aan")
+                    .on_hover_text("Rek de klank uit naar het tempo van je stuk");
+                ui.checkbox(&mut self.sound.fit_key, "Stem klank af")
+                    .on_hover_text("Stem af op de toonsoort bij de afspeelkop");
                 if self.sound.fit_tempo {
-                    ui.checkbox(&mut self.sound.loop_audio, "Cut to bars");
+                    ui.checkbox(&mut self.sound.loop_audio, "Knip op hele maten");
                 }
             });
             let titled = !self.sound.name.trim().is_empty();
@@ -1461,9 +1462,9 @@ impl Studio {
             if ui
                 .add_enabled(
                     titled && described && ready,
-                    egui::Button::new(strong("Make takes", 13.).color(INK)).fill(SAFFRON),
+                    egui::Button::new(strong("Maak takes", 13.).color(INK)).fill(SAFFRON),
                 )
-                .on_hover_text("Takes wait above to be heard; keep the ones you like")
+                .on_hover_text("Beluister de takes hierboven en bewaar wat je wilt gebruiken")
                 .clicked()
             {
                 match self.generation_request(doc) {
@@ -1483,15 +1484,15 @@ impl Studio {
                             tempo,
                         });
                         self.sound.error = None;
-                        self.notice("Making takes…");
+                        self.notice("Maakt takes…");
                     }
                     Err(error) => self.sound.error = Some(error),
                 }
             }
         });
-        if busy && ui.button("Cancel").clicked() {
+        if busy && ui.button("Annuleren").clicked() {
             self.cancel_stage();
-            self.notice("Stopped making takes");
+            self.notice("Maken van takes gestopt");
         }
         if let Some(error) = &self.sound.error {
             ui.add_space(4.);
@@ -2344,6 +2345,133 @@ fn record_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::{TestUi, text_rect};
+
+    #[test]
+    fn arrangement_toolbar_fits_with_the_agent_and_sounds_drawers_open() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        ui.open_empty_project();
+        let frame = ui.draw(vec![]);
+        assert!(ui.studio.agent_nada.open);
+        assert!(!ui.studio.sounds_open);
+        ui.click(text_rect(&frame, "Sounds").center());
+        assert!(ui.studio.sounds_open);
+        let frame = ui.draw(vec![]);
+        let drawer = crate::test_ui::text_rects(&frame, "Sounds")
+            .into_iter()
+            .find(|rect| rect.top() > 100.)
+            .unwrap();
+        let labels = [
+            "Canvas", "Field", "Mixer", "Songkits", "Zoom", "Alive", "Tide", "Warp", "Follow",
+            "+ Track",
+        ];
+        let mut placed = Vec::new();
+        for label in labels {
+            let rect = text_rect(&frame, label);
+            assert!(
+                rect.right() < drawer.left(),
+                "{label} is under the Sounds drawer"
+            );
+            for (other, occupied) in &placed {
+                assert!(
+                    !rect.expand(2.).intersects(*occupied),
+                    "{label} overlaps {other}"
+                );
+            }
+            placed.push((label, rect));
+        }
+        assert!(text_rect(&frame, "Zoom").top() > text_rect(&frame, "Canvas").bottom());
+    }
+
+    #[test]
+    fn transport_fits_at_1280_with_monitoring_and_pulse() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        ui.open_empty_project();
+        ui.studio.monitoring = true;
+        ui.studio.position.dropouts = 3;
+        for pulse in [false, true] {
+            ui.studio.pulse = pulse;
+            let frame = ui.draw(vec![]);
+            let navigation = text_rect(&frame, "Klankbeeld");
+            for name in ["Organism Keys", "Day"] {
+                let rect = text_rect(&frame, name);
+                assert!(
+                    rect.left() > navigation.right()
+                        && rect.y_range().intersects(navigation.y_range())
+                );
+                assert!(rect.top() > 66.);
+            }
+            let mut placed = Vec::new();
+            for name in [
+                "Project",
+                "Stilte",
+                "Invoer",
+                "Loop",
+                "POSITIE",
+                "Free",
+                "Pulse",
+                "Remainder",
+                "Monitor",
+                "Xrun 3",
+                "Ongedaan",
+                "Opnieuw",
+                "MASTER",
+                "Sounds",
+                "Instellingen",
+            ]
+            .into_iter()
+            .chain(pulse.then_some("BPM"))
+            {
+                let rect = text_rect(&frame, name);
+                assert!(
+                    rect.left() > 0. && rect.right() < ui.size.x && rect.bottom() <= 66.,
+                    "{name} {rect:?}"
+                );
+                for (other, occupied) in &placed {
+                    assert!(
+                        !rect.expand(2.).intersects(*occupied),
+                        "{name} overlaps {other} (Pulse={pulse})"
+                    );
+                }
+                placed.push((name, rect));
+            }
+        }
+    }
+
+    #[test]
+    fn transport_sounds_and_paint_show_dutch_controls() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        ui.studio.agent_nada.open = false;
+        let doc = ui.open_empty_project();
+        let mut project = doc.project.clone();
+        project
+            .sounds
+            .insert("glas".into(), crate::voice_mic::voice_sound("glas"));
+        ui.studio.doc = Some(Arc::new(doc.with_project(project)));
+        ui.studio.sounds_open = true;
+        ui.studio.sound.composer = true;
+        ui.studio.editor = Editor::Paint;
+        let frame = ui.draw(vec![]);
+        for label in [
+            "Invoer",
+            "Ongedaan",
+            "Opnieuw",
+            "Sleep naar de tijdlijn of een spoor.",
+            "Maak een klank",
+            "Schilder een klank",
+            "Laad beeld…",
+        ] {
+            text_rect(&frame, label);
+        }
+        ui.studio.paint.blank(6.);
+        let frame = ui.draw(vec![]);
+        for label in ["Boventonen", "Schittering", "Wis"] {
+            text_rect(&frame, label);
+        }
+    }
 
     #[test]
     fn sound_card_right_click_opens_container_context_menu() {

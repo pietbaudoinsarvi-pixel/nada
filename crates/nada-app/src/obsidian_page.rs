@@ -196,7 +196,7 @@ impl ObsidianState {
 }
 
 impl Studio {
-    pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) -> f32 {
+    pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) -> Option<egui::Rect> {
         if let Some(path) = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -209,7 +209,7 @@ impl Studio {
             self.obsidian.pending_image = Some(path);
         }
         let width = (ui.available_width() - 96.).clamp(400., 1050.);
-        let mut links_top = ui.clip_rect().bottom();
+        let mut visible_links = None;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -235,14 +235,14 @@ impl Studio {
                             ui.add_space(36.);
                             let links = self.start_project_links(ui);
                             if links.intersects(ui.clip_rect()) {
-                                links_top = links.top().max(ui.clip_rect().top());
+                                visible_links = Some(links.intersect(ui.clip_rect()));
                             }
                         },
                     );
                     ui.add_space(28.);
                 });
             });
-        links_top
+        visible_links
     }
 
     fn ink_stroke(&mut self, ui: &mut Ui) {
@@ -273,7 +273,7 @@ impl Studio {
                     && (touch(Key::Space) || touch(Key::Enter) && enter_on_ink)
             });
         let now = Instant::now();
-        let down = pointer || keyboard;
+        let down = (pointer || keyboard) && !self.voice_mic.busy();
         let was_down = std::mem::replace(&mut self.obsidian.ink_down, down);
         if down && !was_down {
             let overlap = self.audition.is(&AuditionOwner::StartSketch)
@@ -432,7 +432,7 @@ impl Studio {
                 selected = Some((index, label.to_owned()));
             }
         }
-        if self.obsidian.ink.is_none() {
+        if self.obsidian.ink.is_none() && !self.voice_mic.busy() {
             self.start_hover_sketch(ui.ctx(), hovered);
         }
         ui.horizontal(|ui| {
@@ -475,28 +475,34 @@ impl Studio {
                 ("Naar Studio →", LaunchMode::StoryStudio),
             ] {
                 if ui
-                    .add_enabled(
-                        !self.obsidian.creating && !self.voice_mic.busy(),
-                        egui::Link::new(label),
-                    )
+                    .add_enabled(self.can_launch_story(), egui::Link::new(label))
                     .clicked()
                 {
-                    self.stop_all_auditions();
-                    self.obsidian.creating = true;
                     let seed = self.obsidian.voice_seed.as_ref();
                     let project = self.obsidian.conversation.project_with_voice(
                         &self.obsidian.story,
                         None,
                         seed,
                     );
-                    self.send(Command::NewStory(
-                        Box::new(project),
-                        mode,
-                        seed.map(|seed| seed.wav.clone()),
-                    ));
+                    self.launch_story(Box::new(project), mode, seed.map(|seed| seed.wav.clone()));
                 }
             }
         });
+    }
+
+    pub(crate) fn can_launch_story(&self) -> bool {
+        !self.obsidian.creating && !self.voice_mic.busy()
+    }
+
+    pub(crate) fn launch_story(
+        &mut self,
+        project: Box<Project>,
+        mode: LaunchMode,
+        voice: Option<Arc<[u8]>>,
+    ) {
+        self.stop_all_auditions();
+        self.obsidian.creating = true;
+        self.send(Command::NewStory(project, mode, voice));
     }
 
     fn start_hover_sketch(&mut self, ctx: &Context, hovered: Option<usize>) {
@@ -651,6 +657,28 @@ mod tests {
         assert!(ui.studio.obsidian.ink.is_some());
         ui.draw(vec![enter(false, false)]);
         assert!(ui.studio.obsidian.ink.is_none());
+    }
+
+    #[test]
+    fn passing_over_start_choices_during_voice_capture_never_starts_a_preview() {
+        use crate::test_ui::{TestUi, text_rect};
+        let mut ui = TestUi::new();
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Neurie of spreek je begin").center());
+        assert!(ui.studio.voice_mic.busy());
+        let frame = ui.draw(vec![]);
+        let choice = text_rect(&frame, SUGGESTIONS[0][0]).center();
+        ui.draw(vec![egui::Event::PointerMoved(choice)]);
+        ui.studio.obsidian.hover = Some((0, Instant::now() - Duration::from_secs(1)));
+        ui.draw(vec![]);
+        assert!(ui.studio.obsidian.sketch.is_none());
+        assert!(!ui.studio.audition.is(&AuditionOwner::StartSketch));
+
+        ui.audio_events
+            .send(crate::AudioEvent::CaptureFailed("Test".into()))
+            .unwrap();
+        ui.draw(vec![]);
+        assert!(ui.studio.audition.is(&AuditionOwner::StartSketch));
     }
 
     #[test]

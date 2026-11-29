@@ -240,6 +240,8 @@ impl std::str::FromStr for Boldness {
 /// What the musician is looking at, so "this", "here" and "what I selected" resolve.
 #[derive(Clone, Debug, Default)]
 pub struct StudioContext {
+    /// The host is working on an in-memory sketch before a project has been opened.
+    pub unsaved_sketch: bool,
     pub surface: Option<String>,
     pub kweek_ground: Option<String>,
     pub story: Option<String>,
@@ -280,6 +282,12 @@ impl Direction {
         let mut lines = Vec::new();
         if let Some(surface) = &studio.surface {
             lines.push(format!("Active workspace: {surface}"));
+        }
+        if studio.unsaved_sketch {
+            lines.push(
+                "You are working on the unsaved Start sketch. No user project file has been saved to disk yet. Never claim you saved or opened a project file. A draft is a proposal the musician can open as a new piece."
+                    .into(),
+            );
         }
         for (name, value) in [
             ("Kweek ground", &studio.kweek_ground),
