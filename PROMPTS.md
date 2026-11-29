@@ -517,3 +517,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 
 > En als je daarmee klaar bent doe je een ronde om die percussie nog meer high end en dynamisch en mooi te maken. En dan als je daarmee klaar bent doe je nog 1 grote ronde en nog een snelheidsronde en dan ben je klaar of heb je zelf nog ideeen dan moet je het nu zeggen
 > En doe ook nog een ronde om de songkits extra high end te maken en nog een ronde om alles echt helemaal perfect te maken heb je ook meerdere percussieengines gemaakt? of in ieder geval een engine met meerdere kits die beter zijn dan kala op alle manieren. En zorg dat alles werkt in guide dan nog een keer en dat alles ook aanroepbaar is en uitvoerbaar door ieder promptwindow
+
+### 105
+
+> oh doe voor de songkits ook een aantal van thievery coorporation!! oa la femme parallel
