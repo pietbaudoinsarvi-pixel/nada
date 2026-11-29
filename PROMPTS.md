@@ -495,3 +495,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 99
 
 > ok de harde schijf zat vol dus we waren onderbroken bouw het allemaal en test het en verfijn het etc ik ga dutten
+
+### 100
+
+> When you are finished do another round across the entire app with neon agents to check and improve and finetune everything and optimize also Dont skip corners like with the neural guitars make everything reaaaly high end sound and everything
