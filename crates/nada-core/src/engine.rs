@@ -856,6 +856,11 @@ impl Strip {
             {
                 min_gr_db = min_gr_db.min(gr);
             }
+            debug_assert!(
+                processed.into_iter().all(f32::is_finite),
+                "{} produced a non-finite frame: {processed:?}",
+                fx.spec.name
+            );
             let processed = sanitize_frame(processed);
             if wet == 1. {
                 frame = processed;
@@ -1342,10 +1347,13 @@ impl Source {
                     }
                 }
             }
-            add(
-                &mut sum,
-                instrument.dsp.process(params, sounds, tempo, transport),
+            let frame = instrument.dsp.process(params, sounds, tempo, transport);
+            debug_assert!(
+                frame.into_iter().all(f32::is_finite),
+                "{} produced a non-finite frame: {frame:?}",
+                instrument.spec.name
             );
+            add(&mut sum, frame);
         }
         sum
     }

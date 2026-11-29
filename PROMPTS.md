@@ -892,3 +892,47 @@ Read `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c615
   5. Clicking a `<nada-optie>` chip sends the prompt and clicking a `<nada-actie>` chip runs the live `StudioAction`.
 
 Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test -p nada-core -p nada-app` plus focused `nada-agent` tests!
+
+### Pillar 2 request
+
+Build **PILLAR 2: Structural Architectural Refactor (`AuditionCoordinator` + Universal Parametric DSP Stability & Panic Safety Harness)** cleanly and thoroughly! Focus 100% on Pillar 2. NEVER mention any painter's personal name anywhere!
+
+### Part A — Unified `AuditionCoordinator` (`crates/nada-app/src/audition.rs`)
+Right now `nada-app` has 70+ manual scattered calls to `stop_guide_audition()`, `stop_kweek_audition()`, `stop_craft_preview()`, `stop_start_sketch()`, and raw `AudioCommand::Audition(...)` across `guide.rs`, `guide/crafter.rs`, `kweek.rs`, `obsidian_page.rs`, `paint.rs`, `panels.rs`, `songkits_ui.rs`, and `lib.rs`. Consolidate ALL audition/preview ownership into ONE coordinator:
+1. Create `crates/nada-app/src/audition.rs`:
+   - Define `pub(crate) enum AuditionOwner`:
+     `StartInk`, `StartSketch`, `GuideCard(String)`, `GuideCrafter`, `Kweek`, `Paint`, `Staging(String)`, `SoundLibrary`, `CountIn`.
+   - Define `pub(crate) struct AuditionCoordinator` (owned by `Studio` as `audition: audition::AuditionCoordinator` or `audition_ctl`): tracks `owner: Option<AuditionOwner>` and optional `started: Option<Instant>` (replacing the ad-hoc `self.audition: Option<(String, Instant)>` / `sketch_playing` / `crafter.playing` / `guide.auditioning_card` / `kweek.audition` fragmented flags cleanly, or keeping minimal UI display state strictly synchronized through the coordinator!).
+   - Provide single-source-of-truth methods on `Studio`:
+     - `claim_audition(&mut self, next: AuditionOwner)` — if a different owner is currently active, tears down the previous owner cleanly (stops audio audition / restores GuideCard doc or `self.hear_change(self.hear_after)` when `pending_change.is_some()` and stops transport if GuideCard started it / cancels Kweek/Crafter/StartSketch flags) BEFORE setting `next`.
+     - `audition_oneshot(&mut self, owner: AuditionOwner, frames: Arc<[Frame]>)` — claims `owner` and sends `AudioCommand::Audition(Some(frames))`.
+     - `audition_loop(&mut self, owner: AuditionOwner, frames: Arc<[Frame]>)` — claims `owner` and sends `AudioCommand::AuditionLoop(frames)`.
+     - `release_audition(&mut self, owner: &AuditionOwner)` — tears down ONLY if `owner` is currently active.
+     - `stop_all_auditions(&mut self)` — tears down whichever owner is currently active in ONE place.
+   - Route ALL preview/audition call sites across `obsidian_page.rs`, `guide.rs`, `guide/crafter.rs`, `kweek.rs`, `paint.rs`, `panels.rs`, `songkits_ui.rs`, and `lib.rs` through this coordinator!
+   - Ensure `stop_all_auditions()` runs automatically on `switch_main_mode`, `panic_silence()`, `record(...)` (starting audio capture), `open_document`, and `play(true)` (when not started by `GuideCard`).
+   - Add focused tests in `crates/nada-app/src/audition.rs` verifying:
+     1. Claiming `Kweek` automatically stops an active `GuideCard` and preserves `pending_change` (`hear_after`) or restores the committed doc!
+     2. Claiming `GuideCrafter` automatically stops an active `StartSketch` or `Kweek` audition!
+     3. Calling `panic_silence()`, `switch_main_mode(...)`, or starting transport `play(true)` cleanly tears down any active audition owner!
+
+### Part B — Universal Parametric DSP Stability & Panic Safety Harness (`crates/nada-core/tests/dsp_safety.rs`)
+Create `crates/nada-core/tests/dsp_safety.rs` that programmatically sweeps **EVERY SINGLE** registered device in `nada_core::devices::all()` (never a hardcoded subset — automatically covers every current and future instrument and effect!):
+1. **Effect Stability & Passive Decay Sweep**:
+   - For EVERY registered effect (`spec.is_effect()`), build test configs for `defaults`, `all_min`, and `all_max` (for `all_max`, test BOTH with hold/freeze switches off to verify passive decay AND with `freeze = 1` where applicable to verify bounded finite output without runaway explosion!).
+   - Feed a hot 0.8 s stereo broadband musical signal (rich chord + impulse transient) followed by 3.0 s of exact silence (`0.0`).
+   - Assert for every effect & corner:
+     - 100% finite (zero NaN/Inf on every sample),
+     - Strictly bounded peak (no runaway oscillation/explosion),
+     - Passive tail decays cleanly in the final 0.5 s of silence when hold/freeze switches are off (and when `sidechain` is used, stays finite & bounded).
+2. **Instrument Stability & Release Sweep**:
+   - For EVERY registered instrument (`spec.is_instrument()`), build a `Project` with a short synthetic in-memory WAV sound registered in `[sounds]` (so `sampler`, `texture`, `drums`, `chimera` execute real audio DSP paths!) and sweep `defaults`, `all_min`, and `all_max`.
+   - Play a 0.5 s note/chord burst followed by 3.0 s of silence (`note off`).
+   - Assert 100% finite, bounded peak, and clean decay after note-off (for `kala`, test `autonomous = 0` for clean decay AND `autonomous = 1` for bounded finite autonomous playing).
+3. **Universal `Engine::panic_silence()` Sweep**:
+   - For EVERY registered instrument and EVERY registered effect (specifically including `freeze = 1` reverb/delay, `kala autonomous = 1`, `neural_amp` max feedback, `bridge` max contact, `e8` max memory/chimera, `memory`/`mirror`/`gravity`/`erosion`/`symbiosis`):
+     - Excite the live `nada_core::Engine` for 0.4 s, stop transport / release notes, call `engine.panic_silence()`, then render 0.1 s (4800 frames) and assert every sample is finite and silent (`max_abs < 1e-4`, zero stuck tones, zero frozen tails!).
+4. **Fix Any Real DSP Edge Cases Discovered!**
+   - If the universal sweep catches ANY genuine NaN, Inf, runaway oscillation, or stuck tail after `panic_silence()` in ANY instrument or effect in `crates/nada-core/src/devices/`, fix the root cause cleanly!
+
+Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core --test dsp_safety`, and `cargo test -p nada-core -p nada-app`!

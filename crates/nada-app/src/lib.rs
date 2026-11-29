@@ -1,6 +1,7 @@
 //! Nada's native studio. The project worker owns file access and preparation.
 mod agent_nada;
 mod audio;
+mod audition;
 mod cloud;
 mod creative_preview;
 pub mod dialogs;
@@ -34,6 +35,7 @@ mod visuals;
 
 use crate::{
     audio::{AudioCommand, Event as AudioEvent, Position},
+    audition::AuditionOwner,
     model::{Channel, bar_beats},
     panels::{Dialog, SoundForm},
     preferences::Preferences,
@@ -193,7 +195,6 @@ struct Studio {
     pitch_constraint: bool,
     piano_focus: bool,
     text_owned_keys: bool,
-    audition_note: Option<(u8, Instant)>,
     note_length: f64,
     looping: bool,
     loop_range: Range<f64>,
@@ -229,7 +230,7 @@ struct Studio {
     sound: SoundForm,
     stage_job: Option<StageJob>,
     staged: Vec<project_io::Staged>,
-    audition: Option<(String, Instant)>,
+    audition: audition::AuditionCoordinator,
     prefs: Preferences,
     pub info_view: bool,
     hover_info: Option<info_view::HoverInfo>,
@@ -320,7 +321,6 @@ impl Studio {
             pitch_constraint: false,
             piano_focus: false,
             text_owned_keys: false,
-            audition_note: None,
             note_length: 0.5,
             looping: false,
             loop_range: 0. ..16.,
@@ -356,7 +356,7 @@ impl Studio {
             sound: SoundForm::default(),
             stage_job: None,
             staged: Vec::new(),
-            audition: None,
+            audition: Default::default(),
             prefs: Preferences::default(),
             info_view: true,
             hover_info: None,
@@ -419,6 +419,7 @@ impl Studio {
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
         if reset {
+            self.replace_audition_project();
             if self.main_mode == MainMode::Kweek
                 && matches!(
                     mode,
@@ -759,6 +760,7 @@ impl Studio {
                     }
                 }
                 Event::Kept(path, name) => {
+                    self.release_audition(&AuditionOwner::staging(&path));
                     self.staged.retain(|take| take.path != path);
                     if self.guide.crafter.keep.as_ref() == Some(&path) {
                         self.guide.crafter.keep = None;
@@ -933,13 +935,6 @@ impl Studio {
                     self.error(error);
                 }
             }
-        }
-        if self
-            .audition
-            .as_ref()
-            .is_some_and(|(_, until)| Instant::now() >= *until)
-        {
-            self.audition = None;
         }
     }
 
@@ -1292,9 +1287,9 @@ impl Studio {
                 }
             }
             if let Some(view) = &action.view {
-                self.stop_guide_audition();
+                self.stop_all_auditions();
                 if !matches!(action.mode.as_deref(), Some("guide" | "kweek")) {
-                    self.main_mode = MainMode::Studio;
+                    self.switch_main_mode(MainMode::Studio);
                 }
                 self.view = match view.as_str() {
                     "field" => View::Field,
@@ -1318,8 +1313,8 @@ impl Studio {
                     self.piano = piano::Piano::default();
                 }
                 if matches!(next_editor, Editor::Devices | Editor::Notes | Editor::Paint) {
-                    self.stop_guide_audition();
-                    self.main_mode = MainMode::Studio;
+                    self.stop_all_auditions();
+                    self.switch_main_mode(MainMode::Studio);
                 }
                 self.editor = next_editor;
                 self.piano_focus = next_editor == Editor::Notes;
@@ -1341,7 +1336,7 @@ impl Studio {
             if let Some(vision) = &action.start_blueprint
                 && let Some(doc) = self.doc.clone()
             {
-                self.main_mode = MainMode::Guide;
+                self.switch_main_mode(MainMode::Guide);
                 if self.pending_change.is_some() {
                     self.start_blueprint_from_vision(&doc, vision.clone());
                 } else {
@@ -1355,7 +1350,7 @@ impl Studio {
                 && let Some(doc) = self.doc.clone()
             {
                 if action.mode.as_deref() != Some("studio") {
-                    self.main_mode = MainMode::Guide;
+                    self.switch_main_mode(MainMode::Guide);
                 }
                 self.guide_focus_from_name(focus, &doc);
             }
@@ -1371,8 +1366,8 @@ impl Studio {
                 self.sounds_open = sounds;
             }
             if let Some(maker) = &action.open_sound_maker {
-                self.stop_guide_audition();
-                self.main_mode = MainMode::Studio;
+                self.stop_all_auditions();
+                self.switch_main_mode(MainMode::Studio);
                 self.sounds_open = true;
                 self.sound.composer = true;
                 self.sound.mode = match maker.as_str() {
@@ -1455,7 +1450,7 @@ impl Studio {
             }
             if let Some(open) = action.open_songkits {
                 if open {
-                    self.stop_guide_audition();
+                    self.stop_all_auditions();
                     if self.main_mode == MainMode::Guide {
                         self.guide.detour = Some((
                             "Songkits — 15 Artiesten & Stijlen Mengen".into(),
@@ -1801,7 +1796,7 @@ impl Studio {
                                 self.automation.push(entry);
                             }
                             if !keep_guide {
-                                self.main_mode = MainMode::Studio;
+                                self.switch_main_mode(MainMode::Studio);
                                 self.view = View::Arrangement;
                             }
                         }
@@ -2502,7 +2497,15 @@ impl Studio {
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
     fn hear_change(&mut self, after: bool) {
         self.hear_after = after;
-        match (&self.pending_change, after) {
+        if self.audition.guide_card().is_some() {
+            self.stop_all_auditions();
+        } else {
+            self.restore_heard_project();
+        }
+    }
+
+    fn restore_heard_project(&self) {
+        match (&self.pending_change, self.hear_after) {
             (Some(change), true) => self.send(Command::PreviewText(change.proposed_text.clone())),
             _ => self.send(Command::Restore),
         }
@@ -2599,7 +2602,7 @@ impl Studio {
         }
         if let Some(change) = self.pending_change.take() {
             change.discard();
-            self.send(Command::Restore);
+            self.hear_change(false);
         }
         self.keep_conflict = None;
     }
@@ -2717,6 +2720,11 @@ impl Studio {
     fn send(&self, command: Command) {
         let _ = self.file.send(command);
     }
+    fn open_document(&mut self, path: PathBuf) {
+        self.stop_all_auditions();
+        self.send(Command::Open(path));
+    }
+
     fn edit(&mut self, base: &Arc<Document>, project: Project) {
         if project == base.project {
             self.send(Command::Restore);
@@ -2784,8 +2792,12 @@ impl Studio {
     }
     fn play(&mut self, on: bool) {
         if on {
-            self.stop_craft_preview();
+            self.stop_all_auditions();
         }
+        self.set_transport(on);
+    }
+
+    fn set_transport(&mut self, on: bool) {
         self.running = on;
         self.audio(AudioCommand::Play(on));
         if !on {
@@ -2799,21 +2811,24 @@ impl Studio {
         }
     }
     fn panic_silence(&mut self) {
-        self.reset_start_audio();
         self.running = false;
+        self.cancel_gestures();
+        self.cancel_start_sketch();
+        self.suspend_paint_bow();
         self.monitoring = false;
         self.audio(AudioCommand::Panic);
         if self.audio_capture.is_some() {
             self.audio(AudioCommand::FinishCapture);
         }
         self.finish_notes();
-        self.cancel_gestures();
     }
 
     fn transport_stop(&mut self) {
-        self.stop_craft_preview();
         if self.running {
-            self.play(false);
+            self.stop_all_auditions();
+            if self.running {
+                self.play(false);
+            }
         } else {
             self.panic_silence();
             self.locate(0.);
@@ -2898,12 +2913,10 @@ impl Studio {
                 self.error("Select an audio or instrument track before recording.");
                 return;
             }
+            self.stop_all_auditions();
             let start = self.position.beat;
-            if !sketch {
-                self.stop_craft_preview();
-                if self.running {
-                    self.play(false);
-                }
+            if !sketch && self.running {
+                self.play(false);
             }
             self.audio(AudioCommand::Capture(
                 doc,
@@ -2922,6 +2935,7 @@ impl Studio {
                 .get(name)
                 .is_some_and(|t| t.instrument.is_some())
         }) {
+            self.stop_all_auditions();
             let start = self.position.beat;
             let clip = (self.track == Some(Channel::Track(name.clone()))).then_some(self.clip).flatten()
                 .filter(|i| matches!(doc.project.tracks[&name].clips.get(*i), Some(Clip::Notes(c)) if c.loop_beats.is_none() && c.start_beats <= start && start < c.start_beats + c.length_beats));
@@ -3096,7 +3110,7 @@ impl Studio {
             count.remaining -= 1;
             count.next += count.interval;
             ctx.request_repaint_after(count.next.saturating_duration_since(now));
-            self.audio(AudioCommand::Audition(Some(click)));
+            self.audition_oneshot(AuditionOwner::CountIn, click);
             self.notice(format!("Count-in · {remaining}"));
         } else {
             self.take.as_mut().unwrap().count = None;
@@ -3188,8 +3202,8 @@ impl Studio {
     }
 
     fn cancel_gestures(&mut self) {
-        self.stop_kweek_audition();
-        self.stop_craft_preview();
+        let restoring_card = self.audition.guide_card().is_some();
+        self.stop_all_auditions();
         self.arrange_gesture = None;
         self.ruler_zoom = None;
         self.hand_pan = false;
@@ -3205,13 +3219,8 @@ impl Studio {
         }
         self.piano.cancel();
         self.preview_at = None;
-        self.guide.auditioning_card = None;
-        self.guide.audition_started_play = false;
-        self.send(Command::Restore);
-        self.audio(AudioCommand::Audition(None));
-        self.audition = None;
-        if let Some((pitch, _)) = self.audition_note.take() {
-            self.audio(AudioCommand::Key(pitch, None));
+        if !restoring_card {
+            self.restore_heard_project();
         }
     }
 
@@ -3221,14 +3230,6 @@ impl Studio {
         self.timeline_scroll.x =
             ((self.timeline_scroll.x + pivot) * self.zoom / before - pivot).max(0.);
         self.follow_suspended = true;
-    }
-
-    fn hear_note(&mut self, pitch: u8) {
-        if let Some((previous, _)) = self.audition_note.take() {
-            self.audio(AudioCommand::Key(previous, None));
-        }
-        self.audio(AudioCommand::Key(pitch, Some(0.8)));
-        self.audition_note = Some((pitch, Instant::now() + Duration::from_millis(140)));
     }
 
     fn settle_light(&mut self, ctx: &Context) {
@@ -3262,7 +3263,6 @@ impl Studio {
             let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             let combo = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
             if pressed(Key::Space) {
-                self.stop_kweek_audition();
                 self.play(!self.running);
             }
             if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
@@ -3471,16 +3471,6 @@ impl Studio {
                 }
             }
         }
-        if self
-            .audition_note
-            .is_some_and(|(_, end)| Instant::now() >= end)
-            && let Some((pitch, _)) = self.audition_note.take()
-        {
-            self.audio(AudioCommand::Key(pitch, None));
-        }
-        if let Some((_, end)) = self.audition_note {
-            ctx.request_repaint_after(end.saturating_duration_since(Instant::now()));
-        }
         let keyboard = [
             (Key::A, 60),
             (Key::W, 61),
@@ -3578,8 +3568,8 @@ impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.hover_info = None;
-        self.paint_tick(&ctx);
         self.poll(&ctx);
+        self.paint_tick(&ctx);
         self.info_shortcut(&ctx);
         self.agent_shortcut(&ctx);
         self.settle_light(&ctx);
@@ -3689,12 +3679,6 @@ impl eframe::App for Studio {
         };
         self.dialogs(&ctx);
         self.songkits_window(&ctx);
-        if self.main_mode != MainMode::Guide {
-            self.stop_craft_preview();
-        }
-        if self.main_mode != MainMode::Kweek {
-            self.stop_kweek_audition();
-        }
         self.show_info_view(&ctx, workspace, bottom_bar_top);
         let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)
@@ -3708,6 +3692,7 @@ impl eframe::App for Studio {
             }
         }
         self.shortcuts(&ctx);
+        self.finish_audition(&ctx);
         let metronome = self
             .doc
             .as_ref()
@@ -3724,7 +3709,6 @@ impl eframe::App for Studio {
             || self.export_job.is_some()
             || self.master_job.is_some()
             || self.audio_capture.is_some()
-            || self.audition.is_some()
             || self.monitoring
         {
             ctx.request_repaint_after(Duration::from_millis(16));

@@ -150,9 +150,6 @@ pub struct GuideState {
     pub detour: Option<(String, String, FocusKind)>,
     pub last_applied: Option<String>,
     /// Name of the currently live-auditioned (`Proefluister`) choice card, if any.
-    pub auditioning_card: Option<String>,
-    /// Whether `start_guide_audition` started transport playback so `stop_guide_audition` pauses it.
-    pub audition_started_play: bool,
     /// Key of the currently dismissed Wekker whisper chip, if any.
     pub dismissed_whisper: Option<String>,
     pub show_all_studio_tools: bool,
@@ -169,8 +166,6 @@ impl Default for GuideState {
             step_index: 0,
             detour: None,
             last_applied: None,
-            auditioning_card: None,
-            audition_started_play: false,
             dismissed_whisper: None,
             show_all_studio_tools: false,
             crafter: crafter::Crafter::default(),
@@ -913,8 +908,7 @@ impl Studio {
         if mode == self.main_mode {
             return;
         }
-        self.stop_guide_audition();
-        self.stop_kweek_audition();
+        self.stop_all_auditions();
         if self.doc.is_none() {
             self.reset_start_audio();
         }
@@ -1010,7 +1004,7 @@ impl Studio {
     }
 
     pub(crate) fn apply_blueprint_to_project(&mut self, p: &mut Project, vision: String) -> bool {
-        self.stop_guide_audition();
+        self.stop_all_auditions();
         self.guide.spark_input = vision.clone();
         let bp = build_blueprint(&vision);
         let mut mutated = false;
@@ -1083,7 +1077,7 @@ impl Studio {
 
     pub(crate) fn guide_focus_from_name(&mut self, focus: &str, doc: &Arc<Document>) {
         let low = focus.trim().to_ascii_lowercase();
-        self.stop_guide_audition();
+        self.stop_all_auditions();
         match low.as_str() {
             "blueprint" | "back" => {
                 self.guide.detour = None;
@@ -1136,7 +1130,7 @@ impl Studio {
     }
 
     fn start_guide_audition(&mut self, doc: &Arc<Document>, card_id: &str, candidate: Project) {
-        self.stop_craft_preview();
+        self.claim_audition(AuditionOwner::GuideCard(card_id.to_owned()));
         let candidate_end = candidate
             .tracks
             .values()
@@ -1147,33 +1141,13 @@ impl Studio {
             })
             .fold(0.0_f64, f64::max)
             .max(bar_beats(&candidate) * 4.0);
-        if self.guide.auditioning_card.is_none() {
-            self.guide.audition_started_play = !self.running;
-        }
-        self.guide.auditioning_card = Some(card_id.to_owned());
         // Bypass the 70ms preview throttle so rapid A/B/C audition clicks always swap cleanly.
         self.preview_at = None;
         self.send(Command::Preview(doc.clone(), Box::new(candidate)));
         if self.position.beat >= candidate_end {
             self.seek(0.0);
         }
-        if !self.running {
-            self.play(true);
-        }
-    }
-
-    pub(crate) fn stop_guide_audition(&mut self) {
-        self.stop_craft_preview();
-        if self.guide.auditioning_card.take().is_some() {
-            if self.pending_change.is_some() {
-                self.hear_change(self.hear_after);
-            } else {
-                self.send(Command::Restore);
-            }
-            if std::mem::take(&mut self.guide.audition_started_play) && self.running {
-                self.play(false);
-            }
-        }
+        self.play_guide_audition();
     }
 
     fn draw_mini_arc(&self, ui: &mut Ui, doc: &Arc<Document>, rect: Rect, active_frac: f32) {
@@ -1390,16 +1364,16 @@ impl Studio {
             self.set_mentor_level(level.next());
         }
         if let Some(i) = clicked_step {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             self.guide.step_index = i;
             self.guide.detour = None;
         }
         if clear_detour {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             self.guide.detour = None;
         }
         if open_voice_sketch {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             self.guide.detour = Some((
                 "Voice Sketch → AI Instrument / Drone".into(),
                 "Neem je geneurie of spraak op en laat AI er een volledige instrumentpartij, solo of drone van maken.".into(),
@@ -1498,7 +1472,7 @@ impl Studio {
                         // Proactive Wekker Whisper Chip (audio- & project-aware, unobtrusive!)
                         self.guide_wekker_whisper(ui, doc, &focus);
 
-                        if let Some(card) = self.guide.auditioning_card.clone() {
+                        if let Some(card) = self.audition.guide_card().map(str::to_owned) {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("● Proefluisteren: {card}"))
@@ -1506,7 +1480,7 @@ impl Studio {
                                         .color(GUIDE_GOLD),
                                 );
                                 if ui.small_button("▪ Stop proefluister").clicked() {
-                                    self.stop_guide_audition();
+                                    self.stop_all_auditions();
                                 }
                             });
                         } else if let Some(msg) = &self.guide.last_applied {
@@ -1560,7 +1534,7 @@ impl Studio {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("← Vorige stap").clicked() {
-                                    self.stop_guide_audition();
+                                    self.stop_all_auditions();
                                     self.guide.step_index =
                                         self.guide.step_index.saturating_sub(1);
                                 }
@@ -1592,7 +1566,7 @@ impl Studio {
                                             )
                                             .clicked()
                                     {
-                                        self.stop_guide_audition();
+                                        self.stop_all_auditions();
                                         self.guide.step_index += 1;
                                         self.guide.last_applied = None;
                                         self.reward_mentor_xp(2);
@@ -1647,7 +1621,7 @@ impl Studio {
                 if local_first && self.route_guide_quick_input(doc, &text) {
                     self.guide.quick_input.clear();
                 } else {
-                    self.stop_guide_audition();
+                    self.stop_all_auditions();
                     if self.ask_agent_nada(ui.ctx(), text) {
                         self.guide.quick_input.clear();
                     }
@@ -1727,7 +1701,7 @@ impl Studio {
                                 self.guide.dismissed_whisper = Some(key.to_owned());
                             }
                             if ui.small_button(btn).clicked() {
-                                self.stop_guide_audition();
+                                self.stop_all_auditions();
                                 self.guide.detour =
                                     Some(("Wekker Suggestie".into(), msg.into(), next_focus));
                             }
@@ -1754,7 +1728,7 @@ impl Studio {
             && !lower.contains('?')
             && let Some((title, body, focus, hint)) = route_tweak_request(text, &doc.project)
         {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             self.guide.detour = Some((title, body, focus));
             self.notice(hint);
             self.reward_mentor_xp(1);
@@ -1804,7 +1778,7 @@ impl Studio {
                         .on_hover_text("Neem je stem of neuriën op en zet het via Lyria/Stability/Fal om in een instrumentpartij")
                         .clicked()
                     {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         self.guide.detour = Some((
                             "Voice Sketch → AI Instrument / Drone".into(),
                             "Begin het nummer vanuit je eigen stem of geneurie.".into(),
@@ -1816,7 +1790,7 @@ impl Studio {
                         .on_hover_text("Meng tot 3 neurale artiest- & stijl-Songkits met modulaire lagen en Arya/Lyria sample-recepten")
                         .clicked()
                     {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         self.guide.detour = Some((
                             "Songkits — 15 Artiesten & Stijlen Mengen".into(),
                             "Kies tot 3 Songkits en meng precies de lagen die je wilt in je nummer.".into(),
@@ -1828,8 +1802,7 @@ impl Studio {
                         .on_hover_text("Laad een foto of schilder licht direct om naar klank")
                         .clicked()
                     {
-                        self.stop_guide_audition();
-                        self.main_mode = crate::MainMode::Studio;
+                        self.switch_main_mode(crate::MainMode::Studio);
                         self.editor = Editor::Paint;
                     }
                 });
@@ -1896,7 +1869,7 @@ impl Studio {
         why: &str,
         build: impl Fn(&mut Project) -> String,
     ) {
-        let is_auditioning = self.guide.auditioning_card.as_deref() == Some(title);
+        let is_auditioning = self.audition.guide_card() == Some(title);
         Frame::new()
             .fill(GUIDE_CARD)
             .stroke(Stroke::new(
@@ -1921,9 +1894,7 @@ impl Studio {
                             )
                             .clicked()
                         {
-                            self.stop_craft_preview();
-                            self.guide.auditioning_card = None;
-                            self.guide.audition_started_play = false;
+                            self.replace_audition_project();
                             let mut p = doc.project.clone();
                             let msg = build(&mut p);
                             self.edit(doc, p);
@@ -1940,7 +1911,7 @@ impl Studio {
                             .clicked()
                         {
                             if is_auditioning {
-                                self.stop_guide_audition();
+                                self.stop_all_auditions();
                             } else {
                                 let mut p = doc.project.clone();
                                 let _ = build(&mut p);
@@ -2619,7 +2590,7 @@ impl Studio {
                                     t.fx.iter().any(|f| f.kind == kind && !f.bypass)
                                 });
                                 if action(ui, title, has_fx).on_hover_text(tip).clicked() {
-                                    self.stop_guide_audition();
+                                    self.stop_all_auditions();
                                     self.guide.detour = Some((
                                         format!("Effect: {title}"),
                                         tip.into(),
@@ -2889,8 +2860,7 @@ impl Studio {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Open 2D Field →").clicked() {
-                            self.stop_guide_audition();
-                            self.main_mode = crate::MainMode::Studio;
+                            self.switch_main_mode(crate::MainMode::Studio);
                             self.view = View::Field;
                         }
                     });
@@ -2996,8 +2966,7 @@ impl Studio {
                     ui.label(strong("Secties & Spoorbalans", 14.0).color(BONE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Open volledige tijdlijn →").clicked() {
-                            self.stop_guide_audition();
-                            self.main_mode = crate::MainMode::Studio;
+                            self.switch_main_mode(crate::MainMode::Studio);
                             self.view = View::Arrangement;
                         }
                         if ui
@@ -3013,7 +2982,7 @@ impl Studio {
                             )
                             .clicked()
                         {
-                            self.stop_guide_audition();
+                            self.stop_all_auditions();
                             self.ask_agent_nada(
                                 ui.ctx(),
                                 "Bouw dit uit tot een compleet, spannend nummer van 48 tot 64 maten met een echte brug/variatie, levende volume- en filter-automation per spoor zodat er elke 4 tot 8 maten iets beweegt, en één sterk Wekker-drempelmoment. Leg kort in het Nederlands uit wat je deed.".into(),
@@ -3046,7 +3015,7 @@ impl Studio {
                                 .on_hover_text("Auto-Spotlight: loop direct deze sectie")
                                 .clicked()
                             {
-                                self.stop_guide_audition();
+                                self.stop_all_auditions();
                                 self.loop_range =
                                     sec.start_beats..(sec.start_beats + sec.length_beats);
                                 self.looping = true;
@@ -3124,7 +3093,7 @@ impl Studio {
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.button("Tweak →").clicked() {
-                                        self.stop_guide_audition();
+                                        self.stop_all_auditions();
                                         self.select(Channel::Track(name.clone()), None);
                                         self.guide.detour = Some((
                                             format!("Tweak: {name} ({kind})"),
@@ -3176,7 +3145,7 @@ impl Studio {
                         )
                         .clicked()
                     {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         // Voice sketch records directly into a project sound (no unused track created).
                         self.record(true);
                     }
@@ -3228,8 +3197,7 @@ impl Studio {
                                         )
                                         .clicked()
                                     {
-                                        self.stop_guide_audition();
-                                        self.main_mode = crate::MainMode::Studio;
+                                        self.switch_main_mode(crate::MainMode::Studio);
                                         self.sounds_open = true;
                                         self.alchemy(
                                             crate::panels::Mode::Sketch,
@@ -3305,7 +3273,7 @@ impl Studio {
                                 )
                                 .clicked()
                             {
-                                self.stop_guide_audition();
+                                self.stop_all_auditions();
                                 self.run_ai_master(ui.ctx(), doc, style);
                             }
                         });
@@ -3325,7 +3293,7 @@ impl Studio {
                     )
                     .clicked()
                 {
-                    self.stop_guide_audition();
+                    self.stop_all_auditions();
                     self.project_dialog(crate::panels::ProjectAction::Export);
                 }
             });
@@ -3354,7 +3322,7 @@ impl Studio {
                         ("+ Synth", "synth"),
                     ] {
                         if ui.small_button(lbl).clicked() {
-                            self.stop_guide_audition();
+                            self.stop_all_auditions();
                             let mut p = doc.project.clone();
                             let inst = device(kind, &p.sounds);
                             let name = add_track(&mut p, kind, Some(inst));
@@ -3368,7 +3336,7 @@ impl Studio {
                         }
                     }
                     if ui.small_button("Songkits Blender").clicked() {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         self.guide.detour = Some((
                             "Songkits — 15 Artiesten & Stijlen Mengen".into(),
                             "Kies tot 3 neurale Songkits en meng precies de lagen die je wilt."
@@ -3377,7 +3345,7 @@ impl Studio {
                         ));
                     }
                     if ui.small_button("Indian Sacred Tabla & Kala").clicked() {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
                             &mut p,
@@ -3389,7 +3357,7 @@ impl Studio {
                             Some(format!("Indian Sacred Tabla & Kala ({a} ↔ {b}) toegevoegd"));
                     }
                     if ui.small_button("Neural Percussion Swarm").clicked() {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
                             &mut p,
@@ -3401,7 +3369,7 @@ impl Studio {
                             Some(format!("Neural Percussion Swarm ({a} ↔ {b}) toegevoegd"));
                     }
                     if ui.small_button("Western Studio Kit").clicked() {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
                             &mut p,
@@ -3413,7 +3381,7 @@ impl Studio {
                             Some(format!("Western Studio Kit ({a} ↔ {b}) toegevoegd"));
                     }
                     if ui.small_button("Alien Percussion Shots").clicked() {
-                        self.stop_guide_audition();
+                        self.stop_all_auditions();
                         let mut p = doc.project.clone();
                         let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
                             &mut p,
@@ -3425,18 +3393,15 @@ impl Studio {
                             Some(format!("Alien Percussion Shots ({a} ↔ {b}) toegevoegd"));
                     }
                     if ui.small_button("Paint Canvas").clicked() {
-                        self.stop_guide_audition();
-                        self.main_mode = crate::MainMode::Studio;
+                        self.switch_main_mode(crate::MainMode::Studio);
                         self.editor = Editor::Paint;
                     }
                     if ui.small_button("2D Field").clicked() {
-                        self.stop_guide_audition();
-                        self.main_mode = crate::MainMode::Studio;
+                        self.switch_main_mode(crate::MainMode::Studio);
                         self.view = View::Field;
                     }
                     if ui.small_button("Mixer").clicked() {
-                        self.stop_guide_audition();
-                        self.main_mode = crate::MainMode::Studio;
+                        self.switch_main_mode(crate::MainMode::Studio);
                         self.view = View::Mixer;
                     }
                 });
@@ -3447,33 +3412,6 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stopping_a_card_audition_returns_to_the_selected_draft_preview() {
-        for after in [false, true] {
-            let mut ui = crate::test_ui::TestUi::new();
-            let doc = ui.open_empty_project();
-            let proposed = "tempo_bpm = 123";
-            ui.studio.pending_change = Some(Box::new(crate::PendingChange {
-                dir: doc.dir.clone(),
-                original_text: doc.text.clone(),
-                proposed_text: proposed.into(),
-                generated_files: vec![],
-                diff: nada_agent::ProjectDiff::between(&doc.text, proposed),
-                wrote_full_project: false,
-            }));
-            ui.studio.hear_after = after;
-            ui.studio.guide.auditioning_card = Some("card".into());
-            ui.studio.stop_guide_audition();
-            let command = ui.commands.try_recv().unwrap();
-            if after {
-                assert!(matches!(command, Command::PreviewText(text) if text == proposed));
-            } else {
-                assert!(matches!(command, Command::Restore));
-            }
-            assert_eq!(ui.studio.hear_after, after);
-        }
-    }
 
     #[test]
     fn blueprint_adapts_skill_commands_route_and_whole_song_arc_automates_every_track() {

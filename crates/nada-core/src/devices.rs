@@ -76,6 +76,10 @@ impl Spec {
     pub fn is_effect(&self) -> bool {
         matches!(self.category, Category::Effect)
     }
+
+    pub fn supports_sidechain(&self) -> bool {
+        matches!(self.name, "compressor" | "symbiosis" | "bridge")
+    }
 }
 
 macro_rules! control {
@@ -424,8 +428,13 @@ devices! {
     }
 }
 
-pub fn specs() -> &'static [Spec] {
+/// All registered instruments, effects, and strip controls.
+pub fn all() -> &'static [Spec] {
     DEVICES
+}
+
+pub fn specs() -> &'static [Spec] {
+    all()
 }
 pub fn spec(name: &str) -> Option<&'static Spec> {
     DEVICES.iter().find(|s| s.name == name)

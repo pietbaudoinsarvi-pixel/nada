@@ -146,7 +146,7 @@ impl Project {
             }
         }
         if let Some(name) = &d.sidechain {
-            if !matches!(d.kind.as_str(), "compressor" | "symbiosis" | "bridge") {
+            if !spec(&d.kind).is_some_and(Spec::supports_sidechain) {
                 errors.push(format!(
                     "{path}.sidechain: only compressor, symbiosis and bridge accept a partner track"
                 ));

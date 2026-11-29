@@ -170,7 +170,7 @@ impl Studio {
                 let beat = if self.running {
                     self.position.beat
                 } else {
-                    self.kweek.audition_beat(tempo).unwrap_or(self.cue)
+                    self.kweek_audition_beat(tempo).unwrap_or(self.cue)
                 };
                 self.ear.tap(ui.input(|i| i.time), beat, tempo, accent);
             }

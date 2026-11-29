@@ -151,11 +151,11 @@ pub(crate) struct ObsidianState {
     conversation: StartConversation,
     pub pending_image: Option<PathBuf>,
     ink: Option<(Instant, bool)>,
+    ink_down: bool,
     last_lift: Option<Instant>,
     hover: Option<(usize, Instant)>,
     requested: Option<usize>,
     sketch: Option<(usize, SketchJob)>,
-    sketch_playing: bool,
     creating: bool,
 }
 
@@ -225,7 +225,7 @@ impl Studio {
         let enter_on_ink = ui
             .ctx()
             .memory(|m| m.focused().is_none_or(|id| id == response.id));
-        let holding = self.obsidian.ink.is_some();
+        let holding = self.obsidian.ink_down;
         let keyboard = self.editor_keys(ui.ctx())
             && ui.input(|i| {
                 let touch = |key| {
@@ -248,17 +248,18 @@ impl Studio {
             });
         let now = Instant::now();
         let down = pointer || keyboard;
-        if down && self.obsidian.ink.is_none() {
-            let overlap = self.obsidian.sketch_playing
+        let was_down = std::mem::replace(&mut self.obsidian.ink_down, down);
+        if down && !was_down {
+            let overlap = self.audition.is(&AuditionOwner::StartSketch)
                 || self
                     .obsidian
                     .last_lift
                     .is_some_and(|lift| now.duration_since(lift) < Duration::from_millis(165));
-            self.stop_start_sketch();
+            self.claim_audition(AuditionOwner::StartInk);
             self.obsidian.ink = Some((now, overlap));
             let mut touch = render_knock_release_preview(0.025, true, 174.61, 0.27);
             touch.truncate(2400);
-            self.audio(AudioCommand::Audition(Some(touch.into())));
+            self.audition_oneshot(AuditionOwner::StartInk, touch.into());
         } else if !down && let Some((start, overlap)) = self.obsidian.ink.take() {
             self.obsidian.last_lift = Some(now);
             if ui.input(|i| i.focused) {
@@ -267,19 +268,20 @@ impl Studio {
                     render_knock_release_preview(hold, overlap || hold < 0.12, 174.61, 0.27);
                 // Contact was heard at the moment of touch. Start again at the release edge.
                 let edge = (hold * nada_core::SAMPLE_RATE as f32).round() as usize;
-                self.audio(AudioCommand::Audition(Some(Arc::from(
-                    &frames[edge.saturating_sub(300)..],
-                ))));
+                self.audition_oneshot(
+                    AuditionOwner::StartInk,
+                    Arc::from(&frames[edge.saturating_sub(300)..]),
+                );
             }
         }
         if response.clicked_by(egui::PointerButton::Primary)
             && !down
+            && !was_down
             && self.obsidian.last_lift != Some(now)
         {
-            self.stop_start_sketch();
             self.obsidian.last_lift = Some(now);
             let frames = render_knock_release_preview(0.025, true, 174.61, 0.27);
-            self.audio(AudioCommand::Audition(Some(frames.into())));
+            self.audition_oneshot(AuditionOwner::StartInk, frames.into());
         }
         let color = if down {
             GOLD
@@ -353,7 +355,7 @@ impl Studio {
                         .add_enabled(!self.obsidian.creating, egui::Link::new(label))
                         .clicked()
                     {
-                        self.stop_start_sketch();
+                        self.stop_all_auditions();
                         self.obsidian.creating = true;
                         let project = self
                             .obsidian
@@ -409,7 +411,8 @@ impl Studio {
             }
         });
         if let Some((choice, words)) = selected {
-            self.stop_start_sketch();
+            self.release_audition(&AuditionOwner::StartSketch);
+            self.clear_start_hover();
             self.obsidian.conversation.adopt(choice, words);
             self.obsidian.sketch = None;
             self.obsidian.input.clear();
@@ -423,7 +426,8 @@ impl Studio {
 
     fn start_hover_sketch(&mut self, ctx: &Context, hovered: Option<usize>) {
         if hovered != self.obsidian.hover.map(|(index, _)| index) {
-            self.stop_start_sketch();
+            self.release_audition(&AuditionOwner::StartSketch);
+            self.clear_start_hover();
             self.obsidian.hover = hovered.map(|index| (index, Instant::now()));
         }
         let Some((index, since)) = self.obsidian.hover else {
@@ -437,6 +441,7 @@ impl Studio {
                 .obsidian
                 .conversation
                 .project(&self.obsidian.story, Some(index));
+            self.claim_audition(AuditionOwner::StartSketch);
             self.obsidian.requested = Some(index);
             self.obsidian.sketch = Some((index, sketch(ctx, None, draft)));
         }
@@ -445,27 +450,41 @@ impl Studio {
         {
             if *requested == index
                 && self.obsidian.requested == Some(index)
-                && let Ok(Ok(frames)) = result
+                && self.audition.is(&AuditionOwner::StartSketch)
             {
-                self.audio(AudioCommand::Audition(Some(frames)));
-                self.obsidian.sketch_playing = true;
+                if let Ok(Ok(frames)) = result {
+                    self.audition_oneshot(AuditionOwner::StartSketch, frames);
+                } else {
+                    self.release_audition(&AuditionOwner::StartSketch);
+                }
             }
             self.obsidian.sketch = None;
             ctx.request_repaint();
         }
     }
 
-    pub(crate) fn stop_start_sketch(&mut self) {
+    pub(crate) fn clear_start_hover(&mut self) {
         self.obsidian.hover = None;
         self.obsidian.requested = None;
-        if std::mem::take(&mut self.obsidian.sketch_playing) {
-            self.audio(AudioCommand::Audition(None));
-        }
+    }
+
+    /// A stopped hover preview can be retriggered once the pointer enters a choice again.
+    pub(crate) fn cancel_start_sketch(&mut self) {
+        self.obsidian.requested = self.obsidian.hover.map(|(index, _)| index);
+    }
+
+    pub(crate) fn start_ink_held(&self) -> bool {
+        self.obsidian.ink.is_some()
+    }
+
+    pub(crate) fn cancel_start_ink(&mut self) {
+        self.obsidian.ink = None;
     }
 
     pub(crate) fn reset_start_audio(&mut self) {
-        self.stop_start_sketch();
-        self.obsidian.ink = None;
+        self.clear_start_hover();
+        self.cancel_start_ink();
+        self.obsidian.ink_down = false;
         self.obsidian.sketch = None;
     }
 
@@ -500,8 +519,9 @@ impl Studio {
                         .link(path.file_name().unwrap_or_default().to_string_lossy())
                         .clicked()
                     {
-                        self.send(Command::Open(path.clone()));
+                        self.open_document(path.clone());
                         ui.close();
+                        break;
                     }
                 }
             });

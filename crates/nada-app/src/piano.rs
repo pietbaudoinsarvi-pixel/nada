@@ -682,7 +682,7 @@ impl Studio {
             );
             let pressed = self.piano.key == Some(pitch)
                 || self.held_keys.contains(&pitch)
-                || self.audition_note.is_some_and(|(note, _)| note == pitch);
+                || self.audition.is(&AuditionOwner::PianoNote(pitch));
             if let Some(pads) = drums {
                 let pad = pads.get(&pitch.to_string());
                 if pad.is_some() {

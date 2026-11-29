@@ -1,6 +1,6 @@
 use crate::{
     Studio,
-    audio::AudioCommand,
+    audition::AuditionOwner,
     creative_preview::{self, SketchJob, sketch_beats},
     dialogs::{self, FileDialogJob},
     e8_constellation::Choice,
@@ -24,7 +24,7 @@ use nada_core::{
         SongKitId, apply_manners_swap_chairs, apply_missed_appointment, extract_songkit_manners,
     },
 };
-use std::{fmt::Write as _, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+use std::{fmt::Write as _, path::PathBuf, sync::mpsc::TryRecvError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Ground {
@@ -730,8 +730,6 @@ pub(crate) struct Kweek {
     tray: Option<Tray>,
     request: Option<Project>,
     job: Option<SketchJob>,
-    listen: bool,
-    since: Option<Instant>,
 }
 
 impl Kweek {
@@ -739,19 +737,8 @@ impl Kweek {
         self.ground.label()
     }
 
-    pub(crate) fn is_auditioning(&self) -> bool {
-        self.request.is_some()
-            || self.listen && self.job.is_some()
-            || self.audition_beat(60.).is_some()
-    }
-
     pub(crate) fn has_painting_draft(&self) -> bool {
         self.tray.as_ref().is_some_and(|tray| tray.painting)
-    }
-
-    pub(crate) fn audition_beat(&self, tempo: f64) -> Option<f64> {
-        let seconds = self.since?.elapsed().as_secs_f64();
-        (seconds <= f64::from(creative_preview::SKETCH_SECONDS)).then_some(seconds * tempo / 60.)
     }
 
     fn select(&mut self, ground: Ground) {
@@ -760,19 +747,25 @@ impl Kweek {
 }
 
 impl Studio {
-    pub(crate) fn stop_kweek_audition(&mut self) {
+    pub(crate) fn kweek_audition_beat(&self, tempo: f64) -> Option<f64> {
+        self.audition
+            .is(&AuditionOwner::Kweek)
+            .then(|| self.audition.started())
+            .flatten()
+            .map(|start| start.elapsed().as_secs_f64() * tempo / 60.)
+    }
+
+    pub(crate) fn clear_kweek_request(&mut self) {
         self.kweek.request = None;
-        self.kweek.since = None;
-        if std::mem::take(&mut self.kweek.listen) {
-            self.audio(AudioCommand::Audition(None));
-        }
+        // Drain an in-flight job before launching another to keep rendering bounded.
     }
 
     fn kweek_audition(&mut self, project: Project) {
+        self.release_audition(&AuditionOwner::Kweek);
+        self.claim_audition(AuditionOwner::Kweek);
         if self.running {
             self.play(false);
         }
-        self.stop_kweek_audition();
         self.kweek.request = Some(project);
     }
 
@@ -781,25 +774,24 @@ impl Studio {
             && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = job.try_recv()
         {
             self.kweek.job = None;
-            if self.kweek.listen {
-                match result {
+            if self.audition.is(&AuditionOwner::Kweek) && self.kweek.request.is_none() {
+                let error = match result {
                     Ok(Ok(frames)) => {
-                        self.kweek.since = Some(Instant::now());
-                        self.audio(AudioCommand::Audition(Some(frames)));
-                        ctx.request_repaint_after(std::time::Duration::from_secs(u64::from(
-                            creative_preview::SKETCH_SECONDS,
-                        )));
+                        self.audition_oneshot(AuditionOwner::Kweek, frames);
+                        ctx.request_repaint();
+                        return;
                     }
-                    Ok(Err(error)) => self.error(error),
-                    Err(_) => self.error("De schets kon niet worden afgespeeld."),
-                }
+                    Ok(Err(error)) => error,
+                    Err(_) => "De schets kon niet worden afgespeeld.".into(),
+                };
+                self.release_audition(&AuditionOwner::Kweek);
+                self.error(error);
             }
         }
         if self.kweek.job.is_none()
             && let Some(project) = self.kweek.request.take()
         {
             self.kweek.job = Some(creative_preview::sketch(ctx, self.doc.clone(), project));
-            self.kweek.listen = true;
         }
     }
 
@@ -862,7 +854,7 @@ impl Studio {
             self.error(error);
             return false;
         }
-        self.stop_kweek_audition();
+        self.release_audition(&AuditionOwner::Kweek);
         if let Some(doc) = self.doc.clone() {
             self.edit(&doc, project);
         } else {
@@ -892,7 +884,7 @@ impl Studio {
                     self.kweek.select(Ground::Form);
                     if self.kweek.tray.as_ref().is_some_and(|tray| tray.painting) {
                         self.kweek.tray = None;
-                        self.stop_kweek_audition();
+                        self.release_audition(&AuditionOwner::Kweek);
                     }
                 }
                 Err(error) => self.error(error),
@@ -1340,7 +1332,7 @@ impl Studio {
                 self.error("Dit is een schets uit een ander stuk. Maak een nieuwe schets.");
             }
         } else if discard {
-            self.stop_kweek_audition();
+            self.release_audition(&AuditionOwner::Kweek);
             self.kweek.tray = None;
         } else if let Some(project) = audition {
             self.kweek_audition(project);
@@ -1359,7 +1351,6 @@ impl Studio {
     }
 
     pub(crate) fn reset_kweek_document(&mut self, keep_painting: bool) {
-        self.stop_kweek_audition();
         self.kweek.tray = None;
         self.kweek.tone.light = None;
         self.ear = Default::default();
@@ -1392,6 +1383,22 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_render_cannot_reclaim_an_interrupted_audition() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let (send, job) = std::sync::mpsc::channel();
+        ui.studio.claim_audition(AuditionOwner::Kweek);
+        ui.studio.kweek.job = Some(job);
+
+        ui.studio.claim_audition(AuditionOwner::GuideCrafter);
+        send.send(Ok(vec![[0.2; 2]; 480].into())).unwrap();
+        ui.studio.kweek_audition_tick(&ui.ctx);
+
+        assert!(ui.studio.audition.is(&AuditionOwner::GuideCrafter));
+        assert!(ui.studio.kweek.job.is_none());
+        assert!(ui.audio.try_recv().is_err());
+    }
+
+    #[test]
     fn all_five_grounds_breed_three_valid_editable_candidates() {
         let mut kweek = Kweek::default();
         let source = Project::default();
@@ -1420,9 +1427,13 @@ mod tests {
         fn positions(shape: &Shape, entries: &mut BTreeMap<String, Pos2>) {
             match shape {
                 Shape::Text(text) => {
-                    entries
-                        .entry(text.galley.text().to_owned())
-                        .or_insert_with(|| text.visual_bounding_rect().center());
+                    let label = text.galley.text();
+                    let center = text.visual_bounding_rect().center();
+                    let at = entries.entry(label.to_owned()).or_insert(center);
+                    // The drawer also shows “Naar Kweek”; click the Start link to its left.
+                    if label == "Naar Kweek" && center.x < at.x {
+                        *at = center;
+                    }
                 }
                 Shape::Vec(shapes) => shapes.iter().for_each(|shape| positions(shape, entries)),
                 _ => {}

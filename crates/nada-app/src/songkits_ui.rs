@@ -536,7 +536,7 @@ impl Studio {
             blend_now = true;
         }
         if mutate_now && !doc.project.tracks.is_empty() {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             self.songkits.alchemy_salt = self
                 .songkits
                 .alchemy_salt
@@ -553,7 +553,7 @@ impl Studio {
         if drape_now {
             match self.essence_project(&doc.project, false) {
                 Ok(project) => {
-                    self.stop_guide_audition();
+                    self.stop_all_auditions();
                     self.edit(doc, project);
                     let message = "Essentie over het hele stuk gedrapeerd.";
                     self.songkits.last_message = Some(message.into());
@@ -563,7 +563,7 @@ impl Studio {
             }
         }
         if blend_now && !self.songkits.slots.is_empty() {
-            self.stop_guide_audition();
+            self.stop_all_auditions();
             let mut project = doc.project.clone();
             let options = SongKitBlendOptions {
                 auto_field_warp: self.songkits.auto_field_warp,
@@ -601,8 +601,7 @@ impl Studio {
             }
         }
         if let Some((sample_name, prompt)) = trigger_sample {
-            self.stop_guide_audition();
-            self.main_mode = crate::MainMode::Studio;
+            self.switch_main_mode(crate::MainMode::Studio);
             self.songkits_open = false;
             self.sounds_open = true;
             self.sound.composer = true;

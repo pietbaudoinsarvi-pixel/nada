@@ -22,9 +22,6 @@ use std::{sync::mpsc, thread};
 const OBSIDIAN: Color32 = Color32::from_rgb(0x11, 0x0e, 0x0b);
 const MOLTEN: Color32 = Color32::from_rgb(0xd6, 0xa6, 0x56);
 const CREAM: Color32 = Color32::from_rgb(0xf5, 0xef, 0xe6);
-/// Keys in `Studio::audition`, so the Sounds panel and Paint never play over each other.
-const PLAY_KEY: &str = "paint";
-const BOW_KEY: &str = "paint-bow";
 const DURATIONS: [f32; 4] = [4., 8., 16., 30.];
 /// How long the sound waits after the last change before it is made again.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -76,10 +73,11 @@ pub struct Paint {
     job: Option<Job>,
     due: Option<Instant>,
     then: Option<Then>,
-    playing: Option<Instant>,
+    playing: bool,
     looping: bool,
     stroke: Option<(f32, f32)>,
     bowed: Option<Instant>,
+    bow_blocked: bool,
     pub expanded: bool,
     opening: Option<mpsc::Receiver<Result<Opened, String>>>,
     picker: Option<dialogs::FileDialogJob>,
@@ -105,10 +103,11 @@ impl Default for Paint {
             job: None,
             due: None,
             then: None,
-            playing: None,
+            playing: false,
             looping: false,
             stroke: None,
             bowed: None,
+            bow_blocked: false,
             expanded: false,
             opening: None,
             picker: None,
@@ -126,7 +125,7 @@ impl Paint {
         }
         self.canvas = Some(opened.canvas);
         self.history = SpectralHistory::new();
-        self.playing = None;
+        self.playing = false;
         self.changed();
         self.due = Some(Instant::now());
     }
@@ -439,18 +438,18 @@ impl Studio {
             self.paint.opening = None;
             match result {
                 Ok(opened) => {
-                    let image = opened.image.is_some();
                     self.notice(format!("Painting {}", opened.name));
                     self.paint.open(opened);
-                    if image {
-                        self.paint.then = Some(Then::Play);
-                    }
                 }
-                Err(error) => self.error(error),
+                Err(error) => {
+                    self.release_audition(&AuditionOwner::Paint);
+                    self.error(error);
+                }
             }
         }
         self.paint.poll_synthesis(now);
-        if self.paint.ready().is_some()
+        if self.paint.opening.is_none()
+            && self.paint.ready().is_some()
             && let Some(then) = self.paint.then.take()
         {
             match then {
@@ -458,19 +457,14 @@ impl Studio {
                 _ => self.paint_deliver(then),
             }
         }
-        if let Some(start) = self.paint.playing {
-            let ours = self.audition.as_ref().is_some_and(|(k, _)| k == PLAY_KEY);
-            if !ours {
-                self.paint.playing = None;
-            } else if start.elapsed().as_secs_f32() >= self.paint.seconds() {
-                self.paint.playing = None;
-                self.audition = None;
-                if self.paint.looping {
-                    self.paint_play();
-                }
-            }
+        if self.paint.playing
+            && self.paint.looping
+            && self.audition.deadline().is_some_and(|end| now >= end)
+        {
+            self.finish_audition(ctx);
+            self.paint_play();
         }
-        if self.paint.playing.is_some() || self.paint.stroke.is_some() {
+        if self.paint.playing || self.paint.stroke.is_some() {
             ctx.request_repaint();
         } else if self.paint.synthesizing()
             || self.paint.opening.is_some()
@@ -482,28 +476,38 @@ impl Studio {
     }
 
     fn paint_play(&mut self) {
-        let Some(frames) = self.paint.ready().cloned() else {
+        self.claim_audition(AuditionOwner::Paint);
+        let Some(frames) = self
+            .paint
+            .ready()
+            .cloned()
+            .filter(|_| self.paint.opening.is_none())
+        else {
+            self.paint.playing = false;
             self.paint.then = Some(Then::Play);
             return;
         };
-        let seconds = frames.len() as f64 / f64::from(nada_core::SAMPLE_RATE);
-        let now = Instant::now();
-        self.audio(AudioCommand::Audition(Some(frames)));
-        self.audition = Some((PLAY_KEY.into(), now + Duration::from_secs_f64(seconds)));
-        self.paint.playing = Some(now);
+        self.audition_oneshot(AuditionOwner::Paint, frames);
+        self.paint.playing = true;
     }
 
-    fn paint_stop(&mut self) {
-        self.paint.then = None;
-        if self.paint.playing.take().is_some() {
-            self.audio(AudioCommand::Audition(None));
-            self.audition = None;
+    pub(crate) fn clear_paint_preview(&mut self) {
+        if self.paint.then == Some(Then::Play) {
+            self.paint.then = None;
         }
+        self.paint.playing = false;
+    }
+
+    pub(crate) fn suspend_paint_bow(&mut self) {
+        self.paint.bow_blocked = true;
     }
 
     /// Open a PNG or JPEG in Paint; it is read and painted on a worker thread.
     pub fn paint_image(&mut self, path: std::path::PathBuf) {
         let (seconds, options) = (IMAGE_SECONDS, self.paint.image_options());
+        self.release_audition(&AuditionOwner::Paint);
+        self.claim_audition(AuditionOwner::Paint);
+        self.paint.then = Some(Then::Play);
         self.paint_opening(move || {
             let image = dialogs::load_image_rgba(&path)?;
             Ok(Opened {
@@ -521,6 +525,7 @@ impl Studio {
             self.error(format!("{name} has no audio to paint."));
             return;
         };
+        self.release_audition(&AuditionOwner::Paint);
         let name = name.to_owned();
         self.notice(format!("Opening {name} in Paint…"));
         self.paint_opening(move || {
@@ -639,7 +644,7 @@ impl Studio {
             ui.menu_button(strong("New", 12.).color(BONE), |ui| {
                 for seconds in DURATIONS {
                     if ui.button(format!("{seconds:.0} s blank canvas")).clicked() {
-                        self.paint_stop();
+                        self.release_audition(&AuditionOwner::Paint);
                         self.paint.blank(seconds);
                         ui.close();
                     }
@@ -658,7 +663,7 @@ impl Studio {
                 return;
             }
             ui.separator();
-            let playing = self.paint.playing.is_some() || self.paint.then == Some(Then::Play);
+            let playing = self.paint.playing || self.paint.then == Some(Then::Play);
             if crate::glyphs::icon_button(
                 ui,
                 if playing { crate::glyphs::Glyph::Stop } else { crate::glyphs::Glyph::Play },
@@ -669,7 +674,7 @@ impl Studio {
             .clicked()
             {
                 if playing {
-                    self.paint_stop();
+                    self.release_audition(&AuditionOwner::Paint);
                 } else {
                     self.paint_play();
                 }
@@ -869,10 +874,15 @@ impl Studio {
         {
             self.paint.end_stroke();
         }
-        let bowing = hover.is_some()
-            && (response.dragged_by(PointerButton::Secondary)
-                || ui.input(|i| i.pointer.secondary_down() || i.modifiers.alt));
-        if bowing && let Some((x, _)) = hover {
+        let bowing = response.dragged_by(PointerButton::Secondary)
+            || ui.input(|i| i.pointer.secondary_down() || i.modifiers.alt);
+        if !bowing {
+            self.paint.bow_blocked = false;
+        }
+        if bowing
+            && !self.paint.bow_blocked
+            && let Some((x, _)) = hover
+        {
             self.paint_bow(x);
             ui.ctx().request_repaint_after(BOW_EVERY);
         }
@@ -917,7 +927,9 @@ impl Studio {
             }
             t += step;
         }
-        if let Some(start) = self.paint.playing {
+        if self.paint.playing
+            && let Some(start) = self.audition.started()
+        {
             let x = (start.elapsed().as_secs_f32() / seconds.max(0.01)).min(1.);
             let x = from_norm(rect, (x, 0.)).x;
             painter.line_segment(
@@ -1004,9 +1016,8 @@ impl Studio {
             .into();
         let now = Instant::now();
         self.paint.bowed = Some(now);
-        self.paint.playing = None;
-        self.audio(AudioCommand::Audition(Some(slice)));
-        self.audition = Some((BOW_KEY.into(), now + Duration::from_millis(64)));
+        self.audition_oneshot(AuditionOwner::Paint, slice);
+        self.clear_paint_preview();
     }
 
     fn paint_welcome(&mut self, ui: &mut Ui, doc: &Arc<Document>) {

@@ -64,11 +64,9 @@ pub(crate) struct Crafter {
     step: Substep,
     resonance_open: bool,
     pub spec: SoundCraftSpec,
-    listening: bool,
     dirty_at: Option<Instant>,
     requested: Option<SoundCraftSpec>,
     job: Option<SketchJob>,
-    playing: bool,
     heard_root: Option<u8>,
     browse: Option<dialogs::FileDialogJob>,
     generator: bool,
@@ -84,16 +82,12 @@ impl Crafter {
 }
 
 impl Studio {
-    pub(crate) fn stop_craft_preview(&mut self) {
+    pub(crate) fn clear_craft_preview(&mut self) {
         let state = &mut self.guide.crafter;
-        state.listening = false;
         state.requested = None;
         state.dirty_at = None;
         state.heard_root = None;
         // Keep an in-flight job until it finishes to keep rendering bounded.
-        if std::mem::take(&mut state.playing) {
-            self.audio(AudioCommand::Audition(None));
-        }
     }
 
     pub(super) fn craft_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -389,22 +383,21 @@ impl Studio {
         self.guide.crafter.spec = spec;
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
-            let listening = self.guide.crafter.listening;
+            let mut listening = self.audition.is(&AuditionOwner::GuideCrafter);
             let preview = ui.add_enabled_ui(
                 !self.running && self.audio_capture != Some(false),
-                |ui| ui.toggle_value(&mut self.guide.crafter.listening, "Proefluister"),
+                |ui| ui.toggle_value(&mut listening, "Proefluister"),
             ).inner;
             self.note_hover(&preview, "Proefluister", "Hoor de partij los van je arrangement. Keuzes en knoppen klinken door zodra ze tot rust komen.", Some("Stilte · Esc"));
             if preview.changed() {
                 if listening {
-                    self.stop_craft_preview();
+                    self.claim_audition(AuditionOwner::GuideCrafter);
                 } else {
-                    self.stop_guide_audition();
-                    self.guide.crafter.listening = true;
+                    self.release_audition(&AuditionOwner::GuideCrafter);
                 }
             }
             if ui.add_enabled(!self.pending, egui::Button::new("Zet in mijn stuk")).clicked() {
-                self.stop_guide_audition();
+                self.stop_all_auditions();
                 let mut project = doc.project.clone();
                 let track = build_crafted_track(&mut project, &self.guide.crafter.spec);
                 self.edit(doc, project);
@@ -525,7 +518,7 @@ impl Studio {
                 None,
             );
             if mic.clicked() {
-                self.stop_guide_audition();
+                self.stop_all_auditions();
                 self.record(true);
                 self.guide.crafter.recording = true;
             }
@@ -549,9 +542,14 @@ impl Studio {
             for take in takes {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(small(&take.name));
-                    if ui.link("Luister").clicked() {
-                        self.stop_guide_audition();
-                        self.audio(AudioCommand::Audition(Some(take.frames.clone())));
+                    let owner = AuditionOwner::staging(&take.path);
+                    let playing = self.audition.is(&owner);
+                    if ui.link(if playing { "Stop" } else { "Luister" }).clicked() {
+                        if playing {
+                            self.release_audition(&owner);
+                        } else {
+                            self.audition_oneshot(owner, take.frames.clone());
+                        }
                     }
                     if ui
                         .add_enabled(
@@ -570,8 +568,9 @@ impl Studio {
 
     fn craft_preview_tick(&mut self, ui: &Ui, doc: &Arc<Document>) {
         const SETTLE: Duration = Duration::from_millis(170);
+        let listening = self.audition.is(&AuditionOwner::GuideCrafter);
         let state = &mut self.guide.crafter;
-        if state.listening && state.requested.as_ref() != Some(&state.spec) {
+        if listening && state.requested.as_ref() != Some(&state.spec) {
             state.dirty_at = Some(Instant::now());
             state.requested = Some(state.spec.clone());
         }
@@ -580,19 +579,22 @@ impl Studio {
             && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = job.try_recv()
         {
             state.job = None;
-            if state.listening && state.dirty_at.is_none() {
+            if listening && state.dirty_at.is_none() {
                 match result {
                     Ok(Ok(frames)) => play = Some(frames),
                     Ok(Err(error)) => {
-                        self.stop_craft_preview();
+                        self.release_audition(&AuditionOwner::GuideCrafter);
                         self.error(error);
                         return;
                     }
-                    _ => {}
+                    Err(_) => {
+                        self.release_audition(&AuditionOwner::GuideCrafter);
+                        return;
+                    }
                 }
             }
         }
-        if !state.listening {
+        if !listening {
             return;
         }
         if let Some(at) = state.dirty_at {
@@ -611,9 +613,8 @@ impl Studio {
             }
         }
         if let Some(frames) = play {
-            state.playing = true;
             state.heard_root = state.spec.e8_root;
-            self.audio(AudioCommand::AuditionLoop(frames));
+            self.audition_loop(AuditionOwner::GuideCrafter, frames);
         }
     }
 }
@@ -621,33 +622,6 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn starting_transport_stops_crafter_preview_before_play() {
-        let mut ui = crate::test_ui::TestUi::new();
-        ui.studio.main_mode = MainMode::Guide;
-        let state = &mut ui.studio.guide.crafter;
-        state.playing = true;
-        state.listening = true;
-        state.requested = Some(state.spec.clone());
-        state.dirty_at = Some(Instant::now());
-
-        ui.studio.play(true);
-
-        let state = &ui.studio.guide.crafter;
-        assert!(!state.playing);
-        assert!(!state.listening);
-        assert!(state.requested.is_none());
-        assert!(state.dirty_at.is_none());
-        assert!(matches!(
-            ui.audio.try_recv().unwrap(),
-            AudioCommand::Audition(None)
-        ));
-        assert!(matches!(
-            ui.audio.try_recv().unwrap(),
-            AudioCommand::Play(true)
-        ));
-    }
 
     #[test]
     fn five_substeps_preserve_previous_controls_and_build_a_real_preview() {

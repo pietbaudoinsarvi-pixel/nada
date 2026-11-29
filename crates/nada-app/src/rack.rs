@@ -809,7 +809,7 @@ Click to audition · Drop a sound to replace"
             if let Some(text) = cards::caption(&effect.kind) {
                 ui.label(small(text));
             }
-            if matches!(effect.kind.as_str(), "compressor" | "symbiosis" | "bridge") {
+            if spec(&effect.kind).is_some_and(|spec| spec.supports_sidechain()) {
                 self.sidechain(ui, doc, channel, i, effect.sidechain.as_deref());
             }
             let slot = Slot::Effect(i);

@@ -383,8 +383,9 @@ impl Studio {
                                 .on_hover_text(path.display().to_string())
                                 .clicked()
                             {
-                                self.send(Command::Open(path.clone()));
+                                self.open_document(path.clone());
                                 ui.close();
+                                break;
                             }
                         }
                     }
@@ -395,12 +396,10 @@ impl Studio {
                         let play = glyphs::icon_button(ui, Mark::Play, self.running, "Play · Space", 0.0);
                         self.note_hover(&play, "Play", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
-                            self.stop_kweek_audition();
                             self.play(!self.running);
                         }
                         let stop = glyphs::icon_button(ui, Mark::Stop, false, "Stop", 0.0);
                         if stop.clicked() {
-                            self.stop_kweek_audition();
                             self.transport_stop();
                         }
                         let silence = glyphs::button(ui, Mark::Stilte, "Stilte", false, 0.0);
@@ -417,8 +416,8 @@ impl Studio {
                             self.enter_stillness();
                         }
                     }
-                    if self.doc.is_none() && self.kweek.is_auditioning() && glyphs::button(ui, Mark::Stop, "Stop luisteren", false, 0.0).clicked() {
-                        self.stop_kweek_audition();
+                    if self.doc.is_none() && self.audition.is(&AuditionOwner::Kweek) && glyphs::button(ui, Mark::Stop, "Stop luisteren", false, 0.0).clicked() {
+                        self.release_audition(&AuditionOwner::Kweek);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.link("Instellingen").clicked() {
@@ -872,7 +871,7 @@ impl Studio {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (name, sound) in &doc.project.sounds {
-                        let playing = self.audition.as_ref().is_some_and(|(key, _)| key == name);
+                        let playing = self.audition.sound_name() == Some(name);
                         let seconds = doc.assets.waveform(name).map_or(0., |w| {
                             w.frames() as f64 / f64::from(nada_core::SAMPLE_RATE)
                         });
@@ -908,18 +907,11 @@ impl Studio {
                                 )
                                 .clicked()
                                 {
-                                    let audio = if playing {
-                                        None
-                                    } else {
-                                        doc.assets.sound_frames(name)
-                                    };
-                                    self.audition = audio.as_ref().map(|_| {
-                                        (
-                                            name.clone(),
-                                            Instant::now() + Duration::from_secs_f64(seconds),
-                                        )
-                                    });
-                                    self.audio(AudioCommand::Audition(audio));
+                                    if playing {
+                                        self.release_audition(&AuditionOwner::SoundLibrary);
+                                    } else if let Some(frames) = doc.assets.sound_frames(name) {
+                                        self.audition_library(name, frames);
+                                    }
                                 }
                                 let payload = SoundDrag(name.clone());
                                 let drag =
@@ -1219,8 +1211,8 @@ impl Studio {
                     }
                 }
                 for (i, take) in self.staged.iter().enumerate() {
-                    let key = format!("staged:{}", take.path.display());
-                    let playing = self.audition.as_ref().is_some_and(|(k, _)| *k == key);
+                    let owner = AuditionOwner::staging(&take.path);
+                    let playing = self.audition.is(&owner);
                     let seconds = take.frames.len() as f64 / f64::from(nada_core::SAMPLE_RATE);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.;
@@ -1233,9 +1225,7 @@ impl Studio {
                         )
                         .clicked()
                         {
-                            hear = Some(
-                                (!playing).then(|| (key.clone(), seconds, take.frames.clone())),
-                            );
+                            hear = Some((owner, (!playing).then(|| take.frames.clone())));
                         }
                         ui.label(strong(&take.name, 13.))
                             .on_hover_text(take.sound.prompt.as_deref().unwrap_or_default());
@@ -1254,30 +1244,26 @@ impl Studio {
                     });
                 }
             });
-        match hear {
-            Some(Some((key, seconds, frames))) => {
-                self.audition = Some((key, Instant::now() + Duration::from_secs_f64(seconds)));
-                self.audio(AudioCommand::Audition(Some(frames)));
+        if let Some((owner, frames)) = hear {
+            if let Some(frames) = frames {
+                self.audition_oneshot(owner, frames);
+            } else {
+                self.release_audition(&owner);
             }
-            Some(None) => {
-                self.audition = None;
-                self.audio(AudioCommand::Audition(None));
-            }
-            None => {}
         }
         if let Some(i) = keep {
             self.send(Command::Keep(self.staged[i].clone()));
         }
         if let Some(i) = discard {
             let take = self.staged.remove(i);
+            self.release_audition(&AuditionOwner::staging(&take.path));
             let _ = fs::remove_file(&take.path);
         }
         if discard_all {
-            for take in self.staged.drain(..) {
+            for take in std::mem::take(&mut self.staged) {
+                self.release_audition(&AuditionOwner::staging(&take.path));
                 let _ = fs::remove_file(&take.path);
             }
-            self.audio(AudioCommand::Audition(None));
-            self.audition = None;
         }
     }
 
@@ -2067,11 +2053,13 @@ impl Studio {
                 });
             if submit {
                 let path = PathBuf::from(dialog.path.trim());
-                self.send(match dialog.action {
-                    ProjectAction::New => Command::New(path),
-                    ProjectAction::Open => Command::Open(path),
-                    ProjectAction::SaveAs | ProjectAction::Export => Command::SaveAs(path),
-                });
+                match dialog.action {
+                    ProjectAction::Open => self.open_document(path),
+                    ProjectAction::New => self.send(Command::New(path)),
+                    ProjectAction::SaveAs | ProjectAction::Export => {
+                        self.send(Command::SaveAs(path));
+                    }
+                }
             } else if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.dialog = Some(dialog);
             }
