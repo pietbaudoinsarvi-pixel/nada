@@ -525,3 +525,8 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 106
 
 > laat alles nog een keer checken door 6.2 sol en check het daarna zelf nog een keer aan het eind
+
+### 107
+
+> also add standard western sounds to the percussion ok and your own percussion shots that dont exist yet
+> but also run through the guide mode yourself ok? wit dogfooding
