@@ -71,6 +71,16 @@ pub struct BansuriEngine {
 
 impl BansuriEngine {
     pub fn new() -> Self {
+        Self::with_air_delay(vec![0.0; AIR_DELAY_LEN])
+    }
+
+    pub(crate) fn clear(&mut self) {
+        let mut air_delay = std::mem::take(&mut self.air_delay);
+        air_delay.fill(0.0);
+        *self = Self::with_air_delay(air_delay);
+    }
+
+    fn with_air_delay(air_delay: Vec<f32>) -> Self {
         Self {
             active: false,
             held_stack: [0; 16],
@@ -96,7 +106,7 @@ impl BansuriEngine {
             bore_wood_bp: SvfMono::default(),
             bore_air_bp: SvfMono::default(),
             tube_adaa: AdAaTanh::default(),
-            air_delay: vec![0.0; AIR_DELAY_LEN],
+            air_delay,
             air_head: 0,
             room_lp: 0.0,
             tail_energy: 0.0,

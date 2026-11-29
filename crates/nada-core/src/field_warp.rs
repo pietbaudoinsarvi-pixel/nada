@@ -1029,6 +1029,38 @@ pub(crate) fn directed_edge_names(project: &Project) -> Vec<(String, String)> {
 }
 
 impl FieldWarpMatrix {
+    pub(crate) fn clear(&mut self) {
+        self.snap.fill([0.0; 2]);
+        self.aligned_dry.fill([0.0; 2]);
+        self.wet_delta.fill([0.0; 2]);
+        self.wet_mix_sum.fill(0.0);
+        for delay in &mut self.track_delay {
+            *delay = TrackDelay512::new();
+        }
+        for edge in &mut self.edges {
+            if let Some(warp) = &mut edge.spectral {
+                warp.host_in.fill([0.0; FFT_SIZE]);
+                warp.donor_in.fill([0.0; FFT_SIZE]);
+                warp.out_ring.fill([0.0; FFT_SIZE]);
+                warp.dry_delay.fill([0.0; FFT_SIZE]);
+                warp.prev_hm.fill([0.0; BINS]);
+                warp.pos = 0;
+                warp.hop_count = 0;
+                warp.gain_smooth = 1.0;
+                warp.was_active = false;
+            }
+            if let Some(gravity) = &mut edge.cadence {
+                gravity.delay_buf.fill([0.0; 2]);
+                gravity.delay_head = 0;
+                gravity.fast_env = 0.0;
+                gravity.slow_env = 0.0;
+                gravity.base_env = 0.015;
+                gravity.gate_smooth = 1.0;
+                gravity.delay_samples_smooth = 0.0;
+            }
+        }
+    }
+
     pub fn from_project(project: &Project) -> Self {
         let n = project.order.len();
         let gravity = project.field_gravity.clamp(0.0, 1.0);

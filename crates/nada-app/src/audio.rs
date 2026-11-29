@@ -23,6 +23,7 @@ use std::{
 pub enum AudioCommand {
     Engine(Box<Engine>, bool),
     Play(bool),
+    Panic,
     Seek(f64),
     Loop(Option<Range<f64>>),
     Select(Option<String>),
@@ -325,6 +326,15 @@ impl Audio {
                     }
                     self.playing = play;
                 }
+            }
+            AudioCommand::Panic => {
+                if let Some(live) = &mut self.live {
+                    live.panic()?;
+                }
+                self.playing = false;
+                self.held.clear();
+                self.monitor = false;
+                self.monitor_input = None;
             }
             AudioCommand::Seek(beat) => {
                 if let Some(live) = &mut self.live {

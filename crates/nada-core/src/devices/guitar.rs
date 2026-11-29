@@ -109,6 +109,37 @@ pub struct GuitarParams {
     pub grit: f32,
 }
 
+impl GuitarParams {
+    fn sanitized(self) -> Self {
+        let limit = |value: f32, low: f32, high: f32, fallback: f32| {
+            if value.is_finite() {
+                value.clamp(low, high)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            pick_pos: limit(self.pick_pos, 0.05, 0.5, 0.22),
+            twang: limit(self.twang, 0.0, 1.0, 0.55),
+            ring: limit(self.ring, 0.0, 1.0, 0.35),
+            damping: limit(self.damping, 0.0, 1.0, 0.32),
+            body_res: limit(self.body_res, 0.0, 1.0, 0.45),
+            decay_ms: limit(self.decay_ms, 150.0, 8000.0, 2400.0),
+            cutoff_hz: limit(self.cutoff_hz, 200.0, 18000.0, 9500.0),
+            stereo_width: limit(self.stereo_width, 0.0, 1.0, 0.42),
+            strum_ms: limit(self.strum_ms, 0.0, 80.0, 20.0),
+            grit: limit(self.grit, 0.0, 1.0, 0.0),
+            ..self
+        }
+    }
+}
+
+impl GuitarStyle {
+    fn is_emo(self) -> bool {
+        matches!(self, Self::MidwestEmo | Self::EmoDrive)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct PendingPluck {
     active: bool,
@@ -200,6 +231,16 @@ struct StringVoice {
 
 impl StringVoice {
     fn new(seed: u32) -> Self {
+        Self::with_delay(seed, vec![0.0; MAX_DELAY])
+    }
+
+    fn clear(&mut self) {
+        let mut delay = std::mem::take(&mut self.delay);
+        delay.fill(0.0);
+        *self = Self::with_delay(self.rng, delay);
+    }
+
+    fn with_delay(seed: u32, delay: Vec<f32>) -> Self {
         Self {
             active: false,
             held: false,
@@ -212,7 +253,7 @@ impl StringVoice {
             velocity: 0.0,
             pan: 0.0,
             upstroke: false,
-            delay: vec![0.0; MAX_DELAY],
+            delay,
             head: 0,
             base_period: 218.0,
             lp_state: 0.0,
@@ -580,6 +621,14 @@ impl StringVoice {
             self.burst_left -= 1;
         }
 
+        // The tip displaces the bridge as well as the string. Its short bipolar
+        // pulse excites the body without adding sustained noise or a DC offset.
+        let thump = if params.style.is_emo() && self.age < 288 {
+            let t = self.age as f32 / 288.0;
+            (TAU * t).sin() * (1.0 - t).powi(2) * (0.045 * self.velocity * params.body_res)
+        } else {
+            0.0
+        };
         let raw = dc_out + pick_transient;
 
         // 9. True 2nd-order Magnetic Pickup RLC Lowpass Resonance + Woody Body Mode (mono SVFs!)
@@ -587,14 +636,14 @@ impl StringVoice {
             GuitarStyle::MidwestEmo => (
                 245.0,
                 1.6,
-                3100.0 + 950.0 * params.twang,
-                2.0 + 0.95 * params.twang,
+                2500.0 + 900.0 * params.twang,
+                0.92 + 0.45 * params.twang,
             ),
             GuitarStyle::EmoDrive => (
                 205.0,
                 1.45,
-                2250.0 + 680.0 * params.twang,
-                1.65 + 0.65 * params.twang,
+                2150.0 + 750.0 * params.twang,
+                0.88 + 0.42 * params.twang,
             ),
             GuitarStyle::WarmBass => (
                 112.0,
@@ -609,9 +658,13 @@ impl StringVoice {
                 1.8 + 0.8 * params.twang,
             ),
         };
-        let (_, body_bp, _) = self.body_svf.process(raw, body_hz, body_q);
         let (pickup_lp, _, _) = self.pickup_svf.process(raw, pickup_fr, pickup_q);
-        let voiced = pickup_lp + body_bp * (0.42 * params.body_res);
+        let voiced = if params.style.is_emo() {
+            pickup_lp + thump
+        } else {
+            let (_, body_bp, _) = self.body_svf.process(raw, body_hz, body_q);
+            pickup_lp + body_bp * (0.42 * params.body_res)
+        };
 
         let cut = params.cutoff_hz.clamp(220.0, 16500.0);
         let (filtered, _, _) = self.tone_svf.process(voiced, cut, 0.72);
@@ -733,10 +786,68 @@ impl SympatheticBank {
     }
 }
 
+// A semi-hollow radiating body and two short, feed-forward room reflections.
+const ROOM_FRAMES: usize = 640;
+
+struct GuitarBody {
+    modes: [[SvfMono; 3]; 2],
+    room: [Frame; ROOM_FRAMES],
+    head: usize,
+    low: Frame,
+    phase: f32,
+}
+
+impl Default for GuitarBody {
+    fn default() -> Self {
+        Self {
+            modes: Default::default(),
+            room: [[0.0; 2]; ROOM_FRAMES],
+            head: 0,
+            low: [0.0; 2],
+            phase: 0.0,
+        }
+    }
+}
+
+impl GuitarBody {
+    fn process(&mut self, input: Frame, body: f32, width: f32) -> Frame {
+        let mut out = input;
+        self.phase = (self.phase + TAU * 0.44 / RATE) % TAU;
+        let (slow, offset) = self.phase.sin_cos();
+        for (ch, drift) in [slow, offset].into_iter().enumerate() {
+            let mut wood = 0.0;
+            for (mode, (hz, q, gain)) in self.modes[ch].iter_mut().zip([
+                (115.0, 2.1, 0.48),
+                (235.0, 2.8, 0.34),
+                (460.0, 2.2, 0.20),
+            ]) {
+                wood += gain * mode.process(input[ch], hz, q).1;
+            }
+            let dry = (input[ch] + body * wood).clamp(-8.0, 8.0);
+            self.low[ch] = zap(self.low[ch] + 0.27 * (dry - self.low[ch]));
+            self.room[self.head][ch] = self.low[ch];
+
+            // Staggered 7.4 and 12.6 ms reflections, with less than 0.17 ms of drift.
+            let tap = [355.0, 605.0][ch] + 8.0 * width * drift;
+            let early = (self.head + ROOM_FRAMES - tap as usize) % ROOM_FRAMES;
+            let late = (early + ROOM_FRAMES - 1) % ROOM_FRAMES;
+            let read = |i: usize| 0.34 * self.room[i][ch] + 0.66 * self.room[i][1 - ch];
+            let reflected = read(early) + tap.fract() * (read(late) - read(early));
+            // Mild asymmetry adds even harmonics and the soft knee adds odd harmonics.
+            let x = dry + (0.23 * width) * reflected;
+            let biased = x + 0.12 * x * x / (1.0 + x * x);
+            out[ch] = zap(biased / (1.0 + 0.17 * biased * biased).sqrt());
+        }
+        self.head = (self.head + 1) % ROOM_FRAMES;
+        out
+    }
+}
+
 pub struct GuitarEngine {
     voices: Vec<StringVoice>,
     pending: [PendingPluck; PENDING_CAP],
     sympathetic: SympatheticBank,
+    body: GuitarBody,
     last_params: GuitarParams,
     serial: u32,
     rng: u32,
@@ -750,6 +861,27 @@ pub struct GuitarEngine {
 }
 
 impl GuitarEngine {
+    pub(crate) fn clear(&mut self) {
+        self.voices.iter_mut().for_each(StringVoice::clear);
+        self.pending.fill(PendingPluck::default());
+        self.body = GuitarBody::default();
+        for line in &mut self.sympathetic.lines {
+            line.fill(0.0);
+        }
+        self.sympathetic.frac_x = [0.0; 4];
+        self.sympathetic.frac_y = [0.0; 4];
+        self.sympathetic.lp = [0.0; 4];
+        self.sympathetic.hpf_x = 0.0;
+        self.sympathetic.hpf_y = 0.0;
+        self.held_keys = 0;
+        self.sustain_down = false;
+        self.pitch_bend_semi = 0.0;
+        self.pitch_bend_smooth = 0.0;
+        self.grit_adaa = Default::default();
+        self.grit_dc_x = [0.0; 2];
+        self.grit_dc_y = [0.0; 2];
+    }
+
     pub fn new() -> Self {
         Self {
             voices: (0..VOICES)
@@ -757,6 +889,7 @@ impl GuitarEngine {
                 .collect(),
             pending: [PendingPluck::default(); PENDING_CAP],
             sympathetic: SympatheticBank::new(),
+            body: GuitarBody::default(),
             last_params: GuitarParams {
                 style: GuitarStyle::MidwestEmo,
                 pick_pos: 0.22,
@@ -792,7 +925,7 @@ impl GuitarEngine {
     }
 
     pub fn set_pitch_bend(&mut self, semitones: f64) {
-        self.pitch_bend_semi = (semitones as f32).clamp(-24.0, 24.0);
+        self.pitch_bend_semi = zap(semitones as f32).clamp(-24.0, 24.0);
     }
 
     pub fn set_sustain(&mut self, down: bool) {
@@ -874,11 +1007,15 @@ impl GuitarEngine {
         velocity: f32,
         params: &GuitarParams,
     ) {
+        let params = &params.sanitized();
+        let cents = zap(cents).clamp(-1200.0, 1200.0);
+        let velocity = zap(velocity).clamp(0.0, 1.0);
+        if pitch > 127 || velocity == 0.0 {
+            return;
+        }
         self.last_params = *params;
         self.serial = self.serial.wrapping_add(1);
-        if pitch < 128 {
-            self.held_keys |= 1u128 << pitch;
-        }
+        self.held_keys |= 1u128 << pitch;
         // Dynamically retune open-string sympathetic halo to the played chord root!
         self.sympathetic.tune_to_root(pitch);
 
@@ -967,6 +1104,7 @@ impl GuitarEngine {
     }
 
     pub fn render_frame(&mut self, params: &GuitarParams) -> Frame {
+        let params = &params.sanitized();
         self.last_params = *params;
         for i in 0..PENDING_CAP {
             if self.pending[i].active {
@@ -1003,6 +1141,9 @@ impl GuitarEngine {
         }
         let halo = self.sympathetic.process(sum, params.ring);
         let mut out = [sum[0] + halo[0], sum[1] + halo[1]];
+        if params.style.is_emo() {
+            out = self.body.process(out, params.body_res, params.stereo_width);
+        }
 
         // Anti-aliased 1st-order ADAA asymmetric pre-amp grit (zero aliasing, rich chord intermod).
         let grit = params.grit.clamp(0.0, 1.0);
@@ -1020,7 +1161,7 @@ impl GuitarEngine {
                 *sample = x * (1.0 - grit) + compensated * grit;
             }
         }
-        out
+        out.map(|sample| zap(sample).clamp(-3.0, 3.0))
     }
 }
 

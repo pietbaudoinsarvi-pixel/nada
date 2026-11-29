@@ -111,6 +111,58 @@ pub fn chimaera_faces_morph(
     out
 }
 
+/// Render up to one second of a pitched acoustic carrier for offline Chimera analysis.
+/// A 48 kHz recording lends its envelope over the shared duration.
+pub fn organic_acoustic_texture(sample: Option<&[Frame]>, root_note: u8) -> Vec<Frame> {
+    use crate::devices::guitar::{GuitarEngine, GuitarParams, GuitarStyle, GuitarVoicing};
+
+    let sample = sample.filter(|audio| !audio.is_empty());
+    let mut guitar = GuitarEngine::new();
+    let params = GuitarParams {
+        style: GuitarStyle::MidwestEmo,
+        voicing: GuitarVoicing::Single,
+        pick_pos: 0.32,
+        twang: 0.26,
+        ring: 0.37,
+        damping: 0.38,
+        body_res: 0.84,
+        decay_ms: 2200.0,
+        cutoff_hz: 5200.0,
+        stereo_width: 0.45,
+        strum_ms: 0.0,
+        grit: 0.0,
+    };
+    let root_note = root_note.clamp(36, 84);
+    guitar.note_on_with_params(root_note, 0.0, 0.72, &params);
+    // A lightly struck octave string adds the paired-string color to the wood carrier.
+    if sample.is_none() {
+        guitar.note_on_with_params(root_note + 12, 0.0, 0.40, &params);
+    }
+    let frames = SAMPLE_RATE as usize;
+    let carrier: Vec<_> = (0..frames)
+        .map(|i| {
+            if i == frames * 3 / 4 {
+                guitar.note_off(root_note);
+                guitar.note_off(root_note + 12);
+            }
+            guitar.render_frame(&params)
+        })
+        .collect();
+    if let Some(recording) = sample {
+        return chimaera_faces_morph(recording, &carrier, 8);
+    }
+    let wood: Vec<_> = carrier
+        .iter()
+        .scan([0.0; 2], |low, frame| {
+            for ch in 0..2 {
+                low[ch] += 0.17 * (frame[ch] - low[ch]);
+            }
+            Some(*low)
+        })
+        .collect();
+    chimaera_faces_morph(&wood, &carrier, 5)
+}
+
 pub(crate) fn face_band_position(hz: f32, bands: usize) -> f32 {
     let lo = 40.0;
     let span = (SAMPLE_RATE as f32 / (2.0 * lo)).log2();

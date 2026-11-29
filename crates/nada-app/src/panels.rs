@@ -420,16 +420,14 @@ impl Studio {
                     ui,
                     Glyph::Stop,
                     false,
-                    "Stop · press again to return to 0:00",
+                    "Stop · press again to silence all sound and return to 0:00",
                 )
                 .clicked()
                 {
-                    if self.running {
-                        self.play(false);
-                    } else {
-                        self.locate(0.);
-                        self.timeline_scroll.x = 0.;
-                    }
+                    self.transport_stop();
+                }
+                if ui.small_button("■ Stilte").on_hover_text("All Sound Off · Esc").clicked() {
+                    self.panic_silence();
                 }
                 let recording = self.take.is_some() || self.audio_capture == Some(false);
                 if glyph_button(

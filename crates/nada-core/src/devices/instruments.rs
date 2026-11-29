@@ -171,6 +171,22 @@ pub(crate) struct Instrument {
 }
 
 impl Instrument {
+    pub(crate) fn clear(&mut self) {
+        self.voices.fill(Voice::default());
+        self.sustain_down = false;
+        self.previous_ratio = None;
+        self.pitch_bend = Ramp::new(0.0);
+        match &mut self.kind {
+            Kind::Texture(clouds, _) => clouds.fill(Cloud::default()),
+            Kind::Chimera(engine) => engine.clear(),
+            Kind::Kala(engine) => **engine = KalaEngine::new(),
+            Kind::Guitar(engine) => engine.clear(),
+            Kind::Bansuri(engine) => engine.clear(),
+            Kind::Kit(engine) => engine.clear(),
+            Kind::Sampler(..) | Kind::Drums(..) | Kind::Synth => {}
+        }
+    }
+
     /// Allocate voices and grain slots on the control thread.
     pub(crate) fn new(
         kind: &str,

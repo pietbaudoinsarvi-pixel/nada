@@ -178,6 +178,11 @@ struct Ring {
 }
 
 impl Ring {
+    fn clear(&mut self) {
+        self.data.fill([0.0; 2]);
+        self.head = 0;
+    }
+
     fn new(frames: usize) -> Self {
         Self {
             data: vec![[0.; 2]; frames].into_boxed_slice(),
@@ -315,6 +320,19 @@ pub struct MemoryProcessor {
 }
 
 impl MemoryProcessor {
+    pub(crate) fn clear(&mut self) {
+        self.ring.clear();
+        self.diffuse.clear();
+        self.analysis = Default::default();
+        self.average = [0.0; 4];
+        self.crest = [0.0; 4];
+        self.fast = [0.0; 4];
+        self.previous = [0.0; 2];
+        self.novelty = 0.0;
+        self.tone = [0.0; 2];
+        self.presence = [0.0; 2];
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sample_rate = rate(sample_rate);
         let diffuse_delay = (sample_rate * 0.0091) as usize;
@@ -547,6 +565,16 @@ pub struct GravityProcessor {
 }
 
 impl GravityProcessor {
+    pub(crate) fn clear(&mut self) {
+        self.filters = from_fn(|_| Crossover::default());
+        self.phase_match = Default::default();
+        for planet in &mut self.planets {
+            planet.energy = 0.0;
+            planet.air = [0.0; 2];
+            planet.line.clear();
+        }
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sample_rate = rate(sample_rate);
         Self {
@@ -1128,6 +1156,20 @@ pub struct MirrorProcessor {
 }
 
 impl MirrorProcessor {
+    pub(crate) fn clear(&mut self) {
+        self.ring.clear();
+        for fold in &mut self.folds {
+            fold.capture.fill([0.0; 2]);
+            fold.length = 0;
+        }
+        self.fast = 0.0;
+        self.slow = 0.0;
+        self.armed = true;
+        self.onset_wait = 0;
+        self.rolling_wait = 0;
+        self.hilbert = Hilbert::default();
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sample_rate = rate(sample_rate);
         let max_frames = (sample_rate * 1.6).ceil() as usize;
@@ -1344,6 +1386,24 @@ pub struct SymbiosisProcessor {
 }
 
 impl SymbiosisProcessor {
+    pub(crate) fn clear(&mut self) {
+        self.fallback.clear();
+        self.fallback_tone = [0.0; 2];
+        self.external = [0.0; 2];
+        self.host_level = 0.0;
+        self.side_level = 0.0;
+        self.side_slow = 0.0;
+        self.strike = 0.0;
+        self.pitch = PitchEstimate::new(self.sample_rate);
+        self.strings = Modes::new(
+            self.sample_rate,
+            [145., 217.5, 291., 389.],
+            [18., 26., 37., 45.],
+        );
+        self.formants = Modes::new(self.sample_rate, [520., 1230.], [2.5, 3.5]);
+        self.bite = Filter::default();
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sample_rate = rate(sample_rate);
         let fallback_delay = (0.073 * sample_rate) as usize;

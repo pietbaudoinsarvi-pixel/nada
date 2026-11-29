@@ -87,8 +87,7 @@ fn ear(hz: f32) -> f32 {
     a * a
 }
 
-/// The fifteen built-in sounds Chimera knows without external audio: eight procedural
-/// archetypes plus seven spectral DNAs distilled from real Audio-LLM studio recordings.
+/// Chimera’s built-in sounds include procedural bodies and DNA distilled from studio recordings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Archetype {
     BowedGlass,
@@ -106,10 +105,11 @@ pub enum Archetype {
     SadnessPiano,
     BreathVoice,
     ShamisenPluck,
+    WoodContact,
 }
 
 impl Archetype {
-    pub const ALL: [Archetype; 15] = [
+    pub const ALL: [Archetype; 16] = [
         Archetype::BowedGlass,
         Archetype::ThroatChoir,
         Archetype::BronzeReed,
@@ -125,6 +125,7 @@ impl Archetype {
         Archetype::SadnessPiano,
         Archetype::BreathVoice,
         Archetype::ShamisenPluck,
+        Archetype::WoodContact,
     ];
 
     pub fn name(self) -> &'static str {
@@ -144,6 +145,7 @@ impl Archetype {
             Archetype::SadnessPiano => "Sadness Piano",
             Archetype::BreathVoice => "Breath Voice",
             Archetype::ShamisenPluck => "Shamisen Pluck",
+            Archetype::WoodContact => "Wood Contact",
         }
     }
 
@@ -165,6 +167,7 @@ impl Archetype {
             Archetype::SadnessPiano => "sadness_piano",
             Archetype::BreathVoice => "breath_voice",
             Archetype::ShamisenPluck => "shamisen_pluck",
+            Archetype::WoodContact => "wood_contact",
         }
     }
 
@@ -174,12 +177,10 @@ impl Archetype {
 
     /// The shared, analysed DNA of this archetype, built once per process.
     pub fn dna(self) -> Arc<TimbreDna> {
-        static ALL: std::sync::OnceLock<Vec<Arc<TimbreDna>>> = std::sync::OnceLock::new();
-        ALL.get_or_init(|| {
-            Self::ALL
-                .map(|a| Arc::new(TimbreDna::archetype(a)))
-                .to_vec()
-        })[self as usize]
+        static DNA: [std::sync::OnceLock<Arc<TimbreDna>>; Archetype::ALL.len()] =
+            [const { std::sync::OnceLock::new() }; Archetype::ALL.len()];
+        DNA[self as usize]
+            .get_or_init(|| Arc::new(TimbreDna::archetype(self)))
             .clone()
     }
 }
@@ -415,6 +416,11 @@ impl TimbreDna {
             Archetype::SadnessPiano => super::distilled_dna::SADNESS_PIANO.unpack(),
             Archetype::BreathVoice => super::distilled_dna::BREATH_VOICE.unpack(),
             Archetype::ShamisenPluck => super::distilled_dna::SHAMISEN_PLUCK.unpack(),
+            Archetype::WoodContact => Self::from_audio(
+                name,
+                &crate::neural_latent::organic_acoustic_texture(None, 57),
+                Some(220.0),
+            ),
         }
     }
 
@@ -1629,6 +1635,19 @@ impl Default for ChimeraEngine {
 }
 
 impl ChimeraEngine {
+    pub(crate) fn clear(&mut self) {
+        self.voices.fill_with(Voice::idle);
+        self.noise.first.fill([0.0; NOISE_BANDS]);
+        self.noise.second.fill([0.0; NOISE_BANDS]);
+        self.noise.tone = Svf::default();
+        self.noise.gain.fill(0.0);
+        self.noise.step.fill(0.0);
+        self.noise.awake = false;
+        self.bend = Ramp::new(0.0);
+        self.pedal = false;
+        self.last_note = None;
+    }
+
     /// An engine with Bowed Glass, Throat Choir, Plucked Membrane and Vapor Brass on
     /// corners A to D.
     pub fn new() -> Self {
@@ -2118,7 +2137,7 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_archetypes_produce_distinct_musical_spectra() {
+    fn all_archetypes_produce_distinct_musical_spectra() {
         let params = ChimeraParams::default();
         let mut sounds = Vec::new();
         for archetype in Archetype::ALL {

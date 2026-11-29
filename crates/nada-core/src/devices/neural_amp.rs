@@ -582,6 +582,27 @@ enum InferenceState {
 }
 
 impl NamInstance {
+    fn clear(&mut self) {
+        match (&self.model.network, &mut self.state) {
+            (Network::WaveNet(..), InferenceState::WaveNet(state)) => {
+                for history in state.groups.iter_mut().flatten() {
+                    history.samples.fill(0.0);
+                    history.write = 0;
+                }
+            }
+            (Network::Lstm(cells, _), InferenceState::Lstm(states)) => {
+                for (model, state) in cells.iter().zip(states) {
+                    let offset = state.input_hidden.len() - model.initial_hidden.len();
+                    state.input_hidden[..offset].fill(0.0);
+                    state.input_hidden[offset..].copy_from_slice(&model.initial_hidden);
+                    state.cell.copy_from_slice(&model.initial_cell);
+                    state.gates.fill(0.0);
+                }
+            }
+            _ => unreachable!("inference state always matches its model"),
+        }
+    }
+
     pub fn new(model: Arc<NamModel>) -> Self {
         let state = match &model.network {
             Network::WaveNet(groups, _) => InferenceState::WaveNet(WaveState::new(groups)),
@@ -1540,6 +1561,31 @@ enum AmpSlot {
 }
 
 impl AmpSlot {
+    fn clear(&mut self) {
+        match self {
+            Self::Nam {
+                instance,
+                align,
+                align_pos,
+            } => {
+                instance.clear();
+                align.fill(0.0);
+                *align_pos = 0;
+            }
+            Self::BuiltIn { core, os, .. } => {
+                core.hpf_x.fill(0.0);
+                core.hpf_y.fill(0.0);
+                core.miller_lp.fill(0.0);
+                core.grid_env.fill(0.0);
+                core.bright_lp = 0.0;
+                core.xfmr_lp = 0.0;
+                core.tape_hyst = 0.0;
+                core.gate_env = 0.0;
+                *os = Oversampler4x::default();
+            }
+        }
+    }
+
     fn new(model: Arc<NamModel>, sample_rate: f32) -> Self {
         if let Some(rig) = model.builtin {
             Self::BuiltIn {
@@ -1831,6 +1877,10 @@ pub struct NeuralAmpProcessor {
 }
 
 impl NeuralAmpProcessor {
+    pub(crate) fn clear(&mut self) {
+        self.channels.iter_mut().for_each(AmpChannel::clear);
+    }
+
     /// Prepare both stereo paths at the host rate. Built-in rigs run a 4x-oversampled
     /// multi-stage analog tube circuit + 128-tap dual-mic FIR cabinet IRs; external `.nam`
     /// captures run bit-exact native 48 kHz WaveNet/LSTM inference.
@@ -2101,6 +2151,8 @@ struct AmpChannel {
     dry_delay: [f32; OVERSAMPLE4X_LATENCY],
     dry_pos: usize,
     envelope: f32,
+    input_env: f32,
+    quiet_frames: u32,
     dc_input: f32,
     dc_output: f32,
     // Diffused stereo acoustic stage feedback (no metallic single-pitch comb!)
@@ -2130,6 +2182,37 @@ struct AmpChannel {
 }
 
 impl AmpChannel {
+    fn clear(&mut self) {
+        self.amp.a.clear();
+        if let Some(b) = &mut self.amp.b {
+            b.clear();
+        }
+        self.dry_delay.fill(0.0);
+        self.dry_pos = 0;
+        self.envelope = 0.0;
+        self.input_env = 0.0;
+        self.quiet_frames = u32::MAX;
+        self.dc_input = 0.0;
+        self.dc_output = 0.0;
+        self.feedback.fill(0.0);
+        self.feedback_pos = 0;
+        self.feedback_lp = 0.0;
+        self.feedback_hp_x = 0.0;
+        self.feedback_hp_y = 0.0;
+        for ap in [&mut self.fb_ap1, &mut self.fb_ap2] {
+            ap.buf.fill(0.0);
+            ap.pos = 0;
+        }
+        self.exc_lp = 0.0;
+        self.exc_env = 0.0;
+        self.cab_ring.fill(0.0);
+        self.cab_pos = 0;
+        self.cab_hp_state = BiquadState::default();
+        self.cab_thump_state = BiquadState::default();
+        self.tone_mid_state = BiquadState::default();
+        self.tone_lp = 0.0;
+    }
+
     fn new(
         ch_index: usize,
         a: &Arc<NamModel>,
@@ -2148,6 +2231,8 @@ impl AmpChannel {
             dry_delay: [0.0; OVERSAMPLE4X_LATENCY],
             dry_pos: 0,
             envelope: 0.0,
+            input_env: 0.0,
+            quiet_frames: u32::MAX,
             dc_input: 0.0,
             dc_output: 0.0,
             feedback: vec![0.0; (fb_s * sample_rate).round().max(16.0) as usize],
@@ -2202,6 +2287,17 @@ impl AmpChannel {
 
     fn process(&mut self, input: f32, params: &Controls, dsp: &DspCoefficients) -> f32 {
         let dry_now = bounded(input, STATE_LIMIT);
+        self.quiet_frames = if dry_now == 0.0 {
+            self.quiet_frames.saturating_add(1)
+        } else {
+            0
+        };
+        // A capture can have its own recurrent state or DC offset. After
+        // sustained digital silence, close its speaker even if that state persists.
+        let t = (self.quiet_frames.saturating_sub(dsp.silence_fade_start) as f32
+            * dsp.silence_fade_step)
+            .min(1.0);
+        let speaker_gate = 1.0 - t * t * (3.0 - 2.0 * t);
         let dry_aligned = if self.has_oversampling {
             let out = self.dry_delay[self.dry_pos];
             self.dry_delay[self.dry_pos] = dry_now;
@@ -2212,14 +2308,24 @@ impl AmpChannel {
         };
 
         let driven = bounded(dry_now * params.input_gain, STATE_LIMIT);
-        // Diffused acoustic guitar-to-amp feedback loop (bandpassed 90..2300 Hz + 2x Schroeder AP)
+        // Only the instrument drives this detector. The loop lives on the normalized
+        // speaker side so neither a capture nor a series route can multiply its gain.
+        let level = dry_now.abs().min(1.0);
+        let speed = if level > self.input_env {
+            dsp.input_attack
+        } else {
+            dsp.input_release
+        };
+        self.input_env = zap(lerp(self.input_env, level, speed));
+        let t = ((self.input_env - 0.0005) / (0.015 - 0.0005)).clamp(0.0, 1.0);
+        let gate = t * t * (3.0 - 2.0 * t);
+        // Diffused stage reflections, bandpassed 90..2300 Hz.
         let delayed = self.feedback[self.feedback_pos];
         let diffused = self.fb_ap2.process(self.fb_ap1.process(delayed));
         self.feedback_lp = bounded(lerp(self.feedback_lp, diffused, dsp.damping), 1.0);
         let fb_hp = zap(self.feedback_lp - self.feedback_hp_x + 0.988 * self.feedback_hp_y);
         self.feedback_hp_x = self.feedback_lp;
         self.feedback_hp_y = fb_hp;
-        let driven = driven + 1.65 * params.feedback * fb_hp;
 
         let level = driven.abs();
         let speed = if level > self.envelope {
@@ -2236,6 +2342,7 @@ impl AmpChannel {
         );
         self.dc_input = neural;
         self.dc_output = dc;
+        let dc = dc + 0.97 * params.feedback * gate * speaker_gate * fb_hp;
         self.feedback[self.feedback_pos] = soft_saturate(dc);
         self.feedback_pos += 1;
         if self.feedback_pos == self.feedback.len() {
@@ -2310,13 +2417,17 @@ impl AmpChannel {
         let tilt = stacked + 0.65 * params.tone * (stacked - 2.0 * self.tone_lp);
         // Phase-aligned 12-frame dry path across ALL mix values (including mix == 0) so DAW PDC
         // never comb-filters parallel tracks when mix is automated down to 0!
-        params.blend(dry_aligned, tilt)
+        params.blend(dry_aligned, tilt * speaker_gate)
     }
 }
 
 struct DspCoefficients {
     attack: f32,
     release: f32,
+    input_attack: f32,
+    input_release: f32,
+    silence_fade_start: u32,
+    silence_fade_step: f32,
     dc_pole: f32,
     damping: f32,
     tone: f32,
@@ -2335,6 +2446,10 @@ impl DspCoefficients {
             // Realistic tube rectifier sag timing (14 ms attack, 155 ms release)
             attack: 1.0 - (-1.0 / (rate * 0.014)).exp(),
             release: 1.0 - (-1.0 / (rate * 0.155)).exp(),
+            input_attack: 1.0 - (-1.0 / (rate * 0.006)).exp(),
+            input_release: 1.0 - (-1.0 / (rate * 0.280)).exp(),
+            silence_fade_start: (1.30 * rate).round() as u32,
+            silence_fade_step: 1.0 / (0.15 * rate),
             dc_pole: (-TAU * 12.0 / rate).exp(),
             damping: 1.0 - (-TAU * 2_200.0 / rate).exp(),
             tone: 1.0 - (-TAU * 980.0 / rate).exp(),
@@ -3097,6 +3212,158 @@ mod tests {
         }
         assert_eq!(ALLOC_CALLS.replace(None), Some(0));
         black_box((mono, block));
+    }
+
+    #[test]
+    fn panic_silences_arrangement_sustain_pending_strums_and_effects_without_heap_activity() {
+        use crate::project::{Clip, Device, NoteClip, Project, Setting, Track};
+        use std::path::Path;
+
+        let mut p = Project::default();
+        let mut add = |name: &str, track: Track| {
+            p.order.push(name.into());
+            p.tracks.insert(name.into(), track);
+        };
+        add(
+            "guitar",
+            Track {
+                instrument: Some(Device {
+                    kind: "guitar".into(),
+                    params: [
+                        ("voicing".into(), Setting::Choice("facgce_maj9".into())),
+                        ("strum_ms".into(), Setting::Number(80.0)),
+                    ]
+                    .into(),
+                    ..Device::default()
+                }),
+                clips: vec![Clip::Notes(NoteClip {
+                    length_beats: 4.0,
+                    notes: "0 F3 4 0.8".into(),
+                    ..NoteClip::default()
+                })],
+                fx: [
+                    "neural_amp",
+                    "bridge",
+                    "delay",
+                    "reverb",
+                    "memory",
+                    "mirror",
+                    "gravity",
+                    "erosion",
+                    "symbiosis",
+                    "modulation",
+                    "width",
+                    "compressor",
+                    "saturation",
+                    "limiter",
+                    "eq",
+                    "filter",
+                ]
+                .map(|kind| Device {
+                    name: Some(kind.into()),
+                    kind: kind.into(),
+                    params: match kind {
+                        "neural_amp" => [("feedback".into(), Setting::Number(0.92))].into(),
+                        "delay" => [
+                            ("time_ms".into(), Setting::Number(80.0)),
+                            ("mix".into(), Setting::Number(0.38)),
+                        ]
+                        .into(),
+                        "reverb" => [("shimmer".into(), Setting::Number(0.25))].into(),
+                        _ => Default::default(),
+                    },
+                    ..Device::default()
+                })
+                .into(),
+                ..Track::default()
+            },
+        );
+        add(
+            "silent",
+            Track {
+                instrument: Some(Device {
+                    kind: "synth".into(),
+                    ..Device::default()
+                }),
+                gain_db: -60.0,
+                mute: true,
+                ..Track::default()
+            },
+        );
+        p.master.fx.push(Device {
+            name: Some("reverb".into()),
+            kind: "reverb".into(),
+            params: [("mix".into(), Setting::Number(0.24))].into(),
+            ..Device::default()
+        });
+        p.master.automation.insert(
+            "fx.reverb.freeze".into(),
+            vec![(0.0, Setting::Switch(false)), (0.48, Setting::Switch(true))],
+        );
+        let mut engine = crate::Engine::prepare(&p, Path::new("."), None).unwrap();
+        let mut block = [[0.0; 2]; 16_384];
+        engine.render_transport(&mut block, true);
+        assert!(block.iter().any(|f| f[0].abs() > 0.02));
+        engine.sustain(0, true);
+        engine.note(0, 57, Some(0.92));
+        engine.render_transport(&mut block[..512], true);
+        engine.note(0, 57, None);
+        // Queue a second strum after a sustained key, then stop before the queued strings fire.
+        engine.note(0, 64, Some(0.9));
+        let last = block[511];
+        ALLOC_CALLS.set(Some(0));
+        engine.panic_silence();
+        engine.render_transport(&mut block, false);
+        assert_eq!(ALLOC_CALLS.replace(None), Some(0));
+        assert_eq!(block[0], last);
+        assert!(block[480..].iter().all(|f| *f == [0.0; 2]));
+
+        // Wake DSP with a muted note to prove the old graph was actually cleared.
+        engine.note(1, 60, Some(0.5));
+        engine.render_transport(&mut block, false);
+        let peak = block.iter().flatten().map(|x| x.abs()).fold(0.0, f32::max);
+        assert!(
+            peak < 1e-5,
+            "old voice or effect returned after Panic: {peak}"
+        );
+    }
+
+    #[test]
+    fn high_gain_feedback_is_quiet_after_the_input_ends_at_max_feedback() {
+        for (route, feedback) in [
+            (CrossRoute::Parallel, 0.08),
+            (CrossRoute::Series, 0.08),
+            (CrossRoute::Parallel, 0.92),
+            (CrossRoute::Series, 0.92),
+            (CrossRoute::RingCross, 0.92),
+        ] {
+            let mut amp = NeuralAmpProcessor::new(
+                DEFAULT_RATE,
+                builtin_model(BuiltInRig::HighGainWaveNet),
+                Some(builtin_model(BuiltInRig::BrokenSilicon)),
+            );
+            let params = NeuralAmpParams {
+                route,
+                feedback,
+                input_db: 12.0,
+                morph: 0.42,
+                mutate: 0.11,
+                ..Default::default()
+            };
+            for i in 0..9600 {
+                let t = TAU * i as f32 / DEFAULT_RATE;
+                let chord = 0.25 * ((t * 175.0).sin() + (t * 220.0).sin() + (t * 261.6).sin());
+                amp.process_frame([chord; 2], &params);
+            }
+            let mut peak = 0.0_f32;
+            for i in 0..84_000 {
+                let frame = amp.process_frame([0.0; 2], &params);
+                if i >= 72_000 {
+                    peak = peak.max(frame[0].abs()).max(frame[1].abs());
+                }
+            }
+            assert!(peak < 1e-4, "{route:?}, feedback {feedback}: {peak}");
+        }
     }
 
     #[test]

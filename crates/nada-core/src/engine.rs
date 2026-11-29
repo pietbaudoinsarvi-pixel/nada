@@ -47,6 +47,11 @@ struct DelayLine {
     head: usize,
 }
 impl DelayLine {
+    fn clear(&mut self) {
+        self.buf.fill([0.0; 2]);
+        self.head = 0;
+    }
+
     fn new(frames: usize) -> Self {
         Self {
             buf: vec![[0.; 2]; frames],
@@ -379,6 +384,20 @@ struct Routing<'a> {
 }
 
 impl Strip {
+    fn clear_audio(&mut self) {
+        if let Some(inst) = &mut self.instrument {
+            inst.dsp.clear();
+        }
+        for effect in &mut self.effects {
+            effect.dsp.clear();
+        }
+        self.bypass_delay.iter_mut().for_each(DelayLine::clear);
+        self.detector_pdc.iter_mut().for_each(DelayLine::clear);
+        if let Some(depth) = &mut self.depth {
+            depth.low = [0.0; 2];
+        }
+    }
+
     fn bus(bus: &Bus, routing: &Routing, base_latency: usize) -> Result<Self, String> {
         Self::new(
             None,
@@ -1366,6 +1385,8 @@ pub struct Engine {
     arrangement_end: u64,
     range_end: Option<u64>,
     range_stopped: bool,
+    panic_idle: bool,
+    master_cut: Declick,
 }
 
 impl Engine {
@@ -1528,6 +1549,8 @@ impl Engine {
             arrangement_end: end.unwrap_or(0),
             range_end: None,
             range_stopped: false,
+            panic_idle: false,
+            master_cut: Declick::default(),
             dry: vec![[0.; 2]; track_count],
             peaks: vec![[0.; 2]; track_count],
             rms_sq: vec![[0.; 2]; track_count],
@@ -1570,6 +1593,7 @@ impl Engine {
     pub(crate) fn note(&mut self, track: usize, pitch: u8, velocity: Option<f64>) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
             if let Some(v) = velocity {
+                self.panic_idle = false;
                 inst.dsp
                     .note_on(pitch, 0.0, v, u64::MAX, &inst.values, &self.roots, None);
             } else {
@@ -1579,6 +1603,7 @@ impl Engine {
     }
     pub(crate) fn drop_stone(&mut self, track: usize, x: f32, y: f32, velocity: f32) {
         if let Some(inst) = &mut self.sources[track].strip.instrument {
+            self.panic_idle = false;
             inst.dsp.drop_stone(x, y, velocity);
         }
     }
@@ -1604,6 +1629,27 @@ impl Engine {
     }
     pub(crate) fn layout(&self) -> Arc<EditLayout> {
         self.layout.clone()
+    }
+
+    /// Clear current sound without reallocating DSP or changing the arrangement.
+    pub(crate) fn panic_silence(&mut self) {
+        self.master_cut.start(u64::from(SAMPLE_RATE) / 100);
+        self.panic_idle = true;
+        for source in &mut self.sources {
+            source.active.clear();
+            source.clip_cut = Declick::default();
+            source.strip.clear_audio();
+        }
+        self.returns.iter_mut().for_each(Strip::clear_audio);
+        self.master.clear_audio();
+        self.track_pdc.iter_mut().for_each(DelayLine::clear);
+        self.return_pdc.iter_mut().for_each(DelayLine::clear);
+        self.direct_pdc.clear();
+        self.inputs.fill([0.0; 2]);
+        self.dry.fill([0.0; 2]);
+        self.post_signals.fill([0.0; 2]);
+        self.field_warp.clear();
+        self.clear_peaks();
     }
 
     pub(crate) fn silence_sequence(&mut self) {
@@ -1847,6 +1893,12 @@ impl Engine {
 
     #[inline]
     fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
+        if self.panic_idle {
+            if !running {
+                return self.master_cut.process([0.0; 2]);
+            }
+            self.panic_idle = false;
+        }
         let pos = self.dsp_position;
         let beat = pos as f64 * self.tempo / (60.0 * f64::from(SAMPLE_RATE));
         let telemetry = self.attractor.telemetry();
@@ -1980,7 +2032,7 @@ impl Engine {
         let (raw_out, master_gr) = self
             .master
             .process(mix, self.tempo, &self.dry, true, None, 0.0);
-        let out = sanitize_frame(raw_out);
+        let out = self.master_cut.process(sanitize_frame(raw_out));
         // Feed the live finished mix into the self-listening 12-neuron Echo-State Attractor.
         if running {
             self.attractor.observe(out, self.tempo);

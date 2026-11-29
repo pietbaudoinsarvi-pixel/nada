@@ -585,8 +585,7 @@ fn reverb_shimmer_stays_bounded_at_extreme_decay_and_dynamics_sanitize_nonfinite
 fn guitar_bansuri_kit_and_distilled_archetypes_render_cleanly() {
     use super::chimera::Archetype;
 
-    // 1. All 15 Chimera archetypes (8 procedural + 7 Audio-LLM distilled) unpack with real energy.
-    assert_eq!(Archetype::ALL.len(), 15);
+    // All built-in Chimera archetypes unpack with real energy.
     for a in Archetype::ALL {
         let dna = a.dna();
         let energy: f32 = dna.harmonic_env.iter().flatten().map(|x| x * x).sum();

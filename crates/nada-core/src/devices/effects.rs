@@ -35,6 +35,11 @@ struct Ring {
     head: usize,
 }
 impl Ring {
+    fn clear(&mut self) {
+        self.data.fill(0.0);
+        self.head = 0;
+    }
+
     fn new(size: usize) -> Self {
         Self {
             data: vec![0.; size],
@@ -110,6 +115,36 @@ enum State {
 }
 
 impl Effect {
+    pub(crate) fn clear(&mut self) {
+        match &mut self.0 {
+            State::Eq(filters) => *filters = Default::default(),
+            State::Filter(filter) => *filter = Svf::default(),
+            State::Width(state) => **state = WidthState::default(),
+            State::Compressor(state) => **state = CompressorState::new(),
+            State::Saturation(state) => **state = Saturator::new(state.oversample),
+            State::Delay(lines, memory, tap) => {
+                lines.iter_mut().for_each(Ring::clear);
+                *memory = [0.0; 2];
+                *tap = Tap::default();
+            }
+            State::Reverb(room) => room.clear(),
+            State::Modulation(state) => {
+                state.line.iter_mut().for_each(Ring::clear);
+                state.memory = Default::default();
+                state.feedback = Default::default();
+                state.hilbert = Default::default();
+            }
+            State::Limiter(state) => **state = LookaheadLimiter::new(),
+            State::NeuralAmp(state) => state.clear(),
+            State::Memory(state) => state.clear(),
+            State::Gravity(state) => state.clear(),
+            State::Erosion(state) => **state = ErosionProcessor::new(RATE as f32),
+            State::Mirror(state) => state.clear(),
+            State::Symbiosis(state) => state.clear(),
+            State::Bridge(state) => *state = Bridge::new(),
+        }
+    }
+
     /// Construct on the control thread, using a validated effect name.
     pub(crate) fn new(kind: &str, tempo: f64) -> Self {
         Self(match kind {
@@ -1220,6 +1255,20 @@ struct Room {
     shimmer_lp: Frame,
 }
 impl Room {
+    fn clear(&mut self) {
+        self.scatter.iter_mut().for_each(Ring::clear);
+        self.pre.iter_mut().for_each(Ring::clear);
+        self.lines.iter_mut().for_each(Ring::clear);
+        self.diffusers.iter_mut().flatten().for_each(Ring::clear);
+        self.pre_tap = Tap::default();
+        self.bass = [0.0; 2];
+        self.treble = [0.0; 2];
+        self.damp = [0.0; 8];
+        self.shimmer = OctaveShifter::new();
+        self.shimmer_out = [0.0; 2];
+        self.shimmer_lp = [0.0; 2];
+    }
+
     fn new() -> Self {
         let phases = [0.09, 0.73, 0.31, 0.61, 0.93, 0.17, 0.42, 0.86];
         let lfo_val = phases.map(|p| (TAU * p).sin());

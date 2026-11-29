@@ -1249,6 +1249,16 @@ impl Studio {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = if compact_steps { 5.0 } else { 7.0 };
                     ui.label(strong("GUIDE", 12.5).color(GUIDE_GOLD));
+                    if ui.small_button("▶").on_hover_text("Afspelen · Spatie").clicked() {
+                        self.play(true);
+                    }
+                    if ui.small_button("▪").on_hover_text("Stop").clicked() {
+                        self.transport_stop();
+                    }
+                    if ui.small_button("■ Stilte").on_hover_text("Alle klank uit · Esc").clicked() {
+                        self.panic_silence();
+                    }
+                    ui.separator();
 
                     // Adaptive mentor level pill (clickable to cycle OR changed by text command!)
                     let lvl_col = match level {

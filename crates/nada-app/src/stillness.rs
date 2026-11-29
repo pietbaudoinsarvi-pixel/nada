@@ -598,6 +598,7 @@ impl Studio {
             chimera,
             kala,
         };
+        let escaped = ctx.input(|i| i.key_pressed(Key::Escape) && !i.modifiers.any());
         let actions = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(OBSIDIAN))
             .show(ui, |ui| {
@@ -611,7 +612,11 @@ impl Studio {
                     self.audio(AudioCommand::CaptureRemainder(4.0));
                 }
                 (StillnessAction::Exit, _) => {
-                    self.cancel_gestures();
+                    if escaped {
+                        self.panic_silence();
+                    } else {
+                        self.cancel_gestures();
+                    }
                     self.stillness = false;
                     ctx.set_cursor_icon(CursorIcon::Default);
                     ctx.request_repaint();

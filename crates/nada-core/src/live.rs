@@ -302,6 +302,7 @@ impl Deck {
 
 enum Command {
     Running(bool),
+    Panic,
     Seek(u64),
     Loop(Option<Range<u64>>),
     Note(usize, u8, Option<f64>),
@@ -344,6 +345,18 @@ struct Player {
     range: Option<Range<u64>>,
 }
 impl Player {
+    fn panic(&mut self) {
+        self.running = false;
+        self.current.engine.panic_silence();
+        self.cut = Declick::default();
+        self.audition_cut.start(EDGE);
+        if let Some((_, cursor)) = &mut self.audition {
+            // Keep ownership until the next audition can retire it off the callback.
+            *cursor = usize::MAX;
+        }
+        self.monitor_enabled.store(false, Relaxed);
+    }
+
     fn commands(&mut self) {
         for _ in 0..self.commands.slots() {
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
@@ -362,6 +375,7 @@ impl Player {
                 break;
             }
             match self.commands.pop().expect("peeked command") {
+                Command::Panic => self.panic(),
                 Command::Running(on) => {
                     if !on && self.running {
                         self.current.engine.silence_sequence();
@@ -758,6 +772,10 @@ impl Live {
     pub fn stop(&mut self) -> Result<(), String> {
         self.send(Command::Running(false))
     }
+    /// Stop transport, release every voice and discard all effect tails.
+    pub fn panic(&mut self) -> Result<(), String> {
+        self.send(Command::Panic)
+    }
     /// Play a sound at half amplitude without moving the transport.
     pub fn audition(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
         self.send(Command::Audition(sound))
@@ -994,6 +1012,36 @@ mod tests {
     use super::*;
     use crate::Project;
     use std::path::Path;
+
+    #[test]
+    fn panic_cuts_live_audio_and_audition_while_playing_or_stopped() {
+        let project = Project::parse(
+            "order=['lead']
+[tracks.lead.instrument]
+kind='synth'
+",
+        )
+        .unwrap();
+        let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+        let (mut live, mut output) = Live::null(engine);
+        let mut block = [[0.0; 2]; 1024];
+        let audition = Arc::from(vec![[0.33; 2]; 4096]);
+        for running in [true, false] {
+            if running {
+                live.play().unwrap();
+            }
+            live.note_on("lead", 52, 0.9).unwrap();
+            live.audition(Some(Arc::clone(&audition))).unwrap();
+            output.render(&mut block);
+            assert!(block.iter().any(|f| f[0].abs() > 0.04));
+            live.panic().unwrap();
+            output.render(&mut block);
+            assert!(block[480..].iter().all(|f| *f == [0.0; 2]));
+        }
+        live.note_on("lead", 65, 0.9).unwrap();
+        output.render(&mut block);
+        assert!(block.iter().any(|f| f[0].abs() > 0.04));
+    }
 
     #[test]
     fn remainder_tape_captures_chronological_tail_trims_silence_and_fades_edges() {

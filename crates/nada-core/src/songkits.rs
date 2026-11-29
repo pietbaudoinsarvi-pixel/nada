@@ -880,7 +880,7 @@ fn clip32(notes: &str, loop_beats: f64) -> Vec<Clip> {
     })]
 }
 
-fn key_root_semitone(key: &str) -> Option<i32> {
+pub(crate) fn key_root_semitone(key: &str) -> Option<i32> {
     let tok = key.split_whitespace().next()?;
     let mut chars = tok.chars();
     let base: i32 = match chars.next()?.to_ascii_uppercase() {

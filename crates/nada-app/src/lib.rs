@@ -2804,6 +2804,27 @@ impl Studio {
             self.follow_suspended = false;
         }
     }
+    fn panic_silence(&mut self) {
+        self.running = false;
+        self.monitoring = false;
+        self.audio(AudioCommand::Panic);
+        if self.audio_capture.is_some() {
+            self.audio(AudioCommand::FinishCapture);
+        }
+        self.finish_notes();
+        self.cancel_gestures();
+    }
+
+    fn transport_stop(&mut self) {
+        if self.running {
+            self.play(false);
+        } else {
+            self.panic_silence();
+            self.locate(0.);
+            self.timeline_scroll.x = 0.;
+        }
+    }
+
     fn locate(&mut self, beat: f64) {
         self.cue = beat.max(0.);
         self.seek(self.cue);
@@ -3456,12 +3477,14 @@ impl eframe::App for Studio {
         self.poll(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
+        if !self.stillness
+            && self.editor_keys(&ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.panic_silence();
+        }
         if self.stillness_frame(ui) {
             return;
-        }
-        if self.editor_keys(&ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.cancel_gestures();
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         Panel::top("transport")

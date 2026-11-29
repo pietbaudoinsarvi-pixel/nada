@@ -947,6 +947,19 @@ pub struct KitEngine {
 }
 
 impl KitEngine {
+    pub(crate) fn clear(&mut self) {
+        for voice in &mut self.voices {
+            *voice = HitVoice::new(voice.rng);
+        }
+        for tap in &mut self.room.taps {
+            tap.fill(0.0);
+        }
+        self.room.heads = [0; 4];
+        self.room.lp = [0.0; 4];
+        self.reservoir = NeuralPercReservoir::new();
+        self.bus_glue = Default::default();
+    }
+
     pub fn new() -> Self {
         Self {
             voices: (0..VOICES)

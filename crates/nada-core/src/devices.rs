@@ -356,7 +356,7 @@ devices! {
         route("route", 0., 2., 0., "Runs the two amps side by side, one into the other, or ring-crossed.", ["parallel", "series", "ring_cross"]),
         sag("fraction", 0., 1., 0.15, "Lets loud playing pull the supply down, so the amp breathes and compresses like tubes."),
         mutate("fraction", 0., 1., 0., "Bends the circuit: shifts neural biases and sputters the gates for broken, living tones."),
-        feedback("fraction", 0., 0.92, 0., "Feeds the amp output back into its input for resonant, singing sustain."),
+        feedback("fraction", 0., 0.92, 0., "Lets the driven speaker bloom and sustain while an instrument is sounding."),
         cabinet("cabinet", 0., 5., 1., "Chooses the speaker the amp plays into.", ["off", "open_1x12", "vintage_4x12", "tiny_radio", "cathedral_horn", "glass_resonator"]),
         tone("tone", -1., 1., 0., "Tilts the voicing darker (negative) or brighter (positive)."),
         output_db("dB", -24., 24., 0., "Sets the level after the amp and cabinet."),
