@@ -298,6 +298,47 @@ enum TideFxWarp {
     },
 }
 
+struct TrackDepth {
+    gain: Ramp,
+    tilt: Ramp,
+    pole: Ramp,
+    low: Frame,
+}
+
+impl TrackDepth {
+    fn new(depth: f64, light: f64) -> Self {
+        let surface = (1.0 - depth / 0.45).max(0.0);
+        let cutoff = 20_000.0_f64 * 0.11_f64.powf(depth);
+        Self {
+            gain: Ramp::new(amplitude(-10.0 * depth - 18.0 * (1.0 - light) * surface)),
+            tilt: Ramp::new(0.84 * depth.sqrt()),
+            pole: Ramp::new(-(-std::f64::consts::TAU * cutoff / f64::from(SAMPLE_RATE)).exp_m1()),
+            low: [0.0; 2],
+        }
+    }
+
+    fn process(&mut self, frame: Frame) -> Frame {
+        let gain = self.gain.next() as f32;
+        let tilt = self.tilt.next() as f32;
+        let pole = self.pole.next() as f32;
+        if tilt == 0.0 {
+            self.low = frame;
+            return frame.map(|sample| sample * gain);
+        }
+        std::array::from_fn(|i| {
+            self.low[i] = crate::dsp::zap(self.low[i] + pole * (frame[i] - self.low[i]));
+            gain * (frame[i] + tilt * (self.low[i] - frame[i]))
+        })
+    }
+
+    fn inherit(&mut self, previous: &Self) {
+        self.gain.inherit(previous.gain);
+        self.tilt.inherit(previous.tilt);
+        self.pole.inherit(previous.pole);
+        self.low = previous.low;
+    }
+}
+
 // One signal path for tracks, returns and the master. A bus simply has no sources.
 struct Strip {
     instrument: Option<Processor<Instrument>>,
@@ -311,6 +352,7 @@ struct Strip {
     detector_pdc: Vec<DelayLine>,
     latency: usize,
     mixer: Mixer,
+    depth: Option<TrackDepth>,
     sends: Vec<Send>,
     lanes: Vec<Lane>,
     chaos_base: Option<f64>,
@@ -351,7 +393,7 @@ impl Strip {
         )
     }
     fn track(track: &Track, routing: &Routing) -> Result<Self, String> {
-        Self::new(
+        let mut strip = Self::new(
             track.instrument.as_ref(),
             &track.fx,
             Mixer::new(track.gain_db, track.pan, track.mute, track.solo),
@@ -361,7 +403,12 @@ impl Strip {
             track.tide_follow,
             routing,
             0,
-        )
+        )?;
+        strip.depth = Some(TrackDepth::new(
+            track.depth.unwrap_or(0.0),
+            routing.project.light,
+        ));
+        Ok(strip)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -519,7 +566,7 @@ impl Strip {
             .map(|e| {
                 let slot = |name: &str| e.spec.params.iter().position(|p| p.name == name);
                 match e.spec.name {
-                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis" => {
+                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis" | "bridge" => {
                         slot("mix").map_or(TideFxWarp::None, TideFxWarp::ExperimentalMix)
                     }
                     "neural_amp" => match (slot("morph"), slot("mutate"), slot("feedback")) {
@@ -579,6 +626,7 @@ impl Strip {
             detector_pdc,
             latency: acc_latency,
             mixer,
+            depth: None,
             sends,
             lanes,
             chaos_base,
@@ -778,6 +826,9 @@ impl Strip {
             }
         }
         self.initialized = true;
+        if let Some(depth) = &mut self.depth {
+            frame = depth.process(frame);
+        }
         (self.mixer.process(frame, audible), min_gr_db)
     }
 }

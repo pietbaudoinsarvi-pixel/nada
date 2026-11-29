@@ -56,12 +56,135 @@ const REPLACEMENT: &str = "tempo_bpm=124 # keep this exact\r\n";
 
 fn api(url: String) -> Messages {
     Messages {
+        agy: None,
         provider: AssistantProvider::Anthropic,
         url: format!("{url}/v1/messages"),
         key: KEY.into(),
         model: DEFAULT_MODEL.into(),
         effort: "medium".into(),
     }
+}
+
+#[test]
+fn agy_provider_parses_and_resolves_without_a_key() {
+    assert_eq!(" AGY ".parse::<Provider>().unwrap(), Provider::Agy);
+    assert_eq!(Provider::Agy.id(), "agy");
+    assert_eq!(providers::label(Provider::Agy), "AGY CLI (Neon)");
+    assert_eq!(providers::default_model(Provider::Agy), "gemini-4-neon");
+    assert_eq!(
+        providers::resolve(Provider::Auto, Some("gemini-4-neon")).unwrap(),
+        Provider::Agy,
+    );
+    assert_eq!(
+        providers::resolve(Provider::Auto, Some("gemini-2.5-pro")).unwrap(),
+        Provider::Gemini,
+    );
+    assert_eq!(
+        providers::resolve(Provider::Agy, Some("custom")).unwrap(),
+        Provider::Agy,
+    );
+}
+
+#[cfg(unix)]
+fn agy_fixture(project: &ProjectDir, script: &str) -> Messages {
+    use std::os::unix::fs::PermissionsExt;
+    let binary = project.0.join("agy");
+    fs::write(&binary, format!("#!/bin/sh\n{script}")).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    Messages {
+        provider: Provider::Agy,
+        agy: Some(binary),
+        url: String::new(),
+        key: String::new(),
+        model: agy::DEFAULT_MODEL.into(),
+        effort: String::new(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_retries_a_rejected_model_and_emits_only_the_answer() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let api = agy_fixture(
+        &dir,
+        r#"
+[ "$1 $2 $3 $4 $5 $6" = "--print --output-format text --mode plan --disable-slash-commands" ] || exit 5
+shift 6
+if [ "$1" = "--model" ]; then
+    [ "$2" = "gemini-4-neon" ] || exit 6
+    : > "$0.rejected"
+    echo "Unknown model gemini-4-neon" >&2
+    exit 2
+fi
+[ "$#" = 2 ] && [ "$1" = "--" ] || exit 7
+case "$2" in
+    *'Agent Nada'*'Current project.toml:'*'How do I hear the wood?'*) ;;
+    *) exit 8 ;;
+esac
+echo "diagnostic log" >&2
+printf '\nListen for the ring after the lift.\n'
+"#,
+    );
+    let mut events = Vec::new();
+    let answer = Conversation::default()
+        .run_controlled(
+            &dir.0,
+            "How do I hear the wood?",
+            &api,
+            &Direction::default(),
+            |_| panic!("AGY text turn cannot call generation"),
+            |event| events.push(event),
+            None,
+        )
+        .unwrap();
+    assert!(dir.0.join("agy.rejected").is_file());
+    assert_eq!(answer.answer, "Listen for the ring after the lift.");
+    assert!(matches!(&events[0], Update::Event(Event::Text(text)) if *text == answer.answer));
+    assert!(matches!(&events[1], Update::Event(Event::Final(text)) if *text == answer.answer));
+    assert_eq!(dir.text(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_while_agy_is_running_returns_without_an_answer() {
+    let dir = ProjectDir::new();
+    let mut api = agy_fixture(
+        &dir,
+        r#"
+[ "$7" = "--" ] || exit 5
+echo "started" > "$0.started"
+exec sleep 30
+"#,
+    );
+    api.model = "auto".into();
+    let cancel = AtomicBool::new(false);
+    let begin = std::time::Instant::now();
+    let outcome = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !dir.0.join("agy.started").is_file() && begin.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.store(true, Ordering::Relaxed);
+        });
+        Conversation::default().run_controlled(
+            &dir.0,
+            "Listen",
+            &api,
+            &Direction::default(),
+            |_| unreachable!(),
+            |event| {
+                assert!(!matches!(
+                    event,
+                    Update::Event(Event::Text(_) | Event::Final(_))
+                ))
+            },
+            Some(&cancel),
+        )
+    });
+    assert!(dir.0.join("agy.started").is_file());
+    assert!(outcome.err().unwrap().contains("Stopped assistant request"));
+    assert!(begin.elapsed() < Duration::from_secs(3));
 }
 
 fn start() -> Value {
@@ -608,7 +731,7 @@ fn make_sound_accepts_fal_and_lyria_controls() {
             KEY,
             &|request| {
                 if mode == "text" {
-                    assert_eq!(request.provider, Provider::Lyria);
+                    assert_eq!(request.provider, SoundProvider::Lyria);
                     assert!(request.fit_key);
                     assert_eq!(request.target_scale.as_deref(), Some("D Dorian"));
                     assert_eq!(request.options.density, Some(0.25));
@@ -616,7 +739,7 @@ fn make_sound_accepts_fal_and_lyria_controls() {
                     assert_eq!(request.options.pitch_shift_semitones, Some(-3.5));
                     return Ok(Vec::new());
                 }
-                assert_eq!(request.provider, Provider::Fal);
+                assert_eq!(request.provider, SoundProvider::Fal);
                 assert!(!request.fit_key);
                 assert_eq!(request.target_scale, None);
                 assert_eq!(request.options.strength, Some(0.25));
@@ -768,7 +891,7 @@ notes = "0 D2 0.5 0.8"
             |request| {
                 assert_eq!(request.name, "sitar_drone");
                 assert_eq!(request.options.seconds, Some(10.0));
-                assert_eq!(request.provider, Provider::Stability);
+                assert_eq!(request.provider, SoundProvider::Stability);
                 Err("Sound generation disabled for this replay.".into())
             },
             |_| (),
@@ -1400,7 +1523,7 @@ fn prices_match_variants_and_settings_list_models() {
             "{provider:?}"
         );
     }
-    assert_eq!(available_models(AssistantProvider::Auto).len(), 15);
+    assert_eq!(available_models(AssistantProvider::Auto).len(), 16);
     assert!(
         Messages::fake(
             "http://127.0.0.1:9/v1beta/models",

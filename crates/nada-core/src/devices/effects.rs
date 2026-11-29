@@ -1,3 +1,4 @@
+use super::bridge::Bridge;
 use super::experimental::{
     ErosionMaterial, ErosionParams, ErosionProcessor, GravityParams, GravityProcessor,
     MemoryParams, MemoryProcessor, MirrorParams, MirrorProcessor, SymbiosisBond, SymbiosisParams,
@@ -105,6 +106,7 @@ enum State {
     Erosion(Box<ErosionProcessor>),
     Mirror(Box<MirrorProcessor>),
     Symbiosis(Box<SymbiosisProcessor>),
+    Bridge(Bridge),
 }
 
 impl Effect {
@@ -129,6 +131,7 @@ impl Effect {
             "erosion" => State::Erosion(Box::new(ErosionProcessor::new(RATE as f32))),
             "mirror" => State::Mirror(Box::new(MirrorProcessor::new(RATE as f32))),
             "symbiosis" => State::Symbiosis(Box::new(SymbiosisProcessor::new(RATE as f32))),
+            "bridge" => State::Bridge(Bridge::new()),
             "neural_amp" => State::NeuralAmp(Box::default()),
             _ => unreachable!("validated effect {kind}"),
         })
@@ -313,6 +316,7 @@ impl Effect {
                 };
                 fx.process_frame(input, detector, &knobs)
             }
+            State::Bridge(fx) => fx.process(input, detector, params, false),
         }
     }
 }

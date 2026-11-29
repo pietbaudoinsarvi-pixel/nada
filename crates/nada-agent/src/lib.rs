@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 //! Nada's transactional, blocking assistant. The caller owns the conversation.
+mod agy;
 mod diff;
 mod messages;
 mod project;
@@ -7,9 +8,9 @@ mod providers;
 mod tools;
 
 pub use diff::ProjectDiff;
-pub use nada_gen::{Provider, generate as generate_sound};
+pub use nada_gen::{Provider as SoundProvider, generate as generate_sound};
 pub use project::{PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest};
-pub use providers::{AssistantProvider, available_models};
+pub use providers::{AssistantProvider, AssistantProvider as Provider, available_models};
 
 use messages::Messages;
 use nada_gen::{GeneratedSound, GenerationRequest};

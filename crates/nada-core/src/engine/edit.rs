@@ -290,6 +290,9 @@ impl StripEdit {
     }
     fn apply(&self, next: &mut Strip, old: &mut Strip) {
         next.mixer.inherit(&mut old.mixer);
+        if let (Some(next), Some(old)) = (&mut next.depth, &old.depth) {
+            next.inherit(old);
+        }
         next.chaos_ramp.inherit(old.chaos_ramp);
         std::mem::swap(&mut next.direct, &mut old.direct);
         std::mem::swap(&mut next.solo_gate, &mut old.solo_gate);

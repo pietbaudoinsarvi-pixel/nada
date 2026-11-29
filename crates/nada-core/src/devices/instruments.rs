@@ -700,6 +700,7 @@ pub fn chimera_params(p: &[f64]) -> ChimeraParams {
         cutoff_hz: k(cutoff_hz),
         resonance: k(resonance),
         glide_ms: k(glide_ms),
+        faces: (k(faces) as usize).min(64),
     }
 }
 

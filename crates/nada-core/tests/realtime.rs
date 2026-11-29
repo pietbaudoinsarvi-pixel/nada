@@ -71,6 +71,51 @@ fn level(wave: &[[f32; 2]]) -> f32 {
 }
 
 #[test]
+fn bridge_sidechain_and_chimera_faces_render_without_allocator_calls() {
+    let project = Project::parse(
+        r#"
+order = ["wood", "voice"]
+[tracks.wood]
+depth = 0.2
+[tracks.wood.instrument]
+kind = "synth"
+[[tracks.wood.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0 A3 .33 .8"
+[[tracks.wood.fx]]
+name = "contact"
+kind = "bridge"
+sidechain = "voice"
+[tracks.wood.automation]
+"fx.contact.pitch_hz" = [[0.0, 220.0], [0.5, 300.0]]
+[tracks.voice.instrument]
+kind = "chimera"
+params = { faces = 8 }
+[[tracks.voice.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0 A3 .4 .7"
+"#,
+    )
+    .unwrap();
+    let mut engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let mut block = [[0.0; 2]; 256];
+    let mut peak = 0.0_f32;
+    let mut finite = true;
+    CALLS.set(Some(0));
+    while engine.position() < 30_000 {
+        engine.render(&mut block);
+        peak = peak.max(level(&block));
+        finite &= block.iter().flatten().all(|x| x.is_finite());
+    }
+    assert_eq!(CALLS.replace(None), Some(0));
+    assert!(finite && peak > 0.01);
+}
+
+#[test]
 fn null_keyboard_meters_and_transport_share_an_allocation_free_callback() {
     use nada_core::live::Live;
     let (mut live, mut null) = Live::null(keys(120., 0.));

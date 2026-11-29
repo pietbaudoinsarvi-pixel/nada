@@ -955,6 +955,8 @@ pub struct ChimeraParams {
     pub resonance: f32,
     /// `0.0..=1000.0`: time a new note takes to arrive from the pitch of the one before.
     pub glide_ms: f32,
+    /// Number of envelope bands borrowed from the left corners. Zero disables it.
+    pub faces: usize,
 }
 
 impl Default for ChimeraParams {
@@ -979,6 +981,7 @@ impl Default for ChimeraParams {
             cutoff_hz: 16_000.0,
             resonance: FRAC_1_SQRT_2,
             glide_ms: 0.0,
+            faces: 0,
         }
     }
 }
@@ -1108,6 +1111,8 @@ fn hybrid(corners: &[Corner], weights: &[f32; 4], seconds: f32, formant_inv: f32
 /// Everything the voices share during one control tick.
 struct Tick {
     weights: [f32; 4],
+    envelope_weights: [f32; 4],
+    faces: usize,
     attack_weights: [f32; 4],
     graft: f32,
     graft_s: f32,
@@ -1301,16 +1306,43 @@ impl Voice {
         let graft = tick.graft * (1.0 - early * early * (3.0 - 2.0 * early));
         let weights: [f32; 4] =
             std::array::from_fn(|c| lerp(tick.weights[c], tick.attack_weights[c], graft));
-        let hybrid = hybrid(corners, &weights, seconds, tick.formant_inv);
+        let mut hybrid_voice = hybrid(corners, &weights, seconds, tick.formant_inv);
+        if tick.faces > 0 {
+            let donor = hybrid(corners, &tick.envelope_weights, seconds, tick.formant_inv);
+            let band_of = tick.ratio.map(|ratio| {
+                crate::neural_latent::face_band_position(hz as f32 * ratio, tick.faces).round()
+                    as usize
+            });
+            let mut carrier_power = [0.0_f32; 64];
+            let mut donor_power = [0.0_f32; 64];
+            for (k, band) in band_of.into_iter().enumerate() {
+                carrier_power[band] += hybrid_voice.amps[k].powi(2);
+                donor_power[band] += donor.amps[k].powi(2);
+            }
+            for (amp, band) in hybrid_voice.amps.iter_mut().zip(band_of) {
+                let ratio = ((donor_power[band] + 0.0001) / (carrier_power[band] + 0.0001))
+                    .sqrt()
+                    .clamp(0.25, 2.0);
+                *amp *= lerp(1.0, ratio, 0.3);
+            }
+            hybrid_voice.level = lerp(hybrid_voice.level, donor.level, 0.23);
+            for (noise, donor) in hybrid_voice.noise.iter_mut().zip(donor.noise) {
+                *noise = lerp(*noise, donor, 0.15);
+            }
+        }
         let gain = self.envelope * self.velocity;
-        let scale = hybrid.level * gain * VOICE_GAIN;
+        let scale = hybrid_voice.level * gain * VOICE_GAIN;
 
         let burst = if seconds < 8.0 * tick.burst_s {
             (-seconds / tick.burst_s).exp()
         } else {
             0.0
         };
-        for ((power, noise), strike) in band_power.iter_mut().zip(hybrid.noise).zip(tick.burst) {
+        for ((power, noise), strike) in band_power
+            .iter_mut()
+            .zip(hybrid_voice.noise)
+            .zip(tick.burst)
+        {
             let amp = gain * (noise * tick.breath + strike * burst);
             *power += amp * amp;
         }
@@ -1342,7 +1374,7 @@ impl Voice {
             let pan = pan.clamp(-1.0, 1.0);
             // Partials fade out between 0.40 and 0.45 of the sample rate.
             let guard = ((0.45 - turn) * 20.0).clamp(0.0, 1.0);
-            let amp = hybrid.amps[k] * scale * guard;
+            let amp = hybrid_voice.amps[k] * scale * guard;
             let amp = if amp < 1e-6 { 0.0 } else { amp };
             for (now, step, goal) in [
                 (
@@ -1874,6 +1906,8 @@ impl ChimeraEngine {
         };
         let tick = Tick {
             weights,
+            envelope_weights: corner_weights(0.0, y),
+            faces: params.faces.min(64),
             attack_weights,
             graft,
             graft_s: (4.0 * burst_s).max(0.02),
@@ -1935,6 +1969,35 @@ mod tests {
                     .max((pair[1][1] - pair[0][1]).abs())
             })
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn faces_borrow_the_left_envelope_without_replacing_the_carrier() {
+        let corners = [
+            Archetype::PluckedMembrane,
+            Archetype::ThroatChoir,
+            Archetype::PluckedMembrane,
+            Archetype::ThroatChoir,
+        ];
+        let play = |faces| {
+            let mut engine = engine_of(corners);
+            engine.note_on(57, 0.0, 0.8);
+            render(
+                &mut engine,
+                &ChimeraParams {
+                    morph_x: 1.0,
+                    faces,
+                    ..ChimeraParams::default()
+                },
+                12_000,
+            )
+        };
+        let plain = mono(&play(0));
+        let two = mono(&play(2));
+        let eight = mono(&play(8));
+        assert!(distance(&plain, &eight) > 0.002);
+        assert!(distance(&two, &eight) > 0.002);
+        assert!(rms(&eight) > 0.5 * rms(&plain));
     }
 
     const SPECTRUM: usize = 16_384;

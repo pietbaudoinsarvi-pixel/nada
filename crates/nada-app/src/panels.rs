@@ -4,7 +4,7 @@ use eframe::egui::{
     Align, Color32, ComboBox, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
     TextEdit, UiBuilder, pos2,
 };
-use nada_agent::{AssistantProvider, Provider};
+use nada_agent::{AssistantProvider, SoundProvider};
 use nada_core::live::InputChannels;
 use nada_gen::{GeneratedSound, GenerationRequest, Shape};
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ pub struct SoundForm {
     density: f32,
     brightness: f32,
     count: u8,
-    provider: Provider,
+    provider: SoundProvider,
     fit_tempo: bool,
     fit_key: bool,
     loop_audio: bool,
@@ -145,7 +145,7 @@ impl Default for SoundForm {
             density: 0.5,
             brightness: 0.5,
             count: 3,
-            provider: Provider::Auto,
+            provider: SoundProvider::Auto,
             // Free by default: generated sounds keep their own pitch and timing.
             fit_tempo: false,
             fit_key: false,
@@ -258,16 +258,17 @@ fn provider_name(provider: AssistantProvider) -> &'static str {
         AssistantProvider::Anthropic => "Anthropic",
         AssistantProvider::Gemini => "Gemini",
         AssistantProvider::OpenAI => "OpenAI",
+        AssistantProvider::Agy => "AGY CLI (Neon)",
     }
 }
 
-fn provider_text(provider: Provider) -> &'static str {
+fn provider_text(provider: SoundProvider) -> &'static str {
     match provider {
-        Provider::Auto => "Auto",
-        Provider::Stability => "Stability",
-        Provider::ElevenLabs => "ElevenLabs",
-        Provider::Lyria => "Google Lyria",
-        Provider::Fal => "fal.ai",
+        SoundProvider::Auto => "Auto",
+        SoundProvider::Stability => "Stability",
+        SoundProvider::ElevenLabs => "ElevenLabs",
+        SoundProvider::Lyria => "Google Lyria",
+        SoundProvider::Fal => "fal.ai",
     }
 }
 
@@ -1851,11 +1852,11 @@ impl Studio {
                 .width(width)
                 .show_ui(ui, |ui| {
                     for provider in [
-                        Provider::Auto,
-                        Provider::Stability,
-                        Provider::ElevenLabs,
-                        Provider::Lyria,
-                        Provider::Fal,
+                        SoundProvider::Auto,
+                        SoundProvider::Stability,
+                        SoundProvider::ElevenLabs,
+                        SoundProvider::Lyria,
+                        SoundProvider::Fal,
                     ] {
                         ui.selectable_value(
                             &mut self.sound.provider,
@@ -1864,7 +1865,7 @@ impl Studio {
                         );
                     }
                 });
-            if self.sound.provider == Provider::Lyria {
+            if self.sound.provider == SoundProvider::Lyria {
                 for (text, value) in [
                     ("Density", &mut self.sound.density),
                     ("Brightness", &mut self.sound.brightness),
@@ -1968,7 +1969,7 @@ impl Studio {
             doc.dir.join(".nada").join("staging"),
         );
         request.provider = form.provider;
-        let lyria = form.provider == Provider::Lyria;
+        let lyria = form.provider == SoundProvider::Lyria;
         request.options.seconds = Some(form.seconds);
         request.options.loop_audio = form.fit_tempo && form.loop_audio;
         request.options.strength = (matches!(form.mode, Mode::Sketch)
@@ -2596,12 +2597,13 @@ impl Studio {
                                 AssistantProvider::Anthropic,
                                 AssistantProvider::Gemini,
                                 AssistantProvider::OpenAI,
+                                AssistantProvider::Agy,
                             ] {
                                 if ui
                                     .selectable_label(provider == choice, provider_name(choice))
                                     .clicked()
                                 {
-                                    self.prefs.provider = provider_name(choice).to_lowercase();
+                                    self.prefs.provider = choice.id().into();
                                     self.prefs.model.clear();
                                 }
                             }

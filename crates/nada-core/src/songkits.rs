@@ -123,6 +123,325 @@ impl SongKitId {
     }
 }
 
+/// A kit's timing and space between two performers. Gaps are (start, end)
+/// pairs in quarter-note beats relative to the speaker's original entrance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongKitManners {
+    pub kit: SongKitId,
+    pub label: &'static str,
+    pub hesitation_beats: f64,
+    pub overlap_beats: f64,
+    pub duck_db: f64,
+    pub release_gaps_beats: Vec<(f64, f64)>,
+    pub interruption_beat: Option<f64>,
+}
+
+pub fn extract_songkit_manners(id: SongKitId) -> SongKitManners {
+    use SongKitId::*;
+    let (label, hesitation_beats, overlap_beats, duck_db, gaps, interruption_beat) = match id {
+        CannonsHurricane => (
+            "Deferred answer",
+            0.16,
+            0.25,
+            -3.0,
+            [(1.75, 2.05), (3.65, 4.0)],
+            None,
+        ),
+        InfectedMushroom => (
+            "Sudden handoff",
+            0.04,
+            0.09,
+            -7.0,
+            [(0.72, 0.88), (1.88, 2.02)],
+            Some(2.75),
+        ),
+        ShpongleStarBanner => (
+            "Uneven turn",
+            0.22,
+            0.41,
+            -4.5,
+            [(1.37, 1.69), (3.12, 3.55)],
+            Some(2.38),
+        ),
+        ShpongleElation => (
+            "Floating reply",
+            0.31,
+            0.56,
+            -2.5,
+            [(2.1, 2.68), (4.15, 4.58)],
+            None,
+        ),
+        BernsteinAdagio => (
+            "Long breath",
+            0.44,
+            0.68,
+            -2.8,
+            [(3.4, 4.0), (7.1, 7.9)],
+            None,
+        ),
+        HendrixLittleWing => (
+            "Answer under the last note",
+            0.12,
+            0.46,
+            -3.6,
+            [(1.4, 1.66), (3.25, 3.63)],
+            Some(2.57),
+        ),
+        MilesDavisModal => (
+            "Room after the call",
+            0.38,
+            0.18,
+            -4.0,
+            [(1.62, 2.25), (3.54, 4.27)],
+            None,
+        ),
+        SpringsteenFire => (
+            "Close whisper",
+            0.08,
+            0.20,
+            -5.2,
+            [(1.6, 1.82), (3.58, 3.85)],
+            None,
+        ),
+        TearsForFears => (
+            "Two replies overlap",
+            0.18,
+            0.62,
+            -3.4,
+            [(2.42, 2.74), (5.7, 6.0)],
+            Some(4.5),
+        ),
+        NirvanaKurt => (
+            "Frayed interruption",
+            0.27,
+            0.13,
+            -6.0,
+            [(0.87, 1.14), (2.82, 3.22)],
+            Some(1.58),
+        ),
+        AviciiHooks => (
+            "Leave the hook a door",
+            0.11,
+            0.08,
+            -6.5,
+            [(1.76, 2.18), (3.76, 4.18)],
+            Some(3.5),
+        ),
+        BryanAdamsRun => (
+            "Anticipated answer",
+            0.06,
+            0.28,
+            -4.2,
+            [(1.3, 1.47), (3.3, 3.64)],
+            Some(2.67),
+        ),
+        KlangkarussellGhostkeeper => (
+            "A reply drifts in",
+            0.33,
+            0.48,
+            -3.2,
+            [(2.76, 3.19), (6.68, 7.27)],
+            None,
+        ),
+        ThieveryLaFemme => (
+            "Half-spoken turn",
+            0.20,
+            0.34,
+            -3.8,
+            [(1.38, 1.8), (4.43, 4.88)],
+            Some(3.12),
+        ),
+        ThieveryLebaneseBlonde => (
+            "Lift after the stroke",
+            0.15,
+            0.32,
+            -4.7,
+            [(0.91, 1.22), (2.58, 2.96)],
+            Some(3.44),
+        ),
+    };
+    SongKitManners {
+        kit: id,
+        label,
+        hesitation_beats,
+        overlap_beats,
+        duck_db,
+        release_gaps_beats: gaps.into(),
+        interruption_beat,
+    }
+}
+
+/// Delay the first speaker clip and score the partner's breathing around its
+/// entrance. Existing gain automation remains the baseline for the new dips.
+pub fn apply_manners_swap_chairs(
+    project: &mut Project,
+    speaker_track: &str,
+    partner_track: &str,
+    manners: &SongKitManners,
+) -> Result<String, String> {
+    let nonnegative = |beat: f64| beat.is_finite() && beat >= 0.0;
+    if !nonnegative(manners.hesitation_beats)
+        || !nonnegative(manners.overlap_beats)
+        || !(-96.0..=0.0).contains(&manners.duck_db)
+        || manners
+            .interruption_beat
+            .is_some_and(|beat| !nonnegative(beat))
+        || manners
+            .release_gaps_beats
+            .iter()
+            .any(|&(start, end)| !nonnegative(start) || !nonnegative(end) || start >= end)
+    {
+        return Err("Invalid Songkit timing or duck level.".into());
+    }
+    let mut draft = project.clone();
+    let entry = delay_entrance(
+        &mut draft,
+        speaker_track,
+        partner_track,
+        manners.hesitation_beats,
+    )?
+    .unwrap_or(0.0);
+    let partner = draft
+        .tracks
+        .get_mut(partner_track)
+        .expect("checked partner");
+    let frames_per_beat = 60.0 * f64::from(crate::SAMPLE_RATE) / draft.tempo_bpm;
+    let frame_at = |beat: f64| (beat * frames_per_beat).round() as u64;
+    let entrance = entry + manners.hesitation_beats;
+    let mut dips = Vec::new();
+    let mut dip = |start: f64, end: f64, amount: f64| -> Result<(), String> {
+        if !(0.0..(1u64 << 53) as f64).contains(&(end * frames_per_beat)) {
+            return Err("Songkit breathing falls outside the project timeline.".into());
+        }
+        let ramp = ((end - start) * 0.3).min(0.06);
+        let frames = [start, start + ramp, end - ramp, end].map(frame_at);
+        if frames.windows(2).all(|pair| pair[0] < pair[1]) {
+            let values = [0.0, amount, amount, 0.0];
+            dips.push(std::array::from_fn::<_, 4, _>(|i| (frames[i], values[i])));
+        }
+        Ok(())
+    };
+    dip(
+        (entrance - manners.overlap_beats).max(0.0),
+        entrance + 0.12,
+        manners.duck_db * 0.7,
+    )?;
+    for &(start, end) in &manners.release_gaps_beats {
+        dip(entry + start, entry + end, manners.duck_db)?;
+    }
+    if let Some(at) = manners.interruption_beat {
+        dip(entry + at, entry + at + 0.16, manners.duck_db)?;
+    }
+
+    let existing = partner.automation.get("gain_db");
+    let baseline: Vec<_> = existing
+        .into_iter()
+        .flatten()
+        .map(|(beat, value)| {
+            let Setting::Number(db) = value else {
+                return Err("Expected numeric gain automation.".to_owned());
+            };
+            Ok((frame_at(*beat), *db))
+        })
+        .collect::<Result<_, _>>()?;
+    if !dips.is_empty() {
+        let mut points: BTreeMap<_, _> = dips
+            .iter()
+            .flatten()
+            .map(|&(frame, _)| (frame, frame as f64 / frames_per_beat))
+            .collect();
+        if let Some(existing) = existing {
+            points.extend(existing.iter().map(|&(beat, _)| (frame_at(beat), beat)));
+        }
+        if let Some(&(first, _)) = baseline.first()
+            && first > 0
+            && points
+                .first_key_value()
+                .is_some_and(|(&frame, _)| frame < first)
+        {
+            points
+                .entry(first - 1)
+                .or_insert((first - 1) as f64 / frames_per_beat);
+        }
+        let lane = points
+            .into_iter()
+            .map(|(frame, beat)| {
+                let baseline = gain_at(&baseline, frame, partner.gain_db);
+                let duck: f64 = dips.iter().map(|dip| gain_at(dip, frame, 0.0)).sum();
+                (beat, n((baseline + duck).clamp(-96.0, 24.0)))
+            })
+            .collect();
+        partner.automation.insert("gain_db".into(), lane);
+    }
+    draft.validate()?;
+    *project = draft;
+    Ok(format!(
+        "{}. {partner_track} makes room for {speaker_track}.",
+        manners.label
+    ))
+}
+
+fn gain_at(points: &[(u64, f64)], frame: u64, before: f64) -> f64 {
+    let i = points.partition_point(|&(time, _)| time <= frame);
+    let Some(&(start, left)) = i.checked_sub(1).and_then(|i| points.get(i)) else {
+        return before;
+    };
+    if let Some(&(end, right)) = points.get(i) {
+        left + (right - left) * (frame - start) as f64 / (end - start) as f64
+    } else {
+        left
+    }
+}
+
+/// Let the first hook clip miss its cue. The partner keeps its original
+/// automation and clip positions, including any breathing scored at that cue.
+pub fn apply_missed_appointment(
+    project: &mut Project,
+    hook_track: &str,
+    partner_track: &str,
+    delay_beats: f64,
+) -> Result<String, String> {
+    let mut draft = project.clone();
+    let entry = delay_entrance(&mut draft, hook_track, partner_track, delay_beats)?
+        .ok_or_else(|| format!("{hook_track:?} needs a clip to move."))?;
+    draft.validate()?;
+    *project = draft;
+    Ok(format!(
+        "{hook_track} arrives {delay_beats} beats late. {partner_track} keeps its cue at beat {entry}."
+    ))
+}
+
+fn delay_entrance(
+    project: &mut Project,
+    speaker: &str,
+    partner: &str,
+    delay: f64,
+) -> Result<Option<f64>, String> {
+    if speaker == partner || !project.tracks.contains_key(partner) {
+        return Err("Choose a different existing partner track.".into());
+    }
+    if !delay.is_finite() || delay < 0.0 {
+        return Err("Delay must be a finite nonnegative beat count.".into());
+    }
+    let track = project
+        .tracks
+        .get_mut(speaker)
+        .ok_or_else(|| format!("No track named {speaker:?}."))?;
+    let first = track
+        .clips
+        .iter_mut()
+        .map(|clip| match clip {
+            Clip::Audio(clip) => &mut clip.start_beats,
+            Clip::Notes(clip) => &mut clip.start_beats,
+        })
+        .min_by(|a, b| a.total_cmp(b));
+    Ok(first.map(|first| {
+        let entry = *first;
+        *first += delay;
+        entry
+    }))
+}
+
 /// Six pick-and-choose influence layers that can be toggled independently per Songkit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InfluenceLayers {
@@ -4008,6 +4327,87 @@ pub fn blend_songkits_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_songkit_has_distinct_valid_manners() {
+        let mut labels = std::collections::BTreeSet::new();
+        for id in SongKitId::ALL {
+            let manners = extract_songkit_manners(id);
+            assert_eq!(manners.kit, id);
+            assert!(labels.insert(manners.label));
+            assert!(manners.hesitation_beats > 0.0 && manners.overlap_beats > 0.0);
+            assert!(manners.duck_db < 0.0);
+            assert!(
+                manners
+                    .release_gaps_beats
+                    .iter()
+                    .all(|&(a, b)| a > 0.0 && b > a)
+            );
+            let mut project = appointment();
+            apply_manners_swap_chairs(&mut project, "hook", "room", &manners).unwrap();
+            assert!(project.tracks["room"].automation["gain_db"].len() > 4);
+            assert_eq!(
+                project.tracks["hook"].instrument,
+                appointment().tracks["hook"].instrument
+            );
+        }
+        assert_eq!(labels.len(), 15);
+    }
+
+    fn appointment() -> Project {
+        Project::parse(
+            r#"
+order = ["hook", "room"]
+[tracks.hook.instrument]
+kind = "synth"
+[[tracks.hook.clips]]
+kind = "notes"
+start_beats = 2
+length_beats = 2
+notes = "0 C4 1 0.8"
+[tracks.room.automation]
+gain_db = [[1, -4], [8, -5]]
+pan = [[2, 0.2]]
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn missed_appointment_moves_only_the_hook_and_leaves_the_scored_breath() {
+        let mut project = appointment();
+        let manners = extract_songkit_manners(SongKitId::AviciiHooks);
+        apply_manners_swap_chairs(&mut project, "hook", "room", &manners).unwrap();
+        let original = project.clone();
+        let mut expected = original.clone();
+        let Clip::Notes(clip) = &mut expected.tracks.get_mut("hook").unwrap().clips[0] else {
+            panic!("expected notes");
+        };
+        assert_eq!(clip.start_beats, 2.0 + manners.hesitation_beats);
+        clip.start_beats += 2.5;
+        let lane = &original.tracks["room"].automation["gain_db"];
+        assert!(lane.iter().any(|(at, value)| (2.0..2.4).contains(at)
+            && matches!(value, Setting::Number(db) if *db < -8.0)));
+        assert_eq!(lane.first(), Some(&(1.0, n(-4.0))));
+        assert_eq!(lane.last(), Some(&(8.0, n(-5.0))));
+        apply_missed_appointment(&mut project, "hook", "room", 2.5).unwrap();
+        assert_eq!(project, expected);
+        assert!(apply_missed_appointment(&mut project, "hook", "room", f64::INFINITY).is_err());
+        assert_eq!(project, expected);
+    }
+
+    #[test]
+    fn manners_can_score_an_empty_chair_and_reject_a_gap_past_the_timeline() {
+        let mut project = appointment();
+        project.tracks.get_mut("hook").unwrap().clips.clear();
+        let mut manners = extract_songkit_manners(SongKitId::MilesDavisModal);
+        apply_manners_swap_chairs(&mut project, "hook", "room", &manners).unwrap();
+        assert!(project.tracks["room"].automation["gain_db"][0].0 < 1.0);
+        let before = project.clone();
+        manners.release_gaps_beats.push((1e16, 2e16));
+        assert!(apply_manners_swap_chairs(&mut project, "hook", "room", &manners).is_err());
+        assert_eq!(project, before);
+    }
 
     #[test]
     fn all_15_songkits_parse_blend_validate_and_render_finite_audio() {

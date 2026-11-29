@@ -69,6 +69,47 @@ fn rms(frames: &[[f32; 2]]) -> f32 {
 }
 
 #[test]
+fn darkening_preserves_anchors_and_depth_keeps_the_clip_start() {
+    let source = |pitch: f32| {
+        Session::new(
+            SAMPLE_RATE,
+            (0..8000).map(move |i| {
+                (0.8 + 0.2 * (TAU * pitch * i as f32 / SAMPLE_RATE as f32).sin()) * 0.5
+            }),
+        )
+    };
+    let session = source(330.0);
+    let text = AUDIO.replace("start_beats = 0", "start_beats = 0.125");
+    let with_depth = |depth: f32| {
+        text.replace(
+            "[[tracks.one.clips]]",
+            &format!("[tracks.one]\ndepth = {depth}\n[[tracks.one.clips]]"),
+        )
+    };
+    let render = |text: &str| session.render(text, 6000, None);
+    let surface = render(&text);
+    let night = render(&format!("light = 0\n{text}"));
+    let anchor = with_depth(0.45);
+    assert_eq!(render(&anchor), render(&format!("light = 0\n{anchor}")));
+    let deep = render(&with_depth(1.0));
+    let first = |wave: &[[f32; 2]]| wave.iter().position(|f| f[0] != 0.0);
+    // The existing clip edge starts at zero on its first frame.
+    assert_eq!(first(&surface), Some(3001));
+    assert_eq!(first(&surface), first(&deep));
+    assert!(rms(&night) < rms(&deep));
+    let body = rms(&deep[3500..]) / rms(&surface[3500..]);
+    assert!((0.28..0.34).contains(&body), "{body}");
+
+    let high = Session::new(
+        SAMPLE_RATE,
+        (0..8000).map(|i| 0.5 * (TAU * 7500.0 * i as f32 / SAMPLE_RATE as f32).sin()),
+    );
+    let edge = rms(&high.render(&with_depth(1.0), 6000, None)[3500..])
+        / rms(&high.render(&text, 6000, None)[3500..]);
+    assert!(edge > 0.05 && edge < body * 0.6, "{edge}");
+}
+
+#[test]
 fn fractional_beat_places_first_frame_at_nearest_sample() {
     let dir = Session::new(SAMPLE_RATE, [0.7, -0.4, 0.15]);
     let frames = dir.render(

@@ -95,7 +95,7 @@ fn new_device_fields_are_checked_with_clear_messages() {
             "kind = \"mirror\"",
             "kind = \"mirror\"\nsidechain = \"lead\""
         )
-        .contains("only a compressor or symbiosis accepts a partner track")
+        .contains("only compressor, symbiosis and bridge accept a partner track")
     );
     assert!(errors("sidechain = \"lead\"", "sidechain = \"nobody\"").contains("no track named"));
 

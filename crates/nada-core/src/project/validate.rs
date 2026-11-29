@@ -146,9 +146,9 @@ impl Project {
             }
         }
         if let Some(name) = &d.sidechain {
-            if !matches!(d.kind.as_str(), "compressor" | "symbiosis") {
+            if !matches!(d.kind.as_str(), "compressor" | "symbiosis" | "bridge") {
                 errors.push(format!(
-                    "{path}.sidechain: only a compressor or symbiosis accepts a partner track"
+                    "{path}.sidechain: only compressor, symbiosis and bridge accept a partner track"
                 ));
             }
             if !self.tracks.contains_key(name) {
@@ -395,6 +395,9 @@ impl Project {
         if !(0.0..=1.).contains(&self.alive) {
             errors.push("alive: expected a number in 0..1".into());
         }
+        if !(0.0..=1.0).contains(&self.light) {
+            errors.push("light: expected a number in 0..1".into());
+        }
         if !(0.0..=1.).contains(&self.warp) {
             errors.push("warp: expected a number in 0..1".into());
         }
@@ -522,6 +525,11 @@ impl Project {
                     ));
                 }
                 value_at(&path, *v, knob("send", "gain_db").expect("send").1, errors);
+            }
+            if let Some(depth) = t.depth
+                && !(0.0..=1.0).contains(&depth)
+            {
+                errors.push(format!("{p}.depth: expected a number in 0..1"));
             }
             if let Some(c) = t.chaos
                 && !(0.0..=1.0).contains(&c)

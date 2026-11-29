@@ -38,7 +38,7 @@ nada songkit list
 nada songkit blend <dir> <kit1> [kit2] [kit3]
 nada perc <dir> <indian|swarm|western|alien>
 nada rave <dir> <sound_a> <sound_b> [--ratio <0..1>] [--evolve] [--model <model.ts>]
-nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai>]
+nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai|agy>]
                [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
 nada undo <dir>

@@ -622,3 +622,15 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 125
 
 > en commit maar idd
+
+### 126
+
+> agent nada? Dat was mijn naam voor die agent die door ieder aspect van alle drie de main opties lopen weet je nog
+
+### 127
+
+> ik was net guide aan het testen en was bij akkoorden en toen klikte ik op kies deze en toen kwam er een rare hoge toon en die bleef vastzitten en ik kon hem nergens stoppen
+
+### 128
+
+> Ik wil dat je in de guide mode veel gedetailleerder de sounds zelf samenstelt met knoppen en opties en gevoelens etc het is nu te grote stappen en voelt niet als een creatieproces. Iedere stap moet in een aantal substappen gedeelt worden. Iets van eerst een klankkleur uitkiezen dan een ritme dan een melodie dan een harmonie dan. Misschien kan daar nog wel op verbeterd worden. Het moet ook goed klinken he iedereen moet het leuk vinden wat we ermee maken. Ik vond die mathrock sounds nog niet echt vet. Kunnen we niet echtere sounds samplen en die neuraal layeren ofzo. en organisch muteren. Zonder dat het leeg en digitaal gaat klinken

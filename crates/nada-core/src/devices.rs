@@ -1,5 +1,6 @@
 //! The public parameter registry. A row defines both its TOML name and its DSP slot.
 pub mod bansuri;
+pub mod bridge;
 pub mod chimera;
 mod distilled_dna;
 mod effects;
@@ -221,6 +222,7 @@ devices! {
         cutoff_hz("Hz", 80., 20000., 16000., "Darkens or brightens the whole hybrid.", log),
         resonance("Q", 0.5, 8., 0.707, "Brings out the frequencies around the cutoff."),
         glide_ms("ms", 0., 1000., 0., "Slides into a note from the pitch of the one before.", log),
+        faces("bands", 0., 64., 0., "Splits envelope from fine structure across N bands (0 off; 2=wood/rhythm wins, 8+=voice/envelope surfaces).", integer),
     }
     Instrument kala {
         law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
@@ -394,6 +396,17 @@ devices! {
         appetite("fraction", 0., 1., 0.6, "Sets how strongly the partner track drives this one."),
         resonance("fraction", 0., 1., 0.55, "Sets the ring of the formants, sympathetic strings and carrier."),
         mix("fraction", 0., 1., 0.6, "Blends the living ecosystem with the original."),
+    }
+    Effect bridge {
+        contact("fraction", 0., 1., 0.35, "Presses the vibrating body into a curved bridge for a woody buzz."),
+        felt_release("fraction", 0., 1., 0.45, "Damps one body as input falls away, letting its partner ring through."),
+        wear("fraction", 0., 1., 0.40, "Softens upper modes under hard strikes and recovers in the quiet."),
+        saturate_2to1("fraction", 0., 1., 0.30, "Moves energy from a strong upper mode down into its lower partner."),
+        mix("fraction", 0., 1., 0.55, "Blends the contact and aftersound into the input."),
+        curve("fraction", 0., 1., 0.45, "Sets how gently the curved contact takes hold."),
+        threshold("fraction", 0., 1., 0.42, "Widens the contact gap and raises the threshold for mode transfer."),
+        material("material", 0., 4., 0., "Sets the detuning, ring and edge of the vibrating bodies.", ["wood", "glass", "bone", "spring", "water"]),
+        pitch_hz("Hz", 40., 2000., 220., "Tunes the fundamental of the paired bodies.", log),
     }
 }
 

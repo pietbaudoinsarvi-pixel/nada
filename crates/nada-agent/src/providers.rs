@@ -9,12 +9,25 @@ use std::{collections::HashMap, io::BufReader, sync::atomic::AtomicBool};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AssistantProvider {
     /// `NADA_ASSISTANT_PROVIDER` if set, else the first configured key:
-    /// Anthropic, Gemini, then OpenAI.
+    /// Anthropic, Gemini, then OpenAI. AGY is the fallback when installed.
     #[default]
     Auto,
     Anthropic,
     Gemini,
     OpenAI,
+    Agy,
+}
+
+impl AssistantProvider {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAI => "openai",
+            Self::Agy => "agy",
+        }
+    }
 }
 
 impl std::str::FromStr for AssistantProvider {
@@ -26,7 +39,8 @@ impl std::str::FromStr for AssistantProvider {
             "anthropic" | "claude" => Ok(Self::Anthropic),
             "gemini" | "google" => Ok(Self::Gemini),
             "openai" => Ok(Self::OpenAI),
-            _ => Err("Expected auto, anthropic, gemini or openai"),
+            "agy" => Ok(Self::Agy),
+            _ => Err("Expected auto, anthropic, gemini, openai or agy"),
         }
     }
 }
@@ -47,6 +61,7 @@ const MODELS: &[(&str, &str)] = &[
     ("gpt-4.1", "GPT-4.1"),
     ("gpt-4o", "GPT-4o"),
     ("o3", "o3"),
+    (crate::agy::DEFAULT_MODEL, "Gemini 4 Neon"),
 ];
 
 /// Model ids and display names for a settings menu, default model first.
@@ -56,7 +71,8 @@ pub fn available_models(provider: AssistantProvider) -> &'static [(&'static str,
         AssistantProvider::Auto => MODELS,
         AssistantProvider::Anthropic => &MODELS[..7],
         AssistantProvider::Gemini => &MODELS[7..10],
-        AssistantProvider::OpenAI => &MODELS[10..],
+        AssistantProvider::OpenAI => &MODELS[10..15],
+        AssistantProvider::Agy => &MODELS[15..],
     }
 }
 
@@ -92,13 +108,18 @@ pub(crate) fn resolve(
             return Ok(candidate);
         }
     }
-    // Nothing configured: name Claude's key, the default.
-    Ok(AssistantProvider::Anthropic)
+    Ok(if crate::agy::find().is_some() {
+        AssistantProvider::Agy
+    } else {
+        AssistantProvider::Anthropic
+    })
 }
 
 fn owner(model: &str) -> Option<AssistantProvider> {
     if model.starts_with("claude") {
         Some(AssistantProvider::Anthropic)
+    } else if model == crate::agy::DEFAULT_MODEL {
+        Some(AssistantProvider::Agy)
     } else if model.starts_with("gemini") {
         Some(AssistantProvider::Gemini)
     } else if model.starts_with("gpt")
@@ -124,6 +145,7 @@ pub(crate) fn default_model(provider: AssistantProvider) -> &'static str {
     match provider {
         AssistantProvider::Gemini => "gemini-2.5-pro",
         AssistantProvider::OpenAI => "gpt-5",
+        AssistantProvider::Agy => crate::agy::DEFAULT_MODEL,
         _ => crate::messages::DEFAULT_MODEL,
     }
 }
@@ -141,6 +163,7 @@ pub(crate) fn label(provider: AssistantProvider) -> &'static str {
     match provider {
         AssistantProvider::Gemini => "Gemini",
         AssistantProvider::OpenAI => "OpenAI",
+        AssistantProvider::Agy => "AGY CLI (Neon)",
         _ => "Claude",
     }
 }
@@ -161,7 +184,7 @@ pub(crate) fn key_page(provider: AssistantProvider) -> &'static str {
     }
 }
 
-fn system_text(system: &Value) -> String {
+pub(crate) fn system_text(system: &Value) -> String {
     system
         .as_array()
         .into_iter()

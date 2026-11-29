@@ -20,6 +20,103 @@ const FFT_SIZE: usize = 2048;
 const HOP_SIZE: usize = 512;
 const BINS: usize = FFT_SIZE / 2 + 1;
 
+/// Recombine the analytic envelopes of one sound with the fine structure of
+/// another (Smith, Delgutte & Oxenham, 2002, doi:10.1038/416087a).
+/// Stereo is independent per channel. The result spans the shared duration.
+pub fn chimaera_faces_morph(
+    envelope_src: &[Frame],
+    fine_src: &[Frame],
+    bands: usize,
+) -> Vec<Frame> {
+    const SIZE: usize = 4096;
+    const HOP: usize = SIZE / 2;
+    let len = envelope_src.len().min(fine_src.len());
+    let bands = bands.clamp(1, 64);
+    let mut out = vec![[0.0; 2]; len];
+    if len == 0 {
+        return out;
+    }
+
+    let mut planner = FftPlanner::<f32>::new();
+    let forward = planner.plan_fft_forward(SIZE);
+    let inverse = planner.plan_fft_inverse(SIZE);
+    let zero = Complex32::default();
+    let mut scratch = vec![
+        zero;
+        forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len())
+    ];
+    let window: Vec<_> = (0..SIZE)
+        .map(|i| (0.5 * TAU * i as f32 / SIZE as f32).sin())
+        .collect();
+
+    // Neighboring bands split each positive-frequency bin with complementary
+    // raised-cosine weights. The first and last bands also cover the extremes.
+    let mut filters = vec![Vec::new(); bands];
+    for k in 0..=HOP {
+        let hz = k as f32 * SAMPLE_RATE as f32 / SIZE as f32;
+        let position = face_band_position(hz, bands);
+        let lower = position as usize;
+        let upper = (lower + 1).min(bands - 1);
+        let weight = 0.5 - 0.5 * (0.5 * TAU * position.fract()).cos();
+        let analytic = if k == 0 || k == HOP { 1.0 } else { 2.0 };
+        filters[lower].push((k, analytic * (1.0 - weight)));
+        if weight > 0.0 && lower != upper {
+            filters[upper].push((k, analytic * weight));
+        }
+    }
+
+    let mut spectrum = [vec![zero; SIZE], vec![zero; SIZE]];
+    let mut analytic = [vec![zero; SIZE], vec![zero; SIZE]];
+    for center in (0..len + HOP).step_by(HOP) {
+        let start = center as isize - HOP as isize;
+        let first = start.saturating_neg().max(0) as usize;
+        let last = (len as isize - start).min(SIZE as isize) as usize;
+        for ch in 0..2 {
+            for (buffer, input) in spectrum.iter_mut().zip([envelope_src, fine_src]) {
+                buffer.fill(zero);
+                for i in first..last {
+                    let sample = crate::dsp::zap(input[(start + i as isize) as usize][ch]);
+                    buffer[i].re = sample.clamp(-4.0, 4.0) * window[i];
+                }
+                forward.process_with_scratch(buffer, &mut scratch);
+            }
+            for filter in filters.iter().filter(|filter| !filter.is_empty()) {
+                for (signal, source) in analytic.iter_mut().zip(&spectrum) {
+                    signal.fill(zero);
+                    for &(k, gain) in filter {
+                        signal[k] = source[k] * gain;
+                    }
+                    inverse.process_with_scratch(signal, &mut scratch);
+                }
+                let [envelope, fine] = &analytic;
+                for i in first..last {
+                    let carrier = fine[i].re / fine[i].norm().max(1e-5);
+                    out[(start + i as isize) as usize][ch] +=
+                        envelope[i].norm() * carrier * (window[i] / SIZE as f32);
+                }
+            }
+        }
+    }
+
+    let peak = out.iter_mut().flatten().fold(0.0_f32, |peak, sample| {
+        *sample = crate::dsp::zap(*sample).clamp(-64.0, 64.0);
+        peak.max(sample.abs())
+    });
+    if peak > 1e-8 {
+        let gain = 0.841_395_14 / peak;
+        out.iter_mut().flatten().for_each(|sample| *sample *= gain);
+    }
+    out
+}
+
+pub(crate) fn face_band_position(hz: f32, bands: usize) -> f32 {
+    let lo = 40.0;
+    let span = (SAMPLE_RATE as f32 / (2.0 * lo)).log2();
+    ((hz.max(lo) / lo).log2() / span).clamp(0.0, 1.0) * (bands - 1) as f32
+}
+
 #[derive(Clone, Debug)]
 pub struct LatentMorphResult {
     pub sound_name: String,
@@ -588,6 +685,37 @@ pub fn morph_project_sounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_have_distinct_band_counts_and_a_normalized_finite_peak() {
+        let (envelope, fine): (Vec<_>, Vec<_>) = (0..7000)
+            .map(|i| {
+                let t = TAU * i as f32 / SAMPLE_RATE as f32;
+                let low = (220.0 * t).sin();
+                let upper = (2200.0 * t).sin();
+                let pulse = 0.5 + 0.45 * (15.0 * t).sin();
+                (
+                    [low * pulse + upper * (1.0 - pulse), f32::NAN],
+                    [low + upper; 2],
+                )
+            })
+            .unzip();
+        let two = chimaera_faces_morph(&envelope, &fine, 2);
+        let eight = chimaera_faces_morph(&envelope, &fine, 8);
+        for take in [&two, &eight] {
+            assert_eq!(take.len(), envelope.len());
+            assert!(take.iter().all(|f| f[0].is_finite() && f[1] == 0.0));
+            let peak = take.iter().map(|f| f[0].abs()).fold(0.0, f32::max);
+            assert!((peak - 0.841_395_14).abs() < 1e-6);
+        }
+        let difference: f32 = two
+            .iter()
+            .zip(eight)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .sum();
+        assert!(difference > 50.0, "{difference}");
+        assert!(chimaera_faces_morph(&[], &fine, 64).is_empty());
+    }
 
     #[test]
     fn native_latent_morph_produces_normalized_finite_hybrid() {

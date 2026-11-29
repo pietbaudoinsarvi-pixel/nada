@@ -1,7 +1,7 @@
 use clap::Parser;
 use nada_agent::{
-    AskOptions, AssistantProvider, Boldness, Conversation, Direction, Event, Provider, SoundMode,
-    SoundOptions, SoundRequest, Update,
+    AskOptions, AssistantProvider, Boldness, Conversation, Direction, Event, SoundMode,
+    SoundOptions, SoundProvider, SoundRequest, Update,
 };
 use std::{ffi::OsString, num::NonZeroU8, path::Path};
 
@@ -504,7 +504,7 @@ struct AskArgs {
     #[arg(
         long,
         default_value = "auto",
-        value_name = "auto|anthropic|gemini|openai"
+        value_name = "auto|anthropic|gemini|openai|agy"
     )]
     provider: AssistantProvider,
     #[arg(long, default_value = "bold", value_name = "subtle|bold|strange")]
@@ -574,7 +574,7 @@ struct SoundArgs {
         default_value = "auto",
         value_name = "auto|stability|elevenlabs|fal|lyria"
     )]
-    provider: Provider,
+    provider: SoundProvider,
     #[arg(long)]
     seed: Option<u32>,
     /// Blend balance from 0 (first source) to 1 (second source).
@@ -625,5 +625,11 @@ mod tests {
         assert!(err.contains("nonempty UTF-8 prompt"), "{err}");
         ask(Path::new("."), ["--help".into()].into_iter()).unwrap();
         sound(Path::new("."), ["--help".into()].into_iter()).unwrap();
+    }
+
+    #[test]
+    fn ask_accepts_the_local_agy_provider() {
+        let args = AskArgs::try_parse_from(["nada ask", "Listen", "--provider", "agy"]).unwrap();
+        assert_eq!(args.provider, AssistantProvider::Agy);
     }
 }

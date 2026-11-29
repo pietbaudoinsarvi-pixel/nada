@@ -81,6 +81,7 @@ pub(crate) struct Messages {
     pub key: String,
     pub model: String,
     pub effort: String,
+    pub agy: Option<std::path::PathBuf>,
 }
 
 impl Messages {
@@ -88,6 +89,7 @@ impl Messages {
     pub fn fake(url: &str, provider: AssistantProvider) -> Result<Self> {
         let provider = match provider {
             AssistantProvider::Auto => AssistantProvider::Anthropic,
+            AssistantProvider::Agy => return Err("AGY uses a local executable.".into()),
             other => other,
         };
         let path = providers::url(provider)
@@ -110,6 +112,7 @@ impl Messages {
             key: "nada-test-key".into(),
             model: providers::default_model(provider).into(),
             effort: "medium".into(),
+            agy: None,
         })
     }
 
@@ -120,6 +123,21 @@ impl Messages {
     /// Resolve the provider from settings and keys. A model id names its own provider.
     pub fn configured(provider: AssistantProvider, model: Option<&str>) -> Result<Self> {
         let provider = providers::resolve(provider, model)?;
+        if provider == AssistantProvider::Agy {
+            let agy = crate::agy::find().ok_or(
+                "AGY CLI (Neon) needs an executable agy on PATH or in /home/piet/.local/bin.",
+            )?;
+            return Ok(Self {
+                provider,
+                url: String::new(),
+                key: String::new(),
+                model: model
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| providers::default_model(provider).into()),
+                effort: String::new(),
+                agy: Some(agy),
+            });
+        }
         let (key_name, model_name, effort_name) = providers::setting_names(provider);
         let key = nada_gen::api_key(key_name).map_err(|e| e.to_string())?;
         let Some(key) = key else {
@@ -144,6 +162,7 @@ impl Messages {
             key,
             model,
             effort,
+            agy: None,
         })
     }
 
@@ -166,6 +185,14 @@ impl Messages {
             }
             AssistantProvider::OpenAI => {
                 return providers::openai_turn(self, system, tools, messages, usage, emit, cancel);
+            }
+            AssistantProvider::Agy => {
+                let binary = self
+                    .agy
+                    .as_deref()
+                    .ok_or("AGY executable is unavailable.")?;
+                usage.cost_usd = None;
+                return crate::agy::turn(binary, &self.model, system, messages, emit, cancel);
             }
             AssistantProvider::Anthropic | AssistantProvider::Auto => {}
         }

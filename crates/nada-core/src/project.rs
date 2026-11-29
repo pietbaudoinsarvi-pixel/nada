@@ -38,6 +38,10 @@ fn is_zero_f64(x: &f64) -> bool {
     *x == 0.0
 }
 
+fn is_one_f64(x: &f64) -> bool {
+    *x == 1.0
+}
+
 fn is_default_warp_bars(x: &f64) -> bool {
     (*x - 16.0).abs() < 1e-9
 }
@@ -89,6 +93,10 @@ record!(Project {
     tempo_bpm: f64 = 120.0, false;
     time_signature: [u8;2] = [4,4], false;
     key: String = String::new(), false;
+    #[serde(skip_serializing_if = "Option::is_none")]
+    story: Option<String> = None, false;
+    #[serde(skip_serializing_if = "is_one_f64")]
+    light: f64 = 1.0, false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     alive: f64 = 0.0, false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
@@ -162,6 +170,8 @@ record!(Track {
     pan: f64 = knob_default("mixer","pan"), false;
     mute: bool = knob_default("mixer","mute") != 0.0, false;
     solo: bool = knob_default("mixer","solo") != 0.0, false;
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<f64> = None, false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chaos: Option<f64> = None, false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -658,6 +668,55 @@ impl Default for Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn story_light_and_depth_round_trip_and_omit_defaults() {
+        let legacy = "order = [\"wood\"]\n[tracks.wood]\n";
+        let project = Project::parse(legacy).unwrap();
+        assert_eq!(project.light, 1.0);
+        assert!(project.story.is_none());
+        assert!(project.tracks["wood"].depth.is_none());
+        let canonical = project.to_text().unwrap();
+        for field in ["story", "light", "depth"] {
+            assert!(!canonical.contains(&format!("{field} =")));
+        }
+        let text = format!("story = \"A quiet return\"\nlight = 0.2\n{legacy}depth = 0.65");
+        let project = Project::parse(&text).unwrap();
+        assert_eq!(project.story.as_deref(), Some("A quiet return"));
+        assert_eq!(project.light, 0.2);
+        assert_eq!(project.tracks["wood"].depth, Some(0.65));
+        assert_eq!(
+            Project::parse(&project.to_text().unwrap()).unwrap(),
+            project
+        );
+        let invalid = text.replace("0.2", "nan").replace("0.65", "inf");
+        let error = Project::parse(&invalid).unwrap_err();
+        assert!(error.contains("light:") && error.contains("tracks.wood.depth:"));
+    }
+
+    #[test]
+    fn all_bundled_projects_keep_the_legacy_fields_and_canonical_round_trip() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let books = ["examples", "songs"].into_iter().flat_map(|dir| {
+            std::fs::read_dir(root.join(dir))
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join(crate::PROJECT_FILE))
+        });
+        let mut checked = 0;
+        for path in books.filter(|path| path.is_file()) {
+            let before = std::fs::read_to_string(&path).unwrap();
+            let project = Project::parse(&before)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert!(project.story.is_none() && project.light == 1.0);
+            assert!(project.tracks.values().all(|track| track.depth.is_none()));
+            let canonical = project.to_text().unwrap();
+            let round_trip = Project::parse(&canonical).unwrap();
+            assert_eq!(round_trip, project);
+            assert_eq!(round_trip.to_text().unwrap(), canonical);
+            checked += 1;
+        }
+        assert!(checked >= 10, "checked {checked} projects");
+    }
+
     #[test]
     fn named_sections_round_trip_and_change_key_only_inside_their_range() {
         let text = r#"

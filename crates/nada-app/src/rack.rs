@@ -223,6 +223,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "makeup_db",
             "mix",
         ]),
+        "bridge" => Some(&["contact", "felt_release", "wear", "saturate_2to1", "mix"]),
         "delay" => {
             if param_value(device, "sync") != 0. {
                 Some(&[
@@ -794,7 +795,7 @@ Click to audition · Drop a sound to replace"
             if let Some(text) = cards::caption(&effect.kind) {
                 ui.label(small(text));
             }
-            if matches!(effect.kind.as_str(), "compressor" | "symbiosis") {
+            if matches!(effect.kind.as_str(), "compressor" | "symbiosis" | "bridge") {
                 self.sidechain(ui, doc, channel, i, effect.sidechain.as_deref());
             }
             let slot = Slot::Effect(i);
