@@ -566,3 +566,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 116
 
 > Dont just review also think of improvements, but within the original vision don't go adding time signatures and such catch my drift? Only make it even better at creating "New" music or make it more robust etc
+
+### 117
+
+> also let neon review the work you did last night in accordance with the original vision and let it extrapolate that vision while doing it in a fun way
