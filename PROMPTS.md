@@ -574,3 +574,7 @@ Every prompt that shaped Nada, word for word, oldest first. Typos stay in.
 ### 118
 
 > inderdaad gebruik nu iedere songkit als basis en doe er iets magisch mee met neurale netwerken e.d. en door texturen toe te voegen, heb je nog meer ideeen om de songkits nog beter te maken?
+
+### 119
+
+> doe de rest van wat je voorsteld ook
