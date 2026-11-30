@@ -122,11 +122,7 @@ impl Studio {
                 } else {
                     MUTED
                 });
-                let entry = ui.link(if active {
-                    label.strong().underline()
-                } else {
-                    label
-                });
+                let entry = cockpit_button(ui, label, active);
                 self.note_hover(&entry, step.title(), step.help(), None);
                 if entry.clicked() {
                     self.guide.crafter.step = step;
@@ -374,17 +370,17 @@ impl Studio {
         self.guide.crafter.spec = spec;
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
-            let mut listening = self.audition.is(&AuditionOwner::GuideCrafter);
+            let listening = self.audition.is(&AuditionOwner::GuideCrafter);
             let preview = ui.add_enabled_ui(
                 !self.running && self.audio_capture != Some(false),
-                |ui| ui.toggle_value(&mut listening, "Proefluister"),
+                |ui| action(ui, "Proefluister", listening),
             ).inner;
             self.note_hover(&preview, "Proefluister", "Hoor de partij los van je arrangement. Keuzes en knoppen klinken door zodra ze tot rust komen.", Some("Stilte · Esc"));
-            if preview.changed() {
+            if preview.clicked() {
                 if listening {
-                    self.claim_audition(AuditionOwner::GuideCrafter);
-                } else {
                     self.release_audition(&AuditionOwner::GuideCrafter);
+                } else {
+                    self.claim_audition(AuditionOwner::GuideCrafter);
                 }
             }
             if ui.add_enabled(!self.pending, Keycap::new("Zet in mijn stuk")).clicked() {
@@ -396,7 +392,7 @@ impl Studio {
                 self.guide.last_applied = Some(format!("{track} toegevoegd"));
                 self.reward_mentor_xp(2);
             }
-            if let Some(next) = step.next() && ui.link("Volgende →").clicked() {
+            if let Some(next) = step.next() && ui.keycap("Volgende →").clicked() {
                 self.guide.crafter.step = next;
             }
         });
@@ -411,13 +407,13 @@ impl Studio {
     ) {
         ui.horizontal_wrapped(|ui| {
             for &(choice, label, help) in choices {
-                let label_text =
-                    RichText::new(label).color(if *value == choice { GOLD } else { MUTED });
-                let response = ui.link(if *value == choice {
-                    label_text.underline().strong()
-                } else {
-                    label_text
-                });
+                let selected = *value == choice;
+                let response = cockpit_led_button(
+                    ui,
+                    label,
+                    selected,
+                    if selected { GOLD } else { NEON_BRIGHT },
+                );
                 self.note_hover(&response, label, help, None);
                 if response.clicked() {
                     *value = choice;

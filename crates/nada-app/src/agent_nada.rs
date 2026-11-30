@@ -4,7 +4,7 @@ use egui::{Frame, Id, RichText, ScrollArea, Stroke, TextEdit};
 use nada_agent::{
     AssistantProvider, Boldness, Conversation, Direction, StudioContext, parse_reply_tags,
 };
-use std::sync::mpsc::TryRecvError;
+use std::{fs, io, path::Path, sync::mpsc::TryRecvError};
 
 const INPUT_ID: &str = "agent_nada_input";
 
@@ -13,11 +13,69 @@ pub(super) struct AgentTurn {
     pub(super) prompt: String,
     pub(super) answer: String,
     pub(super) result: String,
-    thinking: String,
-    stopped: bool,
-    error: Option<String>,
+    pub(super) thinking: String,
+    pub(super) stopped: bool,
+    pub(super) error: Option<String>,
     cost: Option<String>,
     start_proposal: Option<Box<Project>>,
+    pub(super) voice: Option<SpokenIdea>,
+}
+
+pub(super) struct SpokenIdea {
+    after_turn: usize,
+    serial: usize,
+    pub(super) frames: Arc<[nada_core::Frame]>,
+    saved: bool,
+}
+
+fn spoken_ideas_dir(dir: &Path) -> PathBuf {
+    dir.join(".nada").join("spoken-ideas")
+}
+
+fn spoken_idea_names(dir: &Path) -> io::Result<Vec<(usize, usize, PathBuf)>> {
+    let entries = match fs::read_dir(spoken_ideas_dir(dir)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some((after_turn, serial)) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".wav"))
+            .and_then(|stem| stem.split_once('-'))
+            .and_then(|(turn, serial)| {
+                Some((turn.parse::<usize>().ok()?, serial.parse::<usize>().ok()?))
+            })
+        {
+            names.push((after_turn, serial, path));
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+fn read_spoken_idea(path: &Path) -> Result<Arc<[nada_core::Frame]>, String> {
+    let mut reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
+    let format = reader.spec();
+    if format.sample_rate != nada_core::SAMPLE_RATE
+        || format.channels != 2
+        || format.sample_format != hound::SampleFormat::Float
+    {
+        return Err("Onbekend formaat voor gesproken idee.".into());
+    }
+    let mut frames = Vec::new();
+    let mut samples = reader.samples::<f32>();
+    while let Some(left) = samples.next() {
+        let right = samples.next().ok_or("Onvolledige stemopname.")?;
+        frames.push([
+            left.map_err(|error| error.to_string())?,
+            right.map_err(|error| error.to_string())?,
+        ]);
+    }
+    Ok(frames.into())
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +105,7 @@ pub(super) struct AgentNada {
     pub(super) boldness: Boldness,
     job: Option<AgentJob>,
     provider: AssistantProvider,
+    configured: bool,
     launch_settings: Option<(String, String)>,
     #[cfg(test)]
     mock_worker: Option<MockWorker>,
@@ -55,7 +114,7 @@ pub(super) struct AgentNada {
 impl Default for AgentNada {
     fn default() -> Self {
         Self {
-            open: true,
+            open: false,
             focus: false,
             conversation: Conversation::default(),
             messages: Vec::new(),
@@ -65,6 +124,7 @@ impl Default for AgentNada {
             boldness: Boldness::default(),
             job: None,
             provider: AssistantProvider::Auto,
+            configured: false,
             launch_settings: None,
             #[cfg(test)]
             mock_worker: None,
@@ -115,6 +175,20 @@ impl Studio {
         } else {
             nada_agent::resolve_provider(chosen, model).unwrap_or(chosen)
         };
+        self.agent_nada.configured = self.fake_agent_endpoint().is_some()
+            || match provider {
+                AssistantProvider::Agy => true,
+                AssistantProvider::Gemini => {
+                    nada_gen::api_key("GEMINI_API_KEY").ok().flatten().is_some()
+                }
+                AssistantProvider::OpenAI => {
+                    nada_gen::api_key("OPENAI_API_KEY").ok().flatten().is_some()
+                }
+                _ => nada_gen::api_key("ANTHROPIC_API_KEY")
+                    .ok()
+                    .flatten()
+                    .is_some(),
+            };
         let settings = (self.prefs.model.clone(), self.prefs.effort.clone());
         if self.agent_nada.provider != provider
             || self.agent_nada.launch_settings.as_ref() != Some(&settings)
@@ -151,16 +225,82 @@ impl Studio {
         }
     }
 
-    pub(super) fn save_agent_chat(&mut self, dir: &std::path::Path) {
+    pub(super) fn save_agent_chat(&mut self, dir: &Path) {
         if let Err(error) = self.agent_nada.conversation.save(dir) {
             self.error(format!("Gesprek opslaan mislukt. {error}"));
+            return;
+        }
+        if let Err(error) = self.save_spoken_ideas(dir) {
+            self.error(format!("Gesproken idee opslaan mislukt. {error}"));
         }
     }
 
-    pub(super) fn load_agent_chat(&mut self, dir: &std::path::Path) {
+    fn save_spoken_ideas(&mut self, dir: &Path) -> Result<(), String> {
+        let folder = spoken_ideas_dir(dir);
+        for voice in self
+            .agent_nada
+            .messages
+            .iter_mut()
+            .filter_map(|turn| turn.voice.as_mut())
+            .filter(|voice| !voice.saved)
+        {
+            let take = crate::voice_mic::VoiceTake {
+                rate: nada_core::SAMPLE_RATE,
+                channels: 2,
+                frames: voice.frames.clone(),
+            };
+            let wav = crate::project_io::voice_wave(&take)?;
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            let path = folder.join(format!("{}-{}.wav", voice.after_turn, voice.serial));
+            let temp = path.with_extension("wav.tmp");
+            fs::write(&temp, wav)
+                .and_then(|()| fs::rename(&temp, path))
+                .map_err(|error| error.to_string())?;
+            voice.saved = true;
+        }
+        Ok(())
+    }
+
+    fn load_spoken_ideas(&mut self, dir: &Path) {
+        let names = match spoken_idea_names(dir) {
+            Ok(names) => names,
+            Err(error) => {
+                self.error(format!("Gesproken ideeën openen mislukt. {error}"));
+                return;
+            }
+        };
+        let mut inserted = 0;
+        for (after_turn, serial, path) in names {
+            match read_spoken_idea(&path) {
+                Ok(frames) => {
+                    let index = after_turn
+                        .saturating_add(inserted)
+                        .min(self.agent_nada.messages.len());
+                    self.agent_nada.messages.insert(
+                        index,
+                        AgentTurn {
+                            prompt: "Gesproken idee".into(),
+                            voice: Some(SpokenIdea {
+                                after_turn,
+                                serial,
+                                frames,
+                                saved: true,
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                    inserted += 1;
+                }
+                Err(error) => self.error(format!("Gesproken idee openen mislukt. {error}")),
+            }
+        }
+    }
+
+    pub(super) fn load_agent_chat(&mut self, dir: &Path) {
         self.cancel_ask();
         self.reset_agent_process();
         self.agent_nada.input.clear();
+        self.agent_nada.chat_draft = None;
         self.agent_nada.pinned_info = None;
         self.agent_nada.conversation = Conversation::load(dir).unwrap_or_else(|error| {
             self.error(format!("Gesprek openen mislukt. {error}"));
@@ -177,12 +317,21 @@ impl Studio {
                 ..Default::default()
             })
             .collect();
+        self.load_spoken_ideas(dir);
         self.warm_agent_process();
     }
 
     pub(super) fn new_chat(&mut self) {
         self.reset_agent_chat();
         if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
+            let cleared = spoken_idea_names(&dir).and_then(|files| {
+                files
+                    .into_iter()
+                    .try_for_each(|(_, _, path)| fs::remove_file(path))
+            });
+            if let Err(error) = cleared {
+                self.error(format!("Gesproken ideeën wissen mislukt. {error}"));
+            }
             self.save_agent_chat(&dir);
         }
         self.warm_agent_process();
@@ -191,6 +340,7 @@ impl Studio {
     pub(super) fn reset_agent_chat(&mut self) {
         self.cancel_ask();
         self.reset_agent_process();
+        self.clear_agent_idea_capture();
         self.agent_nada.messages.clear();
         self.agent_nada.conversation = Conversation::default();
         self.agent_nada.pinned_info = None;
@@ -277,14 +427,19 @@ impl Studio {
 
     pub(super) fn ask_agent_nada(&mut self, ctx: &Context, prompt: String) -> bool {
         let prompt = prompt.trim();
-        if prompt.is_empty() || self.agent_nada.busy() {
+        if prompt.is_empty() || self.agent_nada.busy() || self.agent_idea_pending() {
             return false;
         }
-        if !self.agent_nada.open {
-            self.open_agent_nada();
+        if self.doc.is_none() && self.main_mode != MainMode::Kweek && self.obsidian.story.is_empty()
+        {
+            self.obsidian.story = prompt.to_owned();
         }
         self.sync_agent_provider();
         let provider = self.agent_nada.provider;
+        if self.on_start() && !self.agent_configured() {
+            ctx.request_repaint();
+            return true;
+        }
         let studio = self.agent_studio_context();
         let project = self.doc.as_ref().map_or_else(
             || AskProject::Sketch(Box::new(self.obsidian.project())),
@@ -355,6 +510,7 @@ impl Studio {
         context.surface = Some(surface.into());
         if self.doc.is_none() {
             context.unsaved_sketch = true;
+            context.plan = self.obsidian.plan.clone();
             context.story = nonempty(self.obsidian.story.trim()).map(str::to_owned);
         }
         if let Some(info) = self
@@ -418,10 +574,25 @@ impl Studio {
                                 outcome.pending.take().and_then(|draft| {
                                     // The agent validated the draft before the temporary
                                     // sketch directory was removed. Only the project travels.
+                                    let original = Project::parse(&draft.original_text);
                                     let project = Project::parse(&draft.proposed_text);
                                     draft.discard();
                                     match project {
-                                        Ok(project) => Some(Box::new(project)),
+                                        Ok(project) => {
+                                            if let Some(plan) = project.plan.as_ref()
+                                                && original.as_ref().is_ok_and(|original| {
+                                                    original.plan.as_ref() != Some(plan)
+                                                })
+                                            {
+                                                self.set_start_plan(plan);
+                                                let mut plan_only = original.clone().unwrap();
+                                                install_guide_plan(&mut plan_only, plan);
+                                                if project == plan_only {
+                                                    return None;
+                                                }
+                                            }
+                                            Some(Box::new(project))
+                                        }
                                         Err(error) => {
                                             self.error(format!(
                                                 "Voorstel kan niet worden geopend. {error}"
@@ -449,8 +620,11 @@ impl Studio {
                                 .last()
                                 .map(|turn| turn.prompt.clone())
                             {
-                                let local =
-                                    self.apply_offline_studio_fallback(ctx, &prompt, &error);
+                                let local = (!from_sketch)
+                                    .then(|| {
+                                        self.apply_offline_studio_fallback(ctx, &prompt, &error)
+                                    })
+                                    .flatten();
                                 if let Some(answer) = &local {
                                     self.agent_nada
                                         .conversation
@@ -498,7 +672,8 @@ impl Studio {
                 .corner_radius(10)
                 .inner_margin(egui::Margin::symmetric(7, 2))
                 .show(ui, |ui| {
-                    ui.label(small(self.agent_nada.provider_label()).color(SAFFRON));
+                    ui.label(small(self.agent_nada.provider_label()).color(MUTED))
+                        .on_hover_text("De aanbieder achter dit gesprek. Kies een andere aanbieder in Instellingen.");
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.keycap("×").on_hover_text("Agent Nada sluiten").clicked() {
@@ -516,8 +691,12 @@ impl Studio {
         Panel::bottom("agent_nada_composer")
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
-            .exact_size(154.)
-            .show(ui, |ui| self.agent_composer(ui));
+            .exact_size(if self.agent_nada.chat_draft.is_some() {
+                210.
+            } else {
+                194.
+            })
+            .show(ui, |ui| self.agent_composer(ui, false));
         let busy = self.agent_nada.busy();
         let mut send = None;
         let mut run = None;
@@ -525,6 +704,7 @@ impl Studio {
         let mut switch_mode = None;
         let mut open_songkits = false;
         let mut open_proposal = None;
+        let mut listen = None;
         ScrollArea::vertical()
             .id_salt(self.agent_nada.conversation.session_id())
             .auto_shrink([false, false])
@@ -585,7 +765,7 @@ impl Studio {
                         }
                         let navigation = match (in_kweek, self.doc.is_none()) {
                             (true, true) => Some(("Naar Start", Some(MainMode::Studio))),
-                            (_, false) => Some(("Open Songkits", None)),
+                            (_, false) => Some(("Open Zielen", None)),
                             (false, true) => None,
                         };
                         if let Some((label, mode)) = navigation
@@ -602,14 +782,20 @@ impl Studio {
                     let streaming = busy && index == last;
                     ui.label(label("JIJ"));
                     ui.label(RichText::new(&turn.prompt).color(BONE));
+                    if let Some(voice) = &turn.voice {
+                        let playing = self.audition.is(&AuditionOwner::AgentVoice(index));
+                        if cockpit_led_button(ui, if playing { "Stop" } else { "Hoor je idee" }, playing, GOLD).clicked() {
+                            listen = Some((index, voice.frames.clone(), playing));
+                        }
+                    }
                     if !turn.thinking.is_empty() {
                         if streaming {
-                            ui.label(small(&turn.thinking));
+                            ui.label(small(turn.thinking.replace('\u{2014}', " · ")));
                         } else {
                             egui::CollapsingHeader::new(small("Gedachten"))
                                 .id_salt(index)
                                 .show(ui, |ui| {
-                                    ui.label(small(&turn.thinking));
+                                    ui.label(small(turn.thinking.replace('\u{2014}', " · ")));
                                 });
                         }
                     }
@@ -673,11 +859,19 @@ impl Studio {
                     ui.separator();
                 }
             });
+        if let Some((index, frames, playing)) = listen {
+            let owner = AuditionOwner::AgentVoice(index);
+            if playing {
+                self.release_audition(&owner);
+            } else if !self.voice_mic.busy() {
+                self.audition_oneshot(owner, frames);
+            }
+        }
         if let Some(prompt) = send {
             self.ask_agent_nada(&ctx, prompt);
         }
         if let Some(action) = run {
-            self.apply_studio_actions_inner(&ctx, &[action], None);
+            self.run_agent_choice(&ctx, action);
         }
         if let Some(mode) = switch_mode {
             self.switch_main_mode(mode);
@@ -685,7 +879,10 @@ impl Studio {
         if open_songkits {
             self.open_songkits();
         }
-        if let Some(project) = open_proposal {
+        if let Some(mut project) = open_proposal {
+            if project.plan.is_none() {
+                project.plan.clone_from(&self.obsidian.plan);
+            }
             self.launch_story(project, LaunchMode::StoryGuide, None);
         }
         if settings {
@@ -693,57 +890,114 @@ impl Studio {
         }
     }
 
-    fn agent_composer(&mut self, ui: &mut Ui) {
+    pub(super) fn agent_configured(&self) -> bool {
+        #[cfg(test)]
+        if self.agent_nada.mock_worker.is_some() {
+            return true;
+        }
+        self.agent_nada.configured
+    }
+
+    pub(super) fn add_spoken_agent_idea(&mut self, frames: Arc<[nada_core::Frame]>) {
+        let after_turn = self.agent_nada.conversation.visible_turns().len();
+        let serial = self
+            .agent_nada
+            .messages
+            .iter()
+            .filter_map(|turn| turn.voice.as_ref())
+            .map(|voice| voice.serial)
+            .max()
+            .map_or(0, |serial| serial + 1);
+        self.agent_nada.messages.push(AgentTurn {
+            prompt: "Gesproken idee".into(),
+            voice: Some(SpokenIdea {
+                after_turn,
+                serial,
+                saved: false,
+                frames,
+            }),
+            ..Default::default()
+        });
+        self.notice("Je gesproken idee staat bij Agent Nada.");
+        if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
+            self.save_agent_chat(&dir);
+        }
+    }
+
+    pub(super) fn run_agent_choice(&mut self, ctx: &Context, action: nada_agent::StudioAction) {
+        let reply = action.sound.as_ref().and_then(|sound| sound.reply.clone());
+        self.apply_studio_actions_inner(ctx, &[action], None);
+        if let Some(reply) = reply {
+            self.ask_agent_nada(ctx, reply);
+        }
+    }
+
+    pub(super) fn agent_composer(&mut self, ui: &mut Ui, center: bool) {
         let ctx = ui.ctx().clone();
         let studio = self.agent_studio_context();
-        let detail = studio
-            .hovered_title
-            .as_deref()
-            .filter(|_| self.agent_nada.pinned_info.is_some())
-            .or(studio.kweek_ground.as_deref())
-            .or(studio.guide_step.as_deref().filter(|_| studio.guided_mode))
-            .or(studio.selected_track.as_deref())
-            .or(studio.hovered_title.as_deref())
-            .or_else(|| {
-                (studio.surface.as_deref() == Some("Start")).then(|| self.obsidian.step_label())
-            });
+        let start = studio.surface.as_deref() == Some("Start");
+        let detail = start.then(|| self.obsidian.step_label()).or_else(|| {
+            studio
+                .hovered_title
+                .as_deref()
+                .filter(|_| self.agent_nada.pinned_info.is_some())
+                .or(studio.kweek_ground.as_deref())
+                .or(studio.guide_step.as_deref().filter(|_| studio.guided_mode))
+                .or(studio.selected_track.as_deref())
+                .or(studio.hovered_title.as_deref())
+        });
         let surface = studio.surface.as_deref().unwrap_or("Studio");
         let context = detail.map_or_else(
             || surface.to_owned(),
             |detail| format!("{surface} · {detail}"),
         );
-        ui.separator();
-        ui.horizontal(|ui| {
-            Frame::new()
-                .fill(RAISED)
-                .corner_radius(10)
-                .inner_margin(egui::Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    let width = ui.available_width()
-                        - if self.agent_nada.pinned_info.is_some() {
-                            24.
-                        } else {
-                            0.
-                        };
-                    ui.set_max_width(width.max(1.));
-                    ui.add(egui::Label::new(small(&context)).truncate())
-                        .on_hover_text(&context);
-                });
-            if self.agent_nada.pinned_info.is_some()
-                && ui.small_keycap("×").on_hover_text("Losmaken").clicked()
-            {
-                self.agent_nada.pinned_info = None;
-            }
-        });
-        ui.horizontal(|ui| {
-            for (label, value) in [
-                ("Subtiel", Boldness::Subtle),
-                ("Eigen", Boldness::Bold),
-                ("Vreemd", Boldness::Strange),
-            ] {
-                ui.select_keycap_value(&mut self.agent_nada.boldness, value, label);
-            }
-        });
+        if !center {
+            ui.separator();
+            ui.horizontal(|ui| {
+                Frame::new()
+                    .fill(RAISED)
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        let width = ui.available_width()
+                            - if self.agent_nada.pinned_info.is_some() {
+                                24.
+                            } else {
+                                0.
+                            };
+                        ui.set_max_width(width.max(1.));
+                        ui.add(egui::Label::new(small(&context)).truncate())
+                            .on_hover_text(&context);
+                    });
+                if self.agent_nada.pinned_info.is_some()
+                    && ui.small_keycap("×").on_hover_text("Losmaken").clicked()
+                {
+                    self.agent_nada.pinned_info = None;
+                }
+            });
+            ui.horizontal(|ui| {
+                for (label, value, help) in [
+                    (
+                        "Subtiel",
+                        Boldness::Subtle,
+                        "Blijf dicht bij de klank die ik al heb.",
+                    ),
+                    (
+                        "Eigen",
+                        Boldness::Bold,
+                        "Durf een duidelijk muzikaal contrast te kiezen.",
+                    ),
+                    (
+                        "Vreemd",
+                        Boldness::Strange,
+                        "Zoek een klank of speelgebaar buiten mijn gebruikelijke keuzes.",
+                    ),
+                ] {
+                    ui.select_keycap_value(&mut self.agent_nada.boldness, value, label)
+                        .on_hover_text(help);
+                }
+            });
+        }
         let editing_sound = self.agent_nada.chat_draft.is_some();
         if editing_sound {
             ui.horizontal(|ui| {
@@ -764,7 +1018,9 @@ impl Studio {
             self.text_owned_keys = true;
         }
         let busy = self.agent_nada.busy() && !editing_sound;
-        let send_key = !busy
+        let can_send = !self.agent_idea_pending();
+        let send_key = can_send
+            && !busy
             && ctx.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|i| {
                 let mut send = false;
@@ -787,27 +1043,79 @@ impl Studio {
                 });
                 send
             });
-        ScrollArea::vertical()
-            .id_salt("agent_input_scroll")
-            .max_height(59.)
-            .show(ui, |ui| {
-                ui.add(
-                    TextEdit::multiline(&mut self.agent_nada.input)
-                        .id(id)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(if editing_sound {
-                            self.sound
-                                .hint
-                                .as_deref()
-                                .unwrap_or("Een zachte slag op een keramieken kom…")
-                        } else {
-                            "Vraag Agent Nada iets of geef een opdracht…"
-                        }),
-                );
+        cockpit_frame(false).inner_margin(5).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 59.).max(20.);
+                ScrollArea::vertical()
+                    .id_salt("agent_input_scroll")
+                    .max_height(if center { 76. } else { 47. })
+                    .show(ui, |ui| {
+                        ui.add(
+                            TextEdit::multiline(&mut self.agent_nada.input)
+                                .id(id)
+                                .desired_rows(if center { 3 } else { 2 })
+                                .desired_width(width)
+                                .hint_text(if editing_sound {
+                                    self.sound
+                                        .hint
+                                        .as_deref()
+                                        .unwrap_or("Een zachte slag op een keramieken kom…")
+                                } else if center {
+                                    "Een gevoel, een scène, een lied dat je wilt spelen…"
+                                } else {
+                                    "Vraag Agent Nada iets of geef een opdracht…"
+                                }),
+                        );
+                    });
+                if !editing_sound {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        self.voice_mic_button(
+                            ui,
+                            voice_mic::VoiceTarget::AgentIdea,
+                            "",
+                            "Spreek je idee in",
+                            "Neem een speelbaar idee op voor dit gesprek.",
+                        )
+                    });
+                }
             });
+        });
         ui.horizontal(|ui| {
-            if !editing_sound && let Some(phase) = self.agent_nada.phase_label() {
+            if center
+                && let Some((index, frames)) = self
+                    .agent_nada
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, turn)| Some((index, turn.voice.as_ref()?.frames.clone())))
+            {
+                let owner = AuditionOwner::AgentVoice(index);
+                let playing = self.audition.is(&owner);
+                if ui
+                    .add_enabled(
+                        !self.voice_mic.busy(),
+                        Keycap::selectable(
+                            playing,
+                            if playing { "Stop idee" } else { "Hoor je idee" },
+                        )
+                        .led(GOLD),
+                    )
+                    .clicked()
+                {
+                    if playing {
+                        self.release_audition(&owner);
+                    } else {
+                        if self.running {
+                            self.set_transport(false);
+                        }
+                        self.audition_oneshot(owner, frames);
+                    }
+                }
+            }
+            if center && busy {
+                ui.label(small("Agent Nada luistert naar je idee"));
+            } else if !editing_sound && let Some(phase) = self.agent_nada.phase_label() {
                 ui.label(
                     RichText::new("(·)")
                         .color(SAFFRON.gamma_multiply(0.55 + 0.45 * agent_pulse(&ctx))),

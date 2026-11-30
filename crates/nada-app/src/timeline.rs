@@ -227,11 +227,11 @@ impl Studio {
                     let songkits = ui
                         .add(
                             Keycap::new(
-                                strong("Songkits", 12.)
+                                strong("Zielen", 12.)
                                     .color(if self.songkits_open { INK } else { GOLD }),
                             ).selected(self.songkits_open).accent(GOLD),
                         );
-                    self.note_hover(&songkits, "Songkits", "Combineer muzikale bouwstenen uit maximaal drie kits. Kies welke lagen hun ritme, klank en beweging bijdragen.", None);
+                    self.note_hover(&songkits, "Zielen", "Combineer muzikale bouwstenen uit maximaal drie kits. Kies welke lagen hun ritme, klank en beweging bijdragen.", None);
                     if songkits.clicked() {
                         self.songkits_open = !self.songkits_open;
                     }
@@ -1064,6 +1064,19 @@ impl Studio {
             .chain([Channel::Master])
             .collect();
         let row_h = self.track_height;
+        let diff = self.pending_change.as_ref().map(|change| &change.diff);
+        let proof_targets = diff
+            .into_iter()
+            .flat_map(|diff| diff.tracks_modified.iter().chain(&diff.tracks_removed))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let proof_inset = |channel: &Channel| {
+            if matches!(channel, Channel::Track(name) if proof_targets.contains(name)) {
+                15.
+            } else {
+                0.
+            }
+        };
         let mut rows = Vec::with_capacity(channels.len());
         let mut total = 0.;
         for channel in channels {
@@ -1073,6 +1086,7 @@ impl Studio {
                 .filter(|(track, _)| track == &channel)
                 .count();
             let height = row_h
+                + proof_inset(&channel)
                 + doc
                     .clip_layer_count
                     .get(channel.name())
@@ -1223,7 +1237,8 @@ impl Studio {
         let mut clip_hits = Vec::new();
         let mut drop_rows = Vec::new();
         for (channel, y, automation, height) in &rows {
-            let row = chart.row(*y, *height);
+            let inset = proof_inset(channel);
+            let row = chart.row(*y + inset, *height - inset);
             if !Rect::from_min_size(
                 row.min,
                 vec2(row.width(), row.height() + *automation as f32 * LANE),
@@ -1315,7 +1330,9 @@ impl Studio {
                             target
                                 .and_then(|(_, _, index)| index)
                                 .and_then(|i| rows.get(i))
-                                .map(|(_, y, _, _)| chart.row(*y, row_h))
+                                .map(|(channel, y, _, _)| {
+                                    chart.row(*y + proof_inset(channel), row_h)
+                                })
                                 .unwrap_or(row)
                         } else {
                             row
@@ -1395,6 +1412,48 @@ impl Studio {
             for (i, path) in paths.into_iter().enumerate() {
                 let top = *y + *height + i as f32 * LANE;
                 self.automation_lane(&mut body_ui, doc, channel, &path, &chart, grid, top);
+            }
+        }
+        if let Some(change) = &self.pending_change {
+            let diff = &change.diff;
+            let painter = ui.painter_at(grid);
+            for (channel, y, _, height) in &rows {
+                if proof_inset(channel) == 0. {
+                    continue;
+                }
+                let row = chart.row(*y, *height);
+                let strip = Rect::from_min_size(
+                    pos2(grid.left() + 2., row.top()),
+                    vec2(grid.width() - 4., 14.),
+                );
+                if strip.intersects(grid) {
+                    painter.rect_filled(strip, 2., OBSIDIAN.gamma_multiply(0.92));
+                    theme::paint_preview_strip(&painter, strip);
+                    painter.text(
+                        strip.left_center() + vec2(8., 0.),
+                        Align2::LEFT_CENTER,
+                        "PROEF",
+                        FontId::proportional(9.),
+                        GOLD,
+                    );
+                }
+            }
+            if !diff.tracks_added.is_empty() || proof_targets.is_empty() {
+                let label = if diff.tracks_added.is_empty() {
+                    "PROEF".into()
+                } else {
+                    format!("PROEF · {}", diff.tracks_added.join(", "))
+                };
+                let text = p.layout_no_wrap(label, FontId::proportional(10.), GOLD);
+                let width = (text.size().x + 16.).min((grid.width() - 8.).max(16.));
+                let strip = Rect::from_min_size(
+                    pos2(grid.right() - width - 4., grid.top() - 17.),
+                    vec2(width, 15.),
+                );
+                let painter = ui.painter_at(strip);
+                painter.rect_filled(strip, 2., OBSIDIAN);
+                theme::paint_preview_strip(&painter, strip);
+                painter.galley(strip.left_top() + vec2(8., 1.), text, GOLD);
             }
         }
         self.drop_zone = Some(DropZone {
@@ -2051,7 +2110,7 @@ impl Studio {
             Channel::Track(name) => doc.project.tracks[name]
                 .instrument
                 .as_ref()
-                .map_or("Audio", |d| d.kind.as_str()),
+                .map_or("audio", |d| d.kind.as_str()),
             Channel::Return(_) => "Retour",
             Channel::Master => "Uitvoer",
         };
@@ -2141,7 +2200,7 @@ impl Studio {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(channel_type).size(11.).color(color));
+                        ui.add_sized(vec2(42., 16.), egui::Label::new(RichText::new(channel_type).size(11.).color(color)).truncate());
                         if let Channel::Track(name) = channel
                             && let Some(track) = doc.project.tracks.get(name)
                         {
@@ -2562,9 +2621,9 @@ impl Studio {
                     at += period;
                 }
                 if notes.loop_beats.is_some() {
-                    "Notes  ·  loop".to_owned()
+                    format!("Frase {} · lus", index + 1)
                 } else {
-                    "Notes".to_owned()
+                    format!("Frase {}", index + 1)
                 }
             }
         };

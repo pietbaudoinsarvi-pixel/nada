@@ -139,7 +139,7 @@ impl Studio {
                 "Neurie en til op",
                 "Neurie een lijn. Na het stoppen speelt Ear je inzetten en toonhoogtes als noten.",
             );
-            let tap = ui.link("Tik");
+            let tap = ui.keycap("Tik");
             self.note_hover(
                 &tap,
                 "Tik",
@@ -210,7 +210,7 @@ impl Studio {
                 );
             }
             let ready = !self.ear.taps.is_empty();
-            let raise = ui.add_enabled(ready && !self.pending, egui::Link::new("Til op"));
+            let raise = ui.add_enabled(ready && !self.pending, Keycap::new("Til op"));
             self.note_hover(
                 &raise,
                 "Til op",

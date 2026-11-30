@@ -924,10 +924,20 @@ fn example() -> Result<PathBuf, String> {
     ] {
         fs::write(folder.join(file), bytes).map_err(io_error)?;
     }
-    let original = include_str!("../../../examples/first/project.toml");
+    let mut project = Project::parse(include_str!("../../../examples/first/project.toml"))?;
+    for (source, name) in [
+        ("glass", "glas"),
+        ("pocket", "zak"),
+        ("bass", "bas"),
+        ("cloud", "wolk"),
+        ("breath", "adem"),
+    ] {
+        crate::model::rename_channel(&mut project, &crate::Channel::Track(source.into()), name);
+    }
+    let original = project.to_text()?;
     // Add section markers to the bundled first-run copy.
     let text = format!(
-        "{original}\n[sections.opening]\nstart_beats = 0\nlength_beats = 8\n\n[sections.refrain]\nstart_beats = 8\nlength_beats = 8\n"
+        "{original}\n[sections.begin]\nstart_beats = 0\nlength_beats = 8\n\n[sections.refrein]\nstart_beats = 8\nlength_beats = 8\n"
     );
     nada_core::new_project_from_text(&path, &text)?;
     Ok(path)

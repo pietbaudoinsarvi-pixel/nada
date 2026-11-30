@@ -295,6 +295,7 @@ pub(crate) struct Keycap<'a> {
     layout: egui::WidgetAtom<'a>,
     selected: Option<bool>,
     led: bool,
+    mic_level: Option<f32>,
     accent: Color32,
     radius: f32,
     compact: bool,
@@ -311,6 +312,7 @@ impl<'a> Keycap<'a> {
                 .fallback_font(TextStyle::Button),
             selected: None,
             led: false,
+            mic_level: None,
             accent: NEON_BRIGHT,
             radius: 6.,
             compact: false,
@@ -332,6 +334,11 @@ impl<'a> Keycap<'a> {
     pub(crate) fn led(mut self, accent: Color32) -> Self {
         self.led = true;
         self.accent(accent)
+    }
+
+    pub(crate) fn mic_level(mut self, level: f32) -> Self {
+        self.mic_level = Some(level);
+        self
     }
 
     pub(crate) fn accent(mut self, accent: Color32) -> Self {
@@ -397,7 +404,11 @@ impl<'a> Keycap<'a> {
         let mut prepared = self
             .layout
             .frame(Frame::new().inner_margin(Margin {
-                left: x_pad + if self.led && !pad_led { 7 } else { 0 },
+                left: if self.led && !pad_led {
+                    (x_pad + 8).max(17)
+                } else {
+                    x_pad
+                },
                 right: x_pad,
                 top: y_pad,
                 bottom: y_pad,
@@ -438,24 +449,30 @@ impl<'a> Keycap<'a> {
         }
         let face = response.rect.translate(vec2(0., offset));
         if self.led {
-            let lens = if pad_led {
-                egui::Rect::from_center_size(face.min + vec2(7., 7.), vec2(3., 3.))
-            } else {
-                egui::Rect::from_center_size(pos2(face.left() + 8., face.center().y), vec2(3., 7.))
-            };
             let p = ui.painter();
+            let lens = if pad_led {
+                face.min + vec2(7., 7.)
+            } else {
+                let padding = f32::from((x_pad + 8).max(17));
+                pos2(face.left() + padding - 8.5, face.center().y)
+            };
             let light =
                 ui.ctx()
                     .animate_bool_with_time(response.id.with("led"), active || pressed, 0.13);
-            p.rect_filled(lens.expand(1.), 2., OBSIDIAN);
+            p.circle_filled(lens, 3.5, OBSIDIAN);
             if light > 0. {
-                p.rect_filled(
-                    lens.expand(3.),
-                    4.,
-                    self.accent.gamma_multiply(light * 0.21),
-                );
+                p.circle_filled(lens, 5., self.accent.gamma_multiply(light * 0.24));
             }
-            p.rect_filled(lens, 1.5, LINE.lerp_to_gamma(self.accent, light));
+            p.circle_filled(lens, 2.5, LINE.lerp_to_gamma(self.accent, light));
+        }
+        if let Some(level) = self.mic_level {
+            let lower = face.left_bottom() + vec2(4., -4.);
+            let end = pos2(face.right() - 4., lower.y);
+            ui.painter()
+                .line_segment([lower, end], Stroke::new(2.7, OBSIDIAN));
+            let hot = lower.lerp(end, level.clamp(0., 1.));
+            ui.painter()
+                .line_segment([lower, hot], Stroke::new(2.2, crate::glyphs::EMBER));
         }
         prepared.response = response;
         let stable_rect = prepared.response.rect;
@@ -739,4 +756,255 @@ pub fn text_field(
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
     }
     (done && text != current && !ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text)
+}
+
+/// One musical route, shared by Start and Guide. Choices stay visible on their own keys.
+pub(crate) fn plan_arc(
+    ui: &mut Ui,
+    plan: &nada_core::GuidePlan,
+    selected: Option<&str>,
+) -> Option<String> {
+    let selected = selected.or_else(|| plan.active_step().map(|step| step.id.as_str()));
+    let mut picked = None;
+    cockpit_frame(true).inner_margin(9).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::horizontal()
+            .id_salt("plan_arc")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                ui.horizontal(|ui| {
+                    for (index, step) in plan.steps.iter().enumerate() {
+                        if index > 0 {
+                            let (wire, _) = ui.allocate_exact_size(vec2(17., 25.), Sense::hover());
+                            for (width, color) in [(6., NEON_GLOW), (2., NEON), (0.7, GOLD)] {
+                                ui.painter().hline(
+                                    wire.x_range(),
+                                    wire.center().y,
+                                    Stroke::new(width, color),
+                                );
+                            }
+                        }
+                        let active = selected == Some(&step.id);
+                        let accent = if active || step.choice.is_some() {
+                            GOLD
+                        } else {
+                            NEON_BRIGHT
+                        };
+                        let title = match &step.choice {
+                            Some(choice) => format!("{} · {choice}", step.title),
+                            None if step.skipped => format!("{} · Overgeslagen", step.title),
+                            None => step.title.clone(),
+                        };
+                        let key = ui
+                            .add(
+                                Keycap::selectable(
+                                    active || step.choice.is_some(),
+                                    strong(&title, 12.).color(if active { GOLD } else { BONE }),
+                                )
+                                .min_size(vec2(88., 33.))
+                                .led(accent),
+                            )
+                            .on_hover_text(&step.task);
+                        if active {
+                            paint_neon_halo(ui.painter(), key.rect, 6., true, false);
+                        }
+                        if key.clicked() {
+                            picked = Some(step.id.clone());
+                        }
+                    }
+                });
+            });
+    });
+    picked
+}
+
+/// The actual stream supplies the points of light as the drawing takes shape.
+pub(crate) fn paint_resonance_portal(ui: &mut Ui, received: usize) {
+    use std::f32::consts::TAU;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 157.), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 12., FIELD);
+    let t = ui.input(|input| input.time) as f32;
+    let center = rect.center();
+    let radius = (rect.width() * 0.28).min(93.);
+    let point = |angle: f32, r: f32, y: f32| center + vec2(angle.cos() * r, angle.sin() * r * y);
+    for layer in 0..4 {
+        let l = layer as f32;
+        let r = radius * (0.53 + l * 0.15);
+        let rotation = t * [0.52, -0.78, 0.32, -0.21][layer];
+        let hue = if layer % 2 == 0 { NEON_BRIGHT } else { GOLD };
+        let points = (0..=96)
+            .map(|i| {
+                let a = i as f32 / 96. * TAU;
+                point(a, r * (1. + 0.045 * (a * 8. + rotation).sin()), 0.67)
+            })
+            .collect::<Vec<_>>();
+        for (width, light) in [(8., 0.07), (3., 0.24), (0.8, 0.7)] {
+            p.add(egui::Shape::line(
+                points.clone(),
+                Stroke::new(width, hue.gamma_multiply(light)),
+            ));
+        }
+        for index in 0..8 {
+            let angle = index as f32 / 8. * TAU + rotation;
+            let pos = point(angle, r, 0.67);
+            let neighbor = point(angle + TAU * 3. / 8., r, 0.67);
+            p.line_segment([pos, neighbor], Stroke::new(0.65, hue.gamma_multiply(0.27)));
+            p.circle_filled(pos, 4., hue.gamma_multiply(0.17));
+            p.circle_filled(pos, 1.5, hue);
+        }
+    }
+    for root in nada_core::e8_ontology::roots() {
+        let (ring, _) = nada_core::e8_ontology::coxeter_ring(root);
+        let [x, y] = nada_core::e8_ontology::coxeter_xy(root);
+        let rotation = if ring % 2 == 0 { t * 0.18 } else { t * -0.23 };
+        let (sin, cos) = rotation.sin_cos();
+        let star = center + vec2(x * cos - y * sin, (x * sin + y * cos) * 0.72) * radius;
+        p.circle_filled(
+            star,
+            0.9,
+            if ring % 2 == 0 { NEON_BRIGHT } else { GOLD }.gamma_multiply(0.40),
+        );
+    }
+    let wave = (0..=120)
+        .map(|i| {
+            let x = i as f32 / 120.;
+            let envelope = (x * std::f32::consts::PI).sin();
+            pos2(
+                egui::lerp(rect.shrink2(vec2(15., 0.)).x_range(), x),
+                center.y
+                    + envelope
+                        * (12. + 5. * (t * 1.8).sin())
+                        * ((TAU * x * 5. - t * 3.).sin() + 0.35 * (TAU * x * 9. + t).sin()),
+            )
+        })
+        .collect::<Vec<_>>();
+    for (width, color) in [(8., NEON_GLOW), (3., NEON), (0.9, GOLD)] {
+        p.add(egui::Shape::line(wave.clone(), Stroke::new(width, color)));
+    }
+    for index in 0..(received / 42 + usize::from(received > 0)).min(8) {
+        let pos = wave[12 + index * 13];
+        p.circle_filled(pos, 9., GOLD.gamma_multiply(0.2));
+        p.circle_filled(pos, 3., GOLD);
+        p.circle_filled(pos, 1.3, BONE);
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(16));
+}
+
+pub(crate) fn paint_preview_strip(p: &egui::Painter, rect: egui::Rect) {
+    let rect = rect.shrink(1.5);
+    let stroke = Stroke::new(1.2, GOLD);
+    for (from, to) in [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ] {
+        let length = from.distance(to);
+        if length <= 0. {
+            continue;
+        }
+        let direction = (to - from) / length;
+        for start in (0..length as usize).step_by(9) {
+            let start = start as f32;
+            p.line_segment(
+                [
+                    from + direction * start,
+                    from + direction * (start + 5.).min(length),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+pub(crate) fn preview_badge() -> RichText {
+    strong("PROEF", 10.).color(GOLD)
+}
+
+pub(crate) fn cockpit_fader(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    reset: f64,
+    unit: &str,
+) -> egui::Response {
+    let old = *value;
+    let low = *range.start();
+    let span = range.end() - low;
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(52., 17.), egui::Label::new(small(name)).truncate());
+        let width = (ui.available_width() - 59.).clamp(21., 116.);
+        let (rail, mut response) =
+            ui.allocate_exact_size(vec2(width, 21.), Sense::click_and_drag());
+        let travel = rail.shrink2(vec2(5., 0.));
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+        if response.double_clicked() {
+            *value = reset;
+        } else if response.dragged() {
+            let fine = ui.input(|input| if input.modifiers.shift { 0.1 } else { 1. });
+            *value = (*value + span * f64::from(response.drag_delta().x / travel.width() * fine))
+                .clamp(low, *range.end());
+        } else if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            *value = low
+                + span * f64::from(((pointer.x - travel.left()) / travel.width()).clamp(0., 1.));
+        } else if response.has_focus() {
+            let step = ui.input(|input| {
+                let pressed = input.num_presses(egui::Key::ArrowRight) as f64
+                    - input.num_presses(egui::Key::ArrowLeft) as f64;
+                pressed * if input.modifiers.shift { 0.001 } else { 0.01 }
+            });
+            *value = (*value + span * step).clamp(low, *range.end());
+        }
+        if old != *value {
+            response.mark_changed();
+        }
+        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *value, name));
+        let p = ui.painter();
+        let y = rail.center().y;
+        let x = egui::lerp(
+            travel.x_range(),
+            ((*value - low) / span).clamp(0., 1.) as f32,
+        );
+        let groove =
+            egui::Rect::from_min_max(pos2(rail.left(), y - 4.), pos2(rail.right(), y + 4.));
+        p.rect_filled(groove, 4., OBSIDIAN);
+        p.rect_stroke(
+            groove,
+            4.,
+            Stroke::new(1., SOFT_LINE),
+            egui::StrokeKind::Inside,
+        );
+        p.line_segment([pos2(travel.left(), y), pos2(x, y)], Stroke::new(2.5, GOLD));
+        let cap = egui::Rect::from_center_size(pos2(x, y), vec2(11., 16.));
+        paint_tactile_keycap(
+            ui,
+            cap,
+            response.id,
+            3.,
+            response.dragged(),
+            response.hovered() || response.has_focus(),
+            response.is_pointer_button_down_on(),
+            response.clicked(),
+            NEON_BRIGHT,
+        );
+        p.hline(cap.shrink(3.).x_range(), y, Stroke::new(1.1, GOLD));
+        let shown = if unit == "%" {
+            format!("{:.0}%", *value * 100.)
+        } else {
+            format!("{value:.0} {unit}")
+        };
+        frame(FIELD, 4, 1).corner_radius(6).show(ui, |ui| {
+            ui.label(small(shown).color(GOLD));
+        });
+        response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+    })
+    .inner
 }

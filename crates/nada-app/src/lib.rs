@@ -261,7 +261,6 @@ struct Studio {
     kweek: kweek::Kweek,
     ear: ear::Ear,
     guide: guide::GuideState,
-    pending_guide_vision: Option<String>,
     pending_post_load_actions: Option<PostLoadActions>,
     pending_record: Option<String>,
     songkits_open: bool,
@@ -387,7 +386,6 @@ impl Studio {
             kweek: kweek::Kweek::default(),
             ear: ear::Ear::default(),
             guide: guide::GuideState::default(),
-            pending_guide_vision: None,
             pending_post_load_actions: None,
             pending_record: None,
             songkits_open: false,
@@ -421,6 +419,15 @@ impl Studio {
 
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
+        if !reset
+            && self
+                .doc
+                .as_ref()
+                .is_some_and(|current| current.project.plan != doc.project.plan)
+        {
+            self.guide.selected_step = None;
+            self.guide.detour = None;
+        }
         if reset {
             self.voice_document_reset();
             self.replace_audition_project();
@@ -531,8 +538,13 @@ impl Studio {
                     };
                     self.pulse = false;
                     self.snap = false;
-                    self.pending_guide_vision = None;
                     self.guide.crafter.spec = self.obsidian.crafted_spec(&doc.project);
+                    if mode == LaunchMode::StoryStudio
+                        && let Some(image) = self.obsidian.pending_image.take()
+                    {
+                        self.editor = Editor::Paint;
+                        self.paint_image(image);
+                    }
                     self.notice("Je stuk staat klaar");
                 }
                 LaunchMode::Normal | LaunchMode::New | LaunchMode::Kweek => {
@@ -597,41 +609,8 @@ impl Studio {
         }
         self.audio(AudioCommand::OrganismProject(doc.clone()));
         self.send_selected_track();
-        if reset && self.main_mode == MainMode::Guide {
-            if mode == LaunchMode::StoryGuide {
-                let vision: String = doc
-                    .project
-                    .story
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split_whitespace()
-                    .take(14)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(100)
-                    .collect();
-                let blueprint = guide::build_blueprint(&vision);
-                self.guide.step_index = blueprint
-                    .steps
-                    .iter()
-                    .position(|step| {
-                        matches!(
-                            step.focus,
-                            guide::FocusKind::Choices(
-                                guide::ChoiceStep::Foundation(_) | guide::ChoiceStep::Underlayer
-                            )
-                        )
-                    })
-                    .unwrap_or(1);
-                self.guide.blueprint = Some(blueprint);
-            } else if let Some(vision) = self.pending_guide_vision.take() {
-                self.start_blueprint_from_vision(&doc, vision);
-            } else if !doc.project.order.is_empty() {
-                self.adopt_existing_project_in_guide(&doc);
-            }
-        } else if reset {
-            self.pending_guide_vision = None;
+        if reset && mode == LaunchMode::StoryGuide {
+            self.guide.selected_step = self.take_start_plan_step();
         }
         if !self.pending
             && let Some(rec) = self.pending_record.take()
@@ -933,7 +912,7 @@ impl Studio {
                         } else {
                             self.pending_exports_after_master.clear();
                             self.notice(
-                                "Het project is gewijzigd terwijl AI Master rekende — start AI Master opnieuw voor de nieuwste versie.",
+                                "Het project is gewijzigd terwijl AI Master rekende · start AI Master opnieuw voor de nieuwste versie.",
                             );
                         }
                     } else {
@@ -1009,14 +988,34 @@ impl Studio {
         true
     }
 
-    fn finish_agent_outcome(&mut self, ctx: &Context, outcome: nada_agent::Outcome) {
+    fn finish_agent_outcome(&mut self, ctx: &Context, mut outcome: nada_agent::Outcome) {
+        // Plan-only turns can land directly. If a plan travels with audible edits,
+        // keep the whole candidate together in the existing A/B preview.
+        if let (Some(change), Some(plan)) = (
+            &outcome.pending,
+            outcome
+                .studio_actions
+                .iter()
+                .rev()
+                .find_map(|action| action.plan.as_ref()),
+        ) && change.generated_files.is_empty()
+            && let (Ok(mut original), Ok(proposed)) = (
+                Project::parse(&change.original_text),
+                Project::parse(&change.proposed_text),
+            )
+        {
+            install_guide_plan(&mut original, plan);
+            if original == proposed {
+                outcome.pending.take().unwrap().discard();
+            }
+        }
         let had_actions = !outcome.studio_actions.is_empty();
         if let Some(message) = self.agent_nada.messages.last_mut() {
             message.answer = outcome.answer;
             message.result = if outcome.committed {
                 "Bewaard als één stap".into()
             } else if outcome.pending.is_some() {
-                "Luister en kies Bewaar of Weggooien".into()
+                "Luister en kies Zet in mijn stuk of Weggooien".into()
             } else if had_actions {
                 "Bediening aangepast".into()
             } else {
@@ -1162,6 +1161,7 @@ impl Studio {
             ),
             mentor_level: Some(self.mentor_level().label().into()),
             guide_step: self.guide_current_step_label(),
+            plan: p.plan.clone(),
             playing: self.running,
             stillness: self.stillness,
             ..Default::default()
@@ -1253,7 +1253,7 @@ impl Studio {
             return;
         }
         // Accumulate ALL project-mutating actions across the entire turn onto ONE working Project
-        // so combining Songkits + Percussion + Whole Song + Auto-Weave + Alternating FX never
+        // so combining Zielen + Percussion + Whole Song + Auto-Weave + Alternating FX never
         // overwrites an earlier edit and lands as a single undo step!
         enum DeferredPostOp {
             SelectTrack(String),
@@ -1275,6 +1275,24 @@ impl Studio {
         let mut deferred_export: Option<(String, Option<String>, Option<String>)> = None;
 
         for action in actions {
+            if let Some(plan) = &action.plan {
+                if let Some(doc) = self.doc.clone() {
+                    if !turn_created_pending {
+                        let project = working_project.get_or_insert_with(|| doc.project.clone());
+                        install_guide_plan(project, plan);
+                        working_doc.get_or_insert(doc);
+                    }
+                    self.guide.selected_step = None;
+                    self.guide.detour = None;
+                } else if self.on_start() {
+                    self.set_start_plan(plan);
+                }
+            }
+            if let Some(sound) = &action.sound
+                && self.on_start()
+            {
+                self.apply_start_sound(sound);
+            }
             if let Some(decision) = &action.preview_decision {
                 match decision.as_str() {
                     "keep" => {
@@ -1344,18 +1362,8 @@ impl Studio {
                     self.set_mentor_level(level);
                 }
             }
-            if let Some(vision) = &action.start_blueprint
-                && let Some(doc) = self.doc.clone()
-            {
+            if action.start_blueprint.is_some() && self.doc.is_some() {
                 self.switch_main_mode(MainMode::Guide);
-                if self.pending_change.is_some() {
-                    self.start_blueprint_from_vision(&doc, vision.clone());
-                } else {
-                    let project = working_project.get_or_insert_with(|| doc.project.clone());
-                    if self.apply_blueprint_to_project(project, vision.clone()) {
-                        working_doc.get_or_insert(doc);
-                    }
-                }
             }
             if let Some(focus) = &action.guide_focus
                 && let Some(doc) = self.doc.clone()
@@ -1502,7 +1510,7 @@ impl Studio {
                                     nada_agent::ProjectDiff::between(&change.original_text, &text);
                                 change.proposed_text = text;
                                 summary = Some(format!(
-                                    "Songkits gemengd op voorstel: {} sporen ({}), {} Field-links",
+                                    "Zielen gemengd op voorstel: {} sporen ({}), {} Field-links",
                                     rep.tracks_added.len(),
                                     rep.tracks_added.join(", "),
                                     rep.links_added
@@ -1522,7 +1530,7 @@ impl Studio {
                             working_select = Some(first.clone());
                         }
                         let msg = format!(
-                            "Songkits gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
+                            "Zielen gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
                             rep.tracks_added.len(),
                             rep.tracks_added.join(", "),
                             rep.links_added,
@@ -2288,7 +2296,7 @@ impl Studio {
             action.field_auto_weave = Some(true);
             matched = true;
         }
-        // Detect Songkits blending or opening (specific titles checked exclusively first)
+        // Detect Zielen blending or opening (specific titles checked exclusively first)
         let mut found_kits: Vec<String> = Vec::new();
         let has_elation = contains_word_or_phrase("elation");
         let has_lebanese = contains_word_or_phrase("lebanese") || contains_word_or_phrase("blonde");
@@ -2460,12 +2468,12 @@ impl Studio {
             tips.push(self.status.clone());
         } else if action.mode.as_deref() == Some("studio") {
             tips.push(
-                "Je bent nu omgeschakeld naar Studio Modus — je hele arrangement is bewaard."
+                "Je bent nu omgeschakeld naar Studio Modus · je hele arrangement is bewaard."
                     .to_owned(),
             );
         } else if action.mode.as_deref() == Some("guide") {
             tips.push(
-                "Je bent nu terug in Guide Modus — je arrangement blijft volledig staan."
+                "Je bent nu terug in Guide Modus · je arrangement blijft volledig staan."
                     .to_owned(),
             );
         } else {
@@ -3578,6 +3586,16 @@ impl Drop for Studio {
     }
 }
 
+fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
+    project.plan = Some(plan.clone());
+    if let Some(key) = &plan.key {
+        project.key.clone_from(key);
+    }
+    if let Some(tempo) = plan.tempo_bpm {
+        project.tempo_bpm = tempo;
+    }
+}
+
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -3630,6 +3648,7 @@ impl eframe::App for Studio {
                 self.visuals_listen(false);
             }
         }
+        let drawer_presented = self.agent_nada.open;
         self.agent_drawer(ui);
         let mut workspace = ui.available_rect_before_wrap();
         if let Some(bottom_bar_top) = self.stillness_frame(ui) {
@@ -3638,13 +3657,20 @@ impl eframe::App for Studio {
             self.dialogs(&ctx);
             return;
         }
-        let bottom_bar_top = if self.main_mode == MainMode::Kweek {
+        let bottom_bar_top = if self.songkits_open
+            && let Some(doc) = self.doc.clone()
+        {
+            egui::CentralPanel::default()
+                .frame(frame(DARK, 13, 8))
+                .show(ui, |ui| self.songkits_workspace(ui, &doc));
+            status_bar.response.rect.top()
+        } else if self.main_mode == MainMode::Kweek {
             self.kweek_frame(ui)
         } else if self.main_mode == MainMode::Guide
             && let Some(doc) = self.doc.clone()
         {
             let guide = egui::CentralPanel::default()
-                .frame(frame(DARK, 0, 0))
+                .frame(frame(DARK, 13, 8))
                 .show(ui, |ui| self.guide_view(ui, &doc));
             self.dropped_files(&ctx);
             guide.inner
@@ -3671,17 +3697,24 @@ impl eframe::App for Studio {
                     .frame(frame(PANEL, 0, 0))
                     .show(ui, |ui| self.sounds_panel(ui, &doc));
             }
-            let max_editor = (ui.available_height() - 220.).max(192.);
-            let h = (ui.available_height() * 0.43)
-                .clamp(192., 390.)
+            let max_editor = (ui.available_height() - 190.).max(192.);
+            let rack = self.editor == Editor::Devices;
+            let h = (ui.available_height() * if rack { 0.55 } else { 0.43 })
+                .clamp(if rack { 290. } else { 192. }, 390.)
                 .min(max_editor);
             // Paint can take most of the window; it keeps its own panel size for that.
             let tall = self.editor == Editor::Paint && self.paint.expanded;
-            let editor = Panel::bottom(if tall { "editor-tall" } else { "editor" })
-                .resizable(true)
-                .min_size(192.)
-                .max_size(max_editor)
-                .frame(frame(PANEL, 0, 0));
+            let editor = Panel::bottom(if tall {
+                "editor-tall"
+            } else if rack {
+                "rack_editor"
+            } else {
+                "editor"
+            })
+            .resizable(true)
+            .min_size((if rack { 310_f32 } else { 192. }).min(max_editor))
+            .max_size(max_editor)
+            .frame(frame(PANEL, 0, 0));
             if tall {
                 editor.exact_size((ctx.content_rect().height() * 0.65).min(max_editor))
             } else {
@@ -3696,12 +3729,11 @@ impl eframe::App for Studio {
         } else {
             let start = egui::CentralPanel::default()
                 .frame(frame(OBSIDIAN, 0, 0))
-                .show(ui, |ui| self.obsidian_page(ui));
+                .show(ui, |ui| self.obsidian_page(ui, drawer_presented));
             workspace = start.inner.unwrap_or(egui::Rect::NOTHING);
             status_bar.response.rect.top()
         };
         self.dialogs(&ctx);
-        self.songkits_window(&ctx);
         self.show_info_view(&ctx, workspace, bottom_bar_top);
         let paste_notes = self.piano.paste_shortcut(&ctx);
         if self.editor_keys(&ctx)

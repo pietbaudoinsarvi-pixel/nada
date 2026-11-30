@@ -577,7 +577,7 @@ impl Studio {
                             let key = n.to_string();
                             let pad = d.pads.get(&key);
                             let label = pad.map_or_else(
-                                || format!("{n} · —"),
+                                || format!("{n} · ·"),
                                 |pad| format!("{n} · {}", pad.sound),
                             );
                             let active = n == pitch;
@@ -1164,7 +1164,7 @@ Click to audition · Drop a sound to replace"
             painter.text(
                 area.center(),
                 Align2::CENTER_CENTER,
-                "No waveform available",
+                "Geen golfvorm beschikbaar",
                 FontId::proportional(11.),
                 FAINT,
             );
@@ -1350,7 +1350,7 @@ Inner tint · Stereo spread",
                     }
                 });
             }
-            ui.keycap_menu("+ Stuur naar", |ui| {
+            ui.keycap_menu("+ Stuur", |ui| {
                 for name in doc
                     .project
                     .returns
@@ -1511,7 +1511,7 @@ Inner tint · Stereo spread",
                         response,
                         &param_name(p),
                         &body,
-                        Some("Rechtsklik voor automatisering en standaardwaarde."),
+                        Some("Shift stelt fijner af. Dubbelklik voor de beginwaarde."),
                     );
                 }
             };
@@ -2015,6 +2015,7 @@ fn display_value(param: &Param, value: f64) -> String {
         "fraction" | "ratio" | "balance" | "voices" | "group" => value.into(),
         "semitones" => format!("{value} st"),
         "octaves" => format!("{value} oct"),
+        "beats" => format!("{value} tel"),
         _ => format!("{value} {}", param.unit),
     }
 }

@@ -1,11 +1,10 @@
-//! `Songkits` — Serene 15-artist / style neural DNA blender UI for both Studio modal & Guide mode.
+//! `Zielen` · Serene 15-artist / style neural DNA blender UI for both Studio modal & Guide mode.
 //!
 //! Zero unsupported Unicode glyphs (only Lato-verified characters) and dark-surface contrast safe.
 
 use super::*;
-use eframe::egui::{
-    Align, Align2, Color32, Frame, Layout, RichText, ScrollArea, Stroke, Ui, Vec2, vec2,
-};
+use crate::obsidian_page::sculptor::ziel_title;
+use eframe::egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 use nada_core::songkits::{
     InfluenceLayers, SongKitBlendOptions, SongKitId, blend_essences, blend_songkits_with_options,
     blind_alchemy_slots, curated_blends, drape_songkit_essence, mutate_project_parallel_universe,
@@ -112,22 +111,22 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             if kweek {
                 egui::ComboBox::from_id_salt("kweek essence")
-                    .selected_text(profile(self.songkits.kweek_essence).title)
+                    .selected_text(ziel_title(self.songkits.kweek_essence))
                     .show_ui(ui, |ui| {
                         for id in SongKitId::ALL {
-                            ui.select_keycap_value(&mut self.songkits.kweek_essence, id, profile(id).title);
+                            ui.select_keycap_value(&mut self.songkits.kweek_essence, id, ziel_title(id));
                         }
                     });
             }
             let slider = ui.add(egui::Slider::new(&mut self.songkits.essence_strength, 0.0..=1.0)
                 .text("Sterkte").fixed_decimals(2));
-            self.note_hover(&slider, "Sterkte", "Bepaalt hoeveel het stuk overneemt van het licht, de diepte, de resonantie en de vorm van de gekozen Songkit.", None);
+            self.note_hover(&slider, "Sterkte", "Bepaalt hoeveel het stuk overneemt van het licht, de diepte, de resonantie en de vorm van de gekozen Ziel.", None);
             let enabled = has_tracks && !self.pending && (kweek || !self.songkits.slots.is_empty())
                 && self.songkits.essence_strength > 0.0;
             let response = ui.add_enabled(enabled, Keycap::new("Drapeer Essentie (Heel Stuk)"));
             self.note_hover(&response, "Drapeer Essentie (Heel Stuk)",
-                "Pas de resonantie, het loslaten, licht, diepte en vorm van de Songkit toe op je bestaande sporen. Noten en opnamen blijven behouden.",
-                Some(if kweek { "Luister in de Staging Tray naar Voor en Na en kies Behoud." } else { "Kies één tot drie Songkits. Pas de laag toe in één stap die je kunt terugdraaien." }));
+                "Pas de resonantie, het loslaten, licht, diepte en vorm van de Ziel toe op je bestaande sporen. Noten en opnamen blijven behouden.",
+                Some(if kweek { "Luister in de Staging Tray naar Voor en Na en kies Behoud." } else { "Kies één tot drie Zielen. Pas de laag toe in één stap die je kunt terugdraaien." }));
             apply = response.clicked();
         });
         apply
@@ -152,13 +151,13 @@ impl Studio {
         )
     }
 
-    /// Centered modal window for Songkits blending in Studio mode.
+    /// Centered modal window for Zielen blending in Studio mode.
     pub(crate) fn open_songkits(&mut self) {
         self.stop_all_auditions();
         if self.main_mode == crate::MainMode::Guide {
             self.guide.detour = Some((
-                "Songkits".into(),
-                "Kies tot 3 Songkits en meng precies de lagen die je wilt.".into(),
+                "Zielen".into(),
+                "Kies tot 3 Zielen en meng precies de lagen die je wilt.".into(),
                 crate::guide::FocusKind::SongKits,
             ));
         } else {
@@ -166,45 +165,20 @@ impl Studio {
         }
     }
 
-    pub(crate) fn songkits_window(&mut self, ctx: &Context) {
-        if !self.songkits_open {
-            return;
-        }
-        let Some(doc) = self.doc.clone() else {
-            self.songkits_open = false;
-            return;
-        };
-        let rect = ctx.content_rect();
-        // Subtle dark backdrop scrim for spatial focus behind the floating modal.
-        egui::Area::new(egui::Id::unique("songkits_modal_scrim"))
-            .fixed_pos(rect.min)
-            .order(egui::Order::Middle)
-            .interactable(false)
-            .show(ctx, |ui| {
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(115));
-            });
-        let win_w = (rect.width() - 72.0).clamp(700.0, 980.0);
-        let win_h = (rect.height() - 88.0).clamp(440.0, 650.0);
-        let mut open = true;
-        egui::Window::new("Songkits · Meng muzikale invloeden")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(win_w);
-                ui.set_min_height(win_h);
-                ui.set_max_height(win_h);
-                self.draw_songkits_blender(ui, &doc, win_h - 14.0, true);
-            });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.songkits_open = false;
-        }
+    pub(crate) fn songkits_workspace(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        ui.horizontal(|ui| {
+            ui.label(strong("Zielen", 23.));
+            if ui.keycap("← Terug naar Studio").clicked()
+                || ui.input(|input| input.key_pressed(Key::Escape))
+            {
+                self.stop_all_auditions();
+                self.songkits_open = false;
+            }
+        });
+        self.draw_songkits_blender(ui, doc, ui.available_height(), true);
     }
 
-    /// Single-focus Songkits card embedded directly inside Guide mode.
+    /// Single-focus Zielen card embedded directly inside Guide mode.
     pub(crate) fn guide_songkits_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         Frame::new()
             .fill(PANEL)
@@ -215,6 +189,32 @@ impl Studio {
                 ui.set_width(ui.available_width());
                 self.draw_songkits_blender(ui, doc, 430.0, false);
             });
+    }
+
+    fn blended_zielen(
+        &self,
+        source: &Project,
+        slots: &[(SongKitId, InfluenceLayers)],
+    ) -> (Project, nada_core::songkits::SongKitBlendReport) {
+        let mut project = source.clone();
+        let options = SongKitBlendOptions {
+            auto_field_warp: self.songkits.auto_field_warp,
+            weirdness: self.songkits.weirdness,
+            own_sound_dna: self.songkits.own_sound_dna.clone(),
+            osho_threshold: self.songkits.osho_threshold && self.songkits.auto_field_warp,
+        };
+        let mut slots = slots.to_vec();
+        let has_agreement = source
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.key.is_some() || plan.tempo_bpm.is_some());
+        if has_agreement {
+            for (_, layers) in &mut slots {
+                layers.key_tempo = false;
+            }
+        }
+        let report = blend_songkits_with_options(&mut project, &slots, &options);
+        (project, report)
     }
 
     fn draw_songkits_blender(
@@ -232,6 +232,7 @@ impl Studio {
         let mut remove_slot: Option<usize> = None;
         let mut toggle_kit: Option<SongKitId> = None;
         let mut apply_combo: Option<Vec<(SongKitId, InfluenceLayers)>> = None;
+        let mut preview = None;
 
         // Drop stale own_sound_dna selection if that sound was removed from the project.
         if let Some(chosen) = &self.songkits.own_sound_dna
@@ -241,7 +242,7 @@ impl Studio {
         }
 
         ui.label(small(
-            "Kies maximaal drie Songkits. Bepaal zelf welke ritmes, klanken en effecten uit elke kit in je stuk komen.",
+            "Kies maximaal drie Zielen. Bepaal zelf welke ritmes, klanken en effecten uit elke kit in je stuk komen.",
         ));
         ui.add_space(6.0);
 
@@ -250,11 +251,14 @@ impl Studio {
             "Neem je stem op. Chimera weeft haar klank door je stuk en neemt haar mee in de combinatie.",
         );
 
-        let col_h = (body_h - 58.0).max(280.0);
+        if let Some(name) = self.audition.guide_card() {
+            ui.label(small(format!("Speelt · {name}")).color(GOLD));
+        }
+        let col_h = (body_h - 75.).max(180.);
         ui.columns(2, |cols| {
-            // --- Left column: All 15 Songkits catalog ---
+            // --- Left column: All 15 Zielen catalog ---
             cols[0].with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(label("15 SONGKITS (KIES TOT 3)"));
+                ui.label(label("15 ZIELEN (KIES TOT 3)"));
                 ui.add_space(4.0);
                 ScrollArea::vertical()
                     .id_salt("songkits_catalog_scroll")
@@ -282,7 +286,7 @@ impl Studio {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
-                                        strong(format!("{} — {}", prof.title, prof.artist), 12.6)
+                                        strong(ziel_title(id), 12.6)
                                             .color(BONE),
                                     );
                                     ui.label(
@@ -299,9 +303,13 @@ impl Studio {
                                     ui.add_space(5.0);
                                     ui.horizontal(|ui| {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let playing = self.audition.guide_card() == Some(ziel_title(id));
+                                            if ui.small_keycap(if playing { "Stop" } else { "Hoor" }).on_hover_text("Luister naar deze Ziel in je stuk").clicked() {
+                                                preview = Some((ziel_title(id).to_owned(), vec![(id, InfluenceLayers::ALL)]));
+                                            }
                                             if selected {
                                                 let remove = action(ui, "Geselecteerd ×", true);
-                                                self.note_hover(&remove, "Songkit verwijderen", "Haal deze kit uit de combinatie. Je arrangement verandert pas als je de combinatie toepast.", None);
+                                                self.note_hover(&remove, "Ziel verwijderen", "Haal deze kit uit de combinatie. Je arrangement verandert pas als je de combinatie toepast.", None);
                                                 if remove.clicked() {
                                                     toggle_kit = Some(id);
                                                 }
@@ -309,7 +317,7 @@ impl Studio {
                                                 .add_enabled(
                                                     !full_slots,
                                                     Keycap::new(
-                                                        strong("+ Voeg toe", 11.5).color(CYAN),
+                                                        strong("+ Voeg toe", 11.5),
                                                     ),
                                                 )
                                                 .clicked()
@@ -345,6 +353,10 @@ impl Studio {
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let playing = self.audition.guide_card() == Some(combo.title);
+                                            if ui.small_keycap(if playing { "Stop" } else { "Hoor" }).on_hover_text("Luister naar de combinatie in je stuk").clicked() {
+                                                preview = Some((combo.title.to_owned(), combo.slots.to_vec()));
+                                            }
                                             if ui.small_keycap("Kies combinatie →").clicked() {
                                                 apply_combo = Some(combo.slots.to_vec());
                                             }
@@ -356,19 +368,18 @@ impl Studio {
                         ui.add_space(4.0);
                         ui.separator();
                         ui.label(label(format!(
-                            "ACTIEVE MENG-SLOTS ({}/3)",
+                            "JOUW COMBINATIE ({}/3)",
                             self.songkits.slots.len()
                         )));
 
                         if self.songkits.slots.is_empty() {
                             ui.label(small(
-                                "Kies links 1 tot 3 Songkits of kies hierboven een combinatie.",
+                                "Kies links 1 tot 3 Zielen of kies hierboven een combinatie.",
                             ));
                         } else {
                             for (idx, (kit_id, layers)) in
                                 self.songkits.slots.iter_mut().enumerate()
                             {
-                                let prof = profile(*kit_id);
                                 Frame::new()
                                     .fill(FIELD)
                                     .stroke(Stroke::new(1.0, LINE))
@@ -379,12 +390,7 @@ impl Studio {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 strong(
-                                                    format!(
-                                                        "{}. {} — {}",
-                                                        idx + 1,
-                                                        prof.title,
-                                                        prof.artist
-                                                    ),
+                                                    ziel_title(*kit_id),
                                                     12.2,
                                                 )
                                                 .color(BONE),
@@ -407,12 +413,12 @@ impl Studio {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                             for (lbl, flag) in [
-                                                ("Key/BPM", &mut layers.key_tempo),
-                                                ("Lead/Neural", &mut layers.lead_neural),
-                                                ("Harmony", &mut layers.harmony),
-                                                ("Rhythm", &mut layers.rhythm),
-                                                ("Vocal DNA", &mut layers.vocal_dna),
-                                                ("Hooks/FX", &mut layers.hooks_fx),
+                                                ("Toonsoort en tempo", &mut layers.key_tempo),
+                                                ("Hoofdklank", &mut layers.lead_neural),
+                                                ("Akkoorden", &mut layers.harmony),
+                                                ("Ritme", &mut layers.rhythm),
+                                                ("Stemkleur", &mut layers.vocal_dna),
+                                                ("Motief en effecten", &mut layers.hooks_fx),
                                             ] {
                                                 if action(ui, lbl, *flag).clicked() {
                                                     *flag = !*flag;
@@ -426,13 +432,13 @@ impl Studio {
                         ui.add_space(4.0);
                         ui.keycap_toggle(
                             &mut self.songkits.auto_field_warp,
-                            "Neural Alchemy, Texturen & Osho-drempel (Field Cross-Warp)",
+                            "Laat de Zielen op elkaar reageren",
                         );
                         if self.songkits.auto_field_warp {
                             self.songkits.osho_threshold = true;
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Weirdness")
+                                    RichText::new("Vervreemding")
                                         .size(11.5)
                                         .color(CYAN),
                                 );
@@ -493,7 +499,7 @@ impl Studio {
                                     ),
                                 )
                                 .on_hover_text(
-                                    "Blind Alchemy: botst twee onwaarschijnlijke Songkits met live STFT Cross-Warp & neurale textuur",
+                                    "Blind Alchemy: botst twee onwaarschijnlijke Zielen met live STFT Cross-Warp & neurale textuur",
                                 )
                                 .clicked()
                             {
@@ -575,6 +581,16 @@ impl Studio {
             });
         });
 
+        if let Some((name, slots)) = preview {
+            if self.audition.guide_card() == Some(name.as_str()) {
+                self.stop_all_auditions();
+            } else {
+                let (project, _) = self.blended_zielen(&doc.project, &slots);
+                self.seek(self.cue);
+                self.start_guide_audition(doc, &name, project);
+            }
+        }
+
         // Apply deferred mutations cleanly outside column borrows
         if let Some(combo) = apply_combo {
             self.songkits.slots = combo;
@@ -638,14 +654,7 @@ impl Studio {
         }
         if blend_now && !self.songkits.slots.is_empty() {
             self.stop_all_auditions();
-            let mut project = doc.project.clone();
-            let options = SongKitBlendOptions {
-                auto_field_warp: self.songkits.auto_field_warp,
-                weirdness: self.songkits.weirdness,
-                own_sound_dna: self.songkits.own_sound_dna.clone(),
-                osho_threshold: self.songkits.osho_threshold && self.songkits.auto_field_warp,
-            };
-            let report = blend_songkits_with_options(&mut project, &self.songkits.slots, &options);
+            let (project, report) = self.blended_zielen(&doc.project, &self.songkits.slots);
             if let Some(first) = report.tracks_added.first() {
                 self.select(Channel::Track(first.clone()), None);
             }
@@ -657,7 +666,7 @@ impl Studio {
                 )
             } else {
                 format!(
-                    "Songkits gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
+                    "Zielen gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
                     report.tracks_added.len(),
                     report.tracks_added.join(", "),
                     report.links_added,

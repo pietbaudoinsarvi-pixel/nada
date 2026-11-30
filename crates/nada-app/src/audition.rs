@@ -7,6 +7,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 pub(crate) enum AuditionOwner {
     StartSketch,
     StartVoice,
+    AgentVoice(usize),
     GuideCard(String),
     GuideCrafter,
     Kweek,

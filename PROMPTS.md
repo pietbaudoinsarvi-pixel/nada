@@ -1439,3 +1439,74 @@ Create reusable tactile hardware primitives in `crates/nada-app/src/theme.rs` an
      - **2D XY Morph Pad**: glowing animated radar pulse ring around the crosshair when dragging or auditioning!
    - **Top Navigation, Transport, Toolbar (`panels.rs`)**, **Agent Nada chips & buttons (`agent_nada.rs`)**, **Start Step 1 & Step 3 workspace cards (`obsidian_page.rs`)**, **Guide action & detour buttons (`guide.rs`)**, **Songkit cards & toggles (`songkits_ui.rs`)**, **Kweek controls (`kweek.rs`)**, and **Studio Rack knobs (`rack.rs`)**:
      - Use the shared tactile 3D Neon-Violet keycaps (`theme::action`, `theme::cockpit_button`, `theme::cockpit_led_button`, `glyphs::button`, `glyphs::icon_button`) and upgrade `rack.rs` rotary knobs with matching specular 3D cap + purple neon glow halo on hover/drag so EVERY button and knob in the ENTIRE app feels physically alive and 100% consistent!
+
+
+## 2026-11-30
+
+Implement **Phase B · Part 2 (100% Human-Focused Frontend & All 18 Screenshot Fixes in `crates/nada-app`)** following the exact 5-model estafette verdict (`Neon -> Sol -> Astra -> Opus -> Fable`) in `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/estafette_5_modellen_nada_shesha.md` and `CLAUDE.md` (NEVER mention the painter's personal name anywhere; ZERO em-dashes `—` in visible UI text; 0 Clippy warnings; all tests green!).
+
+Read `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/scratch/ronde5_fable_out.md` and `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/scratch/astra_visual_scrutiny_out.md` first for exact ground truth!
+
+### 1. ONE SINGLE COMPOSER ACROSS THE ENTIRE APP (P0-5)
+- **Hard invariant**: on EVERY screen (`01`..`13`), there is **AT MOST ONE** free-text prompt box (`TextEdit`) for Agent Nada — NEVER two at the same time!
+- On Start (`obsidian_page.rs` / `agent_nada.rs`):
+  - Start opens with `self.agent_nada.open = false` initially (or keep right drawer closed on Start Step 1 until user clicks `Agent Nada` / presses `Ctrl+L`). Note: check existing tests in `agent_nada_tests.rs` and update the Start-drawer default test cleanly to match Fable's verified decision: on Start Step 1 when the right drawer is closed, the **center composer IS Agent Nada's ONE composer** (using `self.agent_nada.input` and submitting directly to `self.ask_agent_nada`, while also storing the first prompt in `obsidian.story` if empty!). When the user opens the right drawer, the composer lives ONLY in the right drawer (the center stops rendering a second `TextEdit`!).
+  - On Start Step 1 (`01`), keep **3 crisp, inviting human entrances** (remove `Vraag Agent Nada →`, `Verder naar eerste klank →`, `Sla over naar werkplek →` clutter):
+    1. The ONE Agent Nada composer (with a small **composer-mic** button inside it for spoken ideas/prompts that NEVER enter exported audio!),
+    2. **`Neurie je begin`** (stage mic keycap — draws a live amber/ember level bar INSIDE the keycap during recording and turns into **`Stop`** under the same finger!),
+    3. **`Verras me`** as the **largest, boldest glowing 3D keycap** right next to the entrances — 1 click opens Step 2 and plays a fresh sound immediately!
+  - Show `Open een project...`, `Recent`, `Voorbeelden` ONLY on Step 1 (remove them from Step 3 `07-werkplek`!). If a recent project exists, show a direct `Hervat <naam>` keycap.
+
+### 2. `BEGREPEN`, THINKING ARC & ILLUMINATED PLAN RIGHT IN THE CENTER SPACE (P0-6)
+- Directly below the Start Step 1 composer (filling the previously empty 200px dark space on `01`):
+  - **While Agent Nada is thinking (`self.agent_nada.busy()`)**: render a rich 60fps procedurally coded **Neon-Violet & Molten-Gold Self-Drawing Plan Arc / E8 Resonance Portal** (counter-rotating layered E8 light rings + breathing harmonic wave coalescing into step nodes as streaming deltas arrive, with a calm `Stop` keycap — while `Verras me` and Step 2 remain clickable!).
+  - **When offline / missing key**: ZERO fake animation — show one calm Dutch sentence (*"Agent Nada is nu niet verbonden. Speel gerust direct met alle 15 Zielen en 18 klanken."*) + a glowing `Speel alvast` keycap!
+  - **When Agent Nada replies or a `GuidePlan` exists** (`obsidian.plan` / `doc.project.plan`):
+    - Render **one golden `Begrepen` sentence** (`plan.understood` or Agent Nada's first line) right under the composer so the user immediately feels understood!
+    - Render any clickable **sparring options / audible choices** (`nada-optie` and `nada-actie` with `sound`/`klank` — clicking a `klank` action immediately updates `StartSculptor` & auditions live via `hear_start_change()` AND sends `reply` if present!) + always a crisp **`Zet mijn plan klaar`** / **`Open plan in Guide →`** keycap!
+    - Render the **Illuminated Plan-of-Attack Arc** (horizontal row of tactile 3D neon step keycaps connected by glowing purple-gold energy lines: active step glows bright violet-gold, chosen steps show a warm gold LED + their choice, open steps dim violet; clicking a step opens Guide right at that step!).
+- Wire `StudioAction.plan` and `StudioAction.sound` (`CockpitAction`) cleanly in `agent_nada.rs` / `start_sculptor.rs`:
+  - `StudioAction.plan` saves to `obsidian.plan` (on Start) or commits to `doc.project.plan` (in an open project, in 1 undo step!) and carries from Start straight into the new project (`Guide`, `Kweek`, or `Studio`)!
+  - `StudioAction.sound` updates `StartSculptor` (`soul`, `timbre`, `key`, `tempo_bpm`, `e8_root`, `fx_*`, `warmth`, `grit`, `space`), marks explicit `key`/`tempo` agreement so switching `Soul` later preserves the musician's agreed key & tempo, and auditions live!
+- **Remove keyword-matching hacks**: delete `seed_from_story` in `start_sculptor.rs` and delete `build_blueprint` / `BlueprintKind` / `SongBlueprint` keyword selection in `guide.rs`!
+
+### 3. GUIDE OPENS DIRECTLY ON THE FIRST OPEN STEP OF `GuidePlan` (P0-7)
+- In `crates/nada-app/src/guide.rs`:
+  - Replace the top Guide breadcrumb (`Stap 1 · Beschrijf jouw nummer`) with the **Illuminated Plan Arc** (clickable 3D neon keycaps for every step in `doc.project.plan`, lighting up `plan.active_step()`, showing chosen choices on completed steps!).
+  - Remove the duplicate transport buttons (`▶ ■ Stilte`) from Guide's inner header bar (the main top bar already has transport!).
+  - Remove redundant `"Vraag Agent Nada"` buttons so `"Vraag Agent Nada"` appears at most ONCE in Guide!
+  - When a project has a `GuidePlan` or comes from Start with a sculpted sound/Soul, Guide opens **directly on the active/first open step** (never asking `"Wat voor nummer wil je maken?"` or dumping fixed Math Rock / Lovers cards!). Keep fixed starter ideas only behind a quiet `"Geef me een startidee"` button for completely blank pieces with no Start context and no plan.
+  - When Agent Nada updates `plan`, highlight the focused/changed step cleanly.
+
+### 4. ONE UNMISTAKABLE FACE FOR `PROEF` VS COMMITTED + SAFE `STILTE` (P0-8)
+- In `crates/nada-app/src/theme.rs`: add a shared `paint_preview_strip` / dashed amber-gold border + `PROEF` badge helper (accessible even without relying on color alone).
+- On `PendingChange` (`panels.rs`): rename **`Bewaar` -> `Zet in mijn stuk`**, keep `Voor` / `Na` / `Weggooien`, and show **`▶ Proef`** vs **`▶ Stuk`** on the transport Play state when auditioning a preview!
+- In `timeline.rs`: draw a dashed `PROEF` ghost strip above target tracks when a `PendingChange` is active!
+- **SAFE `Stilte` (Astra + Fable)**: pressing `Stilte` / panic stops all audio immediately **WITHOUT discarding `PendingChange` or throwing away the active preview**! Only a new preview or explicit `Weggooien` replaces it!
+
+### 5. TWO MICS + PLAYABLE STEP 3 (`07-werkplek`) (P0-9)
+- **Composer mic**: small mic button inside the Agent Nada composer records a spoken idea attached as a playable chat message (NEVER added as an audio clip to the exported project!).
+- **Stage / Track mic**: `Neurie je begin` on Start (and track mics) paints the live input level bar directly inside the keycap while recording and switches its label to **`Stop`** under the same finger!
+- On **Step 3 (`07-werkplek`)**:
+  - Add a real **`Luister` / `Stop`** keycap directly inside the `DIT NEEM JE MEE` card so you can play your sculpted sound (and a separate playable chip for your voice take if recorded!), plus one calm sentence: *"Je kunt later altijd vrij wisselen tussen Guide, Kweek en Studio."*
+  - Left-align the 3 workspace card descriptions (fix the justified word-spacing rivers!).
+  - Fix Agent Nada's context pill on Step 3 so it shows `Start · Werkplek` (never `Start · Verder naar werkplek` from the hovered button!).
+
+### 6. ONE NAME (`ZIELEN`), ONE LANGUAGE (ZERO EM-DASHES), & ALL 13-SCREENSHOT PIXEL FIXES AT THE SOURCE (P0-10)
+- **Unified name `Zielen`**: replace ALL visible `"Songkit"` / `"Songkits"` UI text across `panels.rs`, `guide.rs`, `songkits_ui.rs`, `agent_nada.rs`, `info_view.rs`, `start_sculptor.rs` with **`Zielen`** (keeping `SongKitId` and TOML slugs untouched in the backend!), using the unified `Cannons · Hurricane` title style everywhere!
+  - In `songkits_ui.rs` (now `Zielen`): add a **`Hoor`** preview button right next to `+ Voeg toe` and `Kies combinatie`, and render the Zielen panel inside the center workspace width (NEVER covering the right Agent Nada drawer!).
+- **Zero em-dashes (`—`, U+2014)** in ANY visible UI string across `crates/nada-app/src/`! (Verify with `(! rg '\x{2014}' crates/nada-app/src)`!)
+- **Round 5px LED lamp + 6px breathing gap** (`theme.rs`): fix `cockpit_led_button` so the LED is a crisp 5px circle separated by 6px from the text (never colliding with the first letter!).
+- **3D Tactile Horizontal Faders (`theme.rs` + `start_sculptor.rs`)**: add `theme::cockpit_fader(...)` with recessed groove, gold fill rail, beveled metallic cap, pill readout, **`Shift`-fine adjustment**, and **double-click reset** — use it for all 5 sliders on `05-beweging` (`Tempo`, `Dichtheid`, `Loslaten`, `Spanning`, `Mutatie`), and add **`Shift`-fine + double-click reset** to 3D rotary knobs in `start_sculptor.rs` and `rack.rs`!
+- **Zero layout jitter on Step 2 tabs (`start_sculptor.rs`)**: reserve consistent scrollbar/height space so the 6 tone pads (`A`, `B`, `C`, `E`, `F`, `A↑` — replace `D5`/`A5` power-chord look with `D↑`/`A↑`!) stay at the EXACT same X coordinate across `Morph & Knoppen`, `E8 Sterrenkaart`, and `Beweging & FX`!
+- **Rack & Studio fixes (`11-rack.png`)**:
+  - Give the Rack sufficient height/padding so the sampler waveform, Echo `Sync` / `Ping pong` / `Freeze` keycaps, and `+ Stuur` (shortened from clipped `+ Stuur na`) NEVER clip!
+  - Align all track-header mic buttons into ONE crisp vertical column!
+  - Show a real dB peak readout (e.g. `-6.2 dB` or `-∞ dB`) next to the top-bar `MASTER` meter!
+  - Show the selected track/clip name clearly above the Rack header!
+- **Kweek (`09-kweek.png`)**: upgrade `Ongedaan`, `Opnieuw`, `Instellingen`, `Tik`, `Til op` to matching 3D cockpit keycaps AND render a real clickable/playable 3D specimen card under `Jouw lijn` when a track/phrase is present!
+- **Info View (`info_view.rs`)**: clamp card bounds cleanly above the status bar with margin so the bottom line NEVER clips!
+- **`Open een project` dialog (`dialogs.rs` / `panels.rs`)**: add a glowing **`Openen`** primary keycap next to `Bladeren...` and remove raw `project.toml` jargon from user-facing text!
+- **Color law**: Violet = instrument/cockpit, Gold = yours/active musical choice, Cyan = E8/universe!
+
+After all edits: run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-app`, verify `(! rg -il "lars" /home/piet/nada/crates)`, and verify `(! rg "—" /home/piet/nada/crates/nada-app/src)` (zero em-dashes in UI!). Report exact files changed and test results!

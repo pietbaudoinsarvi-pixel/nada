@@ -312,6 +312,10 @@ struct SoulPatch {
     effects: [bool; 4],
 }
 
+pub(crate) fn ziel_title(id: SongKitId) -> &'static str {
+    soul_patch(id).name
+}
+
 fn soul_patch(id: SongKitId) -> SoulPatch {
     use CraftRhythm::*;
     use CraftTimbre::*;
@@ -356,7 +360,7 @@ fn soul_patch(id: SongKitId) -> SoulPatch {
             [false, true, false, true],
         ),
         BernsteinAdagio => (
-            "Adagio · Bernstein",
+            "Bernstein · Adagio",
             ElectricBow,
             [0.85, 0.21, 0.84],
             FloatingDrone,
@@ -428,7 +432,7 @@ fn soul_patch(id: SongKitId) -> SoulPatch {
             [false, true, false, false],
         ),
         KlangkarussellGhostkeeper => (
-            "Ghostkeeper",
+            "Klangkarussell · Ghostkeeper",
             FeltPiano,
             [0.67, 0.29, 0.77],
             ForwardDrive,
@@ -466,6 +470,17 @@ fn soul_patch(id: SongKitId) -> SoulPatch {
     }
 }
 
+fn pad_note(pitch: u8, upper: bool) -> String {
+    let name = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ][usize::from(pitch % 12)];
+    if upper {
+        format!("{name}↑")
+    } else {
+        name.into()
+    }
+}
+
 fn sculpt_tile(ui: &mut Ui, name: &str, selected: bool, width: f32) -> egui::Response {
     ui.spacing_mut().button_padding.x = 5.;
     ui.add_sized(
@@ -484,8 +499,11 @@ fn sculpt_tile(ui: &mut Ui, name: &str, selected: bool, width: f32) -> egui::Res
 #[derive(Clone, PartialEq)]
 pub(super) struct Sculptor {
     pub(super) spec: SoundCraftSpec,
+    pub(super) soul_mix: Vec<SongKitId>,
     pub(super) tempo: f64,
-    pub(super) key: &'static str,
+    pub(super) key: String,
+    pub(super) agreed_key: bool,
+    pub(super) agreed_tempo: bool,
     feeling: Feeling,
 }
 
@@ -493,8 +511,11 @@ impl Default for Sculptor {
     fn default() -> Self {
         let mut sculptor = Self {
             spec: SoundCraftSpec::default(),
+            soul_mix: Vec::new(),
             tempo: 92.,
-            key: KEYS[0].0,
+            key: KEYS[0].0.into(),
+            agreed_key: false,
+            agreed_tempo: false,
             feeling: Feeling::Hope,
         };
         sculptor.select(BASE_SOUNDS[0].timbre);
@@ -532,43 +553,6 @@ impl Sculptor {
             .character
     }
 
-    pub(super) fn seed_from_story(&mut self, story: &str) -> bool {
-        let story = story.to_lowercase();
-        let words = story
-            .split(|ch: char| !ch.is_alphanumeric())
-            .collect::<Vec<_>>();
-        let named = SongKitId::ALL.into_iter().find(|&id| {
-            let source = profile(id);
-            let artist = source.artist.to_lowercase();
-            let title = source.title.to_lowercase();
-            if artist == "shpongle" {
-                let name = if id == SongKitId::ShpongleElation {
-                    "elation"
-                } else {
-                    "star"
-                };
-                return words.contains(&"shpongle") && words.contains(&name);
-            }
-            if artist == "thievery corporation" {
-                return story.contains(&title)
-                    || (words.contains(&"thievery")
-                        && (id == SongKitId::ThieveryLebaneseBlonde) == words.contains(&"blonde"));
-            }
-            story.contains(&title)
-                || story.contains(&artist)
-                || match id {
-                    SongKitId::HendrixLittleWing => words.contains(&"hendrix"),
-                    SongKitId::BernsteinAdagio => words.contains(&"bernstein"),
-                    SongKitId::SpringsteenFire => words.contains(&"springsteen"),
-                    _ => false,
-                }
-        });
-        if let Some(id) = named {
-            self.select_soul(id);
-        }
-        named.is_some()
-    }
-
     pub(super) fn telemetry(&self) -> String {
         let spec = &self.spec;
         let soul = spec.soul.map_or("Vrije klank", |id| soul_patch(id).name);
@@ -580,7 +564,7 @@ impl Sculptor {
         format!(
             "{soul} · {timbre} · {:.0} BPM · {}",
             self.tempo,
-            key_name(self.key)
+            key_name(&self.key)
         )
     }
 
@@ -613,8 +597,12 @@ impl Sculptor {
         self.select(timbre);
         self.feel(rng.pick(&FEELINGS).0);
         self.spec.rhythm = rng.pick(&MOTIONS).0;
-        self.key = rng.pick(&KEYS).0;
-        self.tempo = rng.range(68., 136.).round();
+        if !self.agreed_key {
+            self.key = rng.pick(&KEYS).0.into();
+        }
+        if !self.agreed_tempo {
+            self.tempo = rng.range(68., 136.).round();
+        }
         for value in [
             &mut self.spec.warmth,
             &mut self.spec.grit,
@@ -630,18 +618,30 @@ impl Sculptor {
         self.spec.organic_layer = rng.pick(&LAYERS).0;
     }
 
+    pub(super) fn agree_key(&mut self, key: String) {
+        self.key = key;
+        self.agreed_key = true;
+    }
+
+    pub(super) fn agree_tempo(&mut self, tempo: f64) {
+        self.tempo = tempo;
+        self.agreed_tempo = true;
+    }
+
     fn select_soul(&mut self, id: SongKitId) {
         let patch = soul_patch(id);
         let profile = profile(id);
         let essence = songkit_essence(id);
         self.spec.soul = Some(id);
+        self.soul_mix.retain(|other| *other != id);
         self.select(patch.timbre);
         self.feel(patch.feeling);
-        self.key = KEYS
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(profile.key))
-            .map_or(profile.key, |&(key, _)| key);
-        self.tempo = profile.tempo_bpm;
+        if !self.agreed_key {
+            self.key = profile.key.to_owned();
+        }
+        if !self.agreed_tempo {
+            self.tempo = profile.tempo_bpm;
+        }
         self.spec.rhythm = patch.rhythm;
         self.spec.organic_layer = patch.layer;
         self.spec.e8_root = Some(essence.home_root.get());
@@ -666,6 +666,7 @@ enum Sketch {
 pub(super) struct StartPreview {
     looping: bool,
     waveform: Vec<f32>,
+    sounding: Option<Sketch>,
     duration: f32,
     loop_frames: Option<Arc<[nada_core::Frame]>>,
     hover: Option<(CraftTimbre, Instant)>,
@@ -701,6 +702,55 @@ impl StartPreview {
 }
 
 impl Studio {
+    pub(crate) fn apply_start_sound(&mut self, sound: &nada_agent::CockpitAction) {
+        let sculptor = &mut self.obsidian.sculptor;
+        let mut controls = sound.clone();
+        controls.reply = None;
+        if let Some(soul) = sound.soul.as_deref().and_then(SongKitId::parse) {
+            sculptor.select_soul(soul);
+        }
+        if let Some(timbre) = sound
+            .timbre
+            .as_deref()
+            .and_then(|name| CraftTimbre::ALL.into_iter().find(|t| t.slug() == name))
+        {
+            sculptor.select(timbre);
+        }
+        if let Some(key) = &sound.key {
+            sculptor.agree_key(key.clone());
+        }
+        if let Some(tempo) = sound.tempo_bpm {
+            sculptor.agree_tempo(tempo);
+        }
+        let spec = &mut sculptor.spec;
+        if let Some(root) = sound.e8_root {
+            spec.e8_root = Some(root);
+        }
+        for (value, update) in [
+            (&mut spec.fx_memory, sound.fx_memory),
+            (&mut spec.fx_erosion, sound.fx_erosion),
+            (&mut spec.fx_mirror, sound.fx_mirror),
+            (&mut spec.fx_gravity, sound.fx_gravity),
+        ] {
+            if let Some(update) = update {
+                *value = update;
+            }
+        }
+        for (value, update) in [
+            (&mut spec.warmth, sound.warmth),
+            (&mut spec.grit, sound.grit),
+            (&mut spec.space, sound.space),
+        ] {
+            if let Some(update) = update {
+                *value = update;
+            }
+        }
+        if controls != nada_agent::CockpitAction::default() {
+            self.obsidian.sculptor_used = true;
+            self.hear_start_change();
+        }
+    }
+
     pub(super) fn sound_header(&mut self, ui: &mut Ui) {
         self.sound_story_anchor(ui);
         let spec = &self.obsidian.sculptor.spec;
@@ -711,7 +761,7 @@ impl Studio {
             .unwrap()
             .name;
         let tempo = format!("{:.0} BPM", self.obsidian.sculptor.tempo);
-        let key = key_name(self.obsidian.sculptor.key);
+        let key = key_name(&self.obsidian.sculptor.key).to_owned();
         let root = spec.e8_root.map(|root| format!("E8 #{root}"));
         let hud = cockpit_frame(true).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -731,7 +781,7 @@ impl Studio {
                                 (soul, NEON_BRIGHT),
                                 (timbre, BONE),
                                 (&tempo, GOLD),
-                                (key, BONE),
+                                (&key, BONE),
                             ]
                             .into_iter()
                             .chain(root.as_deref().map(|value| (value, CYAN)))
@@ -751,34 +801,38 @@ impl Studio {
         paint_neon_halo(ui.painter(), hud.response.rect, 8., true, false);
     }
 
+    pub(super) fn listen_start_sketch(&mut self, ui: &mut Ui, idle: &str) {
+        let playing = self.audition.is(&AuditionOwner::StartSketch);
+        let stop = playing || self.obsidian.preview.looping;
+        let label = if stop { "Stop" } else { idle };
+        let glyph = if stop { Glyph::Stop } else { Glyph::Play };
+        let listen = ui
+            .add_enabled_ui(stop || self.can_hear_start(), |ui| {
+                glyphs::button(ui, glyph, label, stop, 0.)
+            })
+            .inner;
+        self.note_hover(
+            &listen,
+            label,
+            "Speel vier seconden in een lus. Tijdens het luisteren hoor je iedere wijziging.",
+            None,
+        );
+        if listen.clicked() {
+            if stop {
+                self.release_audition(&AuditionOwner::StartSketch);
+                self.obsidian.preview.cancel();
+            } else {
+                self.obsidian.sculptor_used = true;
+                self.obsidian.preview.looping = true;
+                self.queue_start_preview(Sketch::Loop, Duration::ZERO);
+            }
+        }
+    }
+
     fn sketch_transport(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
-            let playing = self.audition.is(&AuditionOwner::StartSketch);
-            let stop = playing || self.obsidian.preview.looping;
-            let label = if stop { "Stop" } else { "Luister schets" };
-            let glyph = if stop { Glyph::Stop } else { Glyph::Play };
-            let listen = ui
-                .add_enabled_ui(stop || self.can_hear_start(), |ui| {
-                    glyphs::button(ui, glyph, label, stop, 0.)
-                })
-                .inner;
-            self.note_hover(
-                &listen,
-                label,
-                "Speel vier seconden in een lus. Tijdens het luisteren hoor je iedere wijziging.",
-                None,
-            );
-            if listen.clicked() {
-                if stop {
-                    self.release_audition(&AuditionOwner::StartSketch);
-                    self.obsidian.preview.cancel();
-                } else {
-                    self.obsidian.sculptor_used = true;
-                    self.obsidian.preview.looping = true;
-                    self.queue_start_preview(Sketch::Loop, Duration::ZERO);
-                }
-            }
+            self.listen_start_sketch(ui, "Luister schets");
             let surprise = ui
                 .add_enabled_ui(self.can_hear_start(), |ui| {
                     cockpit_button(ui, "Verras me", false)
@@ -841,11 +895,29 @@ impl Studio {
         let pending = preview.pending.is_some() || (preview.job.is_some() && !preview.superseded);
         let waveform = &preview.waveform;
         let label = if pending {
-            "Schets maken…"
-        } else if waveform.is_empty() {
-            "Golfvorm · gereed"
+            "Klank maken…".into()
+        } else if elapsed.is_some() {
+            match preview.sounding {
+                Some(Sketch::Note(pitch)) => format!("Speelt · {}", pad_note(pitch, pitch >= 72)),
+                Some(Sketch::Hover(timbre)) => format!(
+                    "Speelt · {}",
+                    BASE_SOUNDS
+                        .iter()
+                        .find(|sound| sound.timbre == timbre)
+                        .unwrap()
+                        .name
+                ),
+                _ => format!(
+                    "Speelt · {}",
+                    self.obsidian
+                        .sculptor
+                        .spec
+                        .soul
+                        .map_or("Jouw schets", ziel_title)
+                ),
+            }
         } else {
-            "Golfvorm"
+            "Golfvorm".into()
         };
         p.text(
             rect.left_top() + vec2(7., 4.),
@@ -878,10 +950,10 @@ impl Studio {
         for i in 0..WAVEFORM_BINS {
             let phase = (i as f32 + 0.5) / WAVEFORM_BINS as f32;
             let x = egui::lerp(graph.x_range(), phase);
-            let peak = waveform.get(i).copied().map_or_else(
-                || 0.06 + 0.22 * (phase * 15.).sin().abs() * (phase * std::f32::consts::PI).sin(),
-                |peak| (peak * 1.8).min(1.).sqrt(),
-            );
+            let peak = waveform
+                .get(i)
+                .copied()
+                .map_or_else(|| 0., |peak| (peak * 1.8).min(1.).sqrt());
             let y = (0.5 * graph.height() * peak).max(0.6);
             let accent = if playhead.is_some_and(|head| (phase - head).abs() < 0.042) {
                 GOLD
@@ -955,6 +1027,12 @@ impl Studio {
                 {
                     self.obsidian.sounds_tab = true;
                 }
+                if !self.obsidian.sounds_tab {
+                    ui.keycap_toggle(&mut self.obsidian.mixing_souls, "Meng")
+                        .on_hover_text(
+                            "Kies tot drie Zielen in deze lijst. De eerste voert de hoofdklank.",
+                        );
+                }
             });
             if self.obsidian.sounds_tab {
                 self.base_sound_grid(ui, command, hover);
@@ -969,16 +1047,26 @@ impl Studio {
         egui::Grid::new("start_souls").num_columns(2).min_row_height(20.).spacing(vec2(6., 4.)).show(ui, |ui| {
             for (index, soul) in SongKitId::ALL.into_iter().map(Some).chain([None]).enumerate() {
                 let name = soul.map_or("Vrij (geen ziel)", |id| soul_patch(id).name);
-                let selected = self.obsidian.sculptor.spec.soul == soul;
+                let selected = self.obsidian.sculptor.spec.soul == soul || soul.is_some_and(|id| self.obsidian.sculptor.soul_mix.contains(&id));
                 let tile = sculpt_tile(ui, name, selected, width);
                 self.note_hover(&tile, name,
-                    "Kies een muzikaal vertrekpunt met eigen klank, tempo, toonsoort, E8-wortel en effecten. Combineer daarna met elke basisklank.",
+                    "Kies het speelgebaar en de klankkleur van deze Ziel. Shift-klik om maximaal drie Zielen te mengen.",
                     None);
                 if tile.clicked() {
                     if let Some(id) = soul {
-                        self.obsidian.sculptor.select_soul(id);
+                        let sculptor = &mut self.obsidian.sculptor;
+                        if (self.obsidian.mixing_souls || ui.input(|input| input.modifiers.shift)) && sculptor.spec.soul.is_some_and(|primary| primary != id) {
+                            if let Some(index) = sculptor.soul_mix.iter().position(|soul| *soul == id) {
+                                sculptor.soul_mix.remove(index);
+                            } else if sculptor.soul_mix.len() < 2 {
+                                sculptor.soul_mix.push(id);
+                            }
+                        } else {
+                            sculptor.select_soul(id);
+                        }
                     } else {
                         self.obsidian.sculptor.spec.soul = None;
+                        self.obsidian.sculptor.soul_mix.clear();
                     }
                     self.start_pick(command);
                 }
@@ -1113,7 +1201,7 @@ impl Studio {
         ];
         let enabled = self.can_hear_start();
         let keyboard = enabled && self.editor_keys(ui.ctx());
-        let pitches = crafted_tone_pads(self.obsidian.sculptor.key);
+        let pitches = crafted_tone_pads(&self.obsidian.sculptor.key);
         let gap = ui.spacing().item_spacing.x;
         let size = vec2((ui.available_width() - gap * 5.) / 6., 28.);
         ui.horizontal(|ui| {
@@ -1128,10 +1216,11 @@ impl Studio {
                     ));
                     (i.key_down(key), hit)
                 });
-                let name = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][usize::from(pitch % 12)];
-                let note = if index == 5 { format!("{name}5") } else { name.into() };
+                let note = pad_note(pitch, index == 5);
+                let playing = self.audition.is(&AuditionOwner::StartSketch)
+                    && self.obsidian.preview.sounding == Some(Sketch::Note(pitch));
                 let pad = ui.add_enabled(enabled, Keycap::new(strong(&note, 13.).color(GOLD))
-                    .small().min_size(size).selected(held).led(GOLD).keyboard(held, hit));
+                    .small().min_size(size).selected(held || playing).led(GOLD).keyboard(held, hit));
                 ui.painter().text(
                     pad.rect.right_top() + vec2(-4., 3.),
                     egui::Align2::RIGHT_TOP,
@@ -1273,7 +1362,7 @@ impl Studio {
             );
         }
         for r in [13., 24., 34.] {
-            p.circle_stroke(graph.center(), r, Stroke::new(0.7, NEON_GLOW));
+            p.circle_stroke(pos, r, Stroke::new(0.7, NEON_GLOW));
         }
         p.hline(graph.x_range(), pos.y, Stroke::new(1., NEON_SOFT));
         p.vline(pos.x, graph.y_range(), Stroke::new(1., NEON_SOFT));
@@ -1367,14 +1456,26 @@ impl Studio {
                 ui.spacing_mut().interact_size.y = 18.;
                 ui.spacing_mut().slider_width = (ui.available_width() - 125.).clamp(35., 68.);
             }
+            let defaults = SoundCraftSpec::default();
             motion.label(label("Beweging"));
             spec.rhythm = self.sculpt_choices(motion, spec.rhythm, &MOTIONS);
-            let tempo = motion.add(
-                egui::Slider::new(&mut self.obsidian.sculptor.tempo, 56. ..=160.)
-                    .step_by(1.)
-                    .suffix(" BPM")
-                    .text("Tempo"),
+            let default_tempo = self
+                .obsidian
+                .sculptor
+                .spec
+                .soul
+                .map_or(92., |id| profile(id).tempo_bpm);
+            let tempo = theme::cockpit_fader(
+                motion,
+                "Tempo",
+                &mut self.obsidian.sculptor.tempo,
+                20. ..=300.,
+                default_tempo,
+                "BPM",
             );
+            if tempo.changed() {
+                self.obsidian.sculptor.agreed_tempo = true;
+            }
             self.note_hover(
                 &tempo,
                 "Tempo",
@@ -1385,25 +1486,28 @@ impl Studio {
                 motion,
                 "Dichtheid",
                 &mut spec.density,
+                defaults.density,
                 "Meer tussennoten en slagen.",
             );
             self.sculpt_percent(
                 motion,
                 "Loslaten",
                 &mut spec.feel_release,
+                defaults.feel_release,
                 "Laat de toon langer doorklinken.",
             );
             motion.horizontal(|motion| {
                 let caption = motion.label(label("Toonsoort"));
                 let combo = egui::ComboBox::from_id_salt("start_craft_key")
-                    .selected_text(key_name(self.obsidian.sculptor.key))
+                    .selected_text(key_name(&self.obsidian.sculptor.key))
                     .width(85.)
                     .show_ui(motion, |ui| {
                         for (key, label) in KEYS {
                             if ui
-                                .select_keycap_value(&mut self.obsidian.sculptor.key, key, label)
+                                .select_keycap(self.obsidian.sculptor.key == key, label)
                                 .clicked()
                             {
+                                self.obsidian.sculptor.agree_key(key.into());
                                 ui.close();
                             }
                         }
@@ -1419,6 +1523,7 @@ impl Studio {
                 motion,
                 "Spanning",
                 &mut spec.tension,
+                defaults.tension,
                 "Hoor meer akkoordtonen tegelijk.",
             );
             color.label(label("Gevoel"));
@@ -1434,6 +1539,7 @@ impl Studio {
                 color,
                 "Mutatie",
                 &mut spec.mutation,
+                defaults.mutation,
                 "Meer beweging in de klank en zijn organische laag.",
             );
         });
@@ -1492,25 +1598,15 @@ impl Studio {
                     )
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical)
                     .labelled_by(title.id);
-                let origin = response.id.with("value_at_press");
-                if response.is_pointer_button_down_on() && !response.dragged() {
-                    ui.data_mut(|d| d.insert_temp(origin, *value));
-                }
                 if response.clicked() || response.drag_started() {
                     response.request_focus();
                 }
                 if response.double_clicked() {
                     *value = default;
-                }
-                if response.dragged() {
-                    let initial =
-                        ui.data_mut(|d| *d.get_temp_mut_or_insert_with(origin, || *value));
-                    let delta = response.total_drag_delta().unwrap_or_default();
+                } else if response.dragged() {
+                    let delta = response.drag_delta();
                     let range = ui.input(|i| if i.modifiers.shift { 1300. } else { 130. });
-                    *value = (initial + f64::from(delta.x - delta.y) / range).clamp(0., 1.);
-                }
-                if response.drag_stopped() || response.clicked() {
-                    ui.data_mut(|d| d.remove::<f64>(origin));
+                    *value = (*value + f64::from(delta.x - delta.y) / range).clamp(0., 1.);
                 }
                 if response.has_focus() {
                     let delta = ui.input(|i| {
@@ -1549,22 +1645,25 @@ impl Studio {
         );
     }
 
-    fn sculpt_percent(&mut self, ui: &mut Ui, label: &str, value: &mut f64, help: &str) {
-        let mut percent = *value * 100.;
-        let response = ui.add(
-            egui::Slider::new(&mut percent, 0. ..=100.)
-                .step_by(1.)
-                .suffix("%")
-                .text(label),
+    fn sculpt_percent(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        value: &mut f64,
+        default: f64,
+        help: &str,
+    ) {
+        let response = theme::cockpit_fader(ui, label, value, 0. ..=1., default, "%");
+        self.note_hover(
+            &response,
+            label,
+            help,
+            Some("Shift stelt fijner af. Dubbelklik voor de beginwaarde."),
         );
-        if response.changed() {
-            *value = percent / 100.;
-        }
-        self.note_hover(&response, label, help, None);
     }
 
     fn can_hear_start(&self) -> bool {
-        self.obsidian.step == StartStep::Sound && !self.voice_mic.busy()
+        self.on_start() && !self.voice_mic.busy()
     }
 
     fn start_change_kind(&self) -> Sketch {
@@ -1575,7 +1674,7 @@ impl Studio {
         }
     }
 
-    fn hear_start_change(&mut self) {
+    pub(super) fn hear_start_change(&mut self) {
         self.queue_start_preview(self.start_change_kind(), Duration::ZERO);
     }
 
@@ -1633,7 +1732,7 @@ impl Studio {
         }
     }
 
-    fn start_preview_tick(&mut self, ctx: &Context, hovered: Option<CraftTimbre>) {
+    pub(super) fn start_preview_tick(&mut self, ctx: &Context, hovered: Option<CraftTimbre>) {
         if !self.can_hear_start() {
             return;
         }
@@ -1654,6 +1753,7 @@ impl Studio {
             if !preview.superseded && self.audition.is(&AuditionOwner::StartSketch) {
                 match result {
                     Ok(Ok(frames)) => {
+                        self.obsidian.preview.sounding = Some(kind);
                         self.obsidian.preview.set_waveform(&frames);
                         if kind == Sketch::Loop {
                             self.obsidian.preview.loop_frames = Some(frames.clone());
@@ -1746,9 +1846,10 @@ mod tests {
         let mut ui = TestUi::new();
         ui.size = vec2(1280., 760.);
         ui.studio.info_view = true;
-        assert!(ui.studio.agent_nada.open);
+        ui.studio.agent_nada.open = true;
         click(&mut ui, "2. Eerste klank");
         let frame = ui.draw(vec![]);
+        let position = crate::test_ui::text_rect(&frame, "D↑").center().x;
         for soul in SongKitId::ALL {
             assert_visible(&frame, soul_patch(soul).name);
         }
@@ -1758,7 +1859,7 @@ mod tests {
             "Ruwheid",
             "Hout & contact",
             "Ruimte",
-            "D5",
+            "D↑",
             "Verder naar werkplek →",
         ] {
             assert_visible(&frame, label);
@@ -1770,6 +1871,7 @@ mod tests {
         }
         click(&mut ui, "Beweging & FX");
         let frame = ui.draw(vec![]);
+        assert_eq!(crate::test_ui::text_rect(&frame, "D↑").center().x, position);
         for label in [
             "Toonsoort",
             "Spanning",
@@ -1782,6 +1884,8 @@ mod tests {
             assert_visible(&frame, label);
         }
         click(&mut ui, "E8 Sterrenkaart");
+        let frame = ui.draw(vec![]);
+        assert_eq!(crate::test_ui::text_rect(&frame, "D↑").center().x, position);
         let id = egui::Id::unique("start_e8_constellation");
         let map = ui
             .ctx
@@ -1794,12 +1898,22 @@ mod tests {
     fn soul_survives_an_engine_change_and_the_star_map_controls_its_resonance() {
         let mut ui = TestUi::new();
         ui.size = vec2(1280., 760.);
-        ui.studio.obsidian.story = "De sfeer van Hurricane van Cannons".into();
+        ui.studio.apply_start_sound(&nada_agent::CockpitAction {
+            soul: Some("cannons_hurricane".into()),
+            key: Some("D minor".into()),
+            tempo_bpm: Some(104.),
+            ..Default::default()
+        });
         click(&mut ui, "2. Eerste klank");
         let spec = &ui.studio.obsidian.sculptor.spec;
         assert_eq!(spec.soul, Some(SongKitId::CannonsHurricane));
         assert_eq!(spec.e8_root, Some(15));
-        assert_eq!(ui.studio.obsidian.sculptor.tempo, 114.);
+        assert_eq!(ui.studio.obsidian.sculptor.tempo, 104.);
+        assert_eq!(ui.studio.obsidian.sculptor.key, "D minor");
+        click(&mut ui, "Hendrix · Little Wing");
+        click(&mut ui, "Cannons · Hurricane");
+        assert_eq!(ui.studio.obsidian.sculptor.tempo, 104.);
+        assert_eq!(ui.studio.obsidian.sculptor.key, "D minor");
 
         click(&mut ui, "18 Klanken");
         click(&mut ui, "Hout en snaren dichtbij");

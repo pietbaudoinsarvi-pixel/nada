@@ -1,5 +1,5 @@
 use super::*;
-use egui::{Align2, Area, Order, Response, RichText, Stroke};
+use egui::{Area, Order, Response, RichText, Stroke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardSide {
@@ -148,7 +148,7 @@ impl Studio {
         mut workspace: egui::Rect,
         bottom_bar_top: f32,
     ) {
-        if !self.info_view {
+        if !self.info_view || self.dialog.is_some() || self.export.is_some() || self.settings {
             self.last_hover_info = None;
             return;
         }
@@ -163,28 +163,20 @@ impl Studio {
         if workspace.width() < 160. || workspace.height() < 78. {
             return;
         }
-        let corner = match info.side {
-            CardSide::Left => Align2::LEFT_BOTTOM,
-            CardSide::Right => Align2::RIGHT_BOTTOM,
+        let start = self.on_start();
+        let width = workspace.width().min(if start { 368. } else { 320. });
+        let height = workspace.height().min(if start { 90. } else { 112. });
+        let x = match info.side {
+            CardSide::Left => workspace.left(),
+            CardSide::Right => workspace.right() - width,
         };
-        let start = self.doc.is_none() && self.main_mode != MainMode::Kweek;
-        let width = workspace.width().min(if start { 368. } else { 300. });
-        let height = workspace.height().min(94.);
         let area = Area::new(egui::Id::unique("nada_info_view"))
             .constrain_to(workspace)
+            .fixed_pos(egui::pos2(x, workspace.bottom() - height))
+            .default_height(height)
             .default_width(width)
             .order(Order::Foreground)
             .movable(false);
-        let area = if start {
-            let x = match info.side {
-                CardSide::Left => workspace.left(),
-                CardSide::Right => workspace.right() - width,
-            };
-            area.fixed_pos(egui::pos2(x, workspace.bottom() - height))
-                .default_height(height)
-        } else {
-            area.anchor(corner, Vec2::ZERO)
-        };
         let ask = area
             .show(ctx, |ui| {
                 cockpit_frame(false)
@@ -196,7 +188,7 @@ impl Studio {
                         let ask = |ui: &mut Ui| {
                             ui.add_enabled(
                                 !self.agent_nada.busy(),
-                                Keycap::new("Vraag Agent Nada →").small(),
+                                Keycap::new("Vraag hierover").small(),
                             )
                             .clicked()
                         };
@@ -206,32 +198,26 @@ impl Studio {
                                 ui.label(small(tip));
                             }
                         };
-                        if start {
-                            ui.set_height(height - 18.);
-                            ui.spacing_mut().item_spacing.y = 3.;
-                            ui.spacing_mut().interact_size.y = 18.;
-                            let header = ui.horizontal_top(|ui| {
-                                let max_title = (ui.available_width() - 145.).max(55.);
-                                ui.add_sized(
-                                    [max_title, 0.],
-                                    egui::Label::new(strong(&info.title, 14.)).truncate(),
-                                )
-                                .on_hover_text(&info.title);
-                                ask(ui)
-                            });
-                            // Leave room for the measured header, frame margins and the button's lower bevel.
-                            let room = height - header.response.rect.height() - 26.;
-                            egui::ScrollArea::vertical()
-                                .id_salt(&info.title)
-                                .auto_shrink([false, true])
-                                .max_height(room.max(14.))
-                                .show(ui, details);
-                            header.inner
-                        } else {
-                            ui.label(strong(&info.title, 14.));
-                            details(ui);
+                        let margin = if start { 16. } else { 24. };
+                        ui.set_height(height - margin - 2.);
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        ui.spacing_mut().interact_size.y = 18.;
+                        let header = ui.horizontal_top(|ui| {
+                            let max_title = (ui.available_width() - 99.).max(46.);
+                            ui.add_sized(
+                                [max_title, 0.],
+                                egui::Label::new(strong(&info.title, 14.)).truncate(),
+                            )
+                            .on_hover_text(&info.title);
                             ask(ui)
-                        }
+                        });
+                        let room = height - header.response.rect.height() - margin - 6.;
+                        egui::ScrollArea::vertical()
+                            .id_salt(&info.title)
+                            .auto_shrink([false, true])
+                            .max_height(room.max(14.))
+                            .show(ui, details);
+                        header.inner
                     })
                     .inner
             })
@@ -298,7 +284,7 @@ mod tests {
             assert_eq!(rect.center().x > view.center().x, right);
         }
         let frame = render(vec![]);
-        let link = text_rect(&frame, "Vraag Agent Nada →").center();
+        let link = text_rect(&frame, "Vraag hierover").center();
         let button = |pressed| Event::PointerButton {
             pos: link,
             button: egui::PointerButton::Primary,
@@ -360,7 +346,7 @@ mod tests {
                 ui.draw(vec![]);
                 let frame = ui.draw(vec![]);
                 let card = card(&ui.ctx);
-                for control in ["Voor", "Na", "Bewaar", "Weggooien"] {
+                for control in ["Voor", "Na", "Zet in mijn stuk", "Weggooien"] {
                     assert!(
                         !card.intersects(text_rect(&frame, control)),
                         "{mode:?}, {control}"
@@ -385,12 +371,7 @@ mod tests {
         let breadcrumb = ["1. Verhaal", "2. Eerste klank", "3. Werkplek"];
         let files = ["Open een project…", "Recent", "Voorbeelden"];
         let step_controls: &[&[&str]] = &[
-            &[
-                "Waar begint je stuk?",
-                "Neurie of spreek je begin",
-                "Verder naar eerste klank →",
-                "Sla over naar werkplek →",
-            ],
+            &["Waar begint je stuk?", "Neurie je begin", "Verras me"],
             &[
                 "← Terug naar verhaal",
                 "Bouw je eerste klank",
@@ -438,6 +419,13 @@ mod tests {
                             );
                         }
                         for file in files {
+                            if step != "1. Verhaal" {
+                                assert!(
+                                    crate::test_ui::text_rects(&frame, file).is_empty(),
+                                    "{step}: {file}"
+                                );
+                                continue;
+                            }
                             let control = text_rect(&frame, file);
                             if compact {
                                 assert!(card.bottom() < control.top(), "{step}: {file}");
@@ -446,8 +434,9 @@ mod tests {
                             }
                         }
                         if let Some(response) =
-                            ui.ctx.read_response(egui::Id::unique("obsidian_story"))
+                            ui.ctx.read_response(egui::Id::unique("agent_nada_input"))
                             && response.interact_rect.is_positive()
+                            && step == "1. Verhaal"
                         {
                             assert!(!card.intersects(response.interact_rect), "{step}: verhaal");
                         }

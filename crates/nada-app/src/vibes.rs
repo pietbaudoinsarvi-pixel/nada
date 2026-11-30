@@ -333,7 +333,7 @@ fn pick_four_corners(preferred: &[&str], rng: &mut Rng) -> [String; 4] {
 /// Seed a unique, living Nada Shesha universe shaped by an optional vibe phrase and salt.
 ///
 /// Every call with a fresh salt generates a distinct Chimera quartet, FX chain, musical
-/// scale, phrasing contour, and microtonal inflections — and optionally pairs it with a
+/// scale, phrasing contour, and microtonal inflections · and optionally pairs it with a
 /// breathing Kala companion track.
 pub fn seed_chimera_universe(vibe: Option<&str>, salt: u64) -> Project {
     let vibe_hash = vibe.map_or(0, hash_str);

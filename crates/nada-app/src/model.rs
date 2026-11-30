@@ -109,6 +109,31 @@ pub fn add_track(p: &mut Project, base: &str, instrument: Option<Device>) -> Str
     name
 }
 
+/// Isolate the exact selected phrase, retaining the instrument, inserts and returns.
+pub(crate) fn isolated_phrase(
+    project: &Project,
+    track: &str,
+    index: Option<usize>,
+) -> Option<Project> {
+    let mut audition = project.clone();
+    let voice = audition.tracks.get_mut(track)?;
+    let mut clip = voice
+        .clips
+        .get(index.unwrap_or(0))
+        .or_else(|| voice.clips.first())?
+        .clone();
+    match &mut clip {
+        Clip::Audio(clip) => clip.start_beats = 0.,
+        Clip::Notes(clip) => clip.start_beats = 0.,
+    }
+    voice.clips = vec![clip];
+    voice.mute = false;
+    for (name, voice) in &mut audition.tracks {
+        voice.solo = name == track;
+    }
+    Some(audition)
+}
+
 pub fn rename_channel(p: &mut Project, channel: &Channel, name: &str) -> Option<Channel> {
     if name.is_empty() {
         return None;

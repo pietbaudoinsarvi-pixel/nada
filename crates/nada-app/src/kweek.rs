@@ -768,6 +768,7 @@ pub(crate) struct Kweek {
     pub image_chooser: Option<FileDialogJob>,
     tray: Option<Tray>,
     request: Option<Project>,
+    hearing_original: bool,
     job: Option<SketchJob>,
     voices: BTreeMap<Ground, VoiceSpecimen>,
 }
@@ -814,6 +815,7 @@ impl Studio {
 
     pub(crate) fn clear_kweek_request(&mut self) {
         self.kweek.request = None;
+        self.kweek.hearing_original = false;
         // Drain an in-flight job before launching another to keep rendering bounded.
     }
 
@@ -1028,23 +1030,28 @@ impl Studio {
             );
         }
         let mut action = None;
+        let mut hear_original = false;
+        let own_phrase = self.doc.as_ref().and_then(|doc| {
+            let track = doc.project.tracks.get(&own_source)?;
+            let index = self
+                .clip
+                .filter(|index| *index < track.clips.len())
+                .unwrap_or(0);
+            let clip = track.clips.get(index)?;
+            Some(match clip {
+                Clip::Audio(clip) => clip.sound.clone(),
+                Clip::Notes(_) => format!("Frase {}", index + 1),
+            })
+        });
         ui.horizontal_wrapped(|ui| {
             for line in Line::ALL {
-                let (_, rect) = ui.allocate_space(vec2(132., 45.));
                 let specimen = Specimen(ground, line);
-                let response = ui.interact(rect, Id::unique(("kweek_specimen", ground.label(), line.label())), Sense::click_and_drag());
+                let response = ui.add(
+                    Keycap::new(strong(line.label(), 15.))
+                        .min_size(vec2(154., 40.))
+                        .sense(Sense::click_and_drag()),
+                );
                 response.dnd_set_drag_payload(specimen);
-                let hovering = response.dnd_hover_payload::<Specimen>().is_some_and(|p| *p != specimen);
-                let painter = ui.painter_at(rect);
-                let stroke = if hovering || response.has_focus() { GOLD } else { LINE };
-                painter.hline(rect.x_range(), rect.bottom() - 2., (1., stroke));
-                let color = if response.hovered() || hovering { GOLD } else { BONE };
-                let title_y = rect.center().y - if line == Line::Own { 8. } else { 0. };
-                painter.text(egui::pos2(rect.left() + 3., title_y), egui::Align2::LEFT_CENTER, line.label(), egui::FontId::proportional(15.), color);
-                if line == Line::Own {
-                    let source = painter.layout_no_wrap(format!("van: {own_source}"), egui::FontId::proportional(11.), MUTED);
-                    painter.galley(egui::pos2(rect.left() + 3., title_y + 10.), source, MUTED);
-                }
                 self.note_hover(&response, line.label(), "Klik voor vier seconden. Sleep op een andere lijn om hun klank en gebaar te kruisen.", Some("Houd de lijn boven een ander veld om daar te kruisen."));
                 if response.clicked() {
                     self.audition_specimen(specimen);
@@ -1054,6 +1061,110 @@ impl Studio {
                 }
             }
         });
+        if has_voice || own_phrase.is_some() {
+            let name = if has_voice {
+                "Je stem".to_owned()
+            } else {
+                format!(
+                    "{} · {}",
+                    own_source,
+                    own_phrase.as_deref().unwrap_or_default()
+                )
+            };
+            let playing = self.kweek.hearing_original && self.audition.is(&AuditionOwner::Kweek);
+            cockpit_frame(playing).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if glyphs::button(
+                        ui,
+                        if playing { Glyph::Stop } else { Glyph::Play },
+                        if playing { "Stop" } else { "Hoor je lijn" },
+                        playing,
+                        0.,
+                    )
+                    .clicked()
+                    {
+                        hear_original = true;
+                    }
+                    ui.add(egui::Label::new(strong(name, 13.).color(GOLD)).truncate());
+                    if ui.available_width() >= 125. {
+                        let (scope, _) = ui.allocate_exact_size(vec2(120., 27.), Sense::hover());
+                        ui.painter().rect_filled(scope, 4., OBSIDIAN);
+                        let trace = ui.painter_at(scope);
+                        let color = if playing { GOLD } else { NEON_BRIGHT };
+                        let notes = self
+                            .doc
+                            .as_ref()
+                            .and_then(|doc| doc.notes.get(&own_source))
+                            .and_then(|clips| {
+                                clips
+                                    .get(self.clip.unwrap_or_default())
+                                    .or_else(|| clips.first())
+                            })
+                            .filter(|clip| !clip.notes.is_empty());
+                        if let Some(notes) = notes {
+                            let length = notes
+                                .notes
+                                .iter()
+                                .map(|note| note.start_beats + note.length_beats)
+                                .fold(1., f64::max);
+                            let graph = scope.shrink(4.);
+                            for note in &notes.notes {
+                                let start = note.start_beats / length;
+                                let end = (note.start_beats + note.length_beats) / length;
+                                let y = egui::lerp(
+                                    graph.y_range(),
+                                    1. - f32::from(note.pitch - notes.low + 1)
+                                        / f32::from(notes.high - notes.low + 2),
+                                );
+                                trace.line_segment(
+                                    [
+                                        egui::pos2(egui::lerp(graph.x_range(), start as f32), y),
+                                        egui::pos2(egui::lerp(graph.x_range(), end as f32), y),
+                                    ],
+                                    (1.5, color),
+                                );
+                            }
+                        } else {
+                            let doc = self.doc.as_ref();
+                            let voice = self
+                                .kweek
+                                .voices
+                                .get(&ground)
+                                .and_then(|voice| voice.frames(doc.map(|doc| &doc.assets)));
+                            let frames =
+                                voice.or_else(|| doc?.assets.sound_frames(own_phrase.as_deref()?));
+                            if let Some(frames) = frames.filter(|frames| !frames.is_empty()) {
+                                let graph = scope.shrink(3.);
+                                for bin in 0..44 {
+                                    let index = frames.len() * bin / 44;
+                                    let magnitude =
+                                        frames[index][0].abs().max(frames[index][1].abs()).min(1.);
+                                    let height = 0.5 * graph.height() * magnitude.sqrt();
+                                    let x = egui::lerp(graph.x_range(), bin as f32 / 44.);
+                                    let y = graph.center().y;
+                                    trace.vline(x, (y - height)..=(y + height), (1.2, color));
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        }
+        if hear_original {
+            if self.kweek.hearing_original && self.audition.is(&AuditionOwner::Kweek) {
+                self.release_audition(&AuditionOwner::Kweek);
+            } else if has_voice {
+                self.audition_specimen(Specimen(ground, Line::Own));
+                self.kweek.hearing_original = true;
+            } else if let Some(project) = self
+                .doc
+                .as_ref()
+                .and_then(|doc| crate::model::isolated_phrase(&doc.project, &own_source, self.clip))
+            {
+                self.kweek_audition(project);
+                self.kweek.hearing_original = true;
+            }
+        }
         ui.add_space(12.);
         match ground {
             Ground::Tone => self.kweek_tone(ui, &mut action),
@@ -1570,7 +1681,7 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        for label in ["Sla over naar werkplek →", "Kweek"] {
+        for label in ["3. Werkplek", "Kweek"] {
             let at = render(&mut studio, vec![])[label];
             render(&mut studio, vec![Event::PointerMoved(at)]);
             render(&mut studio, vec![button(at, true)]);

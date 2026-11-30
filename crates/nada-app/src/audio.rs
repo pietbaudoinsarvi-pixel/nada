@@ -22,9 +22,9 @@ use std::{
 };
 
 pub(crate) const NO_MIC: &str =
-    "Geen microfoon gevonden — kies een invoerapparaat bij Instellingen.";
+    "Geen microfoon gevonden · kies een invoerapparaat bij Instellingen.";
 pub(crate) const NO_SOUND: &str =
-    "Geen geluid opgenomen — controleer je microfoon bij Instellingen.";
+    "Geen geluid opgenomen · controleer je microfoon bij Instellingen.";
 
 pub enum AudioCommand {
     Engine(Box<Engine>, bool),

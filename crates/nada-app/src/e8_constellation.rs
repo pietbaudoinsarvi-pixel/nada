@@ -48,12 +48,14 @@ struct Move {
 struct Constellation {
     input: Option<RootId>,
     selected: Option<RootId>,
+    previous: Option<RootId>,
     motion: Option<Move>,
 }
 
 impl Constellation {
     fn step(&mut self, from: RootId, gesture: Gesture, at: f64) -> RootId {
         let (to, partner) = gesture.destination(from);
+        self.previous = Some(from);
         self.selected = Some(to);
         self.motion = Some(Move {
             from,
@@ -110,6 +112,7 @@ impl Studio {
         if state.input != root {
             state.input = root;
             if state.selected != root {
+                state.previous = state.selected;
                 state.selected = root;
                 state.motion = None;
             }
@@ -139,9 +142,15 @@ impl Studio {
             Some("Klik op een ster. Gebruik de pijltoetsen op de kaart om te stappen."),
         );
         let mut choice = None;
+        let map = if let Some(root) = hovered {
+            map.on_hover_text(format!("E8 #{} · {}", root.get(), taxonomy(root)))
+        } else {
+            map
+        };
         if map.clicked() {
             map.request_focus();
             if let Some(r) = hovered {
+                state.previous = state.selected.filter(|previous| *previous != r);
                 state.selected = Some(r);
                 state.motion = None;
                 choice = Some(Choice::Root(r));
@@ -220,6 +229,14 @@ impl Studio {
                 _ => MUTED.gamma_multiply(0.62),
             };
             painter.circle_filled(points(r), if near { 1.55 } else { 1.15 }, color);
+        }
+        if let Some(previous) = state.previous
+            && let Some(selected) = state.selected
+        {
+            let from = points(previous);
+            let to = points(selected);
+            painter.line_segment([from, to], Stroke::new(1.1, CYAN.gamma_multiply(0.52)));
+            painter.circle_stroke(from, 3.9, Stroke::new(1., CYAN));
         }
         if let Some(r) = state.selected {
             let mut p = points(r);

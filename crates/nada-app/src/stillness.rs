@@ -321,7 +321,7 @@ fn draw_stillness_with_info(
     if state.toast > 0. {
         let glow = (state.toast / 0.8).min((TOAST - state.toast) / 0.3).min(1.);
         // A whisper: only the notice itself, not the advice after it.
-        let whisper = state.seen.split(['—', '·']).next().unwrap_or_default();
+        let whisper = state.seen.split(['·', '·']).next().unwrap_or_default();
         painter.text(
             pos2(rect.center().x, rect.bottom() - 66.),
             Align2::CENTER_CENTER,

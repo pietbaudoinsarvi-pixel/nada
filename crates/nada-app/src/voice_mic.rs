@@ -3,12 +3,12 @@ use crate::{
     AudioCommand, Channel, Command, Document, Studio,
     audio::{NO_MIC, NO_SOUND},
     audition::AuditionOwner,
-    glyphs::{self, EMBER, Glyph},
+    glyphs::{self, Glyph},
     kweek::Ground,
     model,
     project_io::Capture,
 };
-use eframe::egui::{Key, Modifiers, ProgressBar, Ui};
+use eframe::egui::{Key, Modifiers, Ui};
 use nada_core::{
     Frame, Project, SAMPLE_RATE,
     cadence::{self, SpeechOnset},
@@ -27,6 +27,7 @@ pub(crate) const START_SOUND: &str = "stem-begin";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VoiceTarget {
     StartSeed,
+    AgentIdea,
     GuideCrafterRhythm,
     GuideCrafterMelody,
     GuideCrafterLayer,
@@ -72,6 +73,7 @@ struct VoiceJob {
 
 enum PreparedVoice {
     Start(VoiceSeed),
+    AgentIdea(Arc<[Frame]>),
     Rhythm(VoicePhrase),
     Melody(VoicePhrase),
     Ear(VoicePhrase),
@@ -84,6 +86,7 @@ impl PreparedVoice {
         let take = VoiceTake::trim(capture).ok_or(NO_SOUND)?;
         Ok(match request.target {
             VoiceTarget::StartSeed => Self::Start(VoiceSeed::new(take)?),
+            VoiceTarget::AgentIdea => Self::AgentIdea(take.playback()?),
             VoiceTarget::GuideCrafterRhythm => Self::Rhythm(VoicePhrase {
                 rhythm: VoicePhrase::analyse_rhythm(&take.playback()?),
                 ..VoicePhrase::default()
@@ -299,36 +302,17 @@ impl Studio {
             .map(|active| active.started_at.elapsed().as_secs_f32());
         let enabled = elapsed.is_some()
             || (!self.voice_mic.busy() && self.audio_capture.is_none() && self.take.is_none());
+        let input = elapsed.map(|seconds| {
+            let pulse = (1. + (seconds * std::f32::consts::TAU).sin()) * 0.5;
+            let peak = self
+                .position
+                .input
+                .map_or(0., |frame| frame[0].max(frame[1]));
+            (pulse, peak.max(0.).sqrt())
+        });
         let response = ui
-            .horizontal(|ui| {
-                let response = ui
-                    .add_enabled_ui(enabled, |ui| {
-                        if let Some(seconds) = elapsed {
-                            let pulse = (1. + (seconds * std::f32::consts::TAU).sin()) * 0.5;
-                            glyphs::button(
-                                ui,
-                                Glyph::Mic,
-                                &format!("Stop ({seconds:.1}s)"),
-                                true,
-                                pulse,
-                            )
-                        } else if idle_label.is_empty() {
-                            glyphs::icon_button(ui, Glyph::Mic, false, hover_title, 0.)
-                        } else {
-                            glyphs::button(ui, Glyph::Mic, idle_label, false, 0.)
-                        }
-                    })
-                    .inner;
-                if elapsed.is_some() {
-                    let peak = self.position.input.map_or(0., |f| f[0].max(f[1]));
-                    ui.add(
-                        ProgressBar::new(peak.sqrt())
-                            .desired_width(24.)
-                            .desired_height(4.)
-                            .fill(EMBER),
-                    );
-                }
-                response
+            .add_enabled_ui(enabled, |ui| {
+                glyphs::microphone(ui, idle_label, hover_title, input)
             })
             .inner;
         self.note_hover(
@@ -345,6 +329,30 @@ impl Studio {
                 self.finish_voice_mic();
             } else {
                 self.start_voice_mic(target);
+            }
+        }
+    }
+
+    pub(crate) fn agent_idea_pending(&self) -> bool {
+        self.voice_mic
+            .pending_target
+            .as_ref()
+            .is_some_and(|request| request.target == VoiceTarget::AgentIdea)
+            || self
+                .voice_mic
+                .processing
+                .as_ref()
+                .is_some_and(|job| job.request.target == VoiceTarget::AgentIdea)
+    }
+
+    pub(crate) fn clear_agent_idea_capture(&mut self) {
+        if self.agent_idea_pending() {
+            self.finish_voice_mic();
+            if let Some(request) = &mut self.voice_mic.pending_target {
+                request.discarded = true;
+            }
+            if let Some(job) = &mut self.voice_mic.processing {
+                job.request.discarded = true;
             }
         }
     }
@@ -512,6 +520,7 @@ impl Studio {
             .as_ref()
             .map_or_else(|| Project::default().tempo_bpm, |doc| doc.project.tempo_bpm);
         match take {
+            PreparedVoice::AgentIdea(frames) => self.add_spoken_agent_idea(frames),
             PreparedVoice::Start(seed) => {
                 self.release_audition(&AuditionOwner::StartVoice);
                 self.obsidian.voice_seed = Some(seed);
@@ -706,6 +715,7 @@ pub(crate) fn apply_start_voice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glyphs::EMBER;
     use crate::{
         AudioEvent, MainMode,
         project_io::{self, LaunchMode, Worker},
@@ -887,7 +897,7 @@ mod tests {
             .audition_oneshot(AuditionOwner::SoundLibrary, vec![[0.1; 2]; 96_000].into());
         let idle = ui.draw(vec![]);
         ui.audio.try_iter().for_each(drop);
-        ui.click(text_rect(&idle, "Neurie of spreek je begin").center());
+        ui.click(text_rect(&idle, "Neurie je begin").center());
         let commands: Vec<_> = ui.audio.try_iter().collect();
         let quiet = commands
             .iter()
@@ -904,7 +914,7 @@ mod tests {
         );
 
         let active = ui.draw(vec![]);
-        let stop = text_with_color(&active, "Stop (", EMBER);
+        let stop = text_with_color(&active, "Stop", EMBER);
         ui.click(stop);
         assert!(
             ui.audio
@@ -1060,6 +1070,7 @@ mod tests {
         assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
 
         let requests = crate::agent_nada::mock_worker(&mut ui.studio);
+        ui.studio.agent_nada.open = true;
         let prompt = "Hoe kan ik het ritme kruisen?";
         let answer = "Voeg een tweede puls toe.";
         assert!(ui.studio.ask_agent_nada(&ui.ctx, prompt.into()));
@@ -1080,7 +1091,7 @@ mod tests {
             .unwrap();
         ui.size.y = 1440.;
         ui.ctx.all_styles_mut(|style| style.animation_time = 0.);
-        for label in ["Verder naar eerste klank →", &voice_link] {
+        for label in ["2. Eerste klank", &voice_link] {
             let out = ui.draw(vec![]);
             ui.click(text_rect(&out, label).center());
         }
@@ -1106,7 +1117,7 @@ mod tests {
         let draft = ui.studio.obsidian.project();
         assert_eq!(draft.key, "D minor");
         let out = ui.draw(vec![]);
-        ui.click(text_rect(&out, "D5").center());
+        ui.click(text_rect(&out, "D↑").center());
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             ui.draw(vec![]);
@@ -1160,7 +1171,7 @@ mod tests {
         );
         assert_eq!(ui.studio.agent_nada.conversation.session_id(), chat_id);
         text_rect(&out, answer);
-        text_rect(&out, &format!("van: {}", project.order[0]));
+        text_rect(&out, &format!("{} · Frase 1", project.order[0]));
         assert_eq!(
             nada_agent::Conversation::load(&dir.0)
                 .unwrap()
@@ -1268,7 +1279,7 @@ mod tests {
                 None
             };
             let out = ui.draw(vec![]);
-            text_rect(&out, "van: je stem");
+            text_rect(&out, "Je stem");
             let hint = text_rect(&out, "Jouw lijn");
             ui.audio.try_iter().for_each(drop);
             ui.click(hint.center());

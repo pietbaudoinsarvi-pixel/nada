@@ -3,7 +3,7 @@ use crate::{
     glyphs::{self, Glyph},
     voice_mic::{START_SOUND, VoiceSeed, VoiceTarget, apply_start_voice, voice_sound},
 };
-use egui::{RichText, ScrollArea, Sense, Stroke, TextEdit};
+use egui::{RichText, ScrollArea, Sense, Stroke};
 use nada_core::rigs::{SoundCraftSpec, build_crafted_note, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
@@ -22,13 +22,17 @@ enum StartStep {
 pub(crate) struct ObsidianState {
     step: StartStep,
     pub(crate) story: String,
+    pub(crate) plan: Option<nada_core::GuidePlan>,
+    plan_step: Option<String>,
     sculptor: Sculptor,
     sculptor_used: bool,
     family: usize,
     sounds_tab: bool,
+    mixing_souls: bool,
     sculpt_tab: usize,
     preview: StartPreview,
     pub pending_image: Option<PathBuf>,
+    image_thumbnail: Option<egui::TextureHandle>,
     creating: bool,
     pub(crate) voice_seed: Option<VoiceSeed>,
 }
@@ -59,7 +63,16 @@ impl ObsidianState {
         let mut project = Project {
             story: Some(self.story.clone()),
             tempo_bpm: sculptor.tempo,
-            key: sculptor.key.into(),
+            key: sculptor.key.clone(),
+            plan: self.plan.clone().map(|mut plan| {
+                if sculptor.agreed_key {
+                    plan.key = Some(sculptor.key.clone());
+                }
+                if sculptor.agreed_tempo {
+                    plan.tempo_bpm = Some(sculptor.tempo);
+                }
+                plan
+            }),
             ..Project::default()
         };
         let mut spec = sculptor.spec.clone();
@@ -73,13 +86,36 @@ impl ObsidianState {
             build_crafted_note(&mut project, &spec, pitch);
         } else {
             build_crafted_track(&mut project, &spec);
+            if !sculptor.soul_mix.is_empty() {
+                use nada_core::songkits::{InfluenceLayers, blend_songkits};
+                let layers = sculptor
+                    .soul_mix
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| {
+                        (
+                            *id,
+                            if index == 0 {
+                                InfluenceLayers::LEAD_AND_VOCAL
+                            } else {
+                                InfluenceLayers::RHYTHM_AND_FX
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                blend_songkits(&mut project, &layers, false);
+            }
         }
         project
     }
 }
 
 impl Studio {
-    pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) -> Option<egui::Rect> {
+    pub(crate) fn obsidian_page(
+        &mut self,
+        ui: &mut Ui,
+        drawer_presented: bool,
+    ) -> Option<egui::Rect> {
         if let Some(path) = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -89,9 +125,27 @@ impl Studio {
                 .find(|path| crate::dialogs::is_supported_image(path))
                 .map(std::path::Path::to_path_buf)
         }) {
-            self.obsidian.pending_image = Some(path);
+            match crate::dialogs::load_image_rgba(&path) {
+                Ok(image) => {
+                    let thumbnail = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width, image.height],
+                        &image.rgba,
+                    );
+                    self.obsidian.image_thumbnail = Some(ui.ctx().load_texture(
+                        "start image",
+                        thumbnail,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    self.obsidian.pending_image = Some(path);
+                }
+                Err(error) => self.error(error),
+            }
         }
-        const FILE_ROW_HEIGHT: f32 = 36.;
+        let file_row_height = if self.obsidian.step == StartStep::Story {
+            36.
+        } else {
+            0.
+        };
         const INFO_HEIGHT: f32 = 132.;
         const SOUND_ACTIONS_HEIGHT: f32 = 34.;
 
@@ -135,10 +189,16 @@ impl Studio {
 
                         let body_height = (ui.available_height()
                             - info_height
-                            - FILE_ROW_HEIGHT
+                            - file_row_height
                             - sound_actions_height)
                             .max(0.);
+                        if step == StartStep::Sound {
+                            ui.spacing_mut().scroll.floating = false;
+                        }
                         ScrollArea::vertical()
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
                             .id_salt(step)
                             .max_height(body_height)
                             .auto_shrink([false, false])
@@ -146,7 +206,7 @@ impl Studio {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing = vec2(10., 6.);
                                 ui.add_enabled_ui(!self.obsidian.creating, |ui| match step {
-                                    StartStep::Story => self.story_box(ui),
+                                    StartStep::Story => self.story_box(ui, drawer_presented),
                                     StartStep::Sound => self.sound_step(ui),
                                     StartStep::Workspace => self.workspace_step(ui),
                                 });
@@ -162,15 +222,17 @@ impl Studio {
                             ui.allocate_space(vec2(ui.available_width(), info_height)).1
                         };
                         let above_links = compact.then(|| reserve_info(ui));
-                        ui.allocate_ui_with_layout(
-                            vec2(width, FILE_ROW_HEIGHT),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.spacing_mut().item_spacing = vec2(9., 5.);
-                                ui.separator();
-                                self.start_project_links(ui);
-                            },
-                        );
+                        if file_row_height > 0. {
+                            ui.allocate_ui_with_layout(
+                                vec2(width, file_row_height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing = vec2(9., 5.);
+                                    ui.separator();
+                                    self.start_project_links(ui);
+                                },
+                            );
+                        }
                         above_links.unwrap_or_else(|| reserve_info(ui))
                     },
                 )
@@ -231,49 +293,41 @@ impl Studio {
             self.release_audition(&AuditionOwner::StartSketch);
             self.release_audition(&AuditionOwner::StartVoice);
             self.obsidian.preview.cancel();
-            if self.obsidian.step == StartStep::Story
-                && step == StartStep::Sound
-                && !self.obsidian.sculptor_used
-            {
-                self.obsidian.sculptor_used =
-                    self.obsidian.sculptor.seed_from_story(&self.obsidian.story);
-            }
             self.obsidian.step = step;
+            self.hover_info = None;
+            self.last_hover_info = None;
         }
     }
 
-    fn story_box(&mut self, ui: &mut Ui) {
-        let heading = ui.label(strong("Waar begint je stuk?", 25.));
+    fn story_box(&mut self, ui: &mut Ui, drawer_presented: bool) {
+        ui.label(strong("Waar begint je stuk?", 25.));
         ui.add_space(4.);
-        let story_id = egui::Id::unique("obsidian_story");
-        let send_story = ui.memory(|m| m.has_focus(story_id))
-            && ui.input_mut(|input| {
-                input.consume_key(Modifiers::COMMAND, Key::Enter)
-                    || input.consume_key(Modifiers::CTRL, Key::Enter)
-            });
-        let story = ui
-            .add(
-                TextEdit::multiline(&mut self.obsidian.story)
-                    .id(story_id)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(4)
-                    .margin(egui::Margin::same(10))
-                    .hint_text("Een gevoel, een scène, een herinnering, iets dat wringt."),
-            )
-            .labelled_by(heading.id);
-        self.note_hover(
-            &story,
-            "Verhaal",
-            "Je verhaal reist mee met het stuk. Druk op Ctrl+Enter om het naar Agent Nada te sturen.",
-            None,
-        );
-        self.voice_mic_button(
-            ui,
-            VoiceTarget::StartSeed,
-            "Neurie of spreek je begin",
-            "Je eerste stem",
-            "Neem een gedachte of melodie op en hoor hoe die de eerste partij van je stuk vormt.",
-        );
+        if !drawer_presented {
+            self.agent_composer(ui, true);
+        }
+        ui.horizontal_wrapped(|ui| {
+            self.voice_mic_button(
+                ui,
+                VoiceTarget::StartSeed,
+                "Neurie je begin",
+                "Je eerste stem",
+                "Neem een melodie of ritme op voor je stuk.",
+            );
+            if ui
+                .add_enabled(
+                    !self.voice_mic.busy(),
+                    Keycap::selectable(true, strong("Verras me", 19.).color(GOLD))
+                        .led(GOLD)
+                        .min_size(vec2(155., 43.)),
+                )
+                .clicked()
+            {
+                self.go_to_start_step(StartStep::Sound);
+                self.surprise_start();
+            }
+        });
+        self.start_agent_response(ui);
+        self.start_preview_tick(ui.ctx(), None);
         if let Some(seed) = &self.obsidian.voice_seed {
             let seconds = seed.seconds;
             ui.horizontal_wrapped(|ui| {
@@ -285,38 +339,157 @@ impl Studio {
                 }
             });
         }
-        if let Some(path) = &self.obsidian.pending_image {
-            let name = format!(
-                "Beeld voor Painting Walk · {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label(small(name));
-                if ui.link("Verwijder beeld").clicked() {
+        if let (Some(path), Some(texture)) =
+            (&self.obsidian.pending_image, &self.obsidian.image_thumbnail)
+        {
+            let path = path.clone();
+            let id = texture.id();
+            let size = texture.size_vec2();
+            ui.horizontal(|ui| {
+                let thumbnail = ui
+                    .add(
+                        egui::Image::new((id, size * (88. / size.x.max(size.y))))
+                            .corner_radius(7)
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text("Open dit beeld in Paint");
+                paint_neon_halo(ui.painter(), thumbnail.rect, 7., true, thumbnail.hovered());
+                if thumbnail.clicked() && self.can_launch_story() {
+                    self.obsidian.pending_image = Some(path);
+                    self.launch_start_workspace(LaunchMode::StoryStudio);
+                }
+                if ui.small_keycap("Verwijder beeld").clicked() {
                     self.obsidian.pending_image = None;
+                    self.obsidian.image_thumbnail = None;
                 }
             });
         }
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            if cockpit_led_button(ui, strong("Vraag Agent Nada →", 12.), true, NEON_BRIGHT)
-                .clicked()
-                || send_story
-            {
-                self.open_agent_nada();
-                self.ask_agent_nada(ui.ctx(), self.obsidian.story.clone());
-            }
-            if action(ui, "Verder naar eerste klank →", true).clicked() {
-                self.go_to_start_step(StartStep::Sound);
-            }
-            if cockpit_button(ui, small("Sla over naar werkplek →"), false).clicked() {
-                self.go_to_start_step(StartStep::Workspace);
-            }
-        });
-        if cockpit_button(ui, small("Verras me met een klank"), false).clicked() {
-            self.go_to_start_step(StartStep::Sound);
-            self.surprise_start();
+    }
+
+    pub(super) fn start_project_menu_visible(&self) -> bool {
+        !self.on_start() || self.obsidian.step == StartStep::Story
+    }
+
+    pub(super) fn on_start(&self) -> bool {
+        self.doc.is_none() && self.main_mode != MainMode::Kweek
+    }
+
+    pub(super) fn set_start_plan(&mut self, plan: &nada_core::GuidePlan) {
+        if let Some(key) = &plan.key {
+            self.obsidian.sculptor.agree_key(key.clone());
         }
+        if let Some(tempo) = plan.tempo_bpm {
+            self.obsidian.sculptor.agree_tempo(tempo);
+        }
+        self.obsidian.plan = Some(plan.clone());
+        self.obsidian.plan_step = None;
+    }
+
+    fn start_agent_response(&mut self, ui: &mut Ui) {
+        if self.agent_nada.busy() {
+            let streamed = self
+                .agent_nada
+                .messages
+                .last()
+                .map_or(0, |turn| turn.answer.len() + turn.thinking.len());
+            theme::paint_resonance_portal(ui, streamed);
+            if ui.keycap("Stop").clicked() {
+                self.cancel_ask();
+            }
+            return;
+        }
+        let turn = self
+            .agent_nada
+            .messages
+            .iter()
+            .rev()
+            .find(|turn| turn.voice.is_none());
+        let plan = self.obsidian.plan.clone();
+        let offline = !self.agent_configured() || turn.is_some_and(|turn| turn.error.is_some());
+        let parsed = turn
+            .filter(|turn| turn.error.is_none() && !turn.stopped)
+            .map(|turn| nada_agent::parse_reply_tags(&turn.answer));
+        if let Some(sentence) = plan
+            .as_ref()
+            .map(|plan| plan.understood.as_str())
+            .or_else(|| {
+                parsed
+                    .as_ref()?
+                    .text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+            })
+        {
+            cockpit_frame(true).show(ui, |ui| {
+                ui.label(strong(format!("Begrepen · {sentence}"), 15.).color(GOLD));
+            });
+        }
+        let mut offered_plan = false;
+        if let Some(mut parsed) = parsed {
+            if let Some(question) = parsed
+                .text
+                .lines()
+                .skip(1)
+                .find(|line| line.trim_end().ends_with('?'))
+            {
+                ui.label(RichText::new(question).color(BONE));
+            }
+            let mut reply = None;
+            let mut action = None;
+            ui.horizontal_wrapped(|ui| {
+                for option in parsed.options.drain(..) {
+                    if cockpit_button(ui, option.label, false).clicked() {
+                        reply = Some(option.prompt);
+                    }
+                }
+                for proposal in parsed.actions.drain(..) {
+                    let label = if proposal.action.plan.is_some() && plan.is_none() {
+                        offered_plan = true;
+                        "Zet mijn plan klaar".to_owned()
+                    } else {
+                        proposal.label
+                    };
+                    if cockpit_led_button(ui, label, false, GOLD).clicked() {
+                        action = Some(proposal.action);
+                    }
+                }
+            });
+            if let Some(action) = action {
+                self.run_agent_choice(ui.ctx(), action);
+            } else if let Some(reply) = reply {
+                self.ask_agent_nada(ui.ctx(), reply);
+            }
+        }
+        if let Some(plan) = &plan {
+            let step = theme::plan_arc(ui, plan, None);
+            let open = action(ui, "Open plan in Guide →", true).clicked();
+            if self.can_launch_story() && (open || step.is_some()) {
+                self.obsidian.plan_step = step;
+                self.launch_start_workspace(LaunchMode::StoryGuide);
+            }
+        } else if offline {
+            ui.label(small("Agent Nada is nu niet verbonden. Speel gerust direct met alle 15 Zielen en 18 klanken."));
+            if action(ui, "Speel alvast", true).clicked() {
+                self.go_to_start_step(StartStep::Sound);
+                self.hear_start_change();
+            }
+        } else if !offered_plan
+            && ui
+                .add_enabled(
+                    !self.obsidian.story.is_empty(),
+                    Keycap::new("Zet mijn plan klaar").accent(GOLD),
+                )
+                .clicked()
+        {
+            self.ask_agent_nada(
+                ui.ctx(),
+                "Zet mijn plan klaar met de keuzes die we hebben gemaakt.".into(),
+            );
+        }
+    }
+
+    pub(super) fn take_start_plan_step(&mut self) -> Option<String> {
+        self.obsidian.plan_step.take()
     }
 
     fn sound_story_anchor(&mut self, ui: &mut Ui) {
@@ -366,7 +539,10 @@ impl Studio {
         let owner = AuditionOwner::StartVoice;
         let playing = self.audition.is(&owner);
         let label = if playing { small("Stop stem") } else { label };
-        let listen = ui.add_enabled(!self.voice_mic.busy(), egui::Link::new(label));
+        let listen = ui.add_enabled(
+            !self.voice_mic.busy(),
+            Keycap::selectable(playing, label).led(GOLD),
+        );
         self.note_hover(
             &listen,
             "Stemopname",
@@ -398,8 +574,16 @@ impl Studio {
             ui.set_width(ui.available_width());
             ui.label(label("DIT NEEM JE MEE"));
             ui.label(small(summary));
+            ui.horizontal_wrapped(|ui| {
+                self.listen_start_sketch(ui, "Luister");
+                self.start_voice_preview(ui, small("Hoor je stem"));
+            });
         });
         ui.add_space(4.);
+        self.start_preview_tick(ui.ctx(), None);
+        ui.label(small(
+            "Je kunt later altijd vrij wisselen tussen Guide, Kweek en Studio.",
+        ));
         ui.columns(3, |columns| {
             for (ui, (glyph, title, description, mode)) in columns.iter_mut().zip([
                 (
@@ -428,7 +612,9 @@ impl Studio {
                             glyphs::button(ui, glyph, title, false, 0.)
                         })
                         .inner;
-                    ui.label(small(description));
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.label(small(description));
+                    });
                     if button.clicked() {
                         self.launch_start_workspace(mode);
                     }
@@ -441,6 +627,7 @@ impl Studio {
             self.obsidian.sculptor_used = false;
             self.obsidian.family = 0;
             self.obsidian.sounds_tab = false;
+            self.obsidian.mixing_souls = false;
             self.obsidian.sculpt_tab = 0;
             self.go_to_start_step(StartStep::Sound);
         }
@@ -450,6 +637,7 @@ impl Studio {
         let seed = self.obsidian.voice_seed.as_ref();
         if mode == LaunchMode::StoryKweek
             && self.obsidian.story.trim().is_empty()
+            && self.obsidian.plan.is_none()
             && !self.obsidian.sculptor_used
             && seed.is_none()
         {
@@ -491,6 +679,19 @@ impl Studio {
 
     fn start_project_links(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            if let Some(path) = self.prefs.recent.first()
+                && ui
+                    .add(
+                        Keycap::new(format!(
+                            "Hervat {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ))
+                        .accent(GOLD),
+                    )
+                    .clicked()
+            {
+                self.open_document(path.clone());
+            }
             if ui.small_keycap("Open een project…").clicked() {
                 self.project_dialog(crate::panels::ProjectAction::Open);
             }
@@ -564,9 +765,8 @@ mod tests {
             "2. Eerste klank",
             "3. Werkplek",
             "Waar begint je stuk?",
-            "Neurie of spreek je begin",
-            "Verder naar eerste klank →",
-            "Sla over naar werkplek →",
+            "Neurie je begin",
+            "Verras me",
         ] {
             text_rect(&frame, label);
         }
@@ -581,7 +781,7 @@ mod tests {
         }
         assert!(
             ui.ctx
-                .read_response(egui::Id::unique("obsidian_story"))
+                .read_response(egui::Id::unique("agent_nada_input"))
                 .is_some()
         );
         assert!(
@@ -594,9 +794,9 @@ mod tests {
     #[test]
     fn hover_waits_for_voice_capture_and_leaves_the_selected_material_intact() {
         let mut ui = TestUi::new();
-        click_text(&mut ui, "Neurie of spreek je begin");
+        click_text(&mut ui, "Neurie je begin");
         assert!(ui.studio.voice_mic.busy());
-        click_text(&mut ui, "Verder naar eerste klank →");
+        click_text(&mut ui, "2. Eerste klank");
         click_text(&mut ui, "18 Klanken");
         let frame = ui.draw(vec![]);
         let choice = text_rect(&frame, "Warme buizengitaar").center();
@@ -673,10 +873,10 @@ mod tests {
             CraftRhythm::ForwardDrive
         );
         let frame = ui.draw(vec![]);
-        for pad in ["E", "F", "G", "B", "C", "E5"] {
+        for pad in ["E", "F", "G", "B", "C", "E↑"] {
             text_rect(&frame, pad);
         }
-        click_text(&mut ui, "E5");
+        click_text(&mut ui, "E↑");
         assert!(ui.studio.audition.is(&AuditionOwner::StartSketch));
         let note = wait_for_audio(&mut ui, false);
         assert_eq!(note.len(), (nada_core::SAMPLE_RATE * 5 / 4) as usize);
@@ -793,7 +993,7 @@ mod tests {
                 sculptor.spec.warmth = 0.18;
                 sculptor.spec.grit = 0.72;
                 sculptor.tempo = 131.;
-                sculptor.key = "F# minor";
+                sculptor.key = "F# minor".into();
                 sculptor.spec.organic_layer = OrganicLayer::ChimeraFacesMist;
                 sculptor.spec.e8_root = Some(63);
                 let expected_spec = sculptor.spec.clone();
@@ -867,7 +1067,7 @@ mod tests {
     #[test]
     fn skipping_to_kweek_without_a_seed_does_not_create_a_project() {
         let mut ui = TestUi::new();
-        click_text(&mut ui, "Sla over naar werkplek →");
+        click_text(&mut ui, "3. Werkplek");
         click_text(&mut ui, "Kweek");
         assert_eq!(ui.studio.main_mode, MainMode::Kweek);
         assert!(ui.studio.doc.is_none());

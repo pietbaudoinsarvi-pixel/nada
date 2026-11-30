@@ -169,7 +169,6 @@ fn used_sounds(project: &Project) -> BTreeSet<&str> {
 
 fn diff_chips(diff: &nada_agent::ProjectDiff) -> Vec<String> {
     let mut chips = Vec::new();
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     if !diff.tracks_added.is_empty() {
         chips.push(format!("+{}", diff.tracks_added.join(", +")));
     }
@@ -177,16 +176,20 @@ fn diff_chips(diff: &nada_agent::ProjectDiff) -> Vec<String> {
         chips.push(format!("−{}", diff.tracks_removed.join(", −")));
     }
     if !diff.tracks_modified.is_empty() {
-        chips.push(format!("Modified: {}", diff.tracks_modified.join(", ")));
+        chips.push(format!("Bewerkt · {}", diff.tracks_modified.join(", ")));
     }
     if !diff.sounds_added.is_empty() {
-        chips.push(format!("+{}", plural(diff.sounds_added.len(), "sound")));
+        let count = diff.sounds_added.len();
+        chips.push(format!(
+            "+{count} {}",
+            if count == 1 { "klank" } else { "klanken" }
+        ));
     }
     if let Some((before, after)) = diff.tempo_change {
         chips.push(format!("{before:.0} → {after:.0} BPM"));
     }
-    if chips.is_empty() {
-        chips.extend(diff.summary_lines.iter().take(2).cloned());
+    if chips.is_empty() && !diff.summary_lines.is_empty() {
+        chips.push("Bewerking van je stuk".into());
     }
     chips
 }
@@ -268,8 +271,8 @@ impl Studio {
     pub fn transport(&mut self, ui: &mut Ui) {
         let height = ui.available_height();
         let viewport_w = ui.ctx().content_rect().width();
-        let narrow = viewport_w < 1260.;
-        let tight = viewport_w < 1150.;
+        let narrow = viewport_w < 1320.;
+        let tight = viewport_w < 1290.;
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), height),
             Layout::left_to_right(Align::Center),
@@ -355,6 +358,7 @@ impl Studio {
                     },
                 );
                 ui.add_space(if narrow { 4. } else { 8. });
+                if self.start_project_menu_visible() {
                 ui.keycap_menu(strong("Project", 13.), |ui| {
                     for (name, operation, enabled) in [
                         ("Nieuw project…", ProjectAction::New, true),
@@ -399,10 +403,12 @@ impl Studio {
                         }
                     }
                 });
+                }
                 if self.main_mode == crate::MainMode::Kweek {
                     if self.doc.is_some() {
                         ui.separator();
-                        let play = glyphs::icon_button(ui, Mark::Play, self.running, "Afspelen · Spatie", 0.0);
+                        let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
+                let play = glyphs::button(ui, Mark::Play, if is_proof { "Proef" } else { "Stuk" }, self.running, 0.0);
                         self.note_hover(&play, "Afspelen", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
                             self.play(!self.running);
@@ -416,8 +422,11 @@ impl Studio {
                         if silence.clicked() {
                             self.panic_silence();
                         }
-                        if ui.link("Ongedaan").clicked() {
+                        if ui.keycap("Ongedaan").clicked() {
                             self.history(false);
+                        }
+                        if ui.keycap("Opnieuw").clicked() {
+                            self.history(true);
                         }
                         let stillness = crate::stillness::moon_button(ui, true);
                         self.note_hover(&stillness, "Stillness", "Luister en vang een ritme met Ear.", Some("Tab"));
@@ -429,7 +438,7 @@ impl Studio {
                         self.release_audition(&AuditionOwner::Kweek);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.link("Instellingen").clicked() {
+                        if ui.keycap("Instellingen").clicked() {
                             self.open_settings();
                         }
                     });
@@ -444,7 +453,8 @@ impl Studio {
                     return;
                 };
                 ui.separator();
-                let play = glyphs::icon_button(ui, Mark::Play, self.running, "Afspelen · Spatie", 0.0);
+                let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
+                let play = glyphs::button(ui, Mark::Play, if is_proof { "Proef" } else { "Stuk" }, self.running, 0.0);
                 self.note_hover(&play, "Afspelen", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
                 if play.clicked() {
                     self.play(!self.running);
@@ -522,7 +532,8 @@ impl Studio {
                     Layout::top_down(Align::Max),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
-                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.), Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().interact_size.y = 20.;
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 29.), Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .keycap("Instellingen")
                                 .on_hover_text("Studio-instellingen · Ctrl+,")
@@ -530,10 +541,15 @@ impl Studio {
                             {
                                 self.open_settings();
                             }
-                            if self.main_mode == crate::MainMode::Studio && action(ui, "Klanken", self.sounds_open).clicked() {
-                                self.sounds_open = !self.sounds_open;
+                            if action(ui, "Klanken", self.sounds_open && self.main_mode == MainMode::Studio).clicked() {
+                                if self.main_mode == MainMode::Guide {
+                                    self.switch_main_mode(MainMode::Studio);
+                                    self.sounds_open = true;
+                                } else {
+                                    self.sounds_open = !self.sounds_open;
+                                }
                             }
-                            let meter_width = if tight {
+                            let meter_width: f32 = if tight {
                                 36.
                             } else if narrow {
                                 48.
@@ -542,10 +558,14 @@ impl Studio {
                             };
                             ui.add_space(if narrow { 3. } else { 6. });
                             ui.allocate_ui_with_layout(
-                                vec2(meter_width + 2., 32.),
+                                vec2(meter_width.max(93.), 32.),
                                 Layout::top_down(Align::Min),
                                 |ui| {
-                                    ui.add(egui::Label::new(label("MASTER")).extend());
+                                    ui.horizontal(|ui| {
+                                        ui.label(label("MASTER"));
+                                        let peak = self.position.master[0].max(self.position.master[1]);
+                                        ui.label(small(if peak > 0. { format!("{:.1} dB", 20. * peak.log10()) } else { "-∞ dB".into() }).color(GOLD));
+                                    });
                                     ui.add_space(4.);
                                     meter(ui, self.position.master, vec2(meter_width, 11.));
                                 },
@@ -562,7 +582,7 @@ impl Studio {
                                 self.history(false);
                             }
                         });
-                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.), Layout::right_to_left(Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 25.), Layout::right_to_left(Align::Center), |ui| {
                             if self.position.dropouts > 0 {
                                 ui.label(
                                     RichText::new(format!("Xrun {}", self.position.dropouts))
@@ -578,7 +598,7 @@ impl Studio {
                                 meter(ui, self.position.input.unwrap_or_default(), vec2(36., 9.))
                                     .on_hover_text("Invoerniveau");
                             }
-                            if action(ui, if tight { "Hoor in" } else { "Invoer horen" }, self.monitoring)
+                            if action(ui, if viewport_w < 1150. { "Hoor in" } else { "Invoer horen" }, self.monitoring)
                                 .on_hover_text("Hoor je invoer direct.")
                                 .clicked()
                             {
@@ -588,7 +608,7 @@ impl Studio {
                             if ui
                                 .add_enabled(
                                     self.doc.is_some(),
-                                    Keycap::new(if tight { "Vang" } else { "Vang klank" }),
+                                    Keycap::new(if viewport_w < 1150. { "Vang" } else { "Vang klank" }),
                                 )
                                 .on_hover_text(
                                     "Bewaar de laatste vier seconden als nieuwe klank.",
@@ -670,7 +690,7 @@ impl Studio {
                 Id::unique("transport_bpm"),
                 &doc.project.tempo_bpm.to_string(),
                 44.,
-                "—",
+                "·",
             ) {
                 match text.trim().parse::<f64>() {
                     Ok(bpm) if (20. ..=400.).contains(&bpm) => {
@@ -717,19 +737,19 @@ impl Studio {
             return;
         };
         let chips = diff_chips(&change.diff);
-        let summary = change.diff.summary_lines.join("\n");
+        let summary = chips.join("\n");
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;
-        Frame::new()
-            .fill(SAFFRON.gamma_multiply(0.16))
-            .stroke(Stroke::new(1.0_f32, SAFFRON))
+        let strip = Frame::new()
+            .fill(OBSIDIAN)
             .corner_radius(6)
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
+                    ui.label(theme::preview_badge());
                     for (text, after) in [("Voor", false), ("Na", true)] {
                         if action(ui, text, self.hear_after == after)
                             .on_hover_text(if after { "Hoor het voorstel" } else { "Hoor je huidige stuk" })
@@ -738,7 +758,7 @@ impl Studio {
                             hear = Some(after);
                         }
                     }
-                    if ui.add(Keycap::new(strong("Bewaar", 13.).color(GOLD)).accent(GOLD).selected(true))
+                    if ui.add(Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(true))
                         .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
                         .clicked()
                     {
@@ -758,6 +778,7 @@ impl Studio {
                 let label = if extra == 0 { chip.clone() } else { format!("{chip}  +{extra}") };
                 ui.add(egui::Label::new(small(label)).truncate()).on_hover_text(&summary);
             });
+        theme::paint_preview_strip(ui.painter(), strip.response.rect);
         if let Some(after) = hear {
             self.hear_change(after);
         }
@@ -778,6 +799,22 @@ impl Studio {
         );
         frame(PANEL, 13, 6).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            if self.editor == Editor::Devices
+                && let Some(track) = &self.track
+            {
+                let phrase = self.clip.and_then(|index| {
+                    let clip = track.track(&doc.project)?.clips.get(index)?;
+                    Some(match clip {
+                        Clip::Audio(audio) => audio.sound.clone(),
+                        Clip::Notes(_) => format!("Frase {}", index + 1),
+                    })
+                });
+                let heading = phrase.map_or_else(
+                    || track.name().to_owned(),
+                    |phrase| format!("{} · {phrase}", track.name()),
+                );
+                ui.add(egui::Label::new(strong(heading, 13.).color(GOLD)).truncate());
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for (text, editor) in [
@@ -797,13 +834,6 @@ impl Studio {
                         self.piano_focus = editor == Editor::Notes;
                     }
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.editor != Editor::Paint
-                        && let Some(track) = &self.track
-                    {
-                        ui.label(label(track.name().to_uppercase()));
-                    }
-                });
             });
         });
         let line = ui.next_widget_position();
@@ -2002,17 +2032,16 @@ impl Studio {
                 .show(ctx, |ui| {
                     ui.set_width(430.);
                     ui.label(small(match dialog.action {
-                        ProjectAction::Open => {
-                            "Kies een projectmap of vul het pad naar project.toml in."
-                        }
+                        ProjectAction::Open => "Kies de map van je stuk.",
                         _ => "Choose a folder for the project and its sounds.",
                     }));
                     let mut path = None;
+                    let mut open_clicked = false;
                     ui.horizontal(|ui| {
                         path = Some(
                             ui.add(
                                 TextEdit::singleline(&mut dialog.path)
-                                    .desired_width(ui.available_width() - 80.)
+                                    .desired_width(ui.available_width() - 170.)
                                     .id(Id::unique("folder_path"))
                                     .hint_text("Pad naar projectmap"),
                             ),
@@ -2026,10 +2055,18 @@ impl Studio {
                             match dialogs::pick_folder(ctx, title, start.as_deref()) {
                                 Ok(job) => dialog.browse = Some(job),
                                 Err(_) => {
-                                    dialog.note =
-                                        Some("No file chooser here. Type the path.".into());
+                                    dialog.note = Some("Typ het pad naar je projectmap.".into());
                                 }
                             }
+                        }
+                        if matches!(dialog.action, ProjectAction::Open) {
+                            open_clicked = ui
+                                .add_enabled(
+                                    !dialog.path.trim().is_empty(),
+                                    Keycap::selectable(true, strong("Openen", 13.).color(GOLD))
+                                        .accent(GOLD),
+                                )
+                                .clicked();
                         }
                     });
                     let path = path.unwrap();
@@ -2044,7 +2081,9 @@ impl Studio {
                         path.request_focus();
                     }
                     submit = !dialog.path.trim().is_empty()
-                        && (action(ui, title, true).clicked()
+                        && (open_clicked
+                            || (!matches!(dialog.action, ProjectAction::Open)
+                                && action(ui, title, true).clicked())
                             || path.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                 });
             if submit {
@@ -2355,8 +2394,8 @@ mod tests {
         let mut ui = TestUi::new();
         ui.size = vec2(1280., 760.);
         ui.open_empty_project();
+        ui.studio.agent_nada.open = true;
         let frame = ui.draw(vec![]);
-        assert!(ui.studio.agent_nada.open);
         assert!(!ui.studio.sounds_open);
         ui.click(text_rect(&frame, "Klanken").center());
         assert!(ui.studio.sounds_open);
@@ -2366,7 +2405,7 @@ mod tests {
             .find(|rect| rect.top() > 100.)
             .unwrap();
         let labels = [
-            "Tijdlijn", "Field", "Mixer", "Songkits", "Zoom", "Levend", "Tide", "Warp", "Volg",
+            "Tijdlijn", "Field", "Mixer", "Zielen", "Zoom", "Levend", "Tide", "Warp", "Volg",
             "+ Spoor",
         ];
         let mut placed = Vec::new();

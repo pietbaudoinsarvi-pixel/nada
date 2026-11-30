@@ -278,7 +278,7 @@ pub(crate) fn button(
     active: bool,
     live: f32,
 ) -> egui::Response {
-    widget(ui, glyph, text, active, live)
+    widget(ui, glyph, text, active, live, None)
 }
 
 pub(crate) fn icon_button(
@@ -288,12 +288,43 @@ pub(crate) fn icon_button(
     name: &str,
     live: f32,
 ) -> egui::Response {
-    let response = widget(ui, glyph, "", active, live);
+    let response = widget(ui, glyph, "", active, live, None);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     response.on_hover_text(name)
 }
 
-fn widget(ui: &mut Ui, glyph: Glyph, text: &str, active: bool, live: f32) -> egui::Response {
+pub(crate) fn microphone(
+    ui: &mut Ui,
+    text: &str,
+    name: &str,
+    input: Option<(f32, f32)>,
+) -> egui::Response {
+    let response = widget(
+        ui,
+        Glyph::Mic,
+        if input.is_some() { "Stop" } else { text },
+        input.is_some(),
+        input.map_or(0., |(pulse, _)| pulse),
+        Some((
+            if text.is_empty() { 54. } else { 136. },
+            input.map(|(_, level)| level),
+        )),
+    );
+    if input.is_none() && text.is_empty() {
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    }
+    response
+}
+
+fn widget(
+    ui: &mut Ui,
+    glyph: Glyph,
+    text: &str,
+    active: bool,
+    live: f32,
+    mic: Option<(f32, Option<f32>)>,
+) -> egui::Response {
     let id = egui::IdSalt::new("semantic glyph");
     let atoms = egui::Atom::custom(id, vec2(16., 16.));
     let accent = match glyph {
@@ -312,6 +343,16 @@ fn widget(ui: &mut Ui, glyph: Glyph, text: &str, active: bool, live: f32) -> egu
         Keycap::selectable(active || glyph == Glyph::Play, (atoms, label))
             .gap(4.)
             .min_size(vec2(0., 23.))
+    };
+    let layout = if let Some((width, level)) = mic {
+        let layout = layout.min_size(vec2(width, 25.));
+        if let Some(level) = level {
+            layout.mic_level(level)
+        } else {
+            layout
+        }
+    } else {
+        layout
     };
     let result = layout.small().accent(accent).atom_ui(ui);
     let response = result.response.clone();

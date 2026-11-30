@@ -414,11 +414,11 @@ impl Studio {
                                 col,
                             );
                             p.rect_stroke(rect, 3.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
-                            ui.label(RichText::new(title).size(10.5).color(MUTED));
+                            ui.label(RichText::new(format!("{title} {:.0}%", 100. * v)).size(10.5).color(MUTED));
                         };
-                        mini_bar(ui, "Chaos", ft.chaos_pull, CYAN);
-                        mini_bar(ui, "Loop", ft.predictability, SAFFRON);
-                        mini_bar(ui, "Flux", ft.flux, GOLD);
+                        mini_bar(ui, "Chaos", ft.chaos_pull, NEON_BRIGHT);
+                        mini_bar(ui, "Herhaling", ft.predictability, NEON);
+                        mini_bar(ui, "Flux", ft.flux, NEON_BRIGHT);
                         if ft.pause_depth > 0.35 {
                             ui.label(
                                 RichText::new("PAUSE")

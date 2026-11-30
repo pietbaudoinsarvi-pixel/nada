@@ -1,4 +1,4 @@
-//! `Guide` — Nada Shesha's alternative single-focus, AI-directed music-making & mentor interface.
+//! `Guide` · Nada Shesha's alternative single-focus, AI-directed music-making & mentor interface.
 //!
 //! Core design principles:
 //! 1. **Strictly one calm focus element at a time**: Spark prompt, A/B/C live-auditionable choice
@@ -19,14 +19,13 @@ mod crafter;
 use super::*;
 use crate::model::{add_track, device};
 use eframe::egui::{
-    Align, Color32, Frame, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    UiBuilder, pos2,
+    Align, Color32, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
 };
 use nada_core::{
     cadence::{CadenceTarget, SpeechProfile, UnderlayerStyle},
     devices::{Control, spec},
     master::MasterStyle,
-    project::{Clip, Setting, WarpLink},
+    project::{Setting, WarpLink},
     rigs::EmoRigStyle,
 };
 
@@ -73,19 +72,8 @@ impl MentorLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlueprintKind {
-    MathRockChaos,
-    LoversBansuri,
-    ImagineThreshold,
-    VoiceRitual,
-    OrganicChimera,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceStep {
-    Foundation(BlueprintKind),
-    Underlayer,
     SoundCraft,
     CadenceAndPauses,
 }
@@ -109,221 +97,16 @@ pub enum FocusKind {
     MasterExport,
 }
 
-#[derive(Clone, Debug)]
-pub struct BlueprintStep {
-    pub short: String,
-    pub title: String,
-    pub doing_now: String,
-    pub bigger_picture: String,
-    pub lesson_basic: String,
-    pub lesson_builder: String,
-    pub lesson_alchemist: String,
-    pub focus: FocusKind,
-}
-
-impl BlueprintStep {
-    pub fn lesson(&self, level: MentorLevel) -> &str {
-        match level {
-            MentorLevel::Verkenner => &self.lesson_basic,
-            MentorLevel::Bouwer => &self.lesson_builder,
-            MentorLevel::Alchemist => &self.lesson_alchemist,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct SongBlueprint {
-    pub kind: BlueprintKind,
-    pub vision: String,
-    pub steps: Vec<BlueprintStep>,
-}
-
 #[derive(Default)]
 pub struct GuideState {
-    pub blueprint: Option<SongBlueprint>,
-    pub step_index: usize,
+    pub selected_step: Option<String>,
+    starter_open: bool,
     pub detour: Option<(String, String, FocusKind)>,
     pub last_applied: Option<String>,
     /// Key of the currently dismissed Wekker whisper chip, if any.
     pub dismissed_whisper: Option<String>,
     pub show_all_studio_tools: bool,
     pub(crate) crafter: crafter::Crafter,
-}
-
-/// Construct a tailored 7-step Song Blueprint adapted to the musician's opening prompt.
-pub fn build_blueprint(vision: &str) -> SongBlueprint {
-    let lower = vision.to_ascii_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    let kind = if has(&[
-        "math", "emo", "midwest", "gitaar", "guitar", "punk", "rock", "facgce", "akkoord",
-    ]) {
-        BlueprintKind::MathRockChaos
-    } else if has(&[
-        "osho",
-        "sadhguru",
-        "maharishi",
-        "guru",
-        "stem",
-        "voice",
-        "pauze",
-        "ritueel",
-        "drone",
-    ]) {
-        BlueprintKind::VoiceRitual
-    } else if has(&[
-        "imagine",
-        "trance",
-        "armin",
-        "kick",
-        "breakdown",
-        "drop",
-        "club",
-        "techno",
-        "house",
-    ]) {
-        BlueprintKind::ImagineThreshold
-    } else if has(&[
-        "lovers", "anna", "bansuri", "fluit", "flute", "droom", "dream", "pop", "zacht", "naruto",
-    ]) {
-        BlueprintKind::LoversBansuri
-    } else {
-        BlueprintKind::OrganicChimera
-    };
-
-    let clean_vision = if vision.trim().is_empty() {
-        "Organisch Nada Shesha nummer".to_owned()
-    } else {
-        vision.trim().to_owned()
-    };
-
-    let step_spark = BlueprintStep {
-        short: "Vonk".into(),
-        title: "Vonk & Richting".into(),
-        doing_now: "Je kiest de emotie, stijl of stem-schets van waaruit het hele nummer groeit.".into(),
-        bigger_picture: "Jouw vertrekpunt bepaalt tempo, toonsoort en de exacte volgorde van instrumenten, automation en chaos.".into(),
-        lesson_basic: "Een sterk nummer begint niet met 20 sporen, maar met één heldere spanning: bijv. iets warms tegenover iets vreemds.".into(),
-        lesson_builder: "Kies eerst één harmonisch anker (toonsoort + tempo) en één contrasterende textuur; alle secties later leunen op dat contrast.".into(),
-        lesson_alchemist: "Door tempo, modale toonsoort (Lydian/Dorian) en root `alive` direct te zetten, ademt elke herhaling vanaf maat 1 buiten de 12-TET/grid-autopiloot.".into(),
-        focus: FocusKind::Spark,
-    };
-
-    let step_underlayer = BlueprintStep {
-        short: "Onderlaag".into(),
-        title: "Organische Onderlaag & Spraak-kadans".into(),
-        doing_now: "Je legt een ademende Chimera/Moss-onderlaag, Ghost Kala of Osho/Sadhguru-kadans onder je hoofdstructuur.".into(),
-        bigger_picture: "Zo voelen zelfs je strakste gestructureerde maten levend, uniek en nooit 'te normaal'.".into(),
-        lesson_basic: "Gewone muziek klinkt snel vlak als alle lagen precies hetzelfde doen. Een fluisterzachte organische laag eronder geeft magie.".into(),
-        lesson_builder: "Laat je voorgrond geaard (`chaos 15–25%`) en je onderlaag rond `chaos 58–65%` met `tide_follow 0.35`: zo blijft hij altijd uniek aanwezig zonder te botsen.".into(),
-        lesson_alchemist: "Combineer `chimera` (`breath_voice`/`bowed_glass`) door `neural_amp` (`glass_resonator`) + `erosion` (`moss`) of een `mycelium` Kala met negatieve `tide_follow` voor counter-warp.".into(),
-        focus: FocusKind::Choices(ChoiceStep::Underlayer),
-    };
-
-    let step_tweak = BlueprintStep {
-        short: "Klank".into(),
-        title: "Klank vormgeven".into(),
-        doing_now: "Je draait live aan de belangrijkste zielknoppen van je spoor en verkent effecten (ook buiten het plan).".into(),
-        bigger_picture: "In Nada Shesha sturen 4 tot 6 zielknoppen een diepe fysieke en neurale engine aan — klein gebaar, groots resultaat.".into(),
-        lesson_basic: "Probeer eerst de 3 kompas-knoppen (Intiem / Rauw / Chaos) zodat je oren meteen het hele bereik van dit instrument voelen.".into(),
-        lesson_builder: "Verbind één karakter-effect (bijv. Neural Amp of Memory) met ruimte (Reverb Shimmer) in plaats van vijf effecten tegelijk te stapelen.".into(),
-        lesson_alchemist: "Let op pre-amp intermodulatie (`guitar.grit` → `neural_amp` parallel/series + `mutate`) en gebruik `mirror.antimatter` of `symbiosis` sidechain voor levende interactie.".into(),
-        focus: FocusKind::Choices(ChoiceStep::SoundCraft),
-    };
-
-    let step_field = BlueprintStep {
-        short: "Field".into(),
-        title: "Sporen in Elkaar Warpen (Field & Neural Attractor)".into(),
-        doing_now: "Je laat sporen elkaars klankkleur (STFT) en kadans/pauzes live aantrekken, gestuurd door de zelfluisterende Attractor.".into(),
-        bigger_picture: "Hier versmelten structuur en chaos echt: instrumenten worden tijdelijk één hybride wezen en kristalliseren weer terug.".into(),
-        lesson_basic: "Met één klik op Auto-Weave beginnen twee sporen naar elkaar te luisteren: de klankkleur en het ritme van de één kleuren de ander live in.".into(),
-        lesson_builder: "Gebruik Sound-warp (goud) om timbre te delen en Cadence-warp (cyaan) om stiltes en accenten van spoor A op spoor B over te dragen.".into(),
-        lesson_alchemist: "De 512-pt STFT scheidt cepstrale formanten van excitatie, terwijl de 12-neuronen Echo-State Attractor via autocorrelatie herhaling detecteert en `chaos_pull` verhoogt tot een Osho-pauze hem reset.".into(),
-        focus: FocusKind::FieldMini,
-    };
-
-    let step_arrange = BlueprintStep {
-        short: "Heel Nummer".into(),
-        title: "Heel Nummer Componeren & Levende Automation".into(),
-        doing_now: "Je bouwt de volledige spanningsboog (Intro → Opbouw → Drempel → Climax → Uitloop) en laat volumes & filters continu bewegen.".into(),
-        bigger_picture: "Een goed loopje wordt pas een écht nummer als er elke 4–8 maten iets ademt, opkomt, wegvalt of verandert.".into(),
-        lesson_basic: "Muziek leeft van contrast: laat het intro klein beginnen, trek in het midden even alles weg voor een drempel, en laat daarna alles samen openbreken.".into(),
-        lesson_builder: "Gebruik volume-automation (`gain_db`) zodat onderlagen opkomen in de breakdown en netjes ruimte geven in de climax; voeg secties toe om op 1 klik elke fase te loopen.".into(),
-        lesson_alchemist: "Combineer `[tracks.*.automation]` op `gain_db` + `instrument.cutoff_hz` + `fx.*.mix` met `[[tide]]` `snap = true` drempels op sectiegrenzen, en laat de AI brug-variaties schrijven.".into(),
-        focus: FocusKind::SimpleArrangement,
-    };
-
-    let step_master = BlueprintStep {
-        short: "Master".into(),
-        title: "AI Master & Exporteren".into(),
-        doing_now: "Je kiest de eindkleur (Streaming, Club, Vinyl of Cinema), vergelijkt Voor/Na en exporteert je nummer.".into(),
-        bigger_picture: "De laatste polijstslag die loudness, dynamiek en stereobreedte professioneel laat klinken op koptelefoon en speakers.".into(),
-        lesson_basic: "Luister op gelijk volume Voor/Na: een goede master klinkt niet alleen luider, maar opener, steviger en rustiger tegelijk.".into(),
-        lesson_builder: "Streaming (-14 LUFS) is ideaal voor heldere dynamiek; Cinema bewaart fluisterstille Osho-pauzes; Club geeft extra sub-druk op de kick.".into(),
-        lesson_alchemist: "Let op true-peak plafond (-1.0 dBTP), crest factor (> 9 dB voor Math Rock/Ambient adem) en dat mid-side breedte niet je sub-laag (< 120 Hz) uit fase trekt.".into(),
-        focus: FocusKind::MasterExport,
-    };
-
-    let steps = match kind {
-        BlueprintKind::MathRockChaos => vec![
-            step_spark,
-            BlueprintStep {
-                short: "Akkoorden".into(),
-                title: "Math Rock / Midwest Emo Voicings".into(),
-                doing_now: "Je proefluistert en kiest je open-stemming gitaarstructuur (FACGCE maj9, schurende cluster_bite of analoge overtone-wall).".into(),
-                bigger_picture: "Dit emotionele skelet geeft je nummer identiteit — de perfecte tegenpool voor chaos en stiltes.".into(),
-                lesson_basic: "Open snaren die blijven doorklinken (zoals FACGCE) geven meteen dat nostalgische, emotionele Math Rock-gevoel — veel rijker dan gewone akkoorden.".into(),
-                lesson_builder: "Juist wringende `maj7`- en `add9`-intervallen gaan door een buizen- of Neural Amp prachtig agressief schuren door onderlinge boventoon-intermodulatie.".into(),
-                lesson_alchemist: "Asymmetrische 3+3+2 frasering op `cluster_bite` (`1-5-maj7-8-12`) met `strum_ms 18` en pre-amp `grit` voedt `neural_amp` (`tweed_grit` + `high_gain_wavenet`) zonder modder.".into(),
-                focus: FocusKind::Choices(ChoiceStep::Foundation(kind)),
-            },
-            step_underlayer,
-            step_tweak,
-            step_field,
-            step_arrange,
-            step_master,
-        ],
-        BlueprintKind::VoiceRitual => vec![
-            step_spark,
-            BlueprintStep {
-                short: "Kadans".into(),
-                title: "Spraak-kadans & Osho-pauzes".into(),
-                doing_now: "Je kiest of Osho-stiltes de Tide sturen, Sadhguru het Kala-ritme voedt of Maharishi de Bansuri laat glijden.".into(),
-                bigger_picture: "Menselijke spraak en stilte worden het levende skelet van je hele compositie.".into(),
-                lesson_basic: "Een echte stilte van een seconde maakt de toon die daarna komt tien keer krachtiger dan harder spelen ooit kan.".into(),
-                lesson_builder: "Analyseer de pauzes (`>= 0.32 s`) als `snap = true` drempels op `[[tide]]` zodat het hele klankveld in één klap openbreekt op het moment van stilte.".into(),
-                lesson_alchemist: "Combineer stem-DNA in `chimera` + `glass_resonator` met live `cadence_warp` in `Field`, zodat de spreker letterlijk het volume, micro-rubato en ademhalen van andere sporen stuurt.".into(),
-                focus: FocusKind::Choices(ChoiceStep::CadenceAndPauses),
-            },
-            step_underlayer,
-            step_tweak,
-            step_field,
-            step_arrange,
-            step_master,
-        ],
-        _ => vec![
-            step_spark,
-            BlueprintStep {
-                short: "Fundament".into(),
-                title: "Hoofdlaag & Structuur".into(),
-                doing_now: "Je proefluistert en kiest het muzikale hart van je nummer.".into(),
-                bigger_picture: "Eén sterk harmonisch of melodisch fundament maakt elke volgende laag en automatisering tien keer makkelijker.".into(),
-                lesson_basic: "Begin met één spoor dat je nu al raakt als je op Spatie drukt. De rest bouwen we er omheen.".into(),
-                lesson_builder: "Houd ruimte in het middengebied (500–2000 Hz): als je hoofdlaag ademt, hebben onderlagen en fluit/stem straks plek zonder modder.".into(),
-                lesson_alchemist: "Stel direct `chaos` en `tide_follow` per rol in (voorgrond laag `0.15–0.28`, bed hoog `0.55–0.65`) zodat de hele mix op één globale golf beweegt.".into(),
-                focus: FocusKind::Choices(ChoiceStep::Foundation(kind)),
-            },
-            step_underlayer,
-            step_tweak,
-            step_field,
-            step_arrange,
-            step_master,
-        ],
-    };
-
-    SongBlueprint {
-        kind,
-        vision: clean_vision,
-        steps,
-    }
 }
 
 pub use nada_core::cadence::apply_whole_song_arc;
@@ -493,7 +276,7 @@ fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
         ("reverb", "shimmer") => "Mengt een octaaf-hoge glinsterende laag in de nagalmstaart.",
         ("reverb", "decay_s") => "Hoe lang de ruimte doorklinkt.",
         ("filter", "cutoff_hz") => {
-            "Opent of sluit de helderheid — ideaal voor automatische opbouw-sweeps."
+            "Opent of sluit de helderheid · ideaal voor automatische opbouw-sweeps."
         }
         ("compressor", "threshold_db") => {
             "Vanaf welk niveau pieken worden opgevangen (of weggedrukt door sidechain)."
@@ -523,7 +306,7 @@ pub fn detect_level_command(text: &str) -> Option<(MentorLevel, &'static str)> {
     ]) {
         return Some((
             MentorLevel::Alchemist,
-            "Duidelijk — ik schroef het niveau direct op naar Alchemist! Je krijgt nu diepere DSP-uitleg, extra knoppen en scherpere mix/automation-tips.",
+            "Duidelijk · ik schroef het niveau direct op naar Alchemist! Je krijgt nu diepere DSP-uitleg, extra knoppen en scherpere mix/automation-tips.",
         ));
     }
     if has(&["iets dieper", "bouwer", "gemiddeld", "gevorderd"]) {
@@ -542,7 +325,7 @@ pub fn detect_level_command(text: &str) -> Option<(MentorLevel, &'static str)> {
     ]) {
         return Some((
             MentorLevel::Verkenner,
-            "Helemaal goed — terug naar Verkenner: maximaal 4 kernknoppen en heldere uitleg zonder jargon.",
+            "Helemaal goed · terug naar Verkenner: maximaal 4 kernknoppen en heldere uitleg zonder jargon.",
         ));
     }
     None
@@ -557,7 +340,7 @@ pub fn route_tweak_request(
     let q = text.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| q.contains(w));
 
-    // 0. Songkits artist/style neural blender
+    // 0. Zielen artist/style neural blender
     if has(&[
         "songkit",
         "hendrix",
@@ -581,10 +364,10 @@ pub fn route_tweak_request(
         "klangkarussell",
     ]) {
         return Some((
-            "Songkits — 15 Artiesten & Stijlen Mengen".into(),
-            "Kies 1 tot 3 Songkits, vink per artiest de gewenste lagen aan en meng ze direct met live Field Cross-Warp en Arya/Lyria sample-recepten.".into(),
+            "Zielen · 15 Artiesten & Stijlen Mengen".into(),
+            "Kies 1 tot 3 Zielen, vink per artiest de gewenste lagen aan en meng ze direct met live Field Cross-Warp en Arya/Lyria sample-recepten.".into(),
             FocusKind::SongKits,
-            "Kies links tot 3 Songkits of laad rechts met één klik een Curated Multi-Kit Combo, pas de 6 laag-knoppen aan en klik 'Meng in Project →'.".into(),
+            "Kies links tot 3 Zielen of laad rechts met één klik een Curated Multi-Kit Combo, pas de 6 laag-knoppen aan en klik 'Meng in Project →'.".into(),
         ));
     }
 
@@ -687,7 +470,7 @@ pub fn route_tweak_request(
             "filter",
             &["filter", "cutoff", "sweep", "lowpass", "highpass"][..],
             "Effect: Filter",
-            "Beweeg de helderheid met Low-Pass, Band-Pass of High-Pass — supersterk om te automatiseren tijdens een opbouw.",
+            "Beweeg de helderheid met Low-Pass, Band-Pass of High-Pass · supersterk om te automatiseren tijdens een opbouw.",
         ),
         (
             "compressor",
@@ -832,7 +615,7 @@ pub fn route_tweak_request(
     ]) {
         return Some((
             "Heel Nummer & Levende Automation".into(),
-            "Bouw een volledige 48-maten spanningsboog met ademende volume- & filter-automation — altijd met live Proefluister.".into(),
+            "Bouw een volledige 48-maten spanningsboog met ademende volume- & filter-automation · altijd met live Proefluister.".into(),
             FocusKind::SimpleArrangement,
             "Hier bouw je met één klik een volledige 48-maten boog (Intro → Opbouw → Drempel → Climax → Uitloop) én levende volume-/filter-automation zodat er elke 4–8 maten iets beweegt. Proefluister eerst, klik dan 'Kies deze'!".into(),
         ));
@@ -891,136 +674,7 @@ impl Studio {
             self.reset_start_audio();
         }
         self.main_mode = mode;
-        if mode == crate::MainMode::Guide
-            && self.guide.blueprint.is_none()
-            && let Some(doc) = self.doc.clone()
-            && !doc.project.order.is_empty()
-        {
-            self.adopt_existing_project_in_guide(&doc);
-        }
-    }
-
-    /// Build a matching blueprint immediately when opening an existing non-empty project in Guide mode.
-    pub(crate) fn adopt_existing_project_in_guide(&mut self, doc: &Arc<Document>) {
-        let p = &doc.project;
-        let name = title(doc);
-        let kinds: Vec<&str> = p
-            .order
-            .iter()
-            .filter_map(|n| {
-                p.tracks
-                    .get(n)?
-                    .instrument
-                    .as_ref()
-                    .map(|d| d.kind.as_str())
-            })
-            .collect();
-        let hint = if kinds.contains(&"guitar") {
-            format!("{name} (midwest emo gitaar)")
-        } else if kinds.contains(&"bansuri") {
-            format!("{name} (bansuri droom)")
-        } else if kinds.contains(&"kit") {
-            format!("{name} (trance opbouw)")
-        } else {
-            name.clone()
-        };
-        let mut bp = build_blueprint(&hint);
-        bp.vision = name.clone();
-        // Jump straight to Klank (step 3) if multiple tracks exist, or Onderlaag (step 2) if 1 track.
-        let target_step =
-            if p.order.len() >= 2 { 3 } else { 2 }.min(bp.steps.len().saturating_sub(1));
-        self.guide.blueprint = Some(bp);
-        self.guide.step_index = target_step;
-        self.guide.detour = None;
-        self.guide.last_applied = None;
-    }
-
-    /// Build and launch a tailored Guide Song Blueprint from a creative vision prompt.
-    /// When a preview draft is open, apply the blueprint onto `pending_change.proposed_text`
-    /// (preserving any explicit tempo/key/alive edits already made in the draft) so Keep never conflicts!
-    pub(crate) fn start_blueprint_from_vision(&mut self, doc: &Arc<Document>, vision: String) {
-        if let Some(mut draft_proj) = self
-            .pending_change
-            .as_ref()
-            .and_then(|c| Project::parse(&c.proposed_text).ok())
-        {
-            let base_proj = self
-                .pending_change
-                .as_ref()
-                .and_then(|c| Project::parse(&c.original_text).ok())
-                .unwrap_or_default();
-            let draft_tempo = (draft_proj.tempo_bpm.to_bits() != base_proj.tempo_bpm.to_bits())
-                .then_some(draft_proj.tempo_bpm);
-            let draft_key = (draft_proj.key != base_proj.key && !draft_proj.key.is_empty())
-                .then(|| draft_proj.key.clone());
-            let draft_alive = (draft_proj.alive.to_bits() != base_proj.alive.to_bits())
-                .then_some(draft_proj.alive);
-            if self.apply_blueprint_to_project(&mut draft_proj, vision) {
-                if let Some(t) = draft_tempo {
-                    draft_proj.tempo_bpm = t;
-                }
-                if let Some(k) = draft_key {
-                    draft_proj.key = k;
-                }
-                if let Some(a) = draft_alive {
-                    draft_proj.alive = a;
-                }
-                if let Ok(text) = draft_proj.to_text()
-                    && let Some(change) = &mut self.pending_change
-                {
-                    change.diff = nada_agent::ProjectDiff::between(&change.original_text, &text);
-                    change.proposed_text = text;
-                }
-                self.hear_change(true);
-            }
-            return;
-        }
-        let mut p = doc.project.clone();
-        if self.apply_blueprint_to_project(&mut p, vision) {
-            self.edit(doc, p);
-        }
-    }
-
-    pub(crate) fn apply_blueprint_to_project(&mut self, p: &mut Project, vision: String) -> bool {
-        self.stop_all_auditions();
-        let bp = build_blueprint(&vision);
-        let mut mutated = false;
-        if p.order.is_empty() {
-            match bp.kind {
-                BlueprintKind::MathRockChaos => {
-                    p.tempo_bpm = 132.0;
-                    p.key = "F Lydian".into();
-                    p.alive = 0.28;
-                }
-                BlueprintKind::LoversBansuri => {
-                    p.tempo_bpm = 96.0;
-                    p.key = "D Dorian".into();
-                    p.alive = 0.34;
-                }
-                BlueprintKind::ImagineThreshold => {
-                    p.tempo_bpm = 128.0;
-                    p.key = "A minor".into();
-                    p.alive = 0.22;
-                }
-                BlueprintKind::VoiceRitual => {
-                    p.tempo_bpm = 78.0;
-                    p.key = "D Dorian".into();
-                    p.alive = 0.40;
-                }
-                BlueprintKind::OrganicChimera => {
-                    p.tempo_bpm = 104.0;
-                    p.key = "F Lydian".into();
-                    p.alive = 0.35;
-                }
-            }
-            mutated = true;
-        }
-        self.guide.blueprint = Some(bp);
-        self.guide.step_index = 1;
-        self.guide.detour = None;
-        self.guide.last_applied = None;
-        self.reward_mentor_xp(2);
-        mutated
+        self.songkits_open = false;
     }
 
     pub(crate) fn mentor_level(&self) -> MentorLevel {
@@ -1037,52 +691,48 @@ impl Studio {
         if let Some((title, _, _)) = &self.guide.detour {
             return Some(format!("Uitstapje · {title}"));
         }
-        self.guide.blueprint.as_ref().map_or_else(
-            || (self.main_mode == MainMode::Guide).then(|| "Stap 1 · Begin".into()),
-            |bp| {
-                let idx = self.guide.step_index.min(bp.steps.len().saturating_sub(1));
-                format!(
-                    "Stap {}/{} · {}",
-                    idx + 1,
-                    bp.steps.len(),
-                    bp.steps[idx].title
-                )
-                .into()
-            },
-        )
+        if self.main_mode != MainMode::Guide {
+            return None;
+        }
+        self.doc
+            .as_ref()
+            .and_then(|doc| self.guide_plan_step(&doc.project))
+            .map(|step| step.title.clone())
+    }
+
+    fn guide_plan_step<'a>(&self, project: &'a Project) -> Option<&'a nada_core::PlanStep> {
+        let plan = project.plan.as_ref()?;
+        self.guide
+            .selected_step
+            .as_ref()
+            .and_then(|id| plan.steps.iter().find(|step| &step.id == id))
+            .or_else(|| plan.active_step())
     }
 
     pub(crate) fn guide_focus_from_name(&mut self, focus: &str, doc: &Arc<Document>) {
         let low = focus.trim().to_ascii_lowercase();
         self.stop_all_auditions();
-        match low.as_str() {
-            "blueprint" | "back" => {
-                self.guide.detour = None;
+        self.guide.detour = None;
+        if let Some(plan) = &doc.project.plan {
+            let current = self
+                .guide_plan_step(&doc.project)
+                .and_then(|step| plan.steps.iter().position(|item| item.id == step.id))
+                .unwrap_or(0);
+            if let Some(step) = match low.as_str() {
+                "next" => plan.steps.get(current + 1),
+                "prev" | "previous" => plan.steps.get(current.saturating_sub(1)),
+                _ => plan
+                    .steps
+                    .iter()
+                    .find(|step| step.id.eq_ignore_ascii_case(focus)),
+            } {
+                self.guide.selected_step = Some(step.id.clone());
+                return;
             }
-            "spark" => {
-                self.guide.blueprint = None;
-                self.guide.detour = None;
-                self.guide.step_index = 0;
-            }
-            "next" => {
-                self.guide.detour = None;
-                if let Some(bp) = &self.guide.blueprint {
-                    self.guide.step_index =
-                        (self.guide.step_index + 1).min(bp.steps.len().saturating_sub(1));
-                }
-            }
-            "prev" | "previous" => {
-                self.guide.detour = None;
-                self.guide.step_index = self.guide.step_index.saturating_sub(1);
-            }
-            _ => {
-                if let Some((title, body, kind, advice)) = route_tweak_request(&low, &doc.project) {
-                    self.guide.detour = Some((title, body, kind));
-                    self.notice(advice);
-                } else {
-                    self.guide.detour = None;
-                }
-            }
+        }
+        if let Some((title, body, kind, advice)) = route_tweak_request(&low, &doc.project) {
+            self.guide.detour = Some((title, body, kind));
+            self.notice(advice);
         }
     }
 
@@ -1106,7 +756,12 @@ impl Studio {
         self.send(Command::SavePreferences(self.prefs.clone()));
     }
 
-    fn start_guide_audition(&mut self, doc: &Arc<Document>, card_id: &str, candidate: Project) {
+    pub(crate) fn start_guide_audition(
+        &mut self,
+        doc: &Arc<Document>,
+        card_id: &str,
+        candidate: Project,
+    ) {
         self.claim_audition(AuditionOwner::GuideCard(card_id.to_owned()));
         let candidate_end = candidate
             .tracks
@@ -1127,439 +782,24 @@ impl Studio {
         self.play_guide_audition();
     }
 
-    fn draw_mini_arc(&self, ui: &mut Ui, doc: &Arc<Document>, rect: Rect, active_frac: f32) {
-        let p = ui.painter_at(rect);
-        p.rect_filled(rect, 4.0, OBSIDIAN);
-        let total = doc.end.max(32.0);
-        let steps = 40usize;
-        let mut prev: Option<Pos2> = None;
-        for s in 0..=steps {
-            let u = s as f32 / steps as f32;
-            let beat = f64::from(u) * total;
-            let val = if doc.project.has_tide_or_warp() {
-                doc.project.tide_at_beat(beat) as f32
-            } else {
-                // Gentle indicative song arc when no Tide is drawn yet
-                0.22 + 0.56 * (std::f32::consts::PI * u).sin()
-            };
-            let x = rect.left() + 4.0 + u * (rect.width() - 8.0);
-            let y = rect.bottom() - 4.0 - val.clamp(0.0, 1.0) * (rect.height() - 8.0);
-            let pt = pos2(x, y);
-            if let Some(a) = prev {
-                let col = if (u - active_frac).abs() < 0.14 {
-                    GOLD
-                } else {
-                    Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 155)
-                };
-                p.line_segment([a, pt], Stroke::new(1.8, col));
-            }
-            prev = Some(pt);
-        }
-        // Highlight current phase marker
-        let mx = rect.left() + 4.0 + active_frac.clamp(0.0, 1.0) * (rect.width() - 8.0);
-        p.vline(
-            mx,
-            rect.y_range(),
-            Stroke::new(1.2, Color32::from_rgba_unmultiplied(235, 190, 88, 160)),
-        );
-        p.rect_stroke(rect, 4.0, Stroke::new(1.0, SOFT_LINE), StrokeKind::Inside);
-    }
-
-    /// Full single-focus `Guide` creation sanctuary.
     pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
-        if self.running || self.master_job.is_some() || self.audio_capture.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, DARK);
-
-        let ribbon_h = 56.0;
-        let show_preview = self.pending_change.is_some();
-        let bottom_h = if show_preview { 106.0 } else { 48.0 };
-        let ribbon = Rect::from_min_max(full.min, pos2(full.right(), full.top() + ribbon_h));
-        let coach_bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bottom_h), full.max);
-        let stage_area = Rect::from_min_max(
-            pos2(full.left(), ribbon.bottom()),
-            pos2(full.right(), coach_bar.top()),
-        );
-
-        let level = self.mentor_level();
-        let compact_steps = ribbon.width() < 1260.0;
-
-        // --- 1. Top Journey Ribbon + Live Mini Energy/Chaos Arc + Adaptive Mentor Badge ---
-        ui.painter().rect_filled(ribbon, 0.0, PANEL);
-        ui.painter()
-            .hline(ribbon.x_range(), ribbon.bottom(), Stroke::new(1.0, LINE));
-        let mut clicked_step: Option<usize> = None;
-        let mut clear_detour = false;
-        let mut cycle_mentor = false;
-        let mut open_voice_sketch = false;
-        ui.scope_builder(
-            UiBuilder::new()
-                .id_salt("guide_ribbon")
-                .max_rect(ribbon.shrink2(vec2(16.0, 8.0))),
-            |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = if compact_steps { 5.0 } else { 7.0 };
-                    ui.label(strong("GUIDE", 12.5).color(GOLD));
-                    use crate::glyphs::{self, Glyph};
-                    if glyphs::icon_button(ui, Glyph::Play, self.running, "Afspelen · Spatie", 0.0).clicked() {
-                        self.play(true);
-                    }
-                    if glyphs::icon_button(ui, Glyph::Stop, false, "Stop", 0.0).clicked() {
-                        self.transport_stop();
-                    }
-                    let silence = glyphs::button(ui, Glyph::Stilte, "Stilte", false, 0.0);
-                    self.note_hover(&silence, "Stilte", "Dempt vastgehouden noten, live invoer en effectstaarten in één gebaar.", Some("Esc"));
-                    if silence.clicked() {
-                        self.panic_silence();
-                    }
-                    ui.separator();
-
-                    // Adaptive mentor level pill (clickable to cycle OR changed by text command!)
-                    let lvl_col = match level {
-                        MentorLevel::Verkenner => SAFFRON,
-                        MentorLevel::Bouwer => GOLD,
-                        MentorLevel::Alchemist => CYAN,
-                    };
-                    let mentor = ui
-                        .add(
-                            Keycap::new(
-                                RichText::new(level.label()).size(10.5).color(lvl_col),
-                            ),
-                        )
-                        ;
-                    self.note_hover(&mentor, "Mentorniveau", "Kies hoeveel muzikale uitleg en detail Agent Nada bij elke stap geeft.", Some("Klik om het niveau te wijzigen, of typ ‘simpeler’ in Guide."));
-                    if mentor.clicked() {
-                        cycle_mentor = true;
-                    }
-
-                    ui.separator();
-
-                    let active_frac = if let Some(bp) = &self.guide.blueprint {
-                        let current_idx =
-                            self.guide.step_index.min(bp.steps.len().saturating_sub(1));
-                        for (i, step) in bp.steps.iter().enumerate() {
-                            let active = self.guide.detour.is_none() && i == current_idx;
-                            let done = i < current_idx;
-                            let text = if compact_steps && !active {
-                                format!("{}", i + 1)
-                            } else {
-                                format!("{}. {}", i + 1, step.short)
-                            };
-                            let col = if active {
-                                BONE
-                            } else if done {
-                                GOLD
-                            } else {
-                                MUTED
-                            };
-                            let btn = ui
-                                .add(
-                                    Keycap::new(RichText::new(text).size(11.0).color(col)).selected(active),
-                                )
-                                .on_hover_text(format!("{}. {}", i + 1, step.title));
-                            if btn.clicked() {
-                                clicked_step = Some(i);
-                            }
-                        }
-                        if self.guide.detour.is_some()
-                            && ui
-                                .add(
-                                    Keycap::new(
-                                        RichText::new("← Bouwplan")
-                                            .size(11.0)
-                                            .color(CYAN),
-                                    ),
-                                )
-                                .clicked()
-                        {
-                            clear_detour = true;
-                        }
-                        current_idx as f32 / (bp.steps.len().saturating_sub(1).max(1)) as f32
-                    } else {
-                        ui.label(small("Stap 1 · Beschrijf jouw nummer"));
-                        if self.guide.detour.is_some()
-                            && ui
-                                .add(
-                                    Keycap::new(
-                                        RichText::new("← Terug").size(11.0).color(CYAN),
-                                    ),
-                                )
-                                .clicked()
-                        {
-                            clear_detour = true;
-                        }
-                        0.0
-                    };
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                Keycap::new(
-                                    RichText::new("Neurie").size(11.0).color(CYAN),
-                                ),
-                            )
-                            .on_hover_text("Spreek of neurie een idee in → AI Instrument (Sketch) of Voice-Drone")
-                            .clicked()
-                        {
-                            open_voice_sketch = true;
-                        }
-                        // Mini live tension / chaos arc of the entire song!
-                        if ui.available_width() > 140.0 {
-                            let (arc_rect, _) =
-                                ui.allocate_exact_size(vec2(124.0, 26.0), Sense::hover());
-                            self.draw_mini_arc(ui, doc, arc_rect, active_frac);
-                        }
-                    });
-                });
-            },
-        );
-        if cycle_mentor {
-            self.set_mentor_level(level.next());
-        }
-        if let Some(i) = clicked_step {
-            self.stop_all_auditions();
-            self.guide.step_index = i;
-            self.guide.detour = None;
-        }
-        if clear_detour {
-            self.stop_all_auditions();
-            self.guide.detour = None;
-        }
-        if open_voice_sketch {
-            self.stop_all_auditions();
-            self.guide.detour = Some((
-                "Voice Sketch → AI Instrument / Drone".into(),
-                "Neem je geneurie of spraak op en laat AI er een volledige instrumentpartij, solo of drone van maken.".into(),
-                FocusKind::VoiceSketch,
-            ));
-        }
-
-        // --- 2. Resolve the SINGLE active focus element + context + skill-adapted lesson ---
-        let (step_badge, title, doing_now, bigger_picture, lesson, focus) = if let Some((
-            dt,
-            db,
-            df,
-        )) =
-            self.guide.detour.clone()
-        {
-            (
-                    "VRIJE TWEAK".to_owned(),
-                    dt,
-                    "Je werkt gericht aan jouw gekozen onderdeel — alles is live hoorbaar zonder je bouwplan kwijt te raken.".to_owned(),
-                    db,
-                    String::new(),
-                    df,
-                )
-        } else if let Some(bp) = &self.guide.blueprint {
-            let idx = self.guide.step_index.min(bp.steps.len().saturating_sub(1));
-            let s = &bp.steps[idx];
-            (
-                format!("STAP {} VAN {}  ·  {}", idx + 1, bp.steps.len(), bp.vision),
-                s.title.clone(),
-                s.doing_now.clone(),
-                s.bigger_picture.clone(),
-                s.lesson(level).to_owned(),
-                s.focus.clone(),
-            )
-        } else {
-            (
-                    "STAP 1 · START".to_owned(),
-                    "Wat voor nummer wil je maken?".to_owned(),
-                    "Geef in je eigen woorden aan welke sfeer, stijl of combinatie je zoekt — ik bouw een op maat gemaakt stappenplan en neem je stap voor stap mee.".to_owned(),
-                    "Elke stap laat telkens maar één overzichtelijk element zien en leert je gaandeweg hoe Nada Shesha werkt.".to_owned(),
-                    "Tip: begin klein en specifiek — één emotie + één contrast (bijv. Math Rock + Osho stilte) levert de sterkste nummers op.".to_owned(),
-                    FocusKind::Spark,
-                )
-        };
-
-        // --- 3. Centered Single-Element Focus Sanctuary ---
-        let content_w = (stage_area.width() - 64.0).clamp(480.0, 880.0);
-        let centered = Rect::from_min_size(
-            pos2(
-                stage_area.center().x - content_w * 0.5,
-                stage_area.top() + 14.0,
-            ),
-            vec2(content_w, (stage_area.height() - 24.0).max(120.0)),
-        );
-        ui.scope_builder(
-            UiBuilder::new().id_salt("guide_stage").max_rect(centered),
-            |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                        ui.label(RichText::new(step_badge).size(11.0).color(GOLD));
-                        if !matches!(&focus, FocusKind::Choices(ChoiceStep::Foundation(_) | ChoiceStep::Underlayer | ChoiceStep::SoundCraft)) {
-                        ui.label(strong(&title, 25.0).color(BONE));
-
-                        // Context + Skill-Adapted Musical Mentor Box
-                        Frame::new()
-                            .fill(FIELD)
-                            .stroke(Stroke::new(1.0, SOFT_LINE))
-                            .corner_radius(8.0)
-                            .inner_margin(13.0)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(format!("Nu: {doing_now}")).size(12.8).color(BONE));
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(format!("Grotere plaatje: {bigger_picture}"))
-                                        .size(11.8)
-                                        .color(MUTED),
-                                );
-                                if !lesson.is_empty() {
-                                    ui.add_space(5.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Mentor ({}): {lesson}",
-                                            level.label()
-                                        ))
-                                        .size(11.8)
-                                        .color(CYAN),
-                                    );
-                                }
-                            });
-
-                        }
-
-                        // Proactive Wekker Whisper Chip (audio- & project-aware, unobtrusive!)
-                        self.guide_wekker_whisper(ui, doc, &focus);
-
-                        if let Some(card) = self.audition.guide_card().map(str::to_owned) {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("● Proefluisteren: {card}"))
-                                        .size(12.0)
-                                        .color(GOLD),
-                                );
-                                if ui.small_keycap("▪ Stop proefluister").clicked() {
-                                    self.stop_all_auditions();
-                                }
-                            });
-                        } else if let Some(msg) = &self.guide.last_applied {
-                            ui.label(
-                                RichText::new(format!(
-                                    "● {msg}  ·  Druk op Spatie om live te luisteren"
-                                ))
-                                .size(12.0)
-                                .color(CYAN),
-                            );
-                        }
-
-                        // Strictly ONE active focus element
-                        match focus {
-                            FocusKind::Spark => self.guide_spark_card(ui, doc),
-                            FocusKind::Choices(ChoiceStep::SoundCraft) => {
-                                self.craft_card(ui, doc);
-                                ui.collapsing("Zielknoppen & Effect-palet", |ui| {
-                                    self.guide_tweaker_card(ui, doc, TweakTarget::Track(None), level);
-                                });
-                            }
-                            FocusKind::Choices(step @ (ChoiceStep::Foundation(_) | ChoiceStep::Underlayer)) => {
-                                self.craft_card(ui, doc);
-                                ui.collapsing("Of kies direct een kant-en-klaar startpunt", |ui| {
-                                    self.guide_choices_card(ui, doc, step);
-                                });
-                            }
-                            FocusKind::Choices(step) => self.guide_choices_card(ui, doc, step),
-                            FocusKind::SoulTweaker(target) => {
-                                self.guide_tweaker_card(ui, doc, target, level)
-                            }
-                            FocusKind::FieldMini => self.guide_field_mini_card(ui, doc),
-                            FocusKind::SimpleArrangement => self.guide_arrangement_card(ui, doc),
-                            FocusKind::VoiceSketch => self.guide_voice_sketch_card(ui, doc),
-                            FocusKind::SongKits => self.guide_songkits_view(ui, doc),
-                            FocusKind::MasterExport => self.guide_master_card(ui, doc),
-                        }
-
-                        // Calm Step Navigation Footer + optional All-Studio Drawer
-                        let next_step_short = self
-                            .guide
-                            .blueprint
-                            .as_ref()
-                            .filter(|_| self.guide.detour.is_none() && self.guide.step_index > 0)
-                            .map(|bp| {
-                                bp.steps
-                                    .get(self.guide.step_index + 1)
-                                    .map(|s| s.short.clone())
-                            });
-                        if let Some(next_title) = next_step_short {
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.keycap("← Vorige stap").clicked() {
-                                    self.stop_all_auditions();
-                                    self.guide.step_index =
-                                        self.guide.step_index.saturating_sub(1);
-                                }
-                                if ui
-                                    .keycap(if self.guide.show_all_studio_tools {
-                                        "Verberg extra Studio-opties ↑"
-                                    } else {
-                                        "Alle Studio-opties verkennen ↓"
-                                    })
-                                    .on_hover_text("Elk instrument, effect en hulpmiddel uit de volledige Studio is ook vanuit de Guide bereikbaar")
-                                    .clicked()
-                                {
-                                    self.guide.show_all_studio_tools =
-                                        !self.guide.show_all_studio_tools;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if let Some(next_title) = &next_title
-                                        && ui
-                                            .add(
-                                                Keycap::new(
-                                                    strong(
-                                                        format!("Volgende: {next_title} →"),
-                                                        12.5,
-                                                    )
-                                                    .color(GOLD),
-                                                ).accent(GOLD),
-                                            )
-                                            .clicked()
-                                    {
-                                        self.stop_all_auditions();
-                                        self.guide.step_index += 1;
-                                        self.guide.last_applied = None;
-                                        self.reward_mentor_xp(2);
-                                    }
-                                });
-                            });
-                            if self.guide.show_all_studio_tools {
-                                self.guide_all_tools_drawer(ui, doc);
-                            }
-                        }
-                    });
-            },
-        );
-
-        ui.painter().rect_filled(coach_bar, 0.0, DARK);
-        ui.painter().hline(
-            coach_bar.x_range(),
-            coach_bar.top(),
-            Stroke::new(1.1, NEON_SOFT),
-        );
-        ui.scope_builder(
-            UiBuilder::new()
-                .id_salt("guide_coach")
-                .max_rect(coach_bar.shrink2(vec2(14.0, 7.0))),
-            |ui| {
-                if show_preview {
+        use nada_core::PlanWorkform;
+        let has_preview = self.pending_change.is_some();
+        let coach = Panel::bottom("guide_coach")
+            .frame(frame(PANEL, 12, 7).stroke(Stroke::new(1., NEON_SOFT)))
+            .exact_size(if has_preview { 96. } else { 36. })
+            .show(ui, |ui| {
+                if has_preview {
                     self.preview_bar(ui);
-                    ui.add_space(4.0);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.;
-                    if cockpit_led_button(ui, strong("Vraag Agent Nada →", 12.), true, NEON_BRIGHT)
-                        .clicked()
-                    {
+                    if !self.agent_nada.open && action(ui, "Vraag Agent Nada →", true).clicked() {
                         self.open_agent_nada();
                     }
                     for (title, description, focus) in [
                         (
-                            "Songkits",
-                            "Kies en meng de muzikale invloeden voor je stuk.",
+                            "Zielen",
+                            "Meng klanken en speelgebaren uit je gekozen Zielen.",
                             FocusKind::SongKits,
                         ),
                         (
@@ -1569,7 +809,7 @@ impl Studio {
                         ),
                         (
                             "Master",
-                            "Luister naar de eindmix en exporteer je stuk.",
+                            "Vergelijk de eindmix op gelijk luistervolume.",
                             FocusKind::MasterExport,
                         ),
                     ] {
@@ -1582,9 +822,161 @@ impl Studio {
                         self.switch_main_mode(MainMode::Studio);
                     }
                 });
-            },
-        );
-        coach_bar.top()
+            });
+        let level = self.mentor_level();
+        ui.horizontal(|ui| {
+            ui.label(strong("Guide", 17.).color(NEON_BRIGHT));
+            if ui
+                .small_keycap(level.label())
+                .on_hover_text("Hoeveel uitleg wil je bij de knoppen?")
+                .clicked()
+            {
+                self.set_mentor_level(level.next());
+            }
+            if self.guide.detour.is_some() && ui.small_keycap("← Terug").clicked() {
+                self.stop_all_auditions();
+                self.guide.detour = None;
+            }
+        });
+        if let Some(plan) = &doc.project.plan
+            && let Some(id) = theme::plan_arc(ui, plan, self.guide.selected_step.as_deref())
+        {
+            self.stop_all_auditions();
+            self.guide.selected_step = Some(id);
+            self.guide.detour = None;
+            self.guide.last_applied = None;
+        }
+
+        let current = self.guide_plan_step(&doc.project).cloned();
+        let blank = doc.project.order.is_empty()
+            && doc.project.plan.is_none()
+            && doc.project.story.as_deref().is_none_or(str::is_empty);
+        let (title, task, focus) = if let Some((title, task, focus)) = &self.guide.detour {
+            (title.clone(), task.clone(), Some(focus.clone()))
+        } else if let Some(step) = &current {
+            let focus = match step.workform {
+                PlanWorkform::Sound => Some(FocusKind::Choices(ChoiceStep::SoundCraft)),
+                PlanWorkform::Voice => Some(FocusKind::VoiceSketch),
+                PlanWorkform::Arrangement => Some(FocusKind::SimpleArrangement),
+                PlanWorkform::Field => Some(FocusKind::FieldMini),
+                PlanWorkform::Master => Some(FocusKind::MasterExport),
+                _ => None,
+            };
+            (step.title.clone(), step.task.clone(), focus)
+        } else if blank {
+            (
+                "Begin met een klank".into(),
+                String::new(),
+                Some(FocusKind::Spark),
+            )
+        } else if doc.project.plan.is_some() {
+            ("Je plan staat".into(), String::new(), None)
+        } else {
+            (
+                "Bouw verder op je eerste klank".into(),
+                String::new(),
+                Some(FocusKind::Choices(ChoiceStep::SoundCraft)),
+            )
+        };
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(10., 8.);
+                ui.label(strong(title, 25.));
+                if !task.is_empty() {
+                    cockpit_frame(false).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(task).size(14.).color(BONE));
+                        if let Some(choice) = current.as_ref().and_then(|step| step.choice.as_ref())
+                        {
+                            ui.label(strong(choice, 12.).color(GOLD));
+                        }
+                    });
+                }
+                if let Some(card) = self.audition.guide_card().map(str::to_owned) {
+                    ui.horizontal(|ui| {
+                        ui.label(small(format!("Proefluisteren · {card}")).color(GOLD));
+                        if ui.small_keycap("▪ Stop proefluister").clicked() {
+                            self.stop_all_auditions();
+                        }
+                    });
+                } else if let Some(msg) = &self.guide.last_applied {
+                    ui.label(small(msg).color(GOLD));
+                }
+                if self.guide.detour.is_none()
+                    && (focus == Some(FocusKind::Choices(ChoiceStep::SoundCraft))
+                        || current
+                            .as_ref()
+                            .is_some_and(|step| step.workform == PlanWorkform::Groove))
+                    && let Some(track) = self.track.as_ref()
+                    && track
+                        .track(&doc.project)
+                        .is_some_and(|track| !track.clips.is_empty())
+                {
+                    let name = track.name();
+                    let label = format!("Hoor · {name}");
+                    if self.audition.guide_card() != Some(name)
+                        && cockpit_led_button(ui, label, false, GOLD).clicked()
+                        && let Some(project) =
+                            crate::model::isolated_phrase(&doc.project, name, self.clip)
+                    {
+                        let name = name.to_owned();
+                        self.seek(0.);
+                        self.start_guide_audition(doc, &name, project);
+                    }
+                }
+                if let Some(focus) = focus {
+                    if current.is_none() {
+                        self.guide_wekker_whisper(ui, doc, &focus);
+                    }
+                    match focus {
+                        FocusKind::Spark => self.guide_spark_card(ui, doc),
+                        FocusKind::Choices(ChoiceStep::SoundCraft) => {
+                            ui.collapsing("Vorm de klank", |ui| self.craft_card(ui, doc));
+                            ui.collapsing("Zielknoppen & effecten", |ui| {
+                                self.guide_tweaker_card(ui, doc, TweakTarget::Track(None), level);
+                            });
+                        }
+                        FocusKind::Choices(step) => self.guide_choices_card(ui, doc, step),
+                        FocusKind::SoulTweaker(target) => {
+                            self.guide_tweaker_card(ui, doc, target, level)
+                        }
+                        FocusKind::FieldMini => self.guide_field_mini_card(ui, doc),
+                        FocusKind::SimpleArrangement => self.guide_arrangement_card(ui, doc),
+                        FocusKind::VoiceSketch => self.guide_voice_sketch_card(ui, doc),
+                        FocusKind::SongKits => self.guide_songkits_view(ui, doc),
+                        FocusKind::MasterExport => self.guide_master_card(ui, doc),
+                    }
+                } else if self.guide.detour.is_none()
+                    && let Some(step) = current
+                {
+                    if step.workform == PlanWorkform::Chords
+                        && let Some(plan) = &doc.project.plan
+                        && !plan.chords.is_empty()
+                    {
+                        ui.label(strong(plan.chords.join(" · "), 18.).color(GOLD));
+                    }
+                    match step.workform {
+                        PlanWorkform::Chords | PlanWorkform::Groove => {
+                            self.craft_card(ui, doc);
+                        }
+                        PlanWorkform::Paint if action(ui, "Open Paint", true).clicked() => {
+                            self.switch_main_mode(MainMode::Studio);
+                            self.editor = Editor::Paint;
+                        }
+                        _ => {}
+                    }
+                }
+                if cockpit_button(ui, "Meer gereedschap", self.guide.show_all_studio_tools)
+                    .clicked()
+                {
+                    self.guide.show_all_studio_tools = !self.guide.show_all_studio_tools;
+                }
+                if self.guide.show_all_studio_tools {
+                    self.guide_all_tools_drawer(ui, doc);
+                }
+            });
+        coach.response.rect.top()
     }
 
     /// Unobtrusive audio-reactive Wekker whisper chip based on live engine telemetry & project state.
@@ -1600,7 +992,7 @@ impl Studio {
         {
             Some((
                 "predictability",
-                "Wekker merkt sterke herhaling (autopiloot) — breek hem open met Warp of een Osho-pauze?",
+                "Wekker merkt sterke herhaling (autopiloot) · breek hem open met Warp of een Osho-pauze?",
                 "Open Warp →",
                 FocusKind::SoulTweaker(TweakTarget::GlobalWarp),
             ))
@@ -1610,7 +1002,7 @@ impl Studio {
         {
             Some((
                 "field_warp",
-                "Tip buiten het plan: je hebt losse sporen — proefluister hoe ze versmelten in het Field.",
+                "Tip buiten het plan: je hebt losse sporen · proefluister hoe ze versmelten in het Field.",
                 "Open Field →",
                 FocusKind::FieldMini,
             ))
@@ -1620,7 +1012,7 @@ impl Studio {
         {
             Some((
                 "whole_song_auto",
-                "Tip voor een heel nummer: je volumes staan nog stil — bouw een ademende 48-maten opbouw.",
+                "Tip voor een heel nummer: je volumes staan nog stil · bouw een ademende 48-maten opbouw.",
                 "Open Automation →",
                 FocusKind::SimpleArrangement,
             ))
@@ -1664,92 +1056,21 @@ impl Studio {
     }
 
     fn guide_spark_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        cockpit_frame(false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if cockpit_led_button(ui, "Beschrijf je eigen nummer aan Agent Nada →", true, NEON_BRIGHT).clicked() {
-                    self.open_agent_nada();
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .keycap("Start met geneurie / stem-opname")
-                        .on_hover_text("Neem je stem of neuriën op en zet het via Lyria/Stability/Fal om in een instrumentpartij")
-                        .clicked()
-                    {
-                        self.stop_all_auditions();
-                        self.guide.detour = Some((
-                            "Voice Sketch → AI Instrument / Drone".into(),
-                            "Begin het nummer vanuit je eigen stem of geneurie.".into(),
-                            FocusKind::VoiceSketch,
-                        ));
-                    }
-                    if ui
-                        .keycap("Start vanuit Songkits")
-                        .on_hover_text("Meng tot 3 neurale artiest- & stijl-Songkits met modulaire lagen en Arya/Lyria sample-recepten")
-                        .clicked()
-                    {
-                        self.stop_all_auditions();
-                        self.guide.detour = Some((
-                            "Songkits — 15 Artiesten & Stijlen Mengen".into(),
-                            "Kies tot 3 Songkits en meng precies de lagen die je wilt in je nummer.".into(),
-                            FocusKind::SongKits,
-                        ));
-                    }
-                    if ui
-                        .keycap("Start vanuit beeld (Paint)")
-                        .on_hover_text("Laad een foto of schilder licht direct om naar klank")
-                        .clicked()
-                    {
-                        self.switch_main_mode(crate::MainMode::Studio);
-                        self.editor = Editor::Paint;
-                    }
-                });
-                ui.add_space(10.0);
-                ui.label(label("OF KIES EEN VERTREKPUNT"));
-                ui.add_space(4.0);
-                for (title, desc, seed_prompt) in [
-                    (
-                        "Math Rock / Midwest Emo × Osho Stilte",
-                        "Open FACGCE-voicings door Neural Amp, organische onderlaag, Osho-pauzes op de Tide en hele 48-maten automation-boog.",
-                        "Math rock midwest emo gitaarstructuur met organische onderlaag, Osho pauzes en continue structuur-chaos warp",
-                    ),
-                    (
-                        "Lovers Droom × Indiase Bansuri & Stem-Drone",
-                        "Warme emotionele pads, vloeiende legato Bansuri-meend, neural stem-drone en langzame orbits in het Field.",
-                        "Lovers dromerige sfeer met Indiase bansuri fluit, warme pads en dronende stem-onderlaag",
-                    ),
-                    (
-                        "Imagine Trance × Chaos Drempel",
-                        "Stevige harmonische opbouw, emotionele breakdown, plotselinge drempel naar chaos en krachtige AI Master.",
-                        "Imagine trance opbouw met volle harmonische breakdown en plotselinge chaos drempels",
-                    ),
-                    (
-                        "Osho / Sadhguru Ritueel & Kadans",
-                        "Spreekritmes en diepe pauzes als fundament voor Kala, Bansuri en een ademende Chimera-drone.",
-                        "Osho pauzes en Sadhguru kadans met neurale stem-drone en organisch Kala ritme",
-                    ),
-                ] {
-                    Frame::new()
-                        .fill(FIELD)
-                        .stroke(Stroke::new(1.0, SOFT_LINE))
-                        .corner_radius(8.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(strong(title, 13.0).color(GOLD));
-                            ui.add_space(2.0);
-                            ui.label(small(desc));
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.keycap("Kies →").clicked() {
-                                        self.start_blueprint_from_vision(doc, seed_prompt.into());
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(4.0);
-                }
-            });
+        if cockpit_button(ui, "Geef me een startidee", self.guide.starter_open).clicked() {
+            self.guide.starter_open = !self.guide.starter_open;
+        }
+        if self.guide.starter_open {
+            self.render_choice_option(
+                ui,
+                doc,
+                "Open snaren in 3+3+2",
+                "Een FACGCE-gitaar laat de hoge snaren liggen boven korte, ongelijke accenten.",
+                |project| nada_core::rigs::add_emo_rig(project, EmoRigStyle::FacgceTwinkle),
+            );
+            self.render_choice_option(ui, doc, "Glas en adem",
+                "Een zachte koortoon ademt door een glasresonator en laat ruimte vóór de volgende inzet.",
+                |project| nada_core::cadence::add_organic_underlayer(project, UnderlayerStyle::LivingBed));
+        }
     }
 
     /// Reusable live A/B/C auditionable choice card!
@@ -1818,249 +1139,6 @@ impl Studio {
         let bpb = doc.project.beats_per_bar();
         match step {
             ChoiceStep::SoundCraft => {}
-            ChoiceStep::Foundation(BlueprintKind::MathRockChaos) => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Math Rock / Midwest Emo Cluster Wall → Neural Amp",
-                    "Agressieve open-stemming maj7/min2-clusters op Emo Drive gitaar door Tweed Grit + WaveNet Neural Amp.",
-                    |p| {
-                        let name = nada_core::rigs::add_emo_rig(p, EmoRigStyle::MidwestEmoWall);
-                        format!("Emo Cluster Wall '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · FACGCE Twinkle Maj9 Akkoorden → Tube Amp + Memory",
-                    "Sprankelende open-FACGCE maj9 voicings met 26 ms plectrum-strum en Memory-mist.",
-                    |p| {
-                        let name = nada_core::rigs::add_emo_rig(p, EmoRigStyle::FacgceTwinkle);
-                        format!("FACGCE Twinkle '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · Analoge Boven- & Ondertonen Stack → Neural Amp + Mirror",
-                    "Dikke analoge saw+pulse+sub voicings (Fmaj9 / Am11 / Cadd9) recht een hete Neural Amp + Mirror in.",
-                    |p| {
-                        let name =
-                            nada_core::rigs::add_emo_rig(p, EmoRigStyle::AnalogOvertoneNeural);
-                        format!("Analoge Overtone Wall '{name}' toegevoegd")
-                    },
-                );
-            }
-            ChoiceStep::Foundation(BlueprintKind::LoversBansuri) => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Indiase Bansuri / Shakuhachi Legato Melodie",
-                    "Vloeiende bamboefluit met echte legato meend-glijtonen en zachte adem-chiff.",
-                    move |p| {
-                        let a = nada_core::cadence::from_profile(SpeechProfile::Maharishi, 8, bpb);
-                        let name = nada_core::cadence::add_cadence_track(
-                            p,
-                            &a,
-                            CadenceTarget::Bansuri,
-                            "bansuri",
-                        );
-                        format!("Bansuri '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · Dromerige FACGCE Twinkle Akkoorden → Tube Amp + Memory",
-                    "Zachte, nostalgische open-FACGCE maj9 voicings die als warm bed onder de fluit zweven.",
-                    |p| {
-                        let name = nada_core::rigs::add_emo_rig(p, EmoRigStyle::FacgceTwinkle);
-                        format!("FACGCE Twinkle '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · Living Chimera Droom-Pad (Breath Voice + Moss)",
-                    "Warme hybride koor- en glas-onderlaag die langzaam door de vier spectrale hoeken ademt.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::LivingBed,
-                        );
-                        format!("Living Chimera Pad '{name}' toegevoegd")
-                    },
-                );
-            }
-            ChoiceStep::Foundation(BlueprintKind::ImagineThreshold) => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Analoge Boven- & Ondertonen Stack → Neural Amp + Mirror",
-                    "Volle supersaw/sub harmonische muur die klaarstaat voor grote breakdowns en trance-opbouw.",
-                    |p| {
-                        let name =
-                            nada_core::rigs::add_emo_rig(p, EmoRigStyle::AnalogOvertoneNeural);
-                        format!("Analoge Overtone Stack '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · Imagine Drum Kit Puls (Kick, Snare & Hi-Hat Groove)",
-                    "Stevige vier-op-de-vloer Imagine-puls als hartslag voor je opbouw en plotselinge drempels.",
-                    move |p| {
-                        let mut kit = device("kit", &p.sounds);
-                        kit.params
-                            .insert("style".into(), Setting::Choice("imagine_lovers".into()));
-                        let name = add_track(p, "pulse_kit", Some(kit));
-                        if let Some(t) = p.tracks.get_mut(&name) {
-                            t.clips.push(Clip::Notes(NoteClip {
-                                start_beats: 0.0,
-                                length_beats: bpb * 4.0,
-                                loop_beats: Some(bpb * 4.0),
-                                notes: "0 C2 0.25 0.92\n0.5 F#2 0.15 0.55\n1 C2 0.25 0.88\n1 D2 0.25 0.80\n1.5 F#2 0.15 0.60\n2 C2 0.25 0.90\n2.5 F#2 0.15 0.55\n3 C2 0.25 0.88\n3 D2 0.25 0.82\n3.5 F#2 0.15 0.65".into(),
-                            }));
-                        }
-                        format!("Imagine Puls '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · Living Organic Bed (Chimera + Glass Resonator)",
-                    "Atmospherisch tegenwicht zodat de breakdown na een drempel meteen magisch openvalt.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::LivingBed,
-                        );
-                        format!("Organic Bed '{name}' toegevoegd")
-                    },
-                );
-            }
-            ChoiceStep::Foundation(BlueprintKind::VoiceRitual) => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Osho Pauzes → Tide Drempels",
-                    "Dramatische, hangende stiltes die het hele klankveld ineens openbreken.",
-                    move |p| {
-                        let a = nada_core::cadence::from_profile(SpeechProfile::Osho, 16, bpb);
-                        nada_core::cadence::apply_pauses_to_tide(p, &a, true);
-                        "Osho-pauzes op de Tide gezet".into()
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · Sadhguru Kadans → Organische Kala Puls",
-                    "Geaarde bariton-spreekkadans vertaald naar een levend hout- en huid-ritme.",
-                    move |p| {
-                        let a = nada_core::cadence::from_profile(SpeechProfile::Sadhguru, 16, bpb);
-                        let name = nada_core::cadence::add_cadence_track(
-                            p,
-                            &a,
-                            CadenceTarget::Kala,
-                            "sadhguru",
-                        );
-                        format!("Sadhguru Kala '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · Maharishi Golvende Kadans → Bansuri Meend",
-                    "Zangerige spreekmelodie omgezet naar vloeiende bamboefluit-glijtonen.",
-                    move |p| {
-                        let a = nada_core::cadence::from_profile(SpeechProfile::Maharishi, 16, bpb);
-                        let name = nada_core::cadence::add_cadence_track(
-                            p,
-                            &a,
-                            CadenceTarget::Bansuri,
-                            "maharishi",
-                        );
-                        format!("Maharishi Bansuri '{name}' toegevoegd")
-                    },
-                );
-            }
-            ChoiceStep::Foundation(BlueprintKind::OrganicChimera) => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Living Organic Chimera Bed (Breath Voice + Glass + Moss)",
-                    "Ademende hybride klankwereld die langzaam tussen vier spectrale DNA-hoeken morpht.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::LivingBed,
-                        );
-                        format!("Living Chimera Bed '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · Ghost Kala (Levend Mycelium / Zwerm-ritme)",
-                    "Organische percussie-ader van hout, huid en brons die zelfstandig met het tempo ademt.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::GhostKala,
-                        );
-                        format!("Ghost Kala '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · FACGCE Twinkle Maj9 Akkoorden → Tube Amp + Memory",
-                    "Heldere emotionele gitaar-akkoorden als menselijk anker in je organische klanklandschap.",
-                    |p| {
-                        let name = nada_core::rigs::add_emo_rig(p, EmoRigStyle::FacgceTwinkle);
-                        format!("FACGCE Twinkle '{name}' toegevoegd")
-                    },
-                );
-            }
-            ChoiceStep::Underlayer => {
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "A · Living Organic Bed (Chimera + Glass Resonator + Moss)",
-                    "Subtiele ademende onderlaag (chaos 60%) zodat gestructureerde delen levend en uniek blijven.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::LivingBed,
-                        );
-                        format!("Organic Bed '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "B · Ghost Kala (Levend Mycelium / Zwerm-ritme)",
-                    "Fluisterzachte organische percussie-ader van hout en brons onder je hoofdgroove.",
-                    |p| {
-                        let name = nada_core::cadence::add_organic_underlayer(
-                            p,
-                            UnderlayerStyle::GhostKala,
-                        );
-                        format!("Ghost Kala '{name}' toegevoegd")
-                    },
-                );
-                self.render_choice_option(
-                    ui,
-                    doc,
-                    "C · Osho Pauzes op de Globale Tide-golf",
-                    "Legt Osho's kenmerkende hangende stiltes als scherpe drempels op je Order ↔ Chaos golf.",
-                    move |p| {
-                        let a = nada_core::cadence::from_profile(SpeechProfile::Osho, 16, bpb);
-                        nada_core::cadence::apply_pauses_to_tide(p, &a, true);
-                        "Osho-pauzes op de globale Tide gezet".into()
-                    },
-                );
-            }
             ChoiceStep::CadenceAndPauses => {
                 self.render_choice_option(
                     ui,
@@ -2999,7 +2077,7 @@ impl Studio {
                 let recording = self.audio_capture.is_some();
                 ui.label(strong("1. Spreek of neurie een idee in", 14.0).color(BONE));
                 ui.label(small(
-                    "Neem een melodie, ritme of gesproken zin op — daarna stuur je hem door naar een AI-instrument (Sketch), Neural Voice-Drone of Osho-pauzes.",
+                    "Neem een melodie, ritme of gesproken zin op · daarna stuur je hem door naar een AI-instrument (Sketch), Neural Voice-Drone of Osho-pauzes.",
                 ));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -3129,7 +2207,7 @@ impl Studio {
                                 .add(
                                     Keycap::new(
                                         strong(
-                                            format!("{} — {}", style.label(), style.subtitle()),
+                                            format!("{} · {}", style.label(), style.subtitle()),
                                             13.0,
                                         )
                                         .color(GOLD),
@@ -3197,11 +2275,11 @@ impl Studio {
                             ));
                         }
                     }
-                    if ui.small_keycap("Songkits Blender").clicked() {
+                    if ui.small_keycap("Zielen Blender").clicked() {
                         self.stop_all_auditions();
                         self.guide.detour = Some((
-                            "Songkits — 15 Artiesten & Stijlen Mengen".into(),
-                            "Kies tot 3 neurale Songkits en meng precies de lagen die je wilt."
+                            "Zielen · 15 Artiesten & Stijlen Mengen".into(),
+                            "Kies tot 3 neurale Zielen en meng precies de lagen die je wilt."
                                 .into(),
                             FocusKind::SongKits,
                         ));
@@ -3276,19 +2354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blueprint_adapts_skill_commands_route_and_whole_song_arc_automates_every_track() {
-        let emo = build_blueprint("math rock midwest emo met osho pauzes");
-        assert_eq!(emo.kind, BlueprintKind::MathRockChaos);
-        assert_eq!(emo.steps[1].short, "Akkoorden");
-        assert_ne!(
-            emo.steps[1].lesson(MentorLevel::Verkenner),
-            emo.steps[1].lesson(MentorLevel::Alchemist)
-        );
-
-        let ritual = build_blueprint("osho pauzes en sadhguru stem drone");
-        assert_eq!(ritual.kind, BlueprintKind::VoiceRitual);
-        assert_eq!(ritual.steps[1].short, "Kadans");
-
+    fn skill_commands_route_and_whole_song_arc_automates_every_track() {
         assert_eq!(
             detect_level_command("dit is me echt te basic en te beginner").map(|x| x.0),
             Some(MentorLevel::Alchemist)
