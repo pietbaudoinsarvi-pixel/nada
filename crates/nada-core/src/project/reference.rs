@@ -25,6 +25,9 @@ order = []              # every track name exactly once, in playback/display ord
 return_order = []       # optional display order, every return once or alphabetical when empty
 sounds, tracks and returns are tables keyed by unique names within each table. Names use ASCII letters, digits, _ and -. master is a single bus table. An empty project may omit every root field. Unless marked required, a collection defaults to empty, an optional field to absent, and a knob to its listed default.
 
+PLAN
+Optional [plan] records the musician's Guide: understood, summary, optional agreed key and tempo_bpm (20..300), optional chords, and optional focus (a step id). Each [[plan.steps]] needs a distinct nonempty id, title, task and workform (chords, sound, groove, voice, arrangement, field, paint, master or custom). A step can have a recorded choice or skipped = true. Use one or more steps in musical order.
+
 SOUNDS
 [sounds.NAME] needs file = "sounds/pluck.wav". Use a path under the project folder with / separators and no . or .. components. Symlinks must resolve inside the project. Mono/stereo integer PCM (8, 16, 24, 32 bit) or 32-bit float WAV, resampled on load. Optional string fields are prompt, provider, model, date and key. Optional root_note is MIDI 0..127 (playback default 60). Optional source_tempo_bpm is 1..999. Tempo fit reads source_tempo_bpm.
 

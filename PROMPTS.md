@@ -1290,6 +1290,22 @@ maar vraag me af: hoe weten de agents wat de mensen tegen gaan komen kennen ze d
 
 eh moeten de 50 dan niet overnieuw of gescrutinized worden op juistheid anders hebben we er niks aan ze moeten natuurlijk op basis van screenshots van eecht ieder scherm gemaakt worden
 
+### 186
+
+eh je hebt de 50 nog niet opnieuw gedaan hoe kan je dan verder met die fases of zijn die van een andere opdracht
+
+### 187
+
+is opus daar het goede model voor ja?
+
+### 188
+
+ja ok maar als er veel is weggestreept wat is er dan voor teruggeschreven
+
+### 189
+
+En dat kan 1 model niet doe multi model
+
 ### 174 — 29 november 2026
 
 Implement this exact architectural, UX, and visual upgrade cleanly across Nada Shesha (all plain Dutch UI, NEVER mention the painter's personal name anywhere, keep all tests green and 0 clippy warnings):

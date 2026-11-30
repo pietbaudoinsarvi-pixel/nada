@@ -540,7 +540,7 @@ fn clear_item_positions(item: &mut Item) {
     }
 }
 
-fn fresh_item(item: &Item) -> Item {
+pub(crate) fn fresh_item(item: &Item) -> Item {
     let mut cloned = item.clone();
     clear_item_positions(&mut cloned);
     cloned
@@ -1378,7 +1378,9 @@ fn merge_table(
         if same_item(old, mine) || same_item(mine, other) {
             continue;
         }
-        if same_item(old, other) {
+        // The plan is a single proposal. Do not splice two independently revised plans.
+        let whole_plan = is_root && key == "plan";
+        if same_item(old, other) || (whole_plan && prefer_ours_on_conflict) {
             match (mine, theirs.get_mut(&key)) {
                 // Replace the value in place so the key keeps its formatting.
                 (Some(item), Some(slot)) => *slot = fresh_item(item),
@@ -1390,6 +1392,9 @@ fn merge_table(
                 }
             }
             continue;
+        }
+        if whole_plan {
+            return None;
         }
         // Merge root `order` / `return_order` element-by-element so adding/removing/inserting tracks
         // on both sides preserves relative placement and honours deletions cleanly.

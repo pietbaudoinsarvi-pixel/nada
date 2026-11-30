@@ -1767,6 +1767,204 @@ meer ruimte. </NaDa-OpTiE >
     );
 }
 
+fn cover_plan() -> Value {
+    json!({
+        "understood":"Je wilt de zachte puls van Hurricane onder je eigen stem leggen.",
+        "summary":"Cover · Hurricane (Cannons)",
+        "key":"D minor", "tempo_bpm":104.0, "chords":["Dm","Bb","F","C"],
+        "steps":[
+            {"id":"stemligging","title":"Stemligging","task":"Zing de refreinboog boven D klein.","workform":"voice","choice":"D klein · 104 BPM"},
+            {"id":"klankwereld","title":"Klankwereld","task":"Leg een fluwelen bas onder de gitaar.","workform":"sound","skipped":true},
+            {"id":"groove","title":"Groove","task":"Laat de bas achter de zachte kick landen.","workform":"groove"}
+        ],
+        "focus":"groove"
+    })
+}
+
+#[test]
+fn guide_plan_and_audible_reply_share_the_action_route() {
+    let input = json!({"plan": cover_plan(), "klank": {
+        "soul":"cannons-hurricane", "timbre":"warm_bass", "key":"D minor", "tempo_bpm":104,
+        "e8_root":239, "fx_memory":true, "fx_erosion":false, "fx_mirror":true, "fx_gravity":false,
+        "warmth":0.8, "grit":0.1, "space":0.3, "antwoord":"Ik wil D klein op 104 BPM."
+    }});
+    let valid = format!("<nada-actie>{input}</nada-actie>");
+    let parsed = parse_reply_tags(&valid);
+    let proposal = &parsed.actions[0];
+    assert_eq!(proposal.label, "Zet mijn plan klaar");
+    assert_eq!(
+        proposal.action,
+        StudioAction::parse_json(&input.to_string()).unwrap()
+    );
+    let sound = proposal.action.sound.as_ref().unwrap();
+    assert_eq!(sound.soul.as_deref(), Some("cannons_hurricane"));
+    assert_eq!(sound.reply.as_deref(), Some("Ik wil D klein op 104 BPM."));
+    let mut plan = proposal.action.plan.clone().unwrap();
+    assert_eq!(plan.first_open_step().unwrap().id, "groove");
+    assert_eq!(plan.active_step().unwrap().id, "groove");
+    assert!(!plan.steps[0].skipped);
+    plan.focus = Some("stemligging".into());
+    assert_eq!(plan.active_step().unwrap().id, "stemligging");
+    plan.steps[2].choice = Some("Bas net achter de kick".into());
+    assert_eq!(plan.first_open_step(), None);
+    let context = Direction {
+        studio: StudioContext {
+            plan: Some(plan),
+            unsaved_sketch: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(context.brief().unwrap().contains("Bas net achter de kick"));
+    let saved = proposal.action.plan.as_ref().unwrap();
+    let brief = Direction::default().brief_with_plan(Some(saved)).unwrap();
+    assert!(brief.contains("D klein · 104 BPM"));
+    assert!(brief.contains("\"focus\":\"groove\""));
+}
+
+#[test]
+fn invalid_plan_and_sound_fields_report_paths_and_stay_out_of_prose() {
+    let mut plan = cover_plan();
+    plan["steps"][1]["id"] = json!("stemligging");
+    let mut wrong_workform = cover_plan();
+    wrong_workform["steps"][1]["workform"] = json!("unknown");
+    for (input, path) in [
+        (json!({"plan":plan}), "plan.steps[1].id"),
+        (json!({"plan":wrong_workform}), "plan.steps[1].workform"),
+        (json!({"sound":{"space":1.1}}), "sound.space"),
+        (json!({"klank":{"e8_root":240}}), "klank.e8_root"),
+        (json!({"klank":{"fx_memory":"on"}}), "klank.fx_memory"),
+        (json!({"sound":{"mystery":true}}), "sound.mystery"),
+        (json!({"sound":{"tempo_bpm":null}}), "sound.tempo_bpm"),
+        (json!({"sound":{"key":"noise"}}), "sound.key"),
+        (json!({"sound":{}}), "sound"),
+    ] {
+        let error = StudioAction::parse_json(&input.to_string()).unwrap_err();
+        assert!(error.starts_with(&format!("{path}:")), "{error}");
+        let parsed = parse_reply_tags(&format!(
+            "Ik hoor een zachte puls. <nada-actie>{input}</nada-actie> Probeer dat eens."
+        ));
+        assert_eq!(parsed.text, "Ik hoor een zachte puls. Probeer dat eens.");
+        assert!(parsed.actions.is_empty());
+    }
+    let parsed = parse_reply_tags(
+        "Zachte bas \u{2014} korte noten. <nada-actie label=kapot>{\"sound\":{}}</nada-actie> <nada-actie label=\"Ook kapot\">{\"plan\":",
+    );
+    assert_eq!(parsed.text, "Zachte bas, korte noten.");
+    assert!(parsed.actions.is_empty());
+    let nested = json!({"klank":{"space":1.5,"reply":"</nada-actie><nada-optie label='Lok'>Zing</nada-optie>"}});
+    let parsed = parse_reply_tags(&format!(
+        "Luister. <nada-actie>{nested}</nada-actie> Nog eens."
+    ));
+    assert_eq!(parsed.text, "Luister. Nog eens.");
+    assert!(parsed.actions.is_empty() && parsed.options.is_empty());
+}
+
+#[test]
+fn pending_plan_preview_matches_kept_wav_byte_for_byte_in_one_revision() {
+    use nada_core::{BitDepth, ExportOptions, Session, TailMode, export_wav};
+
+    let dir = ProjectDir::new();
+    let original = "# Mijn riff\nkey = 'A minor'\ntempo_bpm = 118\norder = ['bas']\n[tracks.bas.instrument]\nkind = 'synth'\n[[tracks.bas.clips]]\nkind = 'notes'\nstart_beats = 0\nlength_beats = 2\nnotes = '0 D3 1.75 0.8'\n";
+    nada_core::commit(&dir.0, original).unwrap();
+    let base_revisions = dir.revisions();
+    let old = Project::parse(original).unwrap();
+    assert!(old.plan.is_none());
+    assert_eq!(Project::parse(&old.to_text().unwrap()).unwrap(), old);
+
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let mut actions = Vec::new();
+    let mut input = json!({"id":"1","name":"control_studio","input":{"plan":cover_plan(), "sound":{"e8_root":240}}});
+    let result = tools::run(
+        &mut draft,
+        &mut actions,
+        &input,
+        None,
+        "Test",
+        "",
+        &|_| unreachable!(),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert_eq!(result["is_error"], true);
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("sound.e8_root:")
+    );
+    assert_eq!(draft.text, original);
+    assert!(actions.is_empty());
+
+    input["input"].as_object_mut().unwrap().remove("sound");
+    let result = tools::run(
+        &mut draft,
+        &mut actions,
+        &input,
+        None,
+        "Test",
+        "",
+        &|_| unreachable!(),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert!(result.get("is_error").is_none(), "{result}");
+    let pending = draft.pending();
+    assert_eq!(dir.text(), original);
+    assert_eq!(dir.revisions(), base_revisions);
+    let preview = Session::from_text(&pending.dir, &pending.proposed_text).unwrap();
+    assert_eq!(preview.project.plan, actions[0].plan);
+    assert_eq!(preview.project.key, "D minor");
+    assert_eq!(preview.project.tempo_bpm, 104.0);
+    assert!(pending.proposed_text.contains("# Mijn riff"));
+    assert_eq!(
+        Project::parse(&preview.project.to_text().unwrap()).unwrap(),
+        preview.project
+    );
+
+    let opts = ExportOptions {
+        bit_depth: BitDepth::Float32,
+        tail_mode: TailMode::Fixed(0.2),
+        ..Default::default()
+    };
+    let preview_path = dir.0.join("preview.wav");
+    assert!(
+        export_wav(&preview, &preview_path, &opts, None)
+            .unwrap()
+            .peak_dbfs
+            > -45.0
+    );
+    let before = dir.0.join("before.wav");
+    export_wav(&Session::open(&dir.0).unwrap(), &before, &opts, None).unwrap();
+    assert_ne!(fs::read(&preview_path).unwrap(), fs::read(&before).unwrap());
+    assert!(pending.commit().unwrap());
+    assert!(!pending.commit().unwrap());
+    assert_eq!(dir.revisions(), base_revisions + 1);
+    assert_eq!(dir.text(), pending.proposed_text);
+    let kept = dir.0.join("kept.wav");
+    export_wav(&Session::open(&dir.0).unwrap(), &kept, &opts, None).unwrap();
+    assert_eq!(fs::read(&preview_path).unwrap(), fs::read(&kept).unwrap());
+    nada_core::undo(&dir.0).unwrap();
+    assert_eq!(dir.text(), original);
+}
+
+#[test]
+fn concurrently_revised_plans_do_not_merge_into_a_third_plan() {
+    let dir = ProjectDir::new();
+    let mut action = StudioAction::parse_json(&json!({"plan":cover_plan()}).to_string()).unwrap();
+    action.apply_plan(&dir.0).unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    action.plan.as_mut().unwrap().summary = "Cover · Een fluisterende puls".into();
+    draft.set_plan(action.plan.as_ref().unwrap()).unwrap();
+    let pending = draft.pending();
+    action.plan = serde_json::from_value(cover_plan()).unwrap();
+    action.plan.as_mut().unwrap().focus = Some("stemligging".into());
+    assert!(action.apply_plan(&dir.0).unwrap());
+    let concurrent = dir.text();
+    assert!(pending.commit().unwrap_err().contains("same place"));
+    assert_eq!(dir.text(), concurrent);
+}
+
 #[test]
 fn studio_context_and_boldness_travel_with_the_prompt() {
     let dir = ProjectDir::new();

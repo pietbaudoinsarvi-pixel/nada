@@ -20,6 +20,9 @@ Nada Shesha — Sounds from another universe
 nada                       (open the studio)
 nada new <dir>
 nada check <dir>
+nada plan <dir|project.toml>
+nada validate-action <action.json>
+nada apply-action <dir|project.toml> <action.json>  (apply a plan and its agreed key/tempo)
 nada describe
 nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
                   [--start <beat>] [--end <beat> | --tail <auto|seconds>]
@@ -307,6 +310,11 @@ fn render(dir: &Path, options: RenderOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn read_action(path: &Path) -> Result<nada_agent::StudioAction, String> {
+    let input = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    nada_agent::StudioAction::parse_json(&input)
+}
+
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let Some(command) = args.next() else {
         return nada_app::launch();
@@ -329,6 +337,21 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                     println!("  {}    {}", device.name, device.id);
                 }
             }
+            return Ok(());
+        }
+        "validate-action" => {
+            let path = args
+                .next()
+                .ok_or("validate-action requires <action.json>")?;
+            if path == "--help" || path == "-h" {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            if args.next().is_some() {
+                return Err("validate-action takes one action file".into());
+            }
+            read_action(Path::new(&path))?;
+            println!("{}", serde_json::json!({"valid":true}));
             return Ok(());
         }
         "songkit" => {
@@ -449,7 +472,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
         | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask"
-        | "sound" => {}
+        | "sound" | "plan" | "apply-action" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -465,11 +488,40 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
         };
     }
-    let dir = PathBuf::from(first);
+    let mut dir = PathBuf::from(first);
+    if matches!(command, "plan" | "apply-action")
+        && !dir.is_dir()
+        && dir
+            .file_name()
+            .is_some_and(|name| name == nada_core::PROJECT_FILE)
+    {
+        dir.pop();
+        if dir.as_os_str().is_empty() {
+            dir.push(".");
+        }
+    }
     match command {
         "render" => return render(&dir, RenderOptions::parse(args)?),
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
+        "apply-action" => {
+            let action = PathBuf::from(args.next().ok_or("apply-action requires <action.json>")?);
+            if args.next().is_some() {
+                return Err("apply-action takes one project and one action file".into());
+            }
+            let action = read_action(&action)?;
+            if action
+                != (nada_agent::StudioAction {
+                    plan: action.plan.clone(),
+                    ..Default::default()
+                })
+            {
+                return Err("apply-action accepts only the plan field".into());
+            }
+            let changed = action.apply_plan(&dir)?;
+            println!("{}", serde_json::json!({"changed":changed}));
+            return Ok(());
+        }
         _ => {}
     }
     if command == "perc" {
@@ -1083,6 +1135,16 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             Ok(())
         }
         "measure" => measure::report(&Session::open(&dir)?),
+        "plan" => {
+            let path = dir.join(nada_core::PROJECT_FILE);
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let project = nada_core::Project::parse(&text)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&project.plan).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         "undo" => nada_core::undo(&dir),
         "redo" => nada_core::redo(&dir),
         _ => unreachable!(),
@@ -1117,6 +1179,50 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn plan_commands_apply_one_revision_and_report_invalid_field_paths() {
+        let temp = TestDir::new("guide-plan");
+        nada_core::new_project(&temp.0).unwrap();
+        let path = temp.0.join(PROJECT_FILE);
+        let action = temp.0.join("action.json");
+        let original = fs::read_to_string(&path).unwrap();
+        let apply = || {
+            run([
+                "apply-action".into(),
+                path.as_os_str().to_owned(),
+                action.as_os_str().to_owned(),
+            ]
+            .into_iter())
+        };
+        let show = || run(["plan".into(), path.as_os_str().to_owned()].into_iter());
+        let validate =
+            || run(["validate-action".into(), action.as_os_str().to_owned()].into_iter());
+        show().unwrap();
+        fs::write(&action, r#"{"plan":{"understood":"Je wilt je refrein lager zingen.","summary":"Zangproef","tempo_bpm":301,"steps":[{"id":"stemligging","title":"Stemligging","task":"Zing de hoogste noot zonder druk.","workform":"voice"}]}}"#).unwrap();
+        assert!(apply().unwrap_err().starts_with("plan.tempo_bpm:"));
+        assert!(validate().unwrap_err().starts_with("plan.tempo_bpm:"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        fs::write(
+            &action,
+            fs::read_to_string(&action).unwrap().replace("301", "104"),
+        )
+        .unwrap();
+        validate().unwrap();
+        apply().unwrap();
+        let applied = fs::read_to_string(&path).unwrap();
+        let project = nada_core::Project::parse(&applied).unwrap();
+        assert_eq!(project.tempo_bpm, 104.0);
+        assert_eq!(
+            project.plan.unwrap().active_step().unwrap().id,
+            "stemligging"
+        );
+        show().unwrap();
+        apply().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), applied);
+        nada_core::undo(&temp.0).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

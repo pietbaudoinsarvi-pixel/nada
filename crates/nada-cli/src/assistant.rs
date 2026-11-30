@@ -59,8 +59,9 @@ pub(super) fn ask(dir: &Path, args: impl Iterator<Item = OsString>) -> Result<()
         },
     )?;
     finalize_cli_ask(dir, outcome.pending, &outcome.studio_actions, args.preview)?;
-    if !outcome.answer.is_empty() {
-        println!("{}", outcome.answer);
+    let answer = nada_agent::parse_reply_tags(&outcome.answer).text;
+    if !answer.is_empty() {
+        println!("{answer}");
     }
     Ok(())
 }

@@ -1,7 +1,8 @@
 use crate::{
-    Event, Result, StudioAction, Update,
+    CockpitAction, Event, Result, StudioAction, Update,
     project::{Draft, Measure, Replacement, SoundOptions, SoundRequest},
 };
+use nada_core::{e8_ontology::ROOT_COUNT, rigs::CraftTimbre, songkits::SongKitId};
 use nada_gen::{GeneratedSound, GenerationRequest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -12,6 +13,51 @@ fn definition(name: &str, description: &str, properties: Value, required: &[&str
         "input_schema": {
             "type": "object", "properties": properties,
             "required": required, "additionalProperties": false,
+        },
+    })
+}
+
+fn plan_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["understood","summary","steps"],
+        "properties":{
+            "understood":{"type":"string","description":"One warm sentence in Dutch about what you understood."},
+            "summary":{"type":"string"},
+            "key":{"type":"string","description":"Only include an agreed key."},
+            "tempo_bpm":{"type":"number","minimum":20,"maximum":300,"description":"Only include an agreed tempo."},
+            "chords":{"type":"array","items":{"type":"string"}},
+            "focus":{"type":"string","description":"ID of the step in focus. Omit to start at the first open step."},
+            "steps":{"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,
+                "required":["id","title","task","workform"],
+                "properties":{
+                    "id":{"type":"string","description":"Stable step slug. Reuse it when revising the step."},
+                    "title":{"type":"string"}, "task":{"type":"string"},
+                    "workform":{"type":"string","enum":["chords","sound","groove","voice","arrangement","field","paint","master","custom"]},
+                    "choice":{"type":"string","description":"The choice already made by the musician. Omit until chosen."},
+                    "skipped":{"type":"boolean"},
+                },
+            }},
+        },
+    })
+}
+
+fn sound_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "properties":{
+            "soul":{"type":"string","description":"A Soul slug, e.g. cannons_hurricane.","enum":SongKitId::ALL.map(SongKitId::slug)},
+            "timbre":{"type":"string","enum":CraftTimbre::ALL.map(CraftTimbre::slug)},
+            "key":{"type":"string","description":"Note and scale, e.g. D minor or F# dorian."},
+            "tempo_bpm":{"type":"number","minimum":20,"maximum":300},
+            "e8_root":{"type":"integer","minimum":0,"maximum":ROOT_COUNT - 1},
+            "fx_memory":{"type":"boolean"}, "fx_erosion":{"type":"boolean"},
+            "fx_mirror":{"type":"boolean"}, "fx_gravity":{"type":"boolean"},
+            "warmth":{"type":"number","minimum":0,"maximum":1},
+            "grit":{"type":"number","minimum":0,"maximum":1},
+            "space":{"type":"number","minimum":0,"maximum":1},
+            "reply":{"type":"string","description":"The musician's answer to send when they choose this audible option."},
         },
     })
 }
@@ -80,6 +126,8 @@ pub(crate) fn definitions() -> Value {
             "control_studio",
             "Control the Nada Shesha DAW interface, workflow, transport, AI mastering, and export directly from Agent Nada. Combine freely with edit_project / write_project / make_sound and a conversational reply in the same turn.",
             json!({
+                "plan": plan_schema(),
+                "sound": sound_schema(),
                 "mode": {"type":"string","enum":["guide","studio","kweek"],"description":"Switch workspace while keeping the arrangement intact."},
                 "view": {"type":"string","enum":["arrangement","field","mixer"],"description":"Switch the Studio main view (Canvas arrangement, Field orbital warp, or Mixer)."},
                 "editor": {"type":"string","enum":["devices","notes","conversation","paint"],"description":"Open a Studio editor tab, or use conversation to open Agent Nada."},
@@ -248,6 +296,9 @@ fn execute(
         )),
         "control_studio" => {
             let (action, summary) = studio_action(input)?;
+            if let Some(plan) = &action.plan {
+                draft.set_plan(plan)?;
+            }
             studio_actions.push(action);
             Ok((
                 format!("Studio control queued: {summary}."),
@@ -259,13 +310,143 @@ fn execute(
 }
 
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
-    let action = parse(input)?;
+    if let Some(plan) = input.get("plan") {
+        check_action_shape(plan, &plan_schema(), "plan")?;
+    }
+    for name in ["sound", "klank"] {
+        if let Some(sound) = input.get(name) {
+            if name == "klank" && input.get("sound").is_some() {
+                return Err("sound: use sound or klank once".into());
+            }
+            check_action_shape(sound, &sound_schema(), name)?;
+        }
+    }
+    let mut action: StudioAction = parse(input)?;
+    if let Some(sound) = action.sound.as_mut() {
+        let field = if input.get("klank").is_some() {
+            "klank"
+        } else {
+            "sound"
+        };
+        validate_cockpit(sound, field)?;
+        // Accept the dashed Soul spelling in actions and send hosts the stable slug.
+        if let Some(soul) = &mut sound.soul {
+            *soul = soul.replace('-', "_");
+        }
+    }
     let summary = validate_studio_action(&action)?;
     Ok((action, summary))
 }
 
+// Check the new nested controls against the tool's own field definitions, keeping
+// the full path that serde_json alone drops when deserializing from a Value.
+fn check_action_shape(value: &Value, schema: &Value, path: &str) -> Result<()> {
+    let kind = schema["type"].as_str().expect("action schema type");
+    let matches = match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "boolean" => value.is_boolean(),
+        _ => unreachable!("action schema type {kind}"),
+    };
+    if !matches {
+        return Err(format!("{path}: expected {kind}"));
+    }
+    if let Some(items) = value.as_array() {
+        for (index, item) in items.iter().enumerate() {
+            check_action_shape(item, &schema["items"], &format!("{path}[{index}]"))?;
+        }
+    }
+    if let Some(object) = value.as_object() {
+        let properties = &schema["properties"];
+        if let Some(required) = schema["required"].as_array() {
+            for name in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(name) {
+                    return Err(format!("{path}.{name}: required field is missing"));
+                }
+            }
+        }
+        for (name, field) in object {
+            let key = if name == "antwoord" && properties.get("reply").is_some() {
+                if object.contains_key("reply") {
+                    return Err(format!("{path}.reply: use reply or antwoord once"));
+                }
+                "reply"
+            } else {
+                name
+            };
+            let spec = properties
+                .get(key)
+                .ok_or_else(|| format!("{path}.{name}: unknown field"))?;
+            check_action_shape(field, spec, &format!("{path}.{name}"))?;
+        }
+    }
+    if let Some(number) = value.as_f64()
+        && let (Some(min), Some(max)) = (schema["minimum"].as_f64(), schema["maximum"].as_f64())
+        && !(min..=max).contains(&number)
+    {
+        return Err(format!("{path}: expected a number in {min}..={max}"));
+    }
+    if let Some(choices) = schema["enum"].as_array() {
+        let dashed_soul = path.ends_with(".soul")
+            && value
+                .as_str()
+                .is_some_and(|slug| choices.contains(&Value::String(slug.replace('-', "_"))));
+        if !choices.contains(value) && !dashed_soul {
+            let allowed = choices
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("{path}: choose one of {allowed}"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cockpit(sound: &CockpitAction, path: &str) -> Result<()> {
+    if *sound == CockpitAction::default() {
+        return Err(format!(
+            "{path}: provide at least one cockpit control or reply"
+        ));
+    }
+    if let Some(key) = &sound.key {
+        let mut words = key.split_whitespace();
+        let valid_tonic = words.next().is_some_and(|note| {
+            matches!(note.as_bytes(), [b'A'..=b'G'] | [b'A'..=b'G', b'#' | b'b'])
+        });
+        let mode = words.next().map(str::to_ascii_lowercase);
+        if !valid_tonic
+            || !matches!(
+                mode.as_deref(),
+                None | Some("major" | "minor" | "aeolian" | "dorian" | "phrygian" | "mixolydian")
+            )
+            || words.next().is_some()
+        {
+            return Err(format!(
+                "{path}.key: expected a musical key such as D minor"
+            ));
+        }
+    }
+    if let Some(reply) = &sound.reply
+        && (reply.trim().is_empty() || reply.contains('\u{2014}'))
+    {
+        return Err(format!("{path}.reply: use nonempty text without em dashes"));
+    }
+    Ok(())
+}
+
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
+    if let Some(plan) = &action.plan {
+        plan.validate()?;
+        parts.push("plan".into());
+    }
+    if action.sound.is_some() {
+        parts.push("sound".into());
+    }
     if let Some(mode) = &action.mode {
         if !matches!(mode.as_str(), "guide" | "studio" | "kweek") {
             return Err("mode must be 'guide', 'studio', or 'kweek'.".into());

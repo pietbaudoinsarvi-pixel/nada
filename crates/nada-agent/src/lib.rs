@@ -14,9 +14,10 @@ pub use nada_gen::{Provider as SoundProvider, generate as generate_sound};
 pub use project::{PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest};
 pub use providers::resolve as resolve_provider;
 pub use providers::{AssistantProvider, AssistantProvider as Provider, available_models};
-pub use reply::{ChatOption, ParsedReply, ProposedAction, parse_reply_tags};
+pub use reply::{ChatOption, CockpitAction, ParsedReply, ProposedAction, parse_reply_tags};
 
 use messages::Messages;
+use nada_core::{GuidePlan, Project};
 use nada_gen::{GeneratedSound, GenerationRequest};
 use project::Draft;
 use serde::Deserialize;
@@ -102,6 +103,11 @@ impl Default for Usage {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudioAction {
+    /// Replace the piece's Guide plan as a whole.
+    pub plan: Option<GuidePlan>,
+    /// Audition or set cockpit controls and optionally send the musician's answer.
+    #[serde(alias = "klank")]
+    pub sound: Option<CockpitAction>,
     /// Switch between `"guide"`, `"studio"` and `"kweek"`.
     pub mode: Option<String>,
     /// Switch the Studio main view: `"arrangement"`, `"field"`, or `"mixer"`.
@@ -245,6 +251,7 @@ pub struct StudioContext {
     pub surface: Option<String>,
     pub kweek_ground: Option<String>,
     pub story: Option<String>,
+    pub plan: Option<GuidePlan>,
     pub hovered_title: Option<String>,
     pub hovered_body: Option<String>,
     pub selected_device: Option<String>,
@@ -278,8 +285,19 @@ pub struct Direction {
 impl Direction {
     /// The text that travels with the prompt, or None when there is nothing to add.
     fn brief(&self) -> Option<String> {
+        self.brief_with_plan(None)
+    }
+
+    fn brief_with_plan(&self, project_plan: Option<&GuidePlan>) -> Option<String> {
         let studio = &self.studio;
         let mut lines = Vec::new();
+        if let Some(plan) = project_plan.or(studio.plan.as_ref())
+            && let Ok(plan) = serde_json::to_string(plan)
+        {
+            lines.push(format!(
+                "Current GuidePlan (keep the musician's agreed choices): {plan}"
+            ));
+        }
         if let Some(surface) = &studio.surface {
             lines.push(format!("Active workspace: {surface}"));
         }
@@ -593,7 +611,14 @@ impl Conversation {
         let mut messages = self.messages.clone();
         condense(&mut messages);
         let mut content = vec![json!({"type":"text","text":format!("{SNAPSHOT}{}", draft.text)})];
-        if let Some(brief) = direction.brief() {
+        let project_plan = Project::parse(&draft.text)
+            .ok()
+            .and_then(|project| project.plan);
+        let brief = match project_plan.as_ref() {
+            Some(plan) => direction.brief_with_plan(Some(plan)),
+            None => direction.brief(),
+        };
+        if let Some(brief) = brief {
             content.push(json!({"type":"text","text":brief}));
         }
         content.push(json!({"type":"text","text":prompt}));

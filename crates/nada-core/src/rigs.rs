@@ -393,6 +393,29 @@ impl CraftTimbre {
         Self::KalaWaterIce,
         Self::AlienShesha,
     ];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::WoodStrings => "wood_strings",
+            Self::WarmTubeGuitar => "warm_tube_guitar",
+            Self::DrivenStrings => "driven_strings",
+            Self::BambooAir => "bamboo_air",
+            Self::GlassBell => "glass_bell",
+            Self::AnalogBody => "analog_body",
+            Self::OrganicVoice => "organic_voice",
+            Self::ShamisenPluck => "shamisen_pluck",
+            Self::WarmBass => "warm_bass",
+            Self::ThroatChoir => "throat_choir",
+            Self::VaporBrass => "vapor_brass",
+            Self::FeltPiano => "felt_piano",
+            Self::ElectricBow => "electric_bow",
+            Self::SubOrgan => "sub_organ",
+            Self::KalaTabla => "kala_tabla",
+            Self::KalaBronze => "kala_bronze",
+            Self::KalaWaterIce => "kala_water_ice",
+            Self::AlienShesha => "alien_shesha",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1268,6 +1291,7 @@ fn crafted_chimera(
 
 /// Build a playable eight-beat part in the current key. For a sample weave,
 /// an absent or unregistered sample name selects the built-in acoustic carrier.
+/// A Soul shapes the sound and gesture without changing the project's key or tempo.
 pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> String {
     build_crafted_part(project, spec, None)
 }
@@ -2284,6 +2308,52 @@ pub fn add_neural_percussion_ensemble(
 mod tests {
     use super::*;
     use crate::project::Sound;
+
+    #[test]
+    fn hurricane_soul_keeps_the_agreed_key_and_tempo_and_renders() {
+        use crate::songkits::{SongKitId, blend_essences, drape_songkit_essence};
+        use std::path::Path;
+
+        let mut project = Project {
+            key: "D minor".into(),
+            tempo_bpm: 104.0,
+            ..Project::default()
+        };
+        let soul = SongKitId::CannonsHurricane;
+        let mut undraped = project.clone();
+        let spec = SoundCraftSpec {
+            soul: Some(soul),
+            e8_root: Some(112),
+            ..SoundCraftSpec::default()
+        };
+        let part = build_crafted_track(&mut project, &spec);
+        assert!(project.tracks[&part].fx.iter().any(|fx| fx.kind == "e8"));
+        let undraped_part = build_crafted_track(&mut undraped, &SoundCraftSpec::default());
+        let (Clip::Notes(clip), Clip::Notes(plain_clip)) = (
+            &project.tracks[&part].clips[0],
+            &undraped.tracks[&undraped_part].clips[0],
+        ) else {
+            panic!("expected a pitched phrase");
+        };
+        assert_eq!(clip.notes, plain_clip.notes);
+        assert_ne!(clip.start_beats, plain_clip.start_beats);
+        assert_eq!(
+            crate::project::parse_tuned_notes(&clip.notes).unwrap()[0].pitch % 12,
+            2
+        );
+
+        let essence = blend_essences(&[(soul, 1.0)]).unwrap();
+        let draped = drape_songkit_essence(&undraped, &essence, 1.0, &BTreeMap::new()).unwrap();
+        for candidate in [project, draped] {
+            assert_eq!(candidate.key, "D minor");
+            assert_eq!(candidate.tempo_bpm, 104.0);
+            let mut engine = crate::Engine::prepare(&candidate, Path::new("."), None).unwrap();
+            let mut frames = vec![[0.0; 2]; crate::SAMPLE_RATE as usize];
+            engine.render(&mut frames);
+            assert!(frames.iter().flatten().all(|sample| sample.is_finite()));
+            assert!(frames.iter().flatten().any(|sample| sample.abs() > 0.002));
+        }
+    }
 
     #[test]
     fn emo_rig_feedback_dies_after_transport_stops() {

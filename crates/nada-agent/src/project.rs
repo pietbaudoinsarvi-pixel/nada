@@ -1,5 +1,7 @@
 use crate::{Result, diff::ProjectDiff};
-use nada_core::{PROJECT_FILE, Session, commit_if_current, measure::Measurements};
+use nada_core::{
+    GuidePlan, PROJECT_FILE, Project, Session, commit_if_current, measure::Measurements,
+};
 use nada_gen::{
     AnalysisHints, GeneratedSound, GenerationOptions, GenerationRequest, Provider, Shape,
 };
@@ -47,6 +49,34 @@ impl<'a> Draft<'a> {
         self.set_text(text)?;
         self.wrote_full_project = true;
         Ok(())
+    }
+
+    pub fn set_plan(&mut self, plan: &GuidePlan) -> Result<()> {
+        let project = Project::parse(&self.text)?;
+        let replace_plan = project.plan.as_ref() != Some(plan);
+        let key = plan.key.as_ref().filter(|key| **key != project.key);
+        let tempo = plan.tempo_bpm.filter(|bpm| *bpm != project.tempo_bpm);
+        if !replace_plan && key.is_none() && tempo.is_none() {
+            return Ok(());
+        }
+        let mut document = self
+            .text
+            .parse::<DocumentMut>()
+            .map_err(|error| error.to_string())?;
+        if replace_plan {
+            let encoded = plan
+                .to_text()?
+                .parse::<DocumentMut>()
+                .map_err(|error| error.to_string())?;
+            document["plan"] = crate::diff::fresh_item(&Item::Table(encoded.into_table()));
+        }
+        if let Some(key) = key {
+            document["key"] = value(key.as_str());
+        }
+        if let Some(tempo) = tempo {
+            document["tempo_bpm"] = value(tempo);
+        }
+        self.set_text(document.to_string())
     }
 
     pub fn edit(&mut self, replacements: Vec<Replacement>) -> Result<()> {

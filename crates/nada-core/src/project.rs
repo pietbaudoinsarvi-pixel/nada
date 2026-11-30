@@ -14,8 +14,9 @@ pub use reference::describe;
 /// Declare the readable and writable field names, their types, and their defaults together.
 /// Each field is decoded independently so a model gets all corrections in one response.
 macro_rules! record {
-    ($name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty = $default:expr, $required:literal;)* }) => {
+    ($(#[$record_attr:meta])* $name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty = $default:expr, $required:literal;)* }) => {
         #[derive(Clone, Debug, PartialEq, Serialize)]
+        $(#[$record_attr])*
         pub struct $name { $($(#[$attr])* pub $field: $ty,)* }
         impl Default for $name {
             fn default() -> Self { Self { $($field: $default,)* } }
@@ -33,6 +34,9 @@ macro_rules! record {
         }
     }
 }
+
+mod plan;
+pub use plan::{GuidePlan, PlanStep, PlanWorkform};
 
 fn is_zero_f64(x: &f64) -> bool {
     *x == 0.0
@@ -95,6 +99,8 @@ record!(Project {
     key: String = String::new(), false;
     #[serde(skip_serializing_if = "Option::is_none")]
     story: Option<String> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<GuidePlan> = None, false;
     #[serde(skip_serializing_if = "is_one_f64")]
     light: f64 = 1.0, false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]

@@ -389,6 +389,11 @@ impl Project {
     }
 
     pub(super) fn problems(&self, errors: &mut Vec<String>) {
+        if let Some(plan) = &self.plan
+            && let Err(error) = plan.validate()
+        {
+            errors.push(error);
+        }
         if !(1.0..=999.).contains(&self.tempo_bpm) {
             errors.push("tempo_bpm: expected a number in 1..999 BPM".into());
         }

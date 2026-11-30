@@ -1,4 +1,41 @@
 use crate::StudioAction;
+use serde::Deserialize;
+
+/// A set of cockpit controls to audition together, with an optional answer to send.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CockpitAction {
+    pub soul: Option<String>,
+    pub timbre: Option<String>,
+    pub key: Option<String>,
+    pub tempo_bpm: Option<f64>,
+    pub e8_root: Option<u8>,
+    pub fx_memory: Option<bool>,
+    pub fx_erosion: Option<bool>,
+    pub fx_mirror: Option<bool>,
+    pub fx_gravity: Option<bool>,
+    pub warmth: Option<f64>,
+    pub grit: Option<f64>,
+    pub space: Option<f64>,
+    #[serde(alias = "antwoord")]
+    pub reply: Option<String>,
+}
+
+impl StudioAction {
+    /// Decode and validate the same action accepted by `control_studio` and reply tags.
+    pub fn parse_json(input: &str) -> crate::Result<Self> {
+        let input = serde_json::from_str(input).map_err(|error| format!("action: {error}"))?;
+        crate::tools::studio_action(&input).map(|(action, _)| action)
+    }
+
+    /// Commit the plan and its explicit musical agreements as one project revision.
+    pub fn apply_plan(&self, dir: &std::path::Path) -> crate::Result<bool> {
+        let plan = self.plan.as_ref().ok_or("plan: expected a GuidePlan")?;
+        let mut draft = crate::project::Draft::open(dir)?;
+        draft.set_plan(plan)?;
+        draft.commit()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatOption {
@@ -23,7 +60,7 @@ pub struct ParsedReply {
 pub fn parse_reply_tags(raw: &str) -> ParsedReply {
     if !raw.contains('<') {
         return ParsedReply {
-            text: raw.trim().to_owned(),
+            text: plain_text(raw.trim()),
             ..Default::default()
         };
     }
@@ -41,44 +78,52 @@ pub fn parse_reply_tags(raw: &str) -> ParsedReply {
         }) else {
             continue;
         };
-        let Some((body_at, label)) = opening(raw, attributes) else {
-            continue;
+        let valid_open = opening(raw, attributes);
+        let (body_at, label) = match valid_open {
+            Some(opening) => opening,
+            None if name == "nada-actie" => (attributes, ""),
+            None => continue,
         };
         let closing = format!("</{name}");
-        let Some((end, after)) = lower[body_at..]
-            .match_indices(&closing)
-            .find_map(|(at, tag)| {
-                let end = body_at + at;
-                let rest = &lower[end + tag.len()..];
-                rest.trim_start()
-                    .starts_with('>')
-                    .then(|| (end, lower.len() - rest.trim_start().len() + 1))
-            })
-        else {
+        let is_action = name == "nada-actie";
+        let Some((end, after)) = closing_tag(
+            &lower[body_at..],
+            &closing,
+            is_action && valid_open.is_some(),
+        ) else {
+            if is_action {
+                // An unfinished action has no safe boundary for its JSON payload.
+                parsed.text.push_str(&raw[copied..start]);
+                copied = raw.len();
+                break;
+            }
             continue;
         };
+        let (end, after) = (body_at + end, body_at + after);
         let body = raw[body_at..end].trim();
-        let action = if name == "nada-actie" {
-            serde_json::from_str(body)
-                .ok()
-                .and_then(|input| crate::tools::studio_action(&input).ok())
-                .map(|(action, _)| action)
+        let action = if is_action && valid_open.is_some() {
+            StudioAction::parse_json(body).ok()
         } else {
             None
         };
         // Let a following well-formed chip survive a missing closing tag.
-        if action.is_none() && lower[body_at..end].contains("<nada-") {
+        if !is_action && lower[body_at..end].contains("<nada-") {
             continue;
         }
-        if !label.is_empty() && !body.is_empty() {
-            if name == "nada-optie" {
-                parsed.options.push(ChatOption {
-                    label: label.into(),
-                    prompt: body.into(),
-                });
-            } else if let Some(action) = action {
+        if name == "nada-optie" && !label.is_empty() && !body.is_empty() {
+            parsed.options.push(ChatOption {
+                label: plain_text(label),
+                prompt: plain_text(body),
+            });
+        } else if let Some(action) = action {
+            let label = if label.is_empty() && action.plan.is_some() {
+                "Zet mijn plan klaar"
+            } else {
+                label
+            };
+            if !label.is_empty() {
                 parsed.actions.push(ProposedAction {
-                    label: label.into(),
+                    label: plain_text(label),
                     action,
                 });
             }
@@ -106,11 +151,41 @@ pub fn parse_reply_tags(raw: &str) -> ParsedReply {
     while parsed.text.contains("\n\n\n") {
         parsed.text = parsed.text.replace("\n\n\n", "\n\n");
     }
+    parsed.text = plain_text(&parsed.text);
     parsed
+}
+
+fn closing_tag(body: &str, closing: &str, json: bool) -> Option<(usize, usize)> {
+    let mut bytes = body.bytes().enumerate();
+    let mut quoted = false;
+    while let Some((at, byte)) = bytes.next() {
+        match byte {
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'"' if json => quoted = !quoted,
+            b'<' if !quoted => {
+                if let Some(rest) = body[at..].strip_prefix(closing).map(str::trim_start)
+                    && rest.starts_with('>')
+                {
+                    return Some((at, body.len() - rest.len() + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn plain_text(text: &str) -> String {
+    text.replace(" \u{2014} ", ", ").replace('\u{2014}', " ")
 }
 
 fn opening(raw: &str, attributes: usize) -> Option<(usize, &str)> {
     let start = raw[attributes..].trim_start();
+    if let Some(body) = start.strip_prefix('>') {
+        return Some((raw.len() - body.len(), ""));
+    }
     let attr = start.get(..5)?;
     if !attr.eq_ignore_ascii_case("label") {
         return None;
