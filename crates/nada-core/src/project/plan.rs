@@ -19,6 +19,21 @@ record!(
         steps: Vec<PlanStep> = Vec::new(), true;
         #[serde(skip_serializing_if = "Option::is_none")]
         focus: Option<String> = None, false;
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        roles: Vec<PartRole> = Vec::new(), false;
+    }
+);
+
+record!(
+    /// A musical part. Its sound lives on the linked project track.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    PartRole {
+        id: String = String::new(), true;
+        name: String = String::new(), true;
+        job: String = String::new(), true;
+        #[serde(skip_serializing_if = "Option::is_none")]
+        track: Option<String> = None, false;
     }
 );
 
@@ -30,6 +45,8 @@ record!(
         title: String = String::new(), true;
         task: String = String::new(), true;
         workform: PlanWorkform = PlanWorkform::Custom, true;
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String> = None, false;
         #[serde(skip_serializing_if = "Option::is_none")]
         choice: Option<String> = None, false;
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -89,6 +106,24 @@ impl GuidePlan {
         if self.steps.is_empty() {
             return Err("plan.steps: voeg minstens één stap toe".into());
         }
+        let mut role_ids = BTreeSet::new();
+        for (i, role) in self.roles.iter().enumerate() {
+            if role.id.is_empty()
+                || !role
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err(format!(
+                    "plan.roles[{i}].id: gebruik letters A tot Z, cijfers, _ of -"
+                ));
+            }
+            if !role_ids.insert(role.id.as_str()) {
+                return Err(format!("plan.roles[{i}].id: dit id is al in gebruik"));
+            }
+            check_text(&format!("plan.roles[{i}].name"), &role.name)?;
+            check_text(&format!("plan.roles[{i}].job"), &role.job)?;
+        }
         let mut ids = BTreeSet::new();
         for (i, step) in self.steps.iter().enumerate() {
             if step.id.trim().is_empty() {
@@ -99,6 +134,15 @@ impl GuidePlan {
             }
             check_text(&format!("plan.steps[{i}].title"), &step.title)?;
             check_text(&format!("plan.steps[{i}].task"), &step.task)?;
+            if step
+                .role
+                .as_deref()
+                .is_some_and(|id| !role_ids.contains(id))
+            {
+                return Err(format!(
+                    "plan.steps[{i}].role: kies het id van een partij in dit plan"
+                ));
+            }
             if let Some(choice) = &step.choice {
                 check_text(&format!("plan.steps[{i}].choice"), choice)?;
             }
@@ -137,6 +181,79 @@ fn check_text(path: &str, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::Project;
+
+    const OLD_PLAN: &str = r#"understood = "Je wilt een zachte puls onder je stem."
+summary = "Zang en bas"
+
+[[steps]]
+id = "baspartij"
+title = "Baspartij"
+task = "Laat de bas net na de kick inzetten."
+workform = "sound"
+"#;
+
+    const ROLES: &str = r#"
+[[roles]]
+id = "bas"
+name = "Bas"
+job = "Draagt de grond, laag en hypnotisch."
+track = "fluwelen_bas"
+
+[[roles]]
+id = "tegenstem"
+name = "Tegenstem"
+job = "Vult de rust tussen de zangregels."
+"#;
+
+    #[test]
+    fn old_guide_plan_round_trips_without_new_fields() {
+        let plan: GuidePlan = toml::from_str(OLD_PLAN).unwrap();
+        assert_eq!(plan.to_text().unwrap(), OLD_PLAN);
+        let json = serde_json::to_value(&plan).unwrap();
+        assert!(json.get("roles").is_none());
+        assert!(json["steps"][0].get("role").is_none());
+        assert_eq!(serde_json::from_value::<GuidePlan>(json).unwrap(), plan);
+    }
+
+    #[test]
+    fn roles_and_step_links_round_trip_through_project_toml_and_json() {
+        let source = format!("{OLD_PLAN}role = \"bas\"\n{ROLES}");
+        let plan: GuidePlan = toml::from_str(&source).unwrap();
+        let json = serde_json::to_value(&plan).unwrap();
+        assert_eq!(json["roles"][0]["track"], "fluwelen_bas");
+        assert!(json["roles"][1].get("track").is_none());
+        assert_eq!(json["steps"][0]["role"], "bas");
+        assert_eq!(serde_json::from_value::<GuidePlan>(json).unwrap(), plan);
+        assert_eq!(
+            toml::from_str::<GuidePlan>(&plan.to_text().unwrap()).unwrap(),
+            plan
+        );
+
+        let project = Project {
+            plan: Some(plan),
+            ..Project::default()
+        };
+        assert_eq!(
+            Project::parse(&project.to_text().unwrap()).unwrap(),
+            project
+        );
+    }
+
+    #[test]
+    fn invalid_role_records_and_step_links_report_exact_paths() {
+        let source = format!("{OLD_PLAN}role = \"bas\"\n{ROLES}");
+        for (from, to, path) in [
+            ("role = \"bas\"", "role = \"gitaar\"", "plan.steps[0].role"),
+            ("id = \"tegenstem\"", "id = \"bas\"", "plan.roles[1].id"),
+            ("id = \"tegenstem\"", "id = \" \"", "plan.roles[1].id"),
+            ("name = \"Bas\"", "name = \" \"", "plan.roles[0].name"),
+            ("Vult de rust", "Vult \u{2014} de rust", "plan.roles[1].job"),
+        ] {
+            let plan: GuidePlan = toml::from_str(&source.replace(from, to)).unwrap();
+            let error = plan.validate().unwrap_err();
+            assert!(error.starts_with(&format!("{path}:")), "{error}");
+        }
+    }
 
     #[test]
     fn project_rejects_invalid_plan_toml_at_the_field() {

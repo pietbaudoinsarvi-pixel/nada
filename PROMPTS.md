@@ -1318,6 +1318,10 @@ en dit is niet goed zo ik stelde me guide meer voor als een chat waarbij het cha
 
 Ik denk dat je eerst uit de modus moet kiezen van de drie en dan pas kan chatten in de studiomodus hoef je nmlk helemaal niet van tevoren te zeggen wat je gaat maken
 
+### 193
+
+Maar dat er zo weinig knoppen zijn betekend misschien gewoon dat onze klankgenerator nog niet volwassen is. Die kan je evt ook verder ontwikkelen en ik mis al die superleipe klanken die je allemaal had bedacht we hadden er zoveel! allemaal materialen enzo die niet bestonden waar zijn die dan ik zag alleen een orgeltje hier etc het moeten denk ik dropdown menus worden en veel meer ga helemaal los maar hou het super high quality doe per sound research enzo en waar is die gesamplede neural midwest emo heen die zag ik ook niet. HEt moet anders maar ik weet zelf ook even niet hoe
+
 ### 174 — 29 november 2026
 
 Implement this exact architectural, UX, and visual upgrade cleanly across Nada Shesha (all plain Dutch UI, NEVER mention the painter's personal name anywhere, keep all tests green and 0 clippy warnings):

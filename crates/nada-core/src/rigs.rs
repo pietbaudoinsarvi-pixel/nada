@@ -464,6 +464,12 @@ pub struct SoundCraftSpec {
     pub timbre: CraftTimbre,
     pub warmth: f64,
     pub grit: f64,
+    /// Filter position relative to the timbre's original cutoff.
+    pub filter_cutoff: f64,
+    /// Resonance relative to the timbre's original filter Q.
+    pub filter_resonance: f64,
+    /// Envelope attack on timbres with a controllable note envelope.
+    pub attack: f64,
     pub bridge_contact: f64,
     pub depth: f64,
     pub rhythm: CraftRhythm,
@@ -488,12 +494,19 @@ pub struct SoundCraftSpec {
     pub vocal_melody: Vec<TunedNote>,
 }
 
+const CRAFT_CUTOFF: f64 = 0.72;
+const CRAFT_RESONANCE: f64 = 0.24;
+const CRAFT_ATTACK: f64 = 0.18;
+
 impl Default for SoundCraftSpec {
     fn default() -> Self {
         Self {
             timbre: CraftTimbre::default(),
             warmth: 0.65,
             grit: 0.15,
+            filter_cutoff: CRAFT_CUTOFF,
+            filter_resonance: CRAFT_RESONANCE,
+            attack: CRAFT_ATTACK,
             bridge_contact: 0.35,
             depth: 0.25,
             rhythm: CraftRhythm::default(),
@@ -1301,6 +1314,66 @@ pub fn build_crafted_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u
     build_crafted_part(project, spec, Some(pitch.min(127)))
 }
 
+fn shape_crafted_instrument(instrument: &mut Device, fx: &mut Vec<Device>, spec: &SoundCraftSpec) {
+    let delta = |value: f64, neutral| {
+        if value.is_finite() {
+            unit(value) - neutral
+        } else {
+            0.0
+        }
+    };
+    let cutoff_delta = delta(spec.filter_cutoff, CRAFT_CUTOFF);
+    let resonance_delta = delta(spec.filter_resonance, CRAFT_RESONANCE);
+    let attack_delta = delta(spec.attack, CRAFT_ATTACK);
+    if cutoff_delta == 0.0 && resonance_delta == 0.0 && attack_delta == 0.0 {
+        return;
+    }
+
+    let params = crate::devices::spec(&instrument.kind)
+        .expect("crafted instrument kind")
+        .params;
+    let param = |name| params.iter().find(|p| p.name == name);
+    let cutoff = param("cutoff_hz");
+    let resonance = param("resonance");
+    let base = |instrument: &Device, p: &crate::devices::Param| {
+        instrument.params.get(p.name).map_or(p.default, |value| {
+            value.value(p).expect("crafted knob value")
+        })
+    };
+    let cutoff_hz =
+        cutoff.map_or(8000.0, |p| base(instrument, p)) * 2.0_f64.powf(8.0 * cutoff_delta);
+    let filter_q = resonance.map_or(0.707, |p| base(instrument, p)) + 2.0 * resonance_delta;
+    if let Some(p) = cutoff.filter(|_| cutoff_delta != 0.0) {
+        instrument.params.insert(
+            p.name.into(),
+            Setting::Number(cutoff_hz.clamp(p.min, p.max)),
+        );
+    }
+    if let Some(p) = resonance.filter(|_| resonance_delta != 0.0) {
+        instrument
+            .params
+            .insert(p.name.into(), Setting::Number(filter_q.clamp(p.min, p.max)));
+    }
+    if let Some(p) = param("attack_ms").filter(|_| attack_delta != 0.0) {
+        let attack_ms = (base(instrument, p) + 1.0) * 2.0_f64.powf(4.0 * attack_delta) - 1.0;
+        instrument.params.insert(
+            p.name.into(),
+            Setting::Number(attack_ms.clamp(p.min, p.max.min(800.0))),
+        );
+    }
+    if (cutoff.is_none() && cutoff_delta != 0.0) || (resonance.is_none() && resonance_delta != 0.0)
+    {
+        fx.push(device(
+            "filter",
+            &[
+                ("cutoff_hz", cutoff_hz.clamp(20.0, 22000.0)),
+                ("resonance", filter_q.max(0.5)),
+            ],
+            &[],
+        ));
+    }
+}
+
 fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option<u8>) -> String {
     use CraftTimbre::*;
 
@@ -1350,7 +1423,7 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
             0.13 * contact + body,
         ));
     }
-    let (name, instrument) = match spec.timbre {
+    let (name, mut instrument) = match spec.timbre {
         WoodStrings | WarmTubeGuitar | DrivenStrings => {
             let driven = spec.timbre == DrivenStrings;
             if spec.timbre != WoodStrings {
@@ -1671,6 +1744,7 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
             )
         }
     };
+    shape_crafted_instrument(&mut instrument, &mut fx, spec);
     fx.push(device(
         "reverb",
         &[
@@ -2381,6 +2455,103 @@ mod tests {
             engine.render_transport(&mut block, false);
             let peak = block.iter().flatten().map(|x| x.abs()).fold(0.0, f32::max);
             assert!(peak < 1e-3, "{style:?} tail peak {peak}");
+        }
+    }
+
+    #[test]
+    fn crafted_filter_and_attack_controls_shape_the_same_phrase_and_pad() {
+        let defaults = SoundCraftSpec::default();
+        assert_eq!(
+            (
+                defaults.filter_cutoff,
+                defaults.filter_resonance,
+                defaults.attack
+            ),
+            (0.72, 0.24, 0.18)
+        );
+
+        let mut project = Project::default();
+        let mut spec = SoundCraftSpec {
+            timbre: CraftTimbre::AnalogBody,
+            ..defaults.clone()
+        };
+        let base = build_crafted_track(&mut project, &spec);
+        let original = project.tracks[&base].instrument.as_ref().unwrap();
+        assert_eq!(original.params["attack_ms"], Setting::Number(23.0));
+        assert!(!original.params.contains_key("resonance"));
+
+        let render = |spec: &SoundCraftSpec, pitch| {
+            let mut project = Project::default();
+            let name = match pitch {
+                Some(pitch) => build_crafted_note(&mut project, spec, pitch),
+                None => build_crafted_track(&mut project, spec),
+            };
+            let mut engine =
+                crate::Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+            let mut audio = vec![[0.0; 2]; crate::SAMPLE_RATE as usize / 2];
+            engine.render(&mut audio);
+            assert!(
+                audio
+                    .iter()
+                    .flatten()
+                    .all(|x| x.is_finite() && x.abs() < 0.9)
+            );
+            assert!(audio.iter().flatten().any(|x| x.abs() > 0.002));
+            (
+                project.tracks.remove(&name).unwrap().instrument.unwrap(),
+                audio,
+            )
+        };
+        let (_, before) = render(&spec, Some(62));
+        spec.filter_cutoff = 0.56;
+        spec.filter_resonance = 0.75;
+        spec.attack = 0.64;
+        let (pad, after) = render(&spec, Some(62));
+        assert_ne!(before, after);
+        assert_eq!(pad, render(&spec, None).0);
+        for (knob, increasing) in [
+            ("cutoff_hz", false),
+            ("resonance", true),
+            ("attack_ms", true),
+        ] {
+            let definition = crate::devices::spec("synth")
+                .unwrap()
+                .params
+                .iter()
+                .find(|p| p.name == knob)
+                .unwrap();
+            let before = original
+                .params
+                .get(knob)
+                .map_or(definition.default, |p| p.value(definition).unwrap());
+            let after = pad.params[knob].value(definition).unwrap();
+            assert!(
+                if increasing {
+                    after > before
+                } else {
+                    after < before
+                },
+                "{knob}: {before} to {after}"
+            );
+        }
+
+        for timbre in CraftTimbre::ALL {
+            for value in [f64::NAN, -1.0, 2.0] {
+                let mut project = Project::default();
+                build_crafted_track(
+                    &mut project,
+                    &SoundCraftSpec {
+                        timbre,
+                        filter_cutoff: value,
+                        filter_resonance: value,
+                        attack: value,
+                        ..defaults.clone()
+                    },
+                );
+                project
+                    .validate()
+                    .unwrap_or_else(|error| panic!("{timbre:?} at {value}: {error}"));
+            }
         }
     }
 

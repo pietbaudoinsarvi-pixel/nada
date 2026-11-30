@@ -36,7 +36,7 @@ macro_rules! record {
 }
 
 mod plan;
-pub use plan::{GuidePlan, PlanStep, PlanWorkform};
+pub use plan::{GuidePlan, PartRole, PlanStep, PlanWorkform};
 
 fn is_zero_f64(x: &f64) -> bool {
     *x == 0.0

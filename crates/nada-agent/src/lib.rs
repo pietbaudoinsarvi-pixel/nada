@@ -14,7 +14,9 @@ pub use nada_gen::{Provider as SoundProvider, generate as generate_sound};
 pub use project::{PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest};
 pub use providers::resolve as resolve_provider;
 pub use providers::{AssistantProvider, AssistantProvider as Provider, available_models};
-pub use reply::{ChatOption, CockpitAction, ParsedReply, ProposedAction, parse_reply_tags};
+pub use reply::{
+    ChatOption, CockpitAction, GuideModule, ParsedReply, ProposedAction, parse_reply_tags,
+};
 
 use messages::Messages;
 use nada_core::{GuidePlan, Project};
@@ -105,6 +107,8 @@ impl Default for Usage {
 pub struct StudioAction {
     /// Replace the piece's Guide plan as a whole.
     pub plan: Option<GuidePlan>,
+    /// Offer one interactive Guide workform.
+    pub module: Option<GuideModule>,
     /// Audition or set cockpit controls and optionally send the musician's answer.
     #[serde(alias = "klank")]
     pub sound: Option<CockpitAction>,
@@ -251,6 +255,7 @@ pub struct StudioContext {
     pub surface: Option<String>,
     pub kweek_ground: Option<String>,
     pub story: Option<String>,
+    /// The current Guide plan, including part roles and linked project tracks.
     pub plan: Option<GuidePlan>,
     pub hovered_title: Option<String>,
     pub hovered_body: Option<String>,
@@ -614,6 +619,11 @@ impl Conversation {
         let project_plan = Project::parse(&draft.text)
             .ok()
             .and_then(|project| project.plan);
+        let context_plan = direction
+            .studio
+            .plan
+            .as_ref()
+            .filter(|_| project_plan.is_none());
         let brief = match project_plan.as_ref() {
             Some(plan) => direction.brief_with_plan(Some(plan)),
             None => direction.brief(),
@@ -628,7 +638,7 @@ impl Conversation {
         let mut studio_actions = Vec::new();
         let response = (|| {
             loop {
-                let turn = api.turn(
+                let mut turn = api.turn(
                     self.session_id,
                     &system,
                     &tools,
@@ -658,6 +668,7 @@ impl Conversation {
                                 results.push(tools::run(
                                     &mut draft,
                                     &mut studio_actions,
+                                    context_plan,
                                     block,
                                     error.as_deref(),
                                     label,
@@ -677,16 +688,18 @@ impl Conversation {
                     }
                     "end_turn" => {
                         check_cancel(cancel)?;
-                        let answer = messages::redact(
-                            &turn
-                                .content
-                                .iter()
-                                .filter(|block| block["type"] == "text")
-                                .filter_map(|block| block["text"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                            &api.key,
-                        );
+                        let current_plan = std::cell::OnceCell::new();
+                        let answer = reply::finish_reply_text(&mut turn.content, || {
+                            current_plan
+                                .get_or_init(|| {
+                                    Project::parse(&draft.text)
+                                        .ok()
+                                        .and_then(|project| project.plan)
+                                })
+                                .as_ref()
+                                .or(context_plan)
+                        });
+                        let answer = messages::redact(&answer, &api.key);
                         let (committed, pending) = if direction.preview_only && draft.changed() {
                             (false, Some(Box::new(draft.pending())))
                         } else {

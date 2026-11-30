@@ -997,6 +997,7 @@ fn make_sound_accepts_fal_and_lyria_controls() {
         let result = crate::tools::run(
             &mut draft,
             &mut actions,
+            None,
             &json!({"id":"test","name":"make_sound","input":input}),
             None,
             "Claude",
@@ -1782,6 +1783,119 @@ fn cover_plan() -> Value {
 }
 
 #[test]
+fn sound_module_parses_in_reply_tags_and_studio_control() {
+    let mut plan = cover_plan();
+    plan["roles"] = json!([{
+        "id":"bas", "name":"Bas", "job":"Laat de lage D na de kick horen.", "track":"fluwelen_bas"
+    }]);
+    plan["steps"][1]["role"] = json!("bas");
+    let module =
+        json!({"workform":"sound", "role":"bas", "offer":"Hoor de bas met een zachtere aanzet."});
+    let input = json!({"plan":plan, "module":module});
+    let parsed = parse_reply_tags(&format!(
+        "<nada-actie label=\"Hoor de bas\">{input}</nada-actie>"
+    ));
+    let action = StudioAction::parse_json(&input.to_string()).unwrap();
+    assert_eq!(parsed.actions[0].action, action);
+    let accepted = action.module.as_ref().unwrap();
+    assert_eq!(accepted.workform, nada_core::PlanWorkform::Sound);
+    assert_eq!(accepted.role.as_deref(), Some("bas"));
+    assert_eq!(
+        accepted.offer.as_deref(),
+        Some("Hoor de bas met een zachtere aanzet.")
+    );
+    let brief = Direction::default()
+        .brief_with_plan(action.plan.as_ref())
+        .unwrap();
+    assert!(brief.contains("\"track\":\"fluwelen_bas\""));
+    assert!(brief.contains("Laat de lage D na de kick horen."));
+
+    let dir = ProjectDir::new();
+    let original_revisions = dir.revisions();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let mut actions = Vec::new();
+    let mut control = |input| {
+        tools::run(
+            &mut draft,
+            &mut actions,
+            action.plan.as_ref(),
+            &json!({"id":"1", "name":"control_studio", "input":input}),
+            None,
+            "Test",
+            "",
+            &|_| unreachable!(),
+            &mut |_| (),
+        )
+        .unwrap()
+    };
+    let invalid = json!({"workform":"sound", "role":"gitaar"});
+    assert_eq!(control(json!({"module":invalid}))["is_error"], true);
+    assert_ne!(control(input.clone())["is_error"], true);
+    assert_ne!(control(json!({"module":module}))["is_error"], true);
+    let result = control(json!({"module":invalid}));
+    assert_eq!(result["is_error"], true);
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("module.role:")
+    );
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0], action);
+    assert_eq!(actions[1].module, action.module);
+    assert_eq!(dir.revisions(), original_revisions);
+
+    let mut invalid_plan = input;
+    invalid_plan["module"] = invalid;
+    let error = StudioAction::parse_json(&invalid_plan.to_string()).unwrap_err();
+    assert!(error.starts_with("module.role:"), "{error}");
+    invalid_plan["module"]["workform"] = "chords".into();
+    let error = StudioAction::parse_json(&invalid_plan.to_string()).unwrap_err();
+    assert!(error.starts_with("module.role:"), "{error}");
+    let offer = json!({"module":{"workform":"sound", "offer":"Hoor de bas \u{2014} nu alleen."}});
+    let error = StudioAction::parse_json(&offer.to_string()).unwrap_err();
+    assert!(error.starts_with("module.offer:"), "{error}");
+    assert!(StudioAction::parse_json(r#"{"module":{"workform":"sound"}}"#).is_ok());
+}
+
+#[test]
+fn split_module_tags_resolve_current_parts_before_saving_chat() {
+    let dir = ProjectDir::new();
+    let mut plan = cover_plan();
+    plan["roles"] = json!([{"id":"bas", "name":"Bas", "job":"Draagt de lage D."}]);
+    let action = StudioAction::parse_json(&json!({"plan":plan}).to_string()).unwrap();
+    let first = r#"Hoor de lage D naast de kick.
+<nada-actie label="Hoor de bas">{"module":{"workform":"sound","role":"bas"}}</nada-actie>
+<nada-actie label="Hoor de gitaar">"#;
+    let second = r#"{"module":{"workform":"sound","role":"gitaar"}}</nada-actie>"#;
+    let mut content = vec![
+        json!({"type":"text", "text":first}),
+        json!({"type":"text", "text":second}),
+    ];
+    let answer = reply::finish_reply_text(&mut content, || action.plan.as_ref());
+    let conversation = Conversation {
+        messages: vec![
+            json!({"role":"user", "content":[{"type":"text", "text":PROMPT}]}),
+            json!({"role":"assistant", "content":content}),
+        ],
+        ..Default::default()
+    };
+    conversation.save(&dir.0).unwrap();
+    let saved = Conversation::load(&dir.0).unwrap();
+    for reply in [&answer, &saved.visible_turns()[0].1] {
+        assert!(!reply.contains("gitaar"));
+        let parsed = parse_reply_tags(reply);
+        assert_eq!(parsed.text, "Hoor de lage D naast de kick.");
+        assert_eq!(parsed.actions.len(), 1);
+        assert_eq!(parsed.actions[0].label, "Hoor de bas");
+    }
+    let invalid_only = format!("<nada-actie label=\"Hoor de gitaar\">{second}");
+    let mut content = vec![json!({"type":"text", "text":invalid_only})];
+    assert!(reply::finish_reply_text(&mut content, || action.plan.as_ref()).is_empty());
+    assert!(content.is_empty());
+}
+
+#[test]
 fn guide_plan_and_audible_reply_share_the_action_route() {
     let input = json!({"plan": cover_plan(), "klank": {
         "soul":"cannons-hurricane", "timbre":"warm_bass", "key":"D minor", "tempo_bpm":104,
@@ -1878,6 +1992,7 @@ fn pending_plan_preview_matches_kept_wav_byte_for_byte_in_one_revision() {
     let result = tools::run(
         &mut draft,
         &mut actions,
+        None,
         &input,
         None,
         "Test",
@@ -1900,6 +2015,7 @@ fn pending_plan_preview_matches_kept_wav_byte_for_byte_in_one_revision() {
     let result = tools::run(
         &mut draft,
         &mut actions,
+        None,
         &input,
         None,
         "Test",

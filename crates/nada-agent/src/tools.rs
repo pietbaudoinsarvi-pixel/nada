@@ -2,7 +2,9 @@ use crate::{
     CockpitAction, Event, Result, StudioAction, Update,
     project::{Draft, Measure, Replacement, SoundOptions, SoundRequest},
 };
-use nada_core::{e8_ontology::ROOT_COUNT, rigs::CraftTimbre, songkits::SongKitId};
+use nada_core::{
+    GuidePlan, Project, e8_ontology::ROOT_COUNT, rigs::CraftTimbre, songkits::SongKitId,
+};
 use nada_gen::{GeneratedSound, GenerationRequest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -28,6 +30,16 @@ fn plan_schema() -> Value {
             "tempo_bpm":{"type":"number","minimum":20,"maximum":300,"description":"Only include an agreed tempo."},
             "chords":{"type":"array","items":{"type":"string"}},
             "focus":{"type":"string","description":"ID of the step in focus. Omit to start at the first open step."},
+            "roles":{"type":"array","description":"Musical parts and their jobs in the piece.","items":{
+                "type":"object","additionalProperties":false,
+                "required":["id","name","job"],
+                "properties":{
+                    "id":{"type":"string","description":"Unique stable part slug, e.g. bas or nacht_synth."},
+                    "name":{"type":"string","description":"The part's display name in Dutch."},
+                    "job":{"type":"string","description":"What the part contributes musically, in plain Dutch."},
+                    "track":{"type":"string","description":"Name of the linked project track, once there is one."},
+                },
+            }},
             "steps":{"type":"array","minItems":1,"items":{
                 "type":"object","additionalProperties":false,
                 "required":["id","title","task","workform"],
@@ -35,10 +47,24 @@ fn plan_schema() -> Value {
                     "id":{"type":"string","description":"Stable step slug. Reuse it when revising the step."},
                     "title":{"type":"string"}, "task":{"type":"string"},
                     "workform":{"type":"string","enum":["chords","sound","groove","voice","arrangement","field","paint","master","custom"]},
+                    "role":{"type":"string","description":"ID of the part in plan.roles that this step works on."},
                     "choice":{"type":"string","description":"The choice already made by the musician. Omit until chosen."},
                     "skipped":{"type":"boolean"},
                 },
             }},
+        },
+    })
+}
+
+fn module_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "description":"Offer one interactive Guide module when the musician can choose by ear.",
+        "required":["workform"],
+        "properties":{
+            "workform":{"type":"string","enum":["arrangement","chords","sound","groove","voice","master","field","paint","custom"],"description":"The Guide workform to offer."},
+            "role":{"type":"string","description":"For sound, use a part ID from plan.roles when the plan has parts."},
+            "offer":{"type":"string","description":"A short, musically concrete introduction in Dutch without em dashes."},
         },
     })
 }
@@ -127,6 +153,7 @@ pub(crate) fn definitions() -> Value {
             "Control the Nada Shesha DAW interface, workflow, transport, AI mastering, and export directly from Agent Nada. Combine freely with edit_project / write_project / make_sound and a conversational reply in the same turn.",
             json!({
                 "plan": plan_schema(),
+                "module": module_schema(),
                 "sound": sound_schema(),
                 "mode": {"type":"string","enum":["guide","studio","kweek"],"description":"Switch workspace while keeping the arrangement intact."},
                 "view": {"type":"string","enum":["arrangement","field","mixer"],"description":"Switch the Studio main view (Canvas arrangement, Field orbital warp, or Mixer)."},
@@ -182,6 +209,7 @@ pub(crate) fn definitions() -> Value {
 pub(crate) fn run(
     draft: &mut Draft<'_>,
     studio_actions: &mut Vec<StudioAction>,
+    context_plan: Option<&GuidePlan>,
     block: &Value,
     input_error: Option<&str>,
     provider_label: &str,
@@ -223,7 +251,7 @@ pub(crate) fn run(
     };
     emit(Event::ToolStarted(label).into());
     let result = input_error.map_or_else(
-        || execute(draft, studio_actions, name, input, generate),
+        || execute(draft, studio_actions, context_plan, name, input, generate),
         |error| Err(error.into()),
     );
     Ok(match result {
@@ -250,6 +278,7 @@ pub(crate) fn run(
 fn execute(
     draft: &mut Draft<'_>,
     studio_actions: &mut Vec<StudioAction>,
+    context_plan: Option<&GuidePlan>,
     name: &str,
     input: &Value,
     generate: &impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
@@ -298,6 +327,8 @@ fn execute(
             let (action, summary) = studio_action(input)?;
             if let Some(plan) = &action.plan {
                 draft.set_plan(plan)?;
+            } else if let Some(module) = &action.module {
+                module.validate(Project::parse(&draft.text)?.plan.as_ref().or(context_plan))?;
             }
             studio_actions.push(action);
             Ok((
@@ -312,6 +343,9 @@ fn execute(
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
     if let Some(plan) = input.get("plan") {
         check_action_shape(plan, &plan_schema(), "plan")?;
+    }
+    if let Some(module) = input.get("module") {
+        check_action_shape(module, &module_schema(), "module")?;
     }
     for name in ["sound", "klank"] {
         if let Some(sound) = input.get(name) {
@@ -443,6 +477,10 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
     if let Some(plan) = &action.plan {
         plan.validate()?;
         parts.push("plan".into());
+    }
+    if let Some(module) = &action.module {
+        module.validate(action.plan.as_ref())?;
+        parts.push("module".into());
     }
     if action.sound.is_some() {
         parts.push("sound".into());

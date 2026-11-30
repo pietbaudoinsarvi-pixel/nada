@@ -1,5 +1,39 @@
 use crate::StudioAction;
+use nada_core::{GuidePlan, PlanWorkform};
 use serde::Deserialize;
+use serde_json::Value;
+use std::ops::Range;
+
+/// A Guide workform to offer the musician in the conversation.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuideModule {
+    pub workform: PlanWorkform,
+    pub role: Option<String>,
+    pub offer: Option<String>,
+}
+
+impl GuideModule {
+    pub(crate) fn validate(&self, plan: Option<&GuidePlan>) -> crate::Result<()> {
+        if self
+            .offer
+            .as_deref()
+            .is_some_and(|text| text.contains('\u{2014}'))
+        {
+            return Err("module.offer: gebruik tekst zonder lange gedachtestreepjes".into());
+        }
+        if let Some(plan) = plan.filter(|plan| !plan.roles.is_empty()) {
+            let valid = match &self.role {
+                Some(id) => plan.roles.iter().any(|role| role.id == *id),
+                None => self.workform != PlanWorkform::Sound,
+            };
+            if !valid {
+                return Err("module.role: kies het id van een partij in dit plan".into());
+            }
+        }
+        Ok(())
+    }
+}
 
 /// A set of cockpit controls to audition together, with an optional answer to send.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -58,6 +92,63 @@ pub struct ParsedReply {
 
 /// Extract interactive chips and keep the prose around them readable.
 pub fn parse_reply_tags(raw: &str) -> ParsedReply {
+    parse_tags(raw, |body, _| StudioAction::parse_json(body).ok())
+}
+
+/// Join provider text blocks before resolving module offers and storing the turn.
+pub(crate) fn finish_reply_text<'a>(
+    content: &mut Vec<Value>,
+    current_plan: impl FnMut() -> Option<&'a GuidePlan>,
+) -> String {
+    let mut answer = content
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if remove_unresolved_module_tags(&mut answer, current_plan) {
+        let mut text = (!answer.trim().is_empty()).then(|| Value::String(answer.clone()));
+        content.retain_mut(|block| {
+            if block["type"] != "text" {
+                return true;
+            }
+            let Some(text) = text.take() else {
+                return false;
+            };
+            block["text"] = text;
+            true
+        });
+    }
+    answer
+}
+
+fn remove_unresolved_module_tags<'a>(
+    raw: &mut String,
+    mut current_plan: impl FnMut() -> Option<&'a GuidePlan>,
+) -> bool {
+    let mut invalid = Vec::new();
+    parse_tags(raw, |body, range| {
+        let action = StudioAction::parse_json(body).ok()?;
+        if let Some(module) = &action.module
+            && action.plan.is_none()
+            && module.validate(current_plan()).is_err()
+        {
+            invalid.push(range);
+            return None;
+        }
+        Some(action)
+    });
+    let changed = !invalid.is_empty();
+    for range in invalid.into_iter().rev() {
+        raw.replace_range(range, "");
+    }
+    changed
+}
+
+fn parse_tags(
+    raw: &str,
+    mut decode_action: impl FnMut(&str, Range<usize>) -> Option<StudioAction>,
+) -> ParsedReply {
     if !raw.contains('<') {
         return ParsedReply {
             text: plain_text(raw.trim()),
@@ -102,7 +193,7 @@ pub fn parse_reply_tags(raw: &str) -> ParsedReply {
         let (end, after) = (body_at + end, body_at + after);
         let body = raw[body_at..end].trim();
         let action = if is_action && valid_open.is_some() {
-            StudioAction::parse_json(body).ok()
+            decode_action(body, start..after)
         } else {
             None
         };

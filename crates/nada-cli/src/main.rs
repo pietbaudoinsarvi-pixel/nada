@@ -1200,24 +1200,38 @@ mod tests {
         let validate =
             || run(["validate-action".into(), action.as_os_str().to_owned()].into_iter());
         show().unwrap();
-        fs::write(&action, r#"{"plan":{"understood":"Je wilt je refrein lager zingen.","summary":"Zangproef","tempo_bpm":301,"steps":[{"id":"stemligging","title":"Stemligging","task":"Zing de hoogste noot zonder druk.","workform":"voice"}]}}"#).unwrap();
+        let mut input = serde_json::json!({"plan":{
+            "understood":"Je wilt je refrein lager zingen.", "summary":"Zangproef", "tempo_bpm":301,
+            "roles":[{"id":"zang", "name":"Zang", "job":"Draagt de melodie van het refrein."}],
+            "steps":[{"id":"stemligging", "title":"Stemligging", "task":"Zing de hoogste noot zonder druk.", "workform":"voice", "role":"zang"}]
+        }});
+        fs::write(&action, input.to_string()).unwrap();
         assert!(apply().unwrap_err().starts_with("plan.tempo_bpm:"));
         assert!(validate().unwrap_err().starts_with("plan.tempo_bpm:"));
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        fs::write(
-            &action,
-            fs::read_to_string(&action).unwrap().replace("301", "104"),
-        )
-        .unwrap();
+        input["plan"]["tempo_bpm"] = 104.into();
+        input["module"] = serde_json::json!({"workform":"sound", "role":"bas"});
+        fs::write(&action, input.to_string()).unwrap();
+        assert!(validate().unwrap_err().starts_with("module.role:"));
+        input["module"]["role"] = "zang".into();
+        fs::write(&action, input.to_string()).unwrap();
+        validate().unwrap();
+        assert_eq!(
+            apply().unwrap_err(),
+            "apply-action accepts only the plan field"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        input.as_object_mut().unwrap().remove("module");
+        fs::write(&action, input.to_string()).unwrap();
         validate().unwrap();
         apply().unwrap();
         let applied = fs::read_to_string(&path).unwrap();
         let project = nada_core::Project::parse(&applied).unwrap();
         assert_eq!(project.tempo_bpm, 104.0);
-        assert_eq!(
-            project.plan.unwrap().active_step().unwrap().id,
-            "stemligging"
-        );
+        let plan = project.plan.unwrap();
+        assert_eq!(plan.active_step().unwrap().id, "stemligging");
+        assert_eq!(plan.active_step().unwrap().role.as_deref(), Some("zang"));
+        assert_eq!(plan.roles[0].job, "Draagt de melodie van het refrein.");
         show().unwrap();
         apply().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), applied);
