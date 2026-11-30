@@ -2,8 +2,8 @@ use crate::theme::{Keycap, NEON_BRIGHT};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 use std::f32::consts::{PI, TAU};
 
-pub(crate) const ASH: Color32 = Color32::from_rgb(0x9B, 0x8F, 0xB8);
-pub(crate) const BONE: Color32 = Color32::from_rgb(0xF3, 0xEE, 0xFA);
+pub(crate) const ASH: Color32 = Color32::from_rgb(0x96, 0x9E, 0xAC);
+pub(crate) const BONE: Color32 = Color32::from_rgb(0xEC, 0xEF, 0xF4);
 pub(crate) const SAFFRON: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
 pub(crate) const EMBER: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x3A);
 

@@ -763,7 +763,8 @@ impl Studio {
         let tempo = format!("{:.0} BPM", self.obsidian.sculptor.tempo);
         let key = key_name(&self.obsidian.sculptor.key).to_owned();
         let root = spec.e8_root.map(|root| format!("E8 #{root}"));
-        let hud = cockpit_frame(true).show(ui, |ui| {
+        let hud = cockpit_frame(false).show(ui, |ui| {
+            paint_brushed_surface(ui, ui.max_rect(), 8., 0.78, true);
             ui.set_width(ui.available_width());
             let scope_width = (ui.available_width() * 0.34).clamp(105., 285.);
             ui.horizontal_top(|ui| {
@@ -788,7 +789,7 @@ impl Studio {
                             {
                                 theme::frame(FIELD, 5, 1)
                                     .corner_radius(3)
-                                    .stroke(Stroke::new(0.7, NEON_SOFT))
+                                    .stroke(Stroke::new(0.8, SOFT_LINE))
                                     .show(ui, |ui| ui.label(strong(value, 11.).color(accent)));
                             }
                         });
@@ -798,7 +799,10 @@ impl Studio {
                 self.sketch_scope(ui, scope_width);
             });
         });
-        paint_neon_halo(ui.painter(), hud.response.rect, 8., true, false);
+        let playing = self.audition.is(&AuditionOwner::StartSketch);
+        if playing {
+            paint_neon_halo(ui.painter(), hud.response.rect, 8., true, false);
+        }
     }
 
     pub(super) fn listen_start_sketch(&mut self, ui: &mut Ui, idle: &str) {
@@ -1004,6 +1008,7 @@ impl Studio {
         hover: &mut Option<CraftTimbre>,
     ) {
         cockpit_frame(false).show(ui, |ui| {
+            paint_brushed_surface(ui, ui.max_rect(), 8., 0.68, false);
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6., 5.);
             ui.horizontal(|ui| {
@@ -1150,6 +1155,7 @@ impl Studio {
 
     fn sound_instrument(&mut self, ui: &mut Ui, command: &mut Option<(Sketch, Duration)>) {
         cockpit_frame(false).show(ui, |ui| {
+            paint_brushed_surface(ui, ui.max_rect(), 8., 0.68, false);
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6., 6.);
             self.tone_pads(ui, command);

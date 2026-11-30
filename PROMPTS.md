@@ -1306,6 +1306,18 @@ ja ok maar als er veel is weggestreept wat is er dan voor teruggeschreven
 
 En dat kan 1 model niet doe multi model
 
+### 190
+
+ik bedoelde brushed metal met af en toe een paarse neon achtig accent
+
+### 191
+
+en dit is niet goed zo ik stelde me guide meer voor als een chat waarbij het chat venster onderaan staat en de antwoorden erboven verschijnen net als altijd en dat de opties en keuzes meer 1 voor 1 gepresenteerd worden. Daarvoor moet denk ik het hele proces in kleine moduletjes worden gestopt zodat die op een logische manier aan elkaar geplakt kunnen worden? ik weet het niet als je zelf een nummer arranged of een meester composer doet dat hoe werk je dan? Hij stelt ook niet de juiste vragen aan het begin het moeten open vragen zijn waar je flink uitgebreid op kan antwoorden ik heb niet het idee dat hij de intelligentie van het model eronder optimaal gebruikt en hij begint gelijk over toon terwijl hij bijv nog nieteens weet of je een eigen renditie wil maken of hem precies wil kopieren. Ik noem maar wat maar de LLM hoort een meestercomposer te zijn die de goede vragen stelt. ik zeg wel dat de keuzes langzamer binnen moeten stromen beetje bij beetje maar aan de andere kant is het ook handig als je een toon aan het maken bent dat je snel heen en weer kan shcakelen en dingen terug kan zetten enzo want dan zoek je actief. Ik vind trouwens dat er heel weinig knoppen zijn en schermpjes bij het samenstellen van de klankkleur en waarom maar 1 klankkleur en wat zijn de rollen van de klankkleuren in het nummer misschien moet de compositie eerst worden bedacht in partijen ... of ander ik weet het niet wat denk jij
+
+### 192
+
+Ik denk dat je eerst uit de modus moet kiezen van de drie en dan pas kan chatten in de studiomodus hoef je nmlk helemaal niet van tevoren te zeggen wat je gaat maken
+
 ### 174 — 29 november 2026
 
 Implement this exact architectural, UX, and visual upgrade cleanly across Nada Shesha (all plain Dutch UI, NEVER mention the painter's personal name anywhere, keep all tests green and 0 clippy warnings):

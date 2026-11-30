@@ -658,8 +658,11 @@ impl Studio {
             .min_size(280.)
             .max_size(520.)
             .default_size(336.)
-            .frame(frame(PANEL, 12, 10).stroke(Stroke::new(1., NEON_SOFT)))
-            .show(ui, |ui| self.agent_contents(ui));
+            .frame(frame(PANEL, 12, 10).stroke(Stroke::new(1., LINE)))
+            .show(ui, |ui| {
+                paint_brushed_surface(ui, ui.max_rect(), 0., 0.72, false);
+                self.agent_contents(ui);
+            });
     }
 
     fn agent_contents(&mut self, ui: &mut Ui) {

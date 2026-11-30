@@ -180,8 +180,8 @@ impl Studio {
         let ask = area
             .show(ctx, |ui| {
                 cockpit_frame(false)
-                    .fill(OBSIDIAN)
-                    .stroke(Stroke::new(1., NEON_SOFT))
+                    .fill(DARK)
+                    .stroke(Stroke::new(1., LINE))
                     .inner_margin(if start { 8 } else { 12 })
                     .show(ui, |ui| {
                         ui.set_width(width - if start { 18. } else { 26. });

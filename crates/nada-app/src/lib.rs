@@ -3630,19 +3630,28 @@ impl eframe::App for Studio {
         }
         let status_bar = Panel::bottom("status")
             .exact_size(27.)
-            .frame(frame(PANEL, 13, 0))
-            .show(ui, |ui| self.status_bar(ui));
+            .frame(frame(PANEL, 13, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
+            .show(ui, |ui| {
+                paint_brushed_surface(ui, ui.max_rect(), 0., 0.65, false);
+                self.status_bar(ui);
+            });
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         if !self.stillness {
             Panel::top("transport")
                 .exact_size(66.)
                 .frame(frame(PANEL, 14, 0))
-                .show(ui, |ui| self.transport(ui));
+                .show(ui, |ui| {
+                    paint_brushed_surface(ui, ui.max_rect(), 0., 0.82, true);
+                    self.transport(ui);
+                });
             if self.doc.is_some() || self.main_mode == MainMode::Kweek {
                 Panel::top("main_navigation")
                     .exact_size(31.)
-                    .frame(frame(PANEL, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
-                    .show(ui, |ui| self.main_navigation(ui));
+                    .frame(frame(DARK, 16, 0).stroke(egui::Stroke::new(1., SOFT_LINE)))
+                    .show(ui, |ui| {
+                        paint_brushed_surface(ui, ui.max_rect(), 0., 0.55, false);
+                        self.main_navigation(ui);
+                    });
                 self.visuals_drawer(ui);
             } else {
                 self.visuals_listen(false);
@@ -3720,7 +3729,10 @@ impl eframe::App for Studio {
             } else {
                 editor.default_size(h)
             }
-            .show(ui, |ui| self.editor(ui, &doc));
+            .show(ui, |ui| {
+                paint_brushed_surface(ui, ui.max_rect(), 0., 0.72, false);
+                self.editor(ui, &doc);
+            });
             egui::CentralPanel::default()
                 .frame(frame(INK, 0, 0))
                 .show(ui, |ui| self.studio_view(ui, &doc));
@@ -3728,8 +3740,11 @@ impl eframe::App for Studio {
             bottom
         } else {
             let start = egui::CentralPanel::default()
-                .frame(frame(OBSIDIAN, 0, 0))
-                .show(ui, |ui| self.obsidian_page(ui, drawer_presented));
+                .frame(frame(DARK, 0, 0))
+                .show(ui, |ui| {
+                    paint_brushed_surface(ui, ui.max_rect(), 0., 0.42, false);
+                    self.obsidian_page(ui, drawer_presented)
+                });
             workspace = start.inner.unwrap_or(egui::Rect::NOTHING);
             status_bar.response.rect.top()
         };

@@ -4,27 +4,28 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const OBSIDIAN: Color32 = Color32::from_rgb(13, 10, 20);
-pub const DARK: Color32 = Color32::from_rgb(18, 14, 28);
-pub const INK: Color32 = Color32::from_rgb(23, 18, 36);
-pub const FIELD: Color32 = Color32::from_rgb(20, 16, 31);
-pub const PANEL: Color32 = Color32::from_rgb(29, 23, 45);
-pub const RAISED: Color32 = Color32::from_rgb(39, 31, 61);
-pub const SOFT_LINE: Color32 = Color32::from_rgb(66, 48, 102);
-pub const LINE: Color32 = Color32::from_rgb(92, 64, 144);
-pub const BONE: Color32 = Color32::from_rgb(243, 238, 250);
-pub const MUTED: Color32 = Color32::from_rgb(176, 164, 198);
-pub const FAINT: Color32 = Color32::from_rgb(132, 118, 158);
+pub const OBSIDIAN: Color32 = Color32::from_rgb(14, 16, 20);
+pub const DARK: Color32 = Color32::from_rgb(20, 22, 27);
+pub const INK: Color32 = Color32::from_rgb(25, 28, 34);
+pub const FIELD: Color32 = Color32::from_rgb(17, 19, 24);
+pub const PANEL: Color32 = Color32::from_rgb(33, 37, 44);
+pub const RAISED: Color32 = Color32::from_rgb(46, 51, 61);
+pub const SOFT_LINE: Color32 = Color32::from_rgb(58, 64, 76);
+pub const LINE: Color32 = Color32::from_rgb(78, 86, 100);
+pub const BONE: Color32 = Color32::from_rgb(236, 239, 244);
+pub const MUTED: Color32 = Color32::from_rgb(156, 164, 178);
+pub const FAINT: Color32 = Color32::from_rgb(112, 120, 134);
 pub const SAFFRON: Color32 = Color32::from_rgb(217, 164, 65);
 pub const GOLD: Color32 = Color32::from_rgb(238, 194, 110);
 pub const CLIP: Color32 = Color32::from_rgb(232, 102, 114);
 pub const NEON: Color32 = Color32::from_rgb(168, 85, 247);
-pub const NEON_BRIGHT: Color32 = Color32::from_rgb(216, 180, 254);
-pub const NEON_DEEP: Color32 = Color32::from_rgb(56, 32, 92);
-pub const NEON_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 56);
-pub const NEON_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 130);
+pub const NEON_BRIGHT: Color32 = Color32::from_rgb(212, 172, 255);
+pub const NEON_DEEP: Color32 = Color32::from_rgb(46, 44, 62);
+pub const NEON_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 52);
+pub const NEON_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 115);
 pub const CYAN: Color32 = Color32::from_rgb(90, 212, 232);
-const PRESSED: Color32 = Color32::from_rgb(76, 42, 128);
+const STEEL_SPECULAR: Color32 = Color32::from_rgb(205, 214, 228);
+const PRESSED: Color32 = Color32::from_rgb(35, 38, 46);
 
 pub const COLORS: [Color32; 6] = [
     Color32::from_rgb(190, 153, 100),
@@ -101,35 +102,35 @@ pub fn install(ctx: &egui::Context) {
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = RAISED;
     v.code_bg_color = DARK;
-    v.window_stroke = Stroke::new(1.2, NEON_SOFT);
-    // Soft elevation shadows for floating modals & popups; crisp 1px strokes for structure.
+    v.window_stroke = Stroke::new(1.1, LINE);
+    // Crisp neutral elevation shadows for floating modals & popups; machined steel borders.
     v.window_shadow = egui::epaint::Shadow {
         offset: [0, 12],
         blur: 32,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(39, 17, 73, 170),
+        color: Color32::from_black_alpha(185),
     };
     v.popup_shadow = egui::epaint::Shadow {
         offset: [0, 6],
         blur: 18,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(39, 17, 73, 150),
+        color: Color32::from_black_alpha(160),
     };
     // Concentric radii: 12px outer windows/cards -> 7px menus -> 5px inner controls.
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(7);
     v.override_text_color = Some(BONE);
-    v.selection.bg_fill = NEON.gamma_multiply(0.38);
-    v.selection.stroke = Stroke::new(1.2, NEON_BRIGHT);
+    v.selection.bg_fill = NEON.gamma_multiply(0.32);
+    v.selection.stroke = Stroke::new(1.1, NEON_BRIGHT);
     v.hyperlink_color = NEON_BRIGHT;
     v.warn_fg_color = GOLD;
     v.error_fg_color = CLIP;
     for (widget, background, edge, border, foreground) in [
-        (&mut v.widgets.noninteractive, INK, LINE, 1.0, MUTED),
+        (&mut v.widgets.noninteractive, INK, SOFT_LINE, 1.0, MUTED),
         (&mut v.widgets.inactive, RAISED, LINE, 1.0, BONE),
-        (&mut v.widgets.hovered, NEON_DEEP, NEON, 1.2, BONE),
-        (&mut v.widgets.active, PRESSED, NEON_BRIGHT, 1.3, BONE),
-        (&mut v.widgets.open, NEON_DEEP, NEON, 1.2, BONE),
+        (&mut v.widgets.hovered, NEON_DEEP, NEON, 1.15, BONE),
+        (&mut v.widgets.active, PRESSED, NEON_BRIGHT, 1.25, BONE),
+        (&mut v.widgets.open, NEON_DEEP, NEON, 1.15, BONE),
     ] {
         widget.weak_bg_fill = background;
         widget.bg_fill = background;
@@ -158,9 +159,120 @@ pub fn frame(color: Color32, x: i8, y: i8) -> Frame {
 pub fn cockpit_frame(active: bool) -> Frame {
     Frame::new()
         .fill(PANEL)
-        .stroke(Stroke::new(1.1, if active { NEON } else { LINE }))
+        .stroke(Stroke::new(1.05, if active { NEON_SOFT } else { LINE }))
         .corner_radius(8)
         .inner_margin(10)
+}
+
+fn brushed_metal_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("nada_brushed_metal_tex_v1");
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return handle;
+    }
+    const SIZE: usize = 256;
+    let mut pixels = Vec::with_capacity(SIZE * SIZE);
+    let hash = |mut v: u32| -> u32 {
+        v ^= v >> 16;
+        v = v.wrapping_mul(0x7feb_352d);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x846c_a68b);
+        v ^ (v >> 16)
+    };
+    for y in 0..SIZE {
+        let row_seed = hash((y as u32).wrapping_mul(374_761_393) ^ 0x9e37_79b9);
+        let row_bias = ((row_seed & 0xff) as f32 / 255.0 - 0.5) * 2.0;
+        let fine_band = (((y as f32) * std::f32::consts::TAU / 256.0).sin()) * 0.25;
+        let streak_len = 24 + (row_seed >> 8) as usize % 56;
+        let streak_phase = (row_seed >> 16) as usize % SIZE;
+        for x in 0..SIZE {
+            // Seamless horizontal anisotropic brushed-aluminum streaks.
+            let seg = ((x + streak_phase) % SIZE) / streak_len.max(1);
+            let s_hash = hash(((y as u32) << 10) ^ (seg as u32).wrapping_mul(668_265_263));
+            let s_val = ((s_hash & 0xff) as f32 / 255.0 - 0.5) * 1.4;
+            let micro =
+                ((hash((y as u32) * 131 + (x as u32 / 4)) & 0xff) as f32 / 255.0 - 0.5) * 0.55;
+            let grain = (row_bias * 0.55 + s_val * 0.45 + micro * 0.35 + fine_band).clamp(-1., 1.);
+            let pixel = if grain >= 0.0 {
+                let a = (grain * 34.0).round().clamp(0., 40.) as u8;
+                Color32::from_rgba_unmultiplied(222, 230, 244, a)
+            } else {
+                let a = ((-grain) * 38.0).round().clamp(0., 46.) as u8;
+                Color32::from_rgba_unmultiplied(4, 6, 10, a)
+            };
+            pixels.push(pixel);
+        }
+    }
+    let image = egui::ColorImage {
+        size: [SIZE, SIZE],
+        source_size: vec2(SIZE as f32, SIZE as f32),
+        pixels,
+    };
+    let handle = ctx.load_texture(
+        "nada_brushed_metal",
+        image,
+        egui::TextureOptions {
+            magnification: egui::TextureFilter::Linear,
+            minification: egui::TextureFilter::Linear,
+            wrap_mode: egui::TextureWrapMode::Repeat,
+            mipmap_mode: None,
+        },
+    );
+    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+    handle
+}
+
+/// Overlay fine procedural anisotropic brushed-metal grain onto any panel or hardware face.
+pub fn paint_brushed_surface(
+    ui: &Ui,
+    rect: egui::Rect,
+    radius: f32,
+    strength: f32,
+    top_neon_accent: bool,
+) {
+    if rect.width() < 2. || rect.height() < 2. {
+        return;
+    }
+    let tex = brushed_metal_texture(ui.ctx());
+    let uv = egui::Rect::from_min_max(
+        pos2(rect.left() / 256., rect.top() / 256.),
+        pos2(rect.right() / 256., rect.bottom() / 256.),
+    );
+    let tint = Color32::from_white_alpha((strength.clamp(0., 1.) * 255.) as u8);
+    let p = ui.painter_at(rect);
+    p.add(egui::epaint::RectShape::filled(rect, radius, tint).with_texture(tex.id(), uv));
+    let inset = (radius + 1.).min(rect.width() * 0.4);
+    p.line_segment(
+        [
+            pos2(rect.left() + inset, rect.top() + 0.8),
+            pos2(rect.right() - inset, rect.top() + 0.8),
+        ],
+        Stroke::new(
+            1.0,
+            if top_neon_accent {
+                NEON_SOFT
+            } else {
+                STEEL_SPECULAR.gamma_multiply(0.14)
+            },
+        ),
+    );
+    if top_neon_accent {
+        let mid_w = (rect.width() * 0.28).clamp(36., 180.);
+        let cx = rect.center().x;
+        p.line_segment(
+            [
+                pos2(cx - mid_w * 0.5, rect.top() + 1.0),
+                pos2(cx + mid_w * 0.5, rect.top() + 1.0),
+            ],
+            Stroke::new(2.2, NEON_GLOW),
+        );
+        p.line_segment(
+            [
+                pos2(cx - mid_w * 0.45, rect.top() + 1.0),
+                pos2(cx + mid_w * 0.45, rect.top() + 1.0),
+            ],
+            Stroke::new(1.0, NEON_BRIGHT.gamma_multiply(0.85)),
+        );
+    }
 }
 
 pub fn paint_neon_halo(
@@ -174,20 +286,16 @@ pub fn paint_neon_halo(
 
     if active || hovered {
         painter.rect_stroke(
-            rect.expand(2.5),
-            radius + 2.5,
-            Stroke::new(2., NEON_GLOW),
+            rect.expand(2.2),
+            radius + 2.2,
+            Stroke::new(1.8, NEON_GLOW),
             Outside,
         );
-    }
-    let edge = if hovered {
-        NEON_BRIGHT
-    } else if active {
-        NEON
+        let edge = if hovered { NEON_BRIGHT } else { NEON };
+        painter.rect_stroke(rect, radius, Stroke::new(1.1, edge), Outside);
     } else {
-        NEON_SOFT
-    };
-    painter.rect_stroke(rect, radius, Stroke::new(1.1, edge), Outside);
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, LINE), Outside);
+    }
 }
 
 #[expect(
@@ -234,56 +342,67 @@ pub fn paint_tactile_keycap(
     let face = rect.translate(vec2(0., press * 2.));
     let lift = 2.6 * (1. - 0.72 * press);
     p.rect_filled(rect.translate(vec2(0., 2.2)), radius, OBSIDIAN);
-    let glow = (0.55 * hover + 0.46 * active + 0.45 * pulse).min(1.);
-    if glow > 0. {
+    let glow = (0.52 * hover + 0.44 * active + 0.45 * pulse).min(1.);
+    if glow > 0.01 {
         p.rect_stroke(
-            rect.expand(2.5),
+            rect.expand(2.2),
             radius + 2.,
-            Stroke::new(1.8, NEON_GLOW.gamma_multiply(glow)),
+            Stroke::new(1.6, NEON_GLOW.gamma_multiply(glow * 0.85)),
             Outside,
         );
         p.rect_stroke(
-            rect.expand(1.2),
-            radius + 1.,
-            Stroke::new(1.3, accent.gamma_multiply(glow * 0.29)),
+            rect.expand(1.0),
+            radius + 0.9,
+            Stroke::new(1.15, accent.gamma_multiply(glow * 0.28)),
             Outside,
         );
     }
     p.rect_filled(
         face.translate(vec2(0., lift)),
         radius,
-        SOFT_LINE.lerp_to_gamma(NEON_DEEP, active),
+        DARK.lerp_to_gamma(SOFT_LINE, 0.65),
     );
     let fill = RAISED
-        .lerp_to_gamma(NEON_DEEP, (0.83 * hover + active).min(1.))
-        .lerp_to_gamma(PRESSED, press * 0.76);
+        .lerp_to_gamma(NEON_DEEP, (0.55 * hover + 0.65 * active).min(0.85))
+        .lerp_to_gamma(PRESSED, press * 0.78);
     let edge = LINE
-        .lerp_to_gamma(NEON, hover.max(active))
-        .lerp_to_gamma(accent, (active * 0.68 + press * 0.38).min(1.));
+        .lerp_to_gamma(NEON, hover.max(active) * 0.85)
+        .lerp_to_gamma(accent, (active * 0.62 + press * 0.35).min(1.));
     p.rect_filled(face, radius, fill);
-    p.rect_stroke(face, radius, Stroke::new(1.1 + 0.3 * glow, edge), Inside);
+    // Fine horizontal brushed-aluminum grain across the machined keycap face.
+    let tex = brushed_metal_texture(ctx);
+    let uv = egui::Rect::from_min_max(
+        pos2(face.left() / 256., face.top() / 256.),
+        pos2(face.right() / 256., face.bottom() / 256.),
+    );
+    p.add(
+        egui::epaint::RectShape::filled(face, radius, Color32::from_white_alpha(205))
+            .with_texture(tex.id(), uv),
+    );
+    p.rect_stroke(face, radius, Stroke::new(1.05 + 0.25 * glow, edge), Inside);
     let inset = (radius + 1.).min(face.width() * 0.38);
+    let specular = STEEL_SPECULAR.lerp_to_gamma(accent, (hover * 0.35 + active * 0.45).min(0.7));
     p.line_segment(
         [
-            pos2(face.left() + inset, face.top() + 1.6),
-            pos2(face.right() - inset, face.top() + 1.6),
+            pos2(face.left() + inset, face.top() + 1.4),
+            pos2(face.right() - inset, face.top() + 1.4),
         ],
         Stroke::new(
             1.,
-            NEON_BRIGHT.gamma_multiply(0.18 + 0.22 * hover * (1. - 0.6 * press)),
+            specular.gamma_multiply(0.24 + 0.18 * hover * (1. - 0.65 * press)),
         ),
     );
     if pulse > 0. {
         p.rect_filled(
             face.shrink(1.6),
             radius,
-            accent.gamma_multiply(pulse * 0.17),
+            accent.gamma_multiply(pulse * 0.16),
         );
         let spread = 1. + 5. * (1. - pulse);
         p.rect_stroke(
             face.expand(spread),
             radius + spread,
-            Stroke::new(1.1, accent.gamma_multiply(pulse * 0.64)),
+            Stroke::new(1.1, accent.gamma_multiply(pulse * 0.62)),
             Outside,
         );
     }
@@ -463,7 +582,7 @@ impl<'a> Keycap<'a> {
             if light > 0. {
                 p.circle_filled(lens, 5., self.accent.gamma_multiply(light * 0.24));
             }
-            p.circle_filled(lens, 2.5, LINE.lerp_to_gamma(self.accent, light));
+            p.circle_filled(lens, 2.5, SOFT_LINE.lerp_to_gamma(self.accent, light));
         }
         if let Some(level) = self.mic_level {
             let lower = face.left_bottom() + vec2(4., -4.);
@@ -639,7 +758,16 @@ pub fn paint_rotary(
             .collect()
     };
     p.circle_filled(cap + vec2(0., 2.7 - lift), radius * 0.81 + 1., OBSIDIAN);
-    p.circle_filled(cap, radius * 0.79, DARK.lerp_to_gamma(RAISED, glow));
+    p.circle_filled(
+        cap,
+        radius * 0.79,
+        PANEL.lerp_to_gamma(RAISED, 0.5 + 0.5 * glow),
+    );
+    p.circle_filled(
+        cap - vec2(0., radius * 0.08),
+        radius * 0.66,
+        RAISED.lerp_to_gamma(STEEL_SPECULAR, 0.07 + 0.06 * glow),
+    );
     p.circle_stroke(
         cap,
         radius * 0.80,
@@ -647,7 +775,12 @@ pub fn paint_rotary(
     );
     p.add(egui::Shape::line(
         arc(cap, 0.20, 0.34, radius * 0.69),
-        Stroke::new(1.15, NEON_BRIGHT.gamma_multiply(0.30 + 0.36 * glow)),
+        Stroke::new(
+            1.15,
+            STEEL_SPECULAR
+                .lerp_to_gamma(NEON_BRIGHT, glow * 0.45)
+                .gamma_multiply(0.32 + 0.26 * glow),
+        ),
     ));
     p.add(egui::Shape::line(
         arc(center, 0., 1., radius),
@@ -655,17 +788,19 @@ pub fn paint_rotary(
     ));
     if value > 0. {
         let sweep = arc(center, 0., value, radius);
-        p.add(egui::Shape::line(
-            sweep.clone(),
-            Stroke::new(4., NEON_GLOW.gamma_multiply(0.58 + 0.42 * glow)),
-        ));
+        if glow > 0.05 {
+            p.add(egui::Shape::line(
+                sweep.clone(),
+                Stroke::new(3.6, NEON_GLOW.gamma_multiply(0.38 + 0.62 * glow)),
+            ));
+        }
         p.add(egui::Shape::line(
             sweep,
-            Stroke::new(1.5, NEON_BRIGHT.lerp_to_gamma(GOLD, glow)),
+            Stroke::new(1.5, NEON.lerp_to_gamma(GOLD, glow)),
         ));
     }
     let tip = point(cap, value, radius * 0.55);
-    p.circle_filled(tip, 3.4, NEON_GLOW.gamma_multiply(0.56 + 0.44 * glow));
+    p.circle_filled(tip, 3.0, NEON_GLOW.gamma_multiply(0.35 + 0.65 * glow));
     p.circle_filled(tip, 1.45, GOLD);
 }
 
@@ -766,7 +901,8 @@ pub(crate) fn plan_arc(
 ) -> Option<String> {
     let selected = selected.or_else(|| plan.active_step().map(|step| step.id.as_str()));
     let mut picked = None;
-    cockpit_frame(true).inner_margin(9).show(ui, |ui| {
+    cockpit_frame(false).inner_margin(9).show(ui, |ui| {
+        paint_brushed_surface(ui, ui.max_rect(), 8., 0.72, true);
         ui.set_width(ui.available_width());
         egui::ScrollArea::horizontal()
             .id_salt("plan_arc")
