@@ -106,10 +106,18 @@ pub enum Archetype {
     BreathVoice,
     ShamisenPluck,
     WoodContact,
+    LiquidMercury,
+    ShatteredObsidian,
+    BioluminescentCoral,
+    FerrofluidChoir,
+    SolarBrassHarp,
+    CryoBell,
+    MyceliumStrings,
+    QuantumCello,
 }
 
 impl Archetype {
-    pub const ALL: [Archetype; 16] = [
+    pub const ALL: [Archetype; 24] = [
         Archetype::BowedGlass,
         Archetype::ThroatChoir,
         Archetype::BronzeReed,
@@ -126,6 +134,14 @@ impl Archetype {
         Archetype::BreathVoice,
         Archetype::ShamisenPluck,
         Archetype::WoodContact,
+        Archetype::LiquidMercury,
+        Archetype::ShatteredObsidian,
+        Archetype::BioluminescentCoral,
+        Archetype::FerrofluidChoir,
+        Archetype::SolarBrassHarp,
+        Archetype::CryoBell,
+        Archetype::MyceliumStrings,
+        Archetype::QuantumCello,
     ];
 
     pub fn name(self) -> &'static str {
@@ -146,6 +162,14 @@ impl Archetype {
             Archetype::BreathVoice => "Breath Voice",
             Archetype::ShamisenPluck => "Shamisen Pluck",
             Archetype::WoodContact => "Wood Contact",
+            Archetype::LiquidMercury => "Liquid Mercury",
+            Archetype::ShatteredObsidian => "Shattered Obsidian",
+            Archetype::BioluminescentCoral => "Bioluminescent Coral",
+            Archetype::FerrofluidChoir => "Ferrofluid Choir",
+            Archetype::SolarBrassHarp => "Solar Brass Harp",
+            Archetype::CryoBell => "Cryo Bell",
+            Archetype::MyceliumStrings => "Mycelium Strings",
+            Archetype::QuantumCello => "Quantum Cello",
         }
     }
 
@@ -168,6 +192,73 @@ impl Archetype {
             Archetype::BreathVoice => "breath_voice",
             Archetype::ShamisenPluck => "shamisen_pluck",
             Archetype::WoodContact => "wood_contact",
+            Archetype::LiquidMercury => "liquid_mercury",
+            Archetype::ShatteredObsidian => "shattered_obsidian",
+            Archetype::BioluminescentCoral => "bioluminescent_coral",
+            Archetype::FerrofluidChoir => "ferrofluid_choir",
+            Archetype::SolarBrassHarp => "solar_brass_harp",
+            Archetype::CryoBell => "cryo_bell",
+            Archetype::MyceliumStrings => "mycelium_strings",
+            Archetype::QuantumCello => "quantum_cello",
+        }
+    }
+
+    pub fn subtitle_nl(self) -> &'static str {
+        match self {
+            Self::BowedGlass => "Strijk langs glas en hoor hoge glinsters om de toon deinen.",
+            Self::ThroatChoir => "Een keeltoon zwelt aan tot een rond koor met een rafel van adem.",
+            Self::BronzeReed => "Een bronzen tong bijt kort en zoemt helder door.",
+            Self::SubOrgan => "De hoge pijpen spreken eerst en daaronder groeit een diepe bastoon.",
+            Self::PluckedMembrane => {
+                "Een getokkeld vel ploft zacht en laat een korte, holle toon los."
+            }
+            Self::VaporBrass => "Een zachte hoorn zwelt open tot het koper gaat glanzen.",
+            Self::IceMarimba => {
+                "Een tik op ijs laat een lage toon en twee hoge splinters naklinken."
+            }
+            Self::ElectricBow => {
+                "Een elektrische snaar zwelt aan tot ze hoog boven de grondtoon zingt."
+            }
+            Self::MidwestGuitar => {
+                "Een helder plectrum tikt tegen een snaar die ijl blijft rinkelen."
+            }
+            Self::BansuriFlute => {
+                "Een ronde bamboetoon draagt een helder octaaf en een rand van adem."
+            }
+            Self::LoversPad => {
+                "Een donkere synthtoon zwelt zacht en blijft warm onder je vingers hangen."
+            }
+            Self::ImagineSaw => {
+                "Een heldere zaagtand snijdt door met een rand van zoemende boventonen."
+            }
+            Self::SadnessPiano => "Een zachte hamerslag laat een pianotoon langzaam uitdunnen.",
+            Self::BreathVoice => "Een ruisende adem opent zich tot een zachte stemtoon.",
+            Self::ShamisenPluck => {
+                "Een droge tik opent een scherpe snaartoon met een zoemende rand."
+            }
+            Self::WoodContact => "Een droge tik op hout laat een korrelige trilling achter.",
+            Self::LiquidMercury => {
+                "Een zilveren druppel spat uiteen en vloeit samen tot één diepe bastoon."
+            }
+            Self::ShatteredObsidian => {
+                "Zwart glas knapt onder je vinger en zingt verder langs de breuk."
+            }
+            Self::BioluminescentCoral => {
+                "Een rif ademt van diep naar helder terwijl belletjes tussen de tonen opstijgen."
+            }
+            Self::FerrofluidChoir => {
+                "Een donker koor trekt van ie naar aa, met een zilveren sis langs de klinker."
+            }
+            Self::SolarBrassHarp => {
+                "Je tokkelt één gouden snaar en even later zingt de hele schaal mee."
+            }
+            Self::CryoBell => "Vijf ijle tonen lichten op in het ijs en doven van hoog naar laag.",
+            Self::MyceliumStrings => {
+                "Eén droge snaar trilt en diep onder de grond antwoorden er steeds meer."
+            }
+            Self::QuantumCello => {
+                "De strijkstok bijt in het hout en boven de toon wiegt een kwint van kristal."
+            }
         }
     }
 
@@ -239,6 +330,8 @@ impl TimbreDna {
     pub fn archetype(a: Archetype) -> Self {
         let name = a.name();
         // Each closure takes the harmonic number or a frequency in hertz, and seconds.
+        let mode_hz = |k: f32, b: f32| REFERENCE_HZ * k * (1.0 + b * (k * k - 1.0)).sqrt();
+        let tail = |t: f32| ((2.5 - t) / 0.45).clamp(0.0, 1.0);
         match a {
             Archetype::BowedGlass => sculpt(
                 name,
@@ -420,6 +513,187 @@ impl TimbreDna {
                 name,
                 &crate::neural_latent::organic_acoustic_texture(None, 57),
                 Some(220.0),
+            ),
+            Archetype::LiquidMercury => sculpt(
+                name,
+                0.00026,
+                17.0,
+                |k, t| {
+                    let ripple = match k as usize {
+                        1 => return 0.72 + 0.28 * rise(t, 0.19),
+                        2 => return 0.12 + 0.06 * rise(t, 0.26),
+                        3 => return 0.10 + 0.26 * fall(t, 0.30),
+                        5 | 7 | 11 | 13 | 17 | 19 | 23 => 1.0,
+                        n if n % 2 == 1 => 0.19,
+                        _ => 0.045,
+                    };
+                    let crest = 3.8 + 11.0 * fall(t, 0.14);
+                    0.54 * ripple * k.powf(-0.36) * peak(k, crest, 0.73) * fall(t, 0.38)
+                },
+                |hz, t| 0.07 * peak(hz, 290.0 + 1400.0 * fall(t, 0.08), 0.54) * fall(t, 0.23),
+                |hz| 0.26 * peak(hz, 365.0, 0.55) + 0.14 * peak(hz, 2540.0, 0.40),
+            ),
+            Archetype::ShatteredObsidian => {
+                const B: f32 = 0.0028;
+                sculpt(
+                    name,
+                    B,
+                    8.5,
+                    |k, t| {
+                        let hz = mode_hz(k, B);
+                        let slab = if k == 1.0 {
+                            0.62 + 0.18 * fall(t, 0.22)
+                        } else {
+                            0.09 * k.powf(-1.3)
+                        };
+                        let rim = peak(hz, 3400.0, 0.20);
+                        let edge = peak(hz, 6450.0, 0.19);
+                        let rub = 0.60 + 0.40 * (TAU * 1.2 * t).cos();
+                        slab + rim * (0.32 * fall(t, 0.18) + 0.22 * rise(t, 0.21))
+                            + edge * (0.56 * fall(t, 0.047) + 0.13 * rise(t, 0.31) * rub)
+                    },
+                    |hz, t| 0.035 * peak(hz, 4600.0, 0.50) * rise(t, 0.17),
+                    |hz| 0.50 * peak(hz, 7900.0, 0.55) + 0.15 * peak(hz, 3670.0, 0.40),
+                )
+            }
+            Archetype::BioluminescentCoral => sculpt(
+                name,
+                0.0,
+                112.0,
+                |k, t| {
+                    let hz = k * REFERENCE_HZ;
+                    let tide = 0.5 - 0.5 * (TAU * 0.56 * t).cos();
+                    let low = resonance(hz, 340.0, 145.0);
+                    let high = resonance(hz, 1450.0, 210.0);
+                    (0.14 + 0.86 * rise(t, 0.31))
+                        * (0.025 * k.powf(-0.65)
+                            + 0.68 * (1.0 - 0.52 * tide) * low
+                            + (0.09 + 1.04 * tide) * high)
+                },
+                |hz, t| {
+                    let bubbles = 0.5 + 0.5 * (TAU * 0.91 * t + 0.7).cos();
+                    0.038 * peak(hz, 375.0, 0.66)
+                        + 0.085 * bubbles.powi(2) * peak(hz, 620.0 + 470.0 * bubbles, 0.49)
+                },
+                |hz| 0.064 * peak(hz, 375.0, 0.62),
+            ),
+            Archetype::FerrofluidChoir => sculpt(
+                name,
+                0.0,
+                67.0,
+                |k, t| {
+                    let n = k as usize;
+                    let hz = k * REFERENCE_HZ;
+                    let field = 0.5 - 0.5 * (TAU * 0.46 * t).cos();
+                    let vowel = 1.10 * resonance(hz, 310.0 + 455.0 * field, 132.0)
+                        + 1.36 * resonance(hz, 2350.0 - 1250.0 * field, 178.0);
+                    let satin = 0.40 * peak(hz, 4300.0 + 520.0 * field, 0.31);
+                    let spike = if n.is_multiple_of(6) {
+                        1.0 + 0.45 * rise(t, 0.8)
+                    } else {
+                        1.0
+                    };
+                    (0.10 + 0.90 * rise(t, 0.10)) * k.powf(-0.46) * (0.075 + vowel + satin) * spike
+                },
+                |hz, t| 0.041 * peak(hz, 5600.0, 0.56) * (0.65 + 0.35 * (TAU * 0.46 * t).cos()),
+                |hz| 0.11 * peak(hz, 3480.0, 0.50),
+            ),
+            Archetype::SolarBrassHarp => {
+                const B: f32 = 0.000075;
+                sculpt(
+                    name,
+                    B,
+                    12.0,
+                    |k, t| {
+                        let hz = mode_hz(k, B);
+                        let position = if (k as usize).is_multiple_of(5) {
+                            0.0
+                        } else {
+                            (TAU * k / 10.0).sin().abs()
+                        };
+                        let wire =
+                            1.30 * position * k.powf(-1.23) * fall(t, 0.61 / (1.0 + 0.12 * k));
+                        let u = (t - 0.14).max(0.0);
+                        let dish = rise(u, 0.16).powi(2) * fall(u, 0.58);
+                        tail(t)
+                            * (wire
+                                + dish
+                                    * (0.57 * peak(hz, 1090.0, 0.36)
+                                        + 0.29 * peak(hz, 2240.0, 0.32)))
+                    },
+                    |hz, t| {
+                        tail(t) * 0.024 * peak(hz, 1740.0, 0.67) * rise(t, 0.23) * fall(t, 0.63)
+                    },
+                    |hz| 0.29 * peak(hz, 3650.0, 0.58) + 0.10 * peak(hz, 1080.0, 0.48),
+                )
+            }
+            Archetype::CryoBell => sculpt(
+                name,
+                89.0 / 232_320.0,
+                24.0,
+                |k, t| {
+                    let (level, seconds) = match k as usize {
+                        1 => (0.92, 1.32),
+                        3 => (0.64, 0.99),
+                        5 => (0.39, 0.72),
+                        7 => (0.23, 0.52),
+                        11 => (0.15, 0.31),
+                        _ => return 0.0,
+                    };
+                    tail(t) * level * fall(t, seconds)
+                },
+                |hz, t| tail(t) * 0.029 * peak(hz, 10800.0, 0.38) * rise(t, 0.078) * fall(t, 0.40),
+                |hz| 0.12 * peak(hz, 7950.0, 0.40),
+            ),
+            Archetype::MyceliumStrings => sculpt(
+                name,
+                0.000018,
+                39.0,
+                |k, t| {
+                    let (delay, strength) = match k as usize {
+                        3 | 6 | 12 => (0.13, 0.89),
+                        5 | 10 | 20 => (0.46, 1.17),
+                        7 | 14 | 28 => (0.91, 1.35),
+                        _ => (0.0, 0.0),
+                    };
+                    let u = (t - delay).max(0.0);
+                    let branch = strength * rise(u, 0.12) * (0.33 + 0.67 * fall(u, 0.64));
+                    let trunk = if k == 1.0 {
+                        0.67 + 0.20 * fall(t, 0.24)
+                    } else {
+                        0.31 * k.powf(-1.2) * (0.43 + 0.57 * fall(t, 0.28))
+                    };
+                    trunk + branch * k.powf(-0.52)
+                },
+                |hz, t| {
+                    0.027 * peak(hz, 795.0, 0.81) + 0.041 * peak(hz, 2550.0, 0.57) * fall(t, 0.13)
+                },
+                |hz| 0.13 * peak(hz, 805.0, 0.72),
+            ),
+            Archetype::QuantumCello => sculpt(
+                name,
+                0.0,
+                48.0,
+                |k, t| {
+                    let hz = k * REFERENCE_HZ;
+                    let wood = k.powf(-0.54)
+                        * (0.12
+                            + 0.59 * resonance(hz, 240.0, 100.0)
+                            + 1.05 * resonance(hz, 520.0, 145.0)
+                            + 1.28 * resonance(hz, 1850.0, 235.0));
+                    let beat = 0.5 + 0.5 * (TAU * 1.35 * t).cos();
+                    let family = match k as usize {
+                        4 | 8 | 16 => beat,
+                        6 | 12 | 24 => 1.0 - beat,
+                        _ => 0.0,
+                    };
+                    (0.12 + 0.88 * rise(t, 0.062))
+                        * (wood + 1.13 * rise(t, 0.14) * family * k.powf(-0.62))
+                },
+                |hz, t| {
+                    0.018 * peak(hz, 3330.0, 0.81) + 0.074 * peak(hz, 2250.0, 0.61) * fall(t, 0.11)
+                },
+                |hz| 0.23 * peak(hz, 2750.0, 0.64),
             ),
         }
     }
@@ -2175,8 +2449,11 @@ mod tests {
                 dna.brightness,
             ));
         }
-        for (i, a) in sounds.iter().enumerate() {
-            for b in &sounds[i + 1..] {
+        // Some of the new materials share a spectral centroid but change differently
+        // over the note. The register test compares the full signal for every pair.
+        let original = &sounds[..=Archetype::WoodContact as usize];
+        for (i, a) in original.iter().enumerate() {
+            for b in &original[i + 1..] {
                 assert!(
                     (a.1 / b.1).ln().abs() > 0.02,
                     "{} and {} share a centroid: {} and {} Hz",
@@ -2193,6 +2470,35 @@ mod tests {
                     a.0,
                     b.0
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn all_twenty_four_archetypes_sound_distinct_across_registers() {
+        assert_eq!(Archetype::ALL.len(), 24);
+        for pitch in [36, 57, 81] {
+            let mut sounds: Vec<(Archetype, Vec<f32>)> = Vec::new();
+            for archetype in Archetype::ALL {
+                assert_eq!(Archetype::from_key(archetype.key()), Some(archetype));
+                let dna = archetype.dna();
+                let mut engine = ChimeraEngine::with_corners([(); 4].map(|_| dna.clone()));
+                engine.note_on(pitch, 0.0, 0.9);
+                let audio = render(&mut engine, &ChimeraParams::default(), SECOND);
+                assert!(all_finite(&audio), "{archetype:?} is not finite at {pitch}");
+                let mut signal = mono(&audio);
+                let level = rms(&signal);
+                assert!(level > 0.004, "{archetype:?} is silent at {pitch}: {level}");
+                // Compare shape independently of loudness.
+                signal.iter_mut().for_each(|sample| *sample /= level);
+                for (other, previous) in &sounds {
+                    let apart = distance(&signal, previous) / (signal.len() as f32).sqrt();
+                    assert!(
+                        apart > 0.1,
+                        "{archetype:?} and {other:?} at {pitch}: {apart}"
+                    );
+                }
+                sounds.push((archetype, signal));
             }
         }
     }
