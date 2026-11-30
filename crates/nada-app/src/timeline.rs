@@ -2190,7 +2190,7 @@ impl Studio {
                         }
                     } else {
                         let response = ui.add(
-                            egui::Label::new(strong(channel.name(), 14.)).sense(Sense::click()),
+                            egui::Label::new(strong(channel.name(), 14.)).truncate().sense(Sense::click()),
                         );
                         if response.clicked() {
                             self.select(channel.clone(), None);
@@ -2203,13 +2203,60 @@ impl Studio {
                         ui.add_sized(vec2(42., 16.), egui::Label::new(RichText::new(channel_type).size(11.).color(color)).truncate());
                         if let Channel::Track(name) = channel
                             && let Some(track) = doc.project.tracks.get(name)
+                            && crate::voice_mic::can_record_track(track.instrument.as_ref().map(|d| d.kind.as_str()))
                         {
-                            if crate::voice_mic::can_record_track(track.instrument.as_ref().map(|d| d.kind.as_str())) {
-                                self.voice_mic_button(
-                                    ui, crate::voice_mic::VoiceTarget::StudioTrack(name.clone()), "",
-                                    "Neem stem op", "Neem op en hoor je stem direct terug op dit spoor.",
-                                );
-                            }
+                            self.voice_mic_button(
+                                ui, crate::voice_mic::VoiceTarget::StudioTrack(name.clone()), "",
+                                "Neem stem op", "Neem op en hoor je stem direct terug op dit spoor.",
+                            );
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if action(ui, "M", mix.2).on_hover_text("Mute").clicked() {
+                        mix.2 = !mix.2;
+                        next_mix = true;
+                    }
+                    if *channel != Channel::Master
+                        && action(ui, "S", mix.3).on_hover_text("Solo").clicked()
+                    {
+                        mix.3 = !mix.3;
+                        next_mix = true;
+                    }
+                    if let Channel::Track(name) = channel
+                        && action(ui, "R", self.armed.as_ref() == Some(name))
+                            .on_hover_text("Arm this track")
+                            .clicked()
+                    {
+                        self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
+                    }
+                    ui.add_space(2.);
+                    match mixer::inline_gain_drag(ui, mix.0 as f32) {
+                        mixer::DragEdit::Preview(db) => {
+                            mix.0 = f64::from(db);
+                            preview_mix = true;
+                        }
+                        mixer::DragEdit::Commit(db) => {
+                            mix.0 = f64::from(db);
+                            next_mix = true;
+                        }
+                        mixer::DragEdit::None => {}
+                    }
+                    match mixer::inline_pan_knob(ui, mix.1 as f32) {
+                        mixer::DragEdit::Preview(pan) => {
+                            mix.1 = f64::from(pan);
+                            preview_mix = true;
+                        }
+                        mixer::DragEdit::Commit(pan) => {
+                            mix.1 = f64::from(pan);
+                            next_mix = true;
+                        }
+                        mixer::DragEdit::None => {}
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Channel::Track(name) = channel
+                            && let Some(track) = doc.project.tracks.get(name)
+                        {
                             let tide_active = doc.project.has_tide_or_warp();
                             if tide_active || track.chaos.is_some() || track.tide_follow.is_some() {
                                 let eff = doc
@@ -2312,51 +2359,8 @@ impl Studio {
                                 }
                             }
                         }
+                        meter(ui, self.peak(channel), vec2(ui.available_width().clamp(10., 30.), 8.));
                     });
-                });
-                ui.horizontal(|ui| {
-                    if action(ui, "M", mix.2).on_hover_text("Mute").clicked() {
-                        mix.2 = !mix.2;
-                        next_mix = true;
-                    }
-                    if *channel != Channel::Master
-                        && action(ui, "S", mix.3).on_hover_text("Solo").clicked()
-                    {
-                        mix.3 = !mix.3;
-                        next_mix = true;
-                    }
-                    if let Channel::Track(name) = channel
-                        && action(ui, "R", self.armed.as_ref() == Some(name))
-                            .on_hover_text("Arm this track")
-                            .clicked()
-                    {
-                        self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
-                    }
-                    ui.add_space(2.);
-                    match mixer::inline_gain_drag(ui, mix.0 as f32) {
-                        mixer::DragEdit::Preview(db) => {
-                            mix.0 = f64::from(db);
-                            preview_mix = true;
-                        }
-                        mixer::DragEdit::Commit(db) => {
-                            mix.0 = f64::from(db);
-                            next_mix = true;
-                        }
-                        mixer::DragEdit::None => {}
-                    }
-                    match mixer::inline_pan_knob(ui, mix.1 as f32) {
-                        mixer::DragEdit::Preview(pan) => {
-                            mix.1 = f64::from(pan);
-                            preview_mix = true;
-                        }
-                        mixer::DragEdit::Commit(pan) => {
-                            mix.1 = f64::from(pan);
-                            next_mix = true;
-                        }
-                        mixer::DragEdit::None => {}
-                    }
-                    ui.add_space(2.);
-                    meter(ui, self.peak(channel), vec2(30., 8.));
                 });
             },
         );

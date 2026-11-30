@@ -98,6 +98,148 @@ impl TestUi {
 }
 
 #[test]
+fn studio_rack_klanklab_updates_the_selected_spoor_in_place() {
+    use nada_core::rigs::{CraftEngine, SoundCraftSpec, build_crafted_track};
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.studio.info_view = false;
+    let base = ui.open_empty_project();
+    let mut project = base.project.clone();
+    let name = build_crafted_track(
+        &mut project,
+        &SoundCraftSpec {
+            engine: CraftEngine::Synth,
+            ..Default::default()
+        },
+    );
+    let original = project.tracks[&name].clips.clone();
+    ui.studio.doc = Some(Arc::new(base.with_project(project)));
+    ui.studio.select(Channel::Track(name.clone()), None);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Klanklab").center());
+    let frame = ui.draw(vec![]);
+    assert!(ui.studio.studio_sound_lab);
+    ui.click(text_rect(&frame, "Analoge Dual-Synth").center());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Bamboefluit · Bansuri / Shakuhachi").center());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, &format!("Gebruik op {name}")).center());
+    let project = &ui.studio.doc.as_ref().unwrap().project;
+    assert_eq!(project.order.as_slice(), std::slice::from_ref(&name));
+    assert_eq!(project.tracks[&name].clips, original);
+    assert_eq!(
+        project.tracks[&name].instrument.as_ref().unwrap().kind,
+        "bansuri"
+    );
+    assert!(project.validate().is_ok());
+}
+
+#[test]
+fn guide_chat_input_stays_docked_while_reading_earlier_turns() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    for index in 0..10 {
+        let mut turn = agent_nada::AgentTurn::default();
+        turn.prompt = format!("Proef {index}");
+        turn.answer = "Laat de bas over de laatste achtste van de maat hangen. ".repeat(7);
+        ui.studio.agent_nada.messages.push(turn);
+    }
+    ui.draw(vec![]);
+    let initial = ui
+        .ctx
+        .read_response(egui::Id::unique("agent_nada_input"))
+        .unwrap()
+        .rect;
+    ui.scroll(Pos2::new(450., 340.), 1550.);
+    let after = ui
+        .ctx
+        .read_response(egui::Id::unique("agent_nada_input"))
+        .unwrap()
+        .rect;
+    assert!(initial.min.distance(after.min) < 1.);
+    assert!(initial.max.distance(after.max) < 1.);
+    assert!(after.bottom() > ui.size.y - 104. && after.bottom() < ui.size.y - 26.);
+}
+
+#[test]
+fn returning_to_start_queues_the_captured_audio_before_closing_the_file() {
+    let mut ui = TestUi::new();
+    let base = ui.open_empty_project();
+    ui.studio.audio_capture = Some(false);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Start").center());
+    assert!(ui.studio.start_requested && ui.studio.doc.is_some());
+    assert!(
+        ui.audio
+            .try_iter()
+            .any(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+    );
+    ui.audio_events.send(AudioEvent::CaptureEnded).unwrap();
+    ui.draw(vec![]);
+    assert!(ui.studio.doc.is_some());
+    assert!(ui.commands.try_recv().is_err());
+    ui.audio_events
+        .send(AudioEvent::Captured(project_io::Capture {
+            base: Some(base),
+            track: None,
+            beat: 0.,
+            rate: 48_000,
+            channels: 2,
+            frames: vec![[0.2; 2]; 240],
+        }))
+        .unwrap();
+    ui.draw(vec![]);
+    assert!(ui.studio.on_start());
+    let commands: Vec<_> = ui.commands.try_iter().collect();
+    assert!(matches!(commands.first(), Some(Command::Record(_))));
+    assert!(matches!(commands.last(), Some(Command::Close)));
+}
+
+#[test]
+fn returning_to_start_waits_for_recorded_midi_to_save() {
+    let mut ui = TestUi::new();
+    let base = ui.open_empty_project();
+    let mut project = base.project.clone();
+    let instrument = model::device("synth", &project.sounds);
+    let name = model::add_track(&mut project, "Keys", Some(instrument));
+    let base = Arc::new(base.with_project(project));
+    ui.studio.doc = Some(base);
+    ui.studio.take = Some(CaptureNotes {
+        channel: name,
+        start: 0.,
+        held: Default::default(),
+        notes: vec![nada_core::TunedNote {
+            start_beats: 0.,
+            pitch: 57,
+            cents: 0.,
+            length_beats: 1.,
+            velocity: 0.8,
+        }],
+        count: None,
+        clip: None,
+    });
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Start").center());
+    assert!(ui.studio.start_requested && ui.studio.pending && ui.studio.doc.is_some());
+    let Command::Edit(base, project) = ui.commands.try_recv().unwrap() else {
+        panic!("expected the recorded MIDI edit first");
+    };
+    let saved = Arc::new(base.with_committed(project.to_text().unwrap(), *project));
+    ui.replies
+        .send(Event::Loaded(saved, false, LaunchMode::Normal))
+        .unwrap();
+    ui.draw(vec![]);
+    assert!(ui.studio.on_start() && !ui.studio.pending);
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Close))
+    );
+}
+
+#[test]
 fn quick_edits_keep_both_changes_through_worker_reloads() {
     let mut ui = TestUi::new();
     let base = ui.open_empty_project();

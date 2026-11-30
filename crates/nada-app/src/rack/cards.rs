@@ -32,9 +32,10 @@ impl Studio {
         ui.horizontal_top(|ui| {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(170., 150.), Sense::click_and_drag());
+            let field = rect.shrink(21.);
             let at = |pointer: Pos2| {
-                let x = ((pointer.x - rect.left()) / rect.width()).clamp(0., 1.);
-                let y = ((pointer.y - rect.top()) / rect.height()).clamp(0., 1.);
+                let x = ((pointer.x - field.left()) / field.width()).clamp(0., 1.);
+                let y = ((pointer.y - field.top()) / field.height()).clamp(0., 1.);
                 [x, y].map(|v| (f64::from(v) * 1000.).round() / 1000.)
             };
             let pointer = ui.ctx().pointer_latest_pos();
@@ -67,13 +68,13 @@ impl Studio {
                 );
             }
             let response = response.on_hover_text(
-                "Drag to morph between the corners · Drop a sound near a corner to put it there",
+                "Sleep om tussen de hoeken te mengen. Sleep een klank naar een hoek om die te vullen.",
             );
             paint_pad(
                 ui,
                 rect,
                 &shown,
-                &corners,
+                field,
                 response.hovered() || response.dragged(),
             );
 
@@ -83,7 +84,7 @@ impl Studio {
                     self.corner_picker(ui, doc, channel, i, current);
                 }
                 ui.add_space(2.);
-                ui.label(small("Drop a sound on a corner"));
+                ui.label(small("Sleep een klank naar een hoek"));
             });
         });
         let preview = chimera_preview(ui, doc, &corners, channel);
@@ -473,7 +474,7 @@ fn amp_preview(
     preview
 }
 
-fn paint_pad(ui: &Ui, rect: Rect, d: &Device, corners: &[String; 4], active: bool) {
+fn paint_pad(ui: &Ui, rect: Rect, d: &Device, field: Rect, active: bool) {
     let painter = ui.painter_at(rect.expand(1.));
     painter.rect(rect, 6., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
     // A recessed inner edge.
@@ -490,7 +491,7 @@ fn paint_pad(ui: &Ui, rect: Rect, d: &Device, corners: &[String; 4], active: boo
     }
     let x = param_value(d, "morph_x") as f32;
     let y = param_value(d, "morph_y") as f32;
-    let orb = rect.min + vec2(x * rect.width(), y * rect.height());
+    let orb = field.min + field.size() * vec2(x, y);
     painter.vline(
         orb.x,
         rect.shrink(3.).y_range(),
@@ -520,25 +521,8 @@ fn paint_pad(ui: &Ui, rect: Rect, d: &Device, corners: &[String; 4], active: boo
         (rect.left_bottom() + vec2(7., -5.), Align2::LEFT_BOTTOM),
         (rect.right_bottom() + vec2(-7., -5.), Align2::RIGHT_BOTTOM),
     ];
-    for (i, (at, align)) in anchors.into_iter().enumerate() {
-        let near = 1. - ((x - (i % 2) as f32).abs().max((y - (i / 2) as f32).abs()));
-        let letter = painter.text(at, align, LETTERS[i], FontId::proportional(11.), GOLD);
-        let below = if i < 2 {
-            letter.bottom() + 1.
-        } else {
-            letter.top() - 1.
-        };
-        let mut name = corner_label(&corners[i]);
-        if name.chars().count() > 14 {
-            name = name.chars().take(13).collect::<String>() + "…";
-        }
-        painter.text(
-            pos2(at.x, below),
-            align,
-            name,
-            FontId::proportional(9.),
-            FAINT.lerp_to_gamma(BONE, near.clamp(0., 1.) * 0.6),
-        );
+    for ((at, align), letter) in anchors.into_iter().zip(LETTERS) {
+        painter.text(at, align, letter, FontId::proportional(12.), BONE);
     }
 
     for (radius, alpha) in [(20., 0.05), (13., 0.1), (8.5, 0.2)] {

@@ -137,13 +137,13 @@ impl AgentNada {
         self.job.is_some()
     }
 
-    fn phase_label(&self) -> Option<String> {
+    fn phase_label(&self, guide: bool) -> Option<String> {
         let job = self.job.as_ref()?;
         let elapsed = job.started_at.elapsed();
         let label = match job.phase {
             AgentPhase::Reading if elapsed < Duration::from_millis(350) => "Leest je stuk…",
             AgentPhase::Applying => "Past spoor aan…",
-            _ if job.provider == AssistantProvider::Agy => "Agent Nada (AGY) denkt na…",
+            _ if !guide && job.provider == AssistantProvider::Agy => "Agent Nada (AGY) denkt na…",
             _ => "Agent Nada denkt na…",
         };
         Some(format!("{label} ({}s)", elapsed.as_secs()))
@@ -379,11 +379,12 @@ impl Studio {
 
     pub(super) fn open_agent_nada(&mut self) {
         self.return_to_agent_chat();
-        self.agent_nada.open = true;
-        self.agent_nada.focus = true;
+        self.agent_nada.open = !self.on_start() && self.main_mode != MainMode::Guide;
+        self.agent_nada.focus =
+            self.agent_nada.open || (self.doc.is_some() && self.main_mode == MainMode::Guide);
     }
 
-    fn close_agent_nada(&mut self, ctx: &Context) {
+    pub(super) fn close_agent_nada(&mut self, ctx: &Context) {
         self.return_to_agent_chat();
         self.agent_nada.open = false;
         self.agent_nada.focus = false;
@@ -391,7 +392,7 @@ impl Studio {
     }
 
     pub(super) fn toggle_agent_nada(&mut self, ctx: &Context) {
-        if self.agent_nada.open {
+        if self.agent_drawer_visible() {
             self.close_agent_nada(ctx);
         } else {
             self.open_agent_nada();
@@ -650,7 +651,7 @@ impl Studio {
     }
 
     pub(super) fn agent_drawer(&mut self, ui: &mut Ui) {
-        if !self.agent_nada.open {
+        if !self.agent_drawer_visible() {
             return;
         }
         Panel::right("agent_nada_drawer")
@@ -663,6 +664,148 @@ impl Studio {
                 paint_brushed_surface(ui, ui.max_rect(), 0., 0.72, false);
                 self.agent_contents(ui);
             });
+    }
+
+    pub(super) fn agent_drawer_visible(&self) -> bool {
+        self.agent_nada.open && !self.on_start() && self.main_mode != MainMode::Guide
+    }
+
+    pub(super) fn guide_composer_compact(&self, ui: &Ui) -> bool {
+        let input = &self.agent_nada.input;
+        if self.agent_nada.chat_draft.is_some() || input.contains('\n') {
+            return false;
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(input.clone(), font, BONE).size().x);
+        // Keep room for the mic, send or stop, and style controls in the compact row.
+        let controls = if self.agent_nada.busy() { 665. } else { 500. };
+        width < ui.available_width() - controls
+    }
+
+    pub(super) fn guide_agent_composer(&mut self, ui: &mut Ui, compact: bool) {
+        self.agent_composer(ui, true, compact);
+    }
+
+    pub(super) fn suggest_guide_prompt(&mut self, prompt: &str) {
+        self.open_agent_nada();
+        self.agent_nada.input = prompt.to_owned();
+    }
+
+    pub(super) fn guide_agent_turns(&mut self, ui: &mut Ui, reveal_last: bool) {
+        let busy = self.agent_nada.busy();
+        let last = self.agent_nada.messages.len().saturating_sub(1);
+        let mut prompt = None;
+        let mut action = None;
+        let mut listen = None;
+        let mut settings = false;
+        let column = ui.available_width().min(740.);
+        for (index, turn) in self.agent_nada.messages.iter().enumerate() {
+            let streaming = busy && index == last;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let prompt_width = ui.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(turn.prompt.clone(), font, BONE)
+                    .size()
+                    .x
+            });
+            let bubble = (prompt_width + 23.)
+                .max(if turn.voice.is_some() { 145. } else { 0. })
+                .min(column.min(640.));
+            ui.horizontal(|ui| {
+                ui.add_space((column - bubble - ui.spacing().item_spacing.x).max(0.));
+                let card = cockpit_frame(false).fill(RAISED).show(ui, |ui| {
+                    ui.set_width((bubble - 22.).max(1.));
+                    ui.label(RichText::new(&turn.prompt).color(BONE));
+                    if let Some(voice) = &turn.voice {
+                        let playing = self.audition.is(&AuditionOwner::AgentVoice(index));
+                        let caption = if playing { "Stop idee" } else { "Hoor je idee" };
+                        if cockpit_led_button(ui, caption, playing, GOLD).clicked() {
+                            listen = Some((index, voice.frames.clone(), playing));
+                        }
+                    }
+                });
+                paint_brushed_surface(ui, card.response.rect, 8., 0.54, false);
+            });
+            if turn.voice.is_some() && turn.answer.is_empty() && !streaming {
+                ui.add_space(10.);
+                continue;
+            }
+            ui.add_space(6.);
+            let card = cockpit_frame(false).fill(INK).show(ui, |ui| {
+                ui.set_width((column - 22.).max(1.));
+                if streaming {
+                    theme::paint_resonance_portal(ui, turn.answer.len() + turn.thinking.len());
+                } else {
+                    ui.label(small("Agent Nada").color(MUTED));
+                }
+                let parsed =
+                    parse_reply_tags(if streaming || turn.stopped || turn.error.is_some() {
+                        complete_stream_text(&turn.answer)
+                    } else {
+                        &turn.answer
+                    });
+                if !parsed.text.is_empty() {
+                    ui.label(RichText::new(parsed.text).color(BONE));
+                }
+                if !streaming && (!parsed.options.is_empty() || !parsed.actions.is_empty()) {
+                    let usable = !busy && turn.error.is_none() && !turn.stopped;
+                    ui.horizontal_wrapped(|ui| {
+                        for option in parsed.options {
+                            if ui
+                                .add_enabled(usable, chip(&option.label))
+                                .on_hover_text(&option.prompt)
+                                .clicked()
+                            {
+                                prompt = Some(option.prompt);
+                            }
+                        }
+                        for proposal in parsed.actions {
+                            if ui.add_enabled(usable, chip(&proposal.label)).clicked() {
+                                action = Some(proposal.action);
+                            }
+                        }
+                    });
+                }
+                if !streaming && let Some(error) = &turn.error {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(small(error_label(error)).color(GOLD))
+                            .on_hover_text(error);
+                        settings |= ui.keycap("Instellingen openen").clicked();
+                    });
+                }
+                if !streaming && turn.stopped {
+                    ui.label(small("Verzoek gestopt"));
+                } else if !streaming && !turn.result.is_empty() {
+                    ui.label(small(&turn.result).color(GOLD));
+                }
+            });
+            paint_brushed_surface(ui, card.response.rect, 8., 0.65, false);
+            if reveal_last && index == last {
+                card.response.scroll_to_me(Some(egui::Align::BOTTOM));
+            }
+            ui.add_space(9.);
+        }
+        if let Some((index, frames, playing)) = listen {
+            let owner = AuditionOwner::AgentVoice(index);
+            if playing {
+                self.release_audition(&owner);
+            } else if !self.voice_mic.busy() {
+                if self.running {
+                    self.set_transport(false);
+                }
+                self.audition_oneshot(owner, frames);
+            }
+        }
+        let ctx = ui.ctx().clone();
+        if let Some(prompt) = prompt {
+            self.ask_agent_nada(&ctx, prompt);
+        }
+        if let Some(action) = action {
+            self.run_agent_choice(&ctx, action);
+        }
+        if settings {
+            self.open_settings();
+        }
     }
 
     fn agent_contents(&mut self, ui: &mut Ui) {
@@ -699,7 +842,7 @@ impl Studio {
             } else {
                 194.
             })
-            .show(ui, |ui| self.agent_composer(ui, false));
+            .show(ui, |ui| self.agent_composer(ui, false, false));
         let busy = self.agent_nada.busy();
         let mut send = None;
         let mut run = None;
@@ -728,21 +871,6 @@ impl Studio {
                                 "Hoe kruis ik twee lijnen in Kweek?",
                             ),
                             ("Geef een ritme-idee", "Geef me een ritme-idee voor Kweek."),
-                        ]
-                    } else if self.doc.is_none() {
-                        &[
-                            (
-                                "Help mij beginnen",
-                                "Help me in drie korte zinnen kiezen hoe ik vandaag het beste een eerste stuk kan beginnen.",
-                            ),
-                            (
-                                "Geef een startidee",
-                                "Geef me drie korte, verschillende muzikale startideeën om vandaag mee te beginnen.",
-                            ),
-                            (
-                                "Wat doet elk scherm?",
-                                "Leg in drie korte regels in gewoon Nederlands uit wat ik kan doen in Guide, Kweek en Studio. Geef elk scherm één regel.",
-                            ),
                         ]
                     } else {
                         &[
@@ -935,11 +1063,10 @@ impl Studio {
         }
     }
 
-    pub(super) fn agent_composer(&mut self, ui: &mut Ui, center: bool) {
+    fn agent_composer(&mut self, ui: &mut Ui, guide: bool, compact: bool) {
         let ctx = ui.ctx().clone();
         let studio = self.agent_studio_context();
-        let start = studio.surface.as_deref() == Some("Start");
-        let detail = start.then(|| self.obsidian.step_label()).or_else(|| {
+        let detail = {
             studio
                 .hovered_title
                 .as_deref()
@@ -948,13 +1075,13 @@ impl Studio {
                 .or(studio.guide_step.as_deref().filter(|_| studio.guided_mode))
                 .or(studio.selected_track.as_deref())
                 .or(studio.hovered_title.as_deref())
-        });
+        };
         let surface = studio.surface.as_deref().unwrap_or("Studio");
         let context = detail.map_or_else(
             || surface.to_owned(),
             |detail| format!("{surface} · {detail}"),
         );
-        if !center {
+        if !guide {
             ui.separator();
             ui.horizontal(|ui| {
                 Frame::new()
@@ -1046,121 +1173,167 @@ impl Studio {
                 });
                 send
             });
-        cockpit_frame(false).inner_margin(5).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 59.).max(20.);
-                ScrollArea::vertical()
-                    .id_salt("agent_input_scroll")
-                    .max_height(if center { 76. } else { 47. })
-                    .show(ui, |ui| {
-                        ui.add(
-                            TextEdit::multiline(&mut self.agent_nada.input)
-                                .id(id)
-                                .desired_rows(if center { 3 } else { 2 })
-                                .desired_width(width)
-                                .hint_text(if editing_sound {
-                                    self.sound
-                                        .hint
-                                        .as_deref()
-                                        .unwrap_or("Een zachte slag op een keramieken kom…")
-                                } else if center {
-                                    "Een gevoel, een scène, een lied dat je wilt spelen…"
+        let hint = if editing_sound {
+            self.sound
+                .hint
+                .as_deref()
+                .unwrap_or("Een zachte slag op een keramieken kom…")
+        } else if guide {
+            "Wat hoor je al in je hoofd? Vertel over sfeer, partijen of een nummer..."
+        } else {
+            "Vraag Agent Nada iets of geef een opdracht…"
+        }
+        .to_owned();
+        let has_text = !self.agent_nada.input.trim().is_empty();
+        let ready = can_send && (editing_sound || has_text);
+        let mut send = false;
+        let mut stop = false;
+        let phase = (!editing_sound)
+            .then(|| self.agent_nada.phase_label(guide))
+            .flatten();
+        let composer = cockpit_frame(false)
+            .inner_margin(if compact { 4 } else { 6 })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(7., 4.);
+                let mic = |studio: &mut Self, ui: &mut Ui| {
+                    if !editing_sound {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            studio.voice_mic_button(
+                                ui,
+                                voice_mic::VoiceTarget::Composer,
+                                if guide { "Mic" } else { "" },
+                                "Spreek je idee in",
+                                "Neem een speelbaar idee op voor dit gesprek.",
+                            )
+                        });
+                    }
+                };
+                let input = |studio: &mut Self, ui: &mut Ui, width: f32| {
+                    let edit = TextEdit::multiline(&mut studio.agent_nada.input)
+                        .id(id)
+                        .desired_rows(if compact {
+                            1
+                        } else if guide {
+                            3
+                        } else {
+                            2
+                        })
+                        .desired_width(width)
+                        .hint_text(&hint);
+                    if compact {
+                        ui.add(edit);
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("agent_input_scroll")
+                            .max_height(if guide { 59. } else { 47. })
+                            .show(ui, |ui| ui.add(edit));
+                    }
+                };
+                if guide {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), if compact { 26. } else { 59. }),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if compact {
+                                guide_style_controls(ui, &mut self.agent_nada.boldness);
+                                ui.separator();
+                            }
+                            if busy {
+                                stop = ui.keycap("Stop").clicked();
+                            } else {
+                                let key = if ready {
+                                    send_keycap("Verstuur")
                                 } else {
-                                    "Vraag Agent Nada iets of geef een opdracht…"
-                                }),
-                        );
-                    });
-                if !editing_sound {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        self.voice_mic_button(
-                            ui,
-                            voice_mic::VoiceTarget::AgentIdea,
-                            "",
-                            "Spreek je idee in",
-                            "Neem een speelbaar idee op voor dit gesprek.",
-                        )
+                                    Keycap::new("Verstuur")
+                                };
+                                send = ui.add_enabled(ready, key).clicked();
+                            }
+                            if compact && let Some(phase) = &phase {
+                                ui.label(small(phase));
+                            }
+                            mic(self, ui);
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    input(self, ui, ui.available_width().max(20.));
+                                },
+                            );
+                        },
+                    );
+                } else {
+                    ui.horizontal_top(|ui| {
+                        input(self, ui, (ui.available_width() - 64.).max(20.));
+                        mic(self, ui);
                     });
                 }
             });
-        });
-        ui.horizontal(|ui| {
-            if center
-                && let Some((index, frames)) = self
-                    .agent_nada
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(index, turn)| Some((index, turn.voice.as_ref()?.frames.clone())))
-            {
-                let owner = AuditionOwner::AgentVoice(index);
-                let playing = self.audition.is(&owner);
-                if ui
-                    .add_enabled(
-                        !self.voice_mic.busy(),
-                        Keycap::selectable(
-                            playing,
-                            if playing { "Stop idee" } else { "Hoor je idee" },
-                        )
-                        .led(GOLD),
-                    )
-                    .clicked()
-                {
-                    if playing {
-                        self.release_audition(&owner);
-                    } else {
-                        if self.running {
-                            self.set_transport(false);
-                        }
-                        self.audition_oneshot(owner, frames);
+        paint_brushed_surface(ui, composer.response.rect, 8., 0.48, false);
+        if guide {
+            if !compact {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    if let Some(phase) = &phase {
+                        ui.label(small(phase));
                     }
-                }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        guide_style_controls(ui, &mut self.agent_nada.boldness);
+                    });
+                });
             }
-            if center && busy {
-                ui.label(small("Agent Nada luistert naar je idee"));
-            } else if !editing_sound && let Some(phase) = self.agent_nada.phase_label() {
-                ui.label(
-                    RichText::new("(·)")
-                        .color(SAFFRON.gamma_multiply(0.55 + 0.45 * agent_pulse(&ctx))),
-                );
-                let room = (ui.available_width() - 52.).max(1.);
-                ui.add_sized(vec2(room, 0.), egui::Label::new(small(&phase)).truncate())
-                    .on_hover_text(phase);
-                if ui.keycap("Stop").clicked() {
-                    self.cancel_ask();
-                }
-            } else if (ui
-                .add_enabled(
-                    editing_sound || !self.agent_nada.input.trim().is_empty(),
-                    Keycap::selectable(
-                        true,
-                        strong(
-                            if editing_sound {
+        } else {
+            ui.horizontal(|ui| {
+                if let Some(phase) = phase {
+                    ui.label(
+                        RichText::new("(·)")
+                            .color(SAFFRON.gamma_multiply(0.55 + 0.45 * agent_pulse(&ctx))),
+                    );
+                    let room = (ui.available_width() - 52.).max(1.);
+                    ui.add_sized(vec2(room, 0.), egui::Label::new(small(&phase)).truncate())
+                        .on_hover_text(phase);
+                    stop = ui.keycap("Stop").clicked();
+                } else {
+                    send = ui
+                        .add_enabled(
+                            ready,
+                            send_keycap(if editing_sound {
                                 "Gebruik beschrijving"
                             } else {
                                 "Stuur"
-                            },
-                            13.,
+                            }),
                         )
-                        .color(GOLD),
-                    )
-                    .accent(GOLD),
-                )
-                .clicked()
-                || send_key)
-                && (editing_sound || !self.agent_nada.input.trim().is_empty())
-            {
-                let prompt = std::mem::take(&mut self.agent_nada.input);
-                if editing_sound {
-                    self.sound.prompt = prompt.trim().to_owned();
-                    self.return_to_agent_chat();
-                } else {
-                    self.ask_agent_nada(&ctx, prompt);
+                        .clicked();
                 }
-                ctx.memory_mut(|memory| memory.request_focus(id));
+            });
+        }
+        if stop {
+            self.cancel_ask();
+        } else if (send || send_key) && (editing_sound || !self.agent_nada.input.trim().is_empty())
+        {
+            let prompt = std::mem::take(&mut self.agent_nada.input);
+            if editing_sound {
+                self.sound.prompt = prompt.trim().to_owned();
+                self.return_to_agent_chat();
+            } else {
+                self.ask_agent_nada(&ctx, prompt);
             }
-        });
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
     }
+}
+
+fn guide_style_controls(ui: &mut Ui, boldness: &mut Boldness) {
+    for (label, value) in [
+        ("Vreemd", Boldness::Strange),
+        ("Eigen", Boldness::Bold),
+        ("Subtiel", Boldness::Subtle),
+    ] {
+        ui.select_keycap_value(boldness, value, label);
+    }
+    ui.label(small("Stijl:").color(BONE));
+}
+
+fn send_keycap(label: &str) -> Keycap<'_> {
+    Keycap::selectable(true, strong(label, 13.).color(GOLD)).accent(GOLD)
 }
 
 fn chip(label: &str) -> Keycap<'_> {

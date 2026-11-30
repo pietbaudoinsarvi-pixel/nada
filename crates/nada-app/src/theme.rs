@@ -419,6 +419,7 @@ pub(crate) struct Keycap<'a> {
     radius: f32,
     compact: bool,
     keyboard: Option<(bool, bool)>,
+    corner_hint: Option<String>,
     align: egui::Align2,
     min_size: Vec2,
 }
@@ -436,6 +437,7 @@ impl<'a> Keycap<'a> {
             radius: 6.,
             compact: false,
             keyboard: None,
+            corner_hint: None,
             align: egui::Align2::CENTER_CENTER,
             min_size: Vec2::ZERO,
         }
@@ -467,6 +469,11 @@ impl<'a> Keycap<'a> {
 
     pub(crate) fn keyboard(mut self, held: bool, tapped: bool) -> Self {
         self.keyboard = Some((held, tapped));
+        self
+    }
+
+    pub(crate) fn corner_hint(mut self, text: String) -> Self {
+        self.corner_hint = Some(text);
         self
     }
 
@@ -570,7 +577,7 @@ impl<'a> Keycap<'a> {
         if self.led {
             let p = ui.painter();
             let lens = if pad_led {
-                face.min + vec2(7., 7.)
+                face.min + vec2(13., 12.)
             } else {
                 let padding = f32::from((x_pad + 8).max(17));
                 pos2(face.left() + padding - 8.5, face.center().y)
@@ -583,6 +590,15 @@ impl<'a> Keycap<'a> {
                 p.circle_filled(lens, 5., self.accent.gamma_multiply(light * 0.24));
             }
             p.circle_filled(lens, 2.5, SOFT_LINE.lerp_to_gamma(self.accent, light));
+        }
+        if let Some(hint) = self.corner_hint {
+            ui.painter().text(
+                face.right_bottom() - vec2(10., 4.),
+                egui::Align2::RIGHT_BOTTOM,
+                hint,
+                egui::FontId::monospace(10.),
+                MUTED,
+            );
         }
         if let Some(level) = self.mic_level {
             let lower = face.left_bottom() + vec2(4., -4.);
@@ -893,65 +909,38 @@ pub fn text_field(
     (done && text != current && !ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text)
 }
 
-/// One musical route, shared by Start and Guide. Choices stay visible on their own keys.
+/// Compact progress keys in the Guide header. Holding over a key reveals its musical task.
 pub(crate) fn plan_arc(
     ui: &mut Ui,
     plan: &nada_core::GuidePlan,
     selected: Option<&str>,
-) -> Option<String> {
+) -> Option<usize> {
     let selected = selected.or_else(|| plan.active_step().map(|step| step.id.as_str()));
     let mut picked = None;
-    cockpit_frame(false).inner_margin(9).show(ui, |ui| {
-        paint_brushed_surface(ui, ui.max_rect(), 8., 0.72, true);
-        ui.set_width(ui.available_width());
-        egui::ScrollArea::horizontal()
-            .id_salt("plan_arc")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                ui.horizontal(|ui| {
-                    for (index, step) in plan.steps.iter().enumerate() {
-                        if index > 0 {
-                            let (wire, _) = ui.allocate_exact_size(vec2(17., 25.), Sense::hover());
-                            for (width, color) in [(6., NEON_GLOW), (2., NEON), (0.7, GOLD)] {
-                                ui.painter().hline(
-                                    wire.x_range(),
-                                    wire.center().y,
-                                    Stroke::new(width, color),
-                                );
-                            }
-                        }
-                        let active = selected == Some(&step.id);
-                        let accent = if active || step.choice.is_some() {
-                            GOLD
-                        } else {
-                            NEON_BRIGHT
-                        };
-                        let title = match &step.choice {
-                            Some(choice) => format!("{} · {choice}", step.title),
-                            None if step.skipped => format!("{} · Overgeslagen", step.title),
-                            None => step.title.clone(),
-                        };
-                        let key = ui
-                            .add(
-                                Keycap::selectable(
-                                    active || step.choice.is_some(),
-                                    strong(&title, 12.).color(if active { GOLD } else { BONE }),
-                                )
-                                .min_size(vec2(88., 33.))
-                                .led(accent),
-                            )
-                            .on_hover_text(&step.task);
-                        if active {
-                            paint_neon_halo(ui.painter(), key.rect, 6., true, false);
-                        }
-                        if key.clicked() {
-                            picked = Some(step.id.clone());
-                        }
-                    }
-                });
-            });
-    });
+    for (index, step) in plan.steps.iter().enumerate() {
+        let current = selected == Some(&step.id);
+        let done = step.choice.is_some();
+        let (status, text, accent) = if step.skipped {
+            (
+                "Overgeslagen",
+                format!("{} · overgeslagen", step.title),
+                MUTED,
+            )
+        } else if done {
+            ("Afgerond", format!("✓ {}", step.title), GOLD)
+        } else if current {
+            ("Huidige stap", step.title.clone(), NEON)
+        } else {
+            ("Te doen", step.title.clone(), MUTED)
+        };
+        if ui
+            .add(Keycap::selectable(current, text).small().led(accent))
+            .on_hover_text(format!("{status} · {}", step.task))
+            .clicked()
+        {
+            picked = Some(index);
+        }
+    }
     picked
 }
 
@@ -1058,89 +1047,4 @@ pub(crate) fn paint_preview_strip(p: &egui::Painter, rect: egui::Rect) {
 
 pub(crate) fn preview_badge() -> RichText {
     strong("PROEF", 10.).color(GOLD)
-}
-
-pub(crate) fn cockpit_fader(
-    ui: &mut Ui,
-    name: &str,
-    value: &mut f64,
-    range: std::ops::RangeInclusive<f64>,
-    reset: f64,
-    unit: &str,
-) -> egui::Response {
-    let old = *value;
-    let low = *range.start();
-    let span = range.end() - low;
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(52., 17.), egui::Label::new(small(name)).truncate());
-        let width = (ui.available_width() - 59.).clamp(21., 116.);
-        let (rail, mut response) =
-            ui.allocate_exact_size(vec2(width, 21.), Sense::click_and_drag());
-        let travel = rail.shrink2(vec2(5., 0.));
-        if response.clicked() || response.drag_started() {
-            response.request_focus();
-        }
-        if response.double_clicked() {
-            *value = reset;
-        } else if response.dragged() {
-            let fine = ui.input(|input| if input.modifiers.shift { 0.1 } else { 1. });
-            *value = (*value + span * f64::from(response.drag_delta().x / travel.width() * fine))
-                .clamp(low, *range.end());
-        } else if response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            *value = low
-                + span * f64::from(((pointer.x - travel.left()) / travel.width()).clamp(0., 1.));
-        } else if response.has_focus() {
-            let step = ui.input(|input| {
-                let pressed = input.num_presses(egui::Key::ArrowRight) as f64
-                    - input.num_presses(egui::Key::ArrowLeft) as f64;
-                pressed * if input.modifiers.shift { 0.001 } else { 0.01 }
-            });
-            *value = (*value + span * step).clamp(low, *range.end());
-        }
-        if old != *value {
-            response.mark_changed();
-        }
-        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *value, name));
-        let p = ui.painter();
-        let y = rail.center().y;
-        let x = egui::lerp(
-            travel.x_range(),
-            ((*value - low) / span).clamp(0., 1.) as f32,
-        );
-        let groove =
-            egui::Rect::from_min_max(pos2(rail.left(), y - 4.), pos2(rail.right(), y + 4.));
-        p.rect_filled(groove, 4., OBSIDIAN);
-        p.rect_stroke(
-            groove,
-            4.,
-            Stroke::new(1., SOFT_LINE),
-            egui::StrokeKind::Inside,
-        );
-        p.line_segment([pos2(travel.left(), y), pos2(x, y)], Stroke::new(2.5, GOLD));
-        let cap = egui::Rect::from_center_size(pos2(x, y), vec2(11., 16.));
-        paint_tactile_keycap(
-            ui,
-            cap,
-            response.id,
-            3.,
-            response.dragged(),
-            response.hovered() || response.has_focus(),
-            response.is_pointer_button_down_on(),
-            response.clicked(),
-            NEON_BRIGHT,
-        );
-        p.hline(cap.shrink(3.).x_range(), y, Stroke::new(1.1, GOLD));
-        let shown = if unit == "%" {
-            format!("{:.0}%", *value * 100.)
-        } else {
-            format!("{value:.0} {unit}")
-        };
-        frame(FIELD, 4, 1).corner_radius(6).show(ui, |ui| {
-            ui.label(small(shown).color(GOLD));
-        });
-        response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-    })
-    .inner
 }

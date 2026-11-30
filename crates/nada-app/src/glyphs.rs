@@ -35,14 +35,26 @@ pub(crate) enum GlyphState {
 }
 
 pub(crate) fn paint_glyph(p: &Painter, rect: Rect, glyph: Glyph, state: GlyphState, live: f32) {
+    paint_glyph_sized(p, rect, glyph, state, live, 16.);
+}
+
+pub(crate) fn paint_glyph_sized(
+    p: &Painter,
+    rect: Rect,
+    glyph: Glyph,
+    state: GlyphState,
+    live: f32,
+    size: f32,
+) {
     let dpi = p.pixels_per_point();
     let pixels = dpi.round().max(1.0);
     let bias = if pixels as u32 % 2 == 1 { 0.5 } else { 0.0 };
     let snap = |x: f32| ((x * dpi - bias).round() + bias) / dpi;
     let center = rect.center();
-    let origin = pos2(snap(center.x - 8.0), snap(center.y - 8.0));
-    let raw = |x: f32, y: f32| origin + vec2(x, y);
-    let grid = |x: f32, y: f32| pos2(snap(origin.x + x), snap(origin.y + y));
+    let scale = size / 16.;
+    let origin = pos2(snap(center.x - size * 0.5), snap(center.y - size * 0.5));
+    let raw = |x: f32, y: f32| origin + vec2(x, y) * scale;
+    let grid = |x: f32, y: f32| pos2(snap(origin.x + x * scale), snap(origin.y + y * scale));
     let ink = match state {
         GlyphState::Idle => ASH,
         GlyphState::Hover | GlyphState::Active => BONE,

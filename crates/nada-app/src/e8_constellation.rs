@@ -123,7 +123,7 @@ impl Studio {
         let map = ui.interact(rect, Id::unique((id, "stars")), Sense::click());
         let points = |root| {
             let [x, y] = coxeter_xy(root);
-            rect.center() + vec2(x, -y) * (side * 0.47)
+            rect.center() + vec2(x, -y) * (side * if compact { 0.44 } else { 0.47 })
         };
         let hovered = ui
             .input(|i| i.pointer.hover_pos())
@@ -197,7 +197,10 @@ impl Studio {
             painter.circle_stroke(
                 rect.center(),
                 points(r).distance(rect.center()),
-                Stroke::new(0.65, if ring % 2 == 0 { LINE } else { NEON_SOFT }),
+                Stroke::new(
+                    0.65,
+                    if ring % 2 == 0 { LINE } else { NEON_SOFT }.gamma_multiply(0.62),
+                ),
             );
         }
         let focus = hovered.or(state.selected);
@@ -262,8 +265,9 @@ impl Studio {
                 }
             }
             painter.circle_filled(p, 9., NEON_GLOW);
-            painter.circle_stroke(p, 5.4, Stroke::new(1.1, NEON_BRIGHT));
-            painter.circle_filled(p, 2.8, GOLD);
+            painter.circle_stroke(p, 5.4, Stroke::new(1.2, NEON_BRIGHT));
+            painter.circle_filled(p, 3.1, GOLD);
+            painter.circle_filled(p, 1.1, BONE);
         }
         if let Some(r) = hovered {
             painter.circle_filled(points(r), 7., NEON_GLOW);

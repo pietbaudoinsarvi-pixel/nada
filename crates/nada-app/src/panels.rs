@@ -15,7 +15,6 @@ use std::{fs, num::NonZeroU8, path::PathBuf, sync::mpsc, thread};
 
 #[derive(Clone, Copy)]
 pub enum ProjectAction {
-    New,
     Open,
     SaveAs,
     Export,
@@ -219,8 +218,13 @@ impl Studio {
         use crate::MainMode;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 15.;
-            if self.doc.is_none() && ui.link("Start").clicked() {
-                self.switch_main_mode(MainMode::Studio);
+            if ui
+                .add_enabled(!self.pending, Keycap::new("Start"))
+                .on_hover_text("Ga naar Start. Je project staat bij Recent.")
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.return_to_start(&ctx);
             }
             for (mode, mark, label, help) in [
                 (
@@ -230,16 +234,16 @@ impl Studio {
                     "Bouw je stuk stap voor stap op.",
                 ),
                 (
-                    MainMode::Studio,
-                    Mark::Studio,
-                    "Studio",
-                    "Open de volledige studio met tijdlijn, mixer en effecten.",
-                ),
-                (
                     MainMode::Kweek,
                     Mark::Kweek,
                     "Kweek",
                     "Speel met ritmes en melodieën en kruis je favoriete lijnen.",
+                ),
+                (
+                    MainMode::Studio,
+                    Mark::Studio,
+                    "Studio",
+                    "Open de volledige studio met tijdlijn, mixer en effecten.",
                 ),
             ] {
                 let tab = ui
@@ -322,6 +326,14 @@ impl Studio {
                     Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                     Color32::WHITE,
                 );
+                if self.on_start() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.keycap("Instellingen").clicked() {
+                            self.open_settings();
+                        }
+                    });
+                    return;
+                }
                 let compact_lockup = viewport_w < 1200. && self.pulse;
                 let lockup_w = if compact_lockup {
                     112.
@@ -358,10 +370,13 @@ impl Studio {
                     },
                 );
                 ui.add_space(if narrow { 4. } else { 8. });
-                if self.start_project_menu_visible() {
                 ui.keycap_menu(strong("Project", 13.), |ui| {
+                    if ui.add_enabled(!self.pending, Keycap::new("Nieuw")).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.return_to_start(&ctx);
+                        ui.close();
+                    }
                     for (name, operation, enabled) in [
-                        ("Nieuw project…", ProjectAction::New, true),
                         ("Open een project…", ProjectAction::Open, true),
                         ("Opslaan als…", ProjectAction::SaveAs, self.doc.is_some()),
                         ("Exporteren…  Ctrl+Shift+R", ProjectAction::Export, self.doc.is_some()),
@@ -403,7 +418,6 @@ impl Studio {
                         }
                     }
                 });
-                }
                 if self.main_mode == crate::MainMode::Kweek {
                     if self.doc.is_some() {
                         ui.separator();
@@ -764,7 +778,13 @@ impl Studio {
                     {
                         keep = Some(false);
                     }
-                    discard = ui.keycap("Weggooien").clicked();
+                    discard = ui
+                        .keycap(if self.main_mode == crate::MainMode::Guide {
+                            "Laat vallen"
+                        } else {
+                            "Weggooien"
+                        })
+                        .clicked();
                     if self.keep_conflict.is_some()
                         && ui.keycap("Bewaar AI-versie")
                             .on_hover_text("Bewaar het hele voorstel. Je eigen bewerking blijft in de geschiedenis.")
@@ -813,7 +833,18 @@ impl Studio {
                     || track.name().to_owned(),
                     |phrase| format!("{} · {phrase}", track.name()),
                 );
-                ui.add(egui::Label::new(strong(heading, 13.).color(GOLD)).truncate());
+                let name = match track {
+                    Channel::Track(name) => Some(name.clone()),
+                    _ => None,
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.;
+                    ui.set_max_width((ui.available_width() - 3.).max(1.));
+                    ui.add(egui::Label::new(strong(heading, 13.).color(GOLD)).truncate());
+                    if let Some(name) = name {
+                        self.studio_sound_lab_button(ui, doc, &name);
+                    }
+                });
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -2020,7 +2051,6 @@ impl Studio {
                 }
             }
             let title = match dialog.action {
-                ProjectAction::New => "New project",
                 ProjectAction::Open => "Open een project",
                 ProjectAction::SaveAs | ProjectAction::Export => "Save as folder",
             };
@@ -2090,7 +2120,6 @@ impl Studio {
                 let path = PathBuf::from(dialog.path.trim());
                 match dialog.action {
                     ProjectAction::Open => self.open_document(path),
-                    ProjectAction::New => self.send(Command::New(path)),
                     ProjectAction::SaveAs | ProjectAction::Export => {
                         self.send(Command::SaveAs(path));
                     }

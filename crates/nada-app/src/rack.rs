@@ -314,6 +314,54 @@ fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
 }
 
 impl Studio {
+    pub(super) fn studio_sound_lab_button(&mut self, ui: &mut Ui, doc: &Arc<Document>, name: &str) {
+        if ui
+            .add(Keycap::selectable(
+                self.studio_sound_lab,
+                strong("Klanklab", 12.).color(BONE),
+            ))
+            .on_hover_text("Vorm de klank van dit spoor")
+            .clicked()
+        {
+            if self.studio_sound_lab {
+                self.close_sound_lab();
+            } else {
+                self.open_sound_lab(doc, crate::sound_lab::LabTarget::Track(name.to_owned()));
+            }
+            self.studio_sound_lab = !self.studio_sound_lab;
+        }
+    }
+
+    pub(super) fn studio_sound_lab_modal(&mut self, ctx: &Context) {
+        if !self.studio_sound_lab {
+            return;
+        }
+        let Some(doc) = self.doc.clone().filter(|_| self.sound_lab.is_open()) else {
+            self.studio_sound_lab = false;
+            return;
+        };
+        let viewport = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("studio_sound_lab"))
+            .backdrop_color(egui::Color32::from_black_alpha(184))
+            .frame(cockpit_frame(false).fill(DARK).inner_margin(14))
+            .show(ctx, |ui| {
+                let width = (viewport.width() - 58.).clamp(300., 1190.);
+                let height = (viewport.height() - 82.).clamp(300., 680.);
+                ui.set_width(width);
+                ui.set_height(height);
+                ui.spacing_mut().item_spacing = vec2(8., 6.);
+                if self.sound_lab_header(ui, &doc, false) {
+                    return true;
+                }
+                Self::sound_lab_scroll(ui).show(ui, |ui| self.sound_lab_body(ui, &doc));
+                false
+            });
+        if modal.inner || modal.should_close() {
+            self.close_sound_lab();
+            self.studio_sound_lab = false;
+        }
+    }
+
     pub fn devices_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let Some(channel) = self
             .track
@@ -908,9 +956,9 @@ Click to audition · Drop a sound to replace"
             ComboBox::from_id_salt((channel, index, "sidechain"))
                 .width(126.)
                 .truncate()
-                .selected_text(current.unwrap_or("None"))
+                .selected_text(current.unwrap_or("Geen"))
                 .show_ui(ui, |ui| {
-                    ui.select_keycap_value(&mut next, None, "None");
+                    ui.select_keycap_value(&mut next, None, "Geen");
                     for track in &doc.project.order {
                         if !matches!(channel, Channel::Track(name) if name == track) {
                             ui.select_keycap_value(&mut next, Some(track.as_str()), track);

@@ -1681,12 +1681,10 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        for label in ["3. Werkplek", "Kweek"] {
-            let at = render(&mut studio, vec![])[label];
-            render(&mut studio, vec![Event::PointerMoved(at)]);
-            render(&mut studio, vec![button(at, true)]);
-            render(&mut studio, vec![button(at, false)]);
-        }
+        let at = render(&mut studio, vec![])["Kweek"];
+        render(&mut studio, vec![Event::PointerMoved(at)]);
+        render(&mut studio, vec![button(at, true)]);
+        render(&mut studio, vec![button(at, false)]);
         assert_eq!(studio.main_mode, crate::MainMode::Kweek);
 
         let at = render(&mut studio, vec![])["Klankbeeld"];

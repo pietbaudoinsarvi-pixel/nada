@@ -25,6 +25,7 @@ mod preferences;
 mod project_io;
 mod rack;
 mod songkits_ui;
+mod sound_lab;
 mod stillness;
 #[cfg(test)]
 mod test_ui;
@@ -258,9 +259,12 @@ struct Studio {
     view: View,
     field: field::FieldState,
     main_mode: MainMode,
+    start_requested: bool,
     kweek: kweek::Kweek,
     ear: ear::Ear,
     guide: guide::GuideState,
+    sound_lab: sound_lab::SoundLab,
+    studio_sound_lab: bool,
     pending_post_load_actions: Option<PostLoadActions>,
     pending_record: Option<String>,
     songkits_open: bool,
@@ -383,9 +387,12 @@ impl Studio {
             view: View::Arrangement,
             field: field::FieldState::default(),
             main_mode: MainMode::Studio,
+            start_requested: false,
             kweek: kweek::Kweek::default(),
             ear: ear::Ear::default(),
             guide: guide::GuideState::default(),
+            sound_lab: Default::default(),
+            studio_sound_lab: false,
             pending_post_load_actions: None,
             pending_record: None,
             songkits_open: false,
@@ -429,8 +436,12 @@ impl Studio {
             self.guide.detour = None;
         }
         if reset {
+            self.start_requested = false;
             self.voice_document_reset();
             self.replace_audition_project();
+            self.reset_guide_modules();
+            self.close_sound_lab();
+            self.studio_sound_lab = false;
             if self.main_mode == MainMode::Kweek
                 && matches!(
                     mode,
@@ -530,15 +541,14 @@ impl Studio {
                     self.editor = Editor::Devices;
                     self.notice("Leeg stuk geopend");
                 }
-                LaunchMode::StoryGuide | LaunchMode::StoryKweek | LaunchMode::StoryStudio => {
+                LaunchMode::StoryGuide | LaunchMode::StoryStudio => {
                     self.main_mode = match mode {
                         LaunchMode::StoryGuide => MainMode::Guide,
-                        LaunchMode::StoryKweek => MainMode::Kweek,
                         _ => MainMode::Studio,
                     };
                     self.pulse = false;
                     self.snap = false;
-                    self.guide.crafter.spec = self.obsidian.crafted_spec(&doc.project);
+                    self.guide.crafter.spec = self.obsidian.crafted_spec();
                     if mode == LaunchMode::StoryStudio
                         && let Some(image) = self.obsidian.pending_image.take()
                     {
@@ -607,10 +617,10 @@ impl Studio {
         if self.pending_change.is_some() && self.hear_after {
             self.hear_change(true);
         }
-        self.audio(AudioCommand::OrganismProject(doc.clone()));
+        self.audio(AudioCommand::OrganismProject(Some(doc.clone())));
         self.send_selected_track();
         if reset && mode == LaunchMode::StoryGuide {
-            self.guide.selected_step = self.take_start_plan_step();
+            self.open_agent_nada();
         }
         if !self.pending
             && let Some(rec) = self.pending_record.take()
@@ -622,7 +632,10 @@ impl Studio {
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
-                Event::Loaded(doc, reset, mode) => self.loaded(doc, reset, mode),
+                Event::Loaded(doc, reset, mode) if reset || self.doc.is_some() => {
+                    self.loaded(doc, reset, mode);
+                }
+                Event::Loaded(..) => {}
                 Event::Barrier(tag, res) => match res {
                     Ok(()) => {
                         if self
@@ -811,10 +824,10 @@ impl Studio {
                     self.audio_progress = Some((track, start, length));
                 }
                 AudioEvent::CaptureEnded | AudioEvent::CaptureFailed(_) => {
-                    self.audio_capture = None;
                     self.audio_progress = None;
                     self.capture_started = None;
                     if let AudioEvent::CaptureFailed(message) = event {
+                        self.audio_capture = None;
                         self.voice_capture_failed(message);
                     }
                 }
@@ -822,6 +835,7 @@ impl Studio {
                     if take.base.is_none() {
                         self.voice_captured(take, ctx);
                     } else {
+                        self.audio_capture = None;
                         self.send(Command::Record(take));
                     }
                 }
@@ -1015,7 +1029,7 @@ impl Studio {
             message.result = if outcome.committed {
                 "Bewaard als één stap".into()
             } else if outcome.pending.is_some() {
-                "Luister en kies Zet in mijn stuk of Weggooien".into()
+                "Voorstel klaar om te beluisteren".into()
             } else if had_actions {
                 "Bediening aangepast".into()
             } else {
@@ -1271,6 +1285,7 @@ impl Studio {
         let mut working_notices: Vec<String> = Vec::new();
         let mut working_select: Option<String> = None;
         let mut deferred_post_ops: Vec<DeferredPostOp> = Vec::new();
+        let mut deferred_module = None;
         let mut deferred_master: Option<nada_core::master::MasterStyle> = None;
         let mut deferred_export: Option<(String, Option<String>, Option<String>)> = None;
 
@@ -1372,6 +1387,9 @@ impl Studio {
                     self.switch_main_mode(MainMode::Guide);
                 }
                 self.guide_focus_from_name(focus, &doc);
+            }
+            if let Some(module) = &action.module {
+                deferred_module = Some(module.clone());
             }
             if let Some(still) = action.stillness {
                 if still {
@@ -1864,6 +1882,13 @@ impl Studio {
                     }
                 }
             }
+        }
+
+        if let Some(module) = deferred_module
+            && self.doc.is_some()
+        {
+            self.switch_main_mode(MainMode::Guide);
+            self.open_guide_module(module);
         }
 
         let mut master_blocked = false;
@@ -2737,6 +2762,57 @@ impl Studio {
         self.send(Command::Open(path));
     }
 
+    fn return_to_start(&mut self, ctx: &Context) {
+        if self.start_requested {
+            return;
+        }
+        self.start_requested = true;
+        self.finish_voice_mic();
+        if self.audio_capture.is_some() || self.take.is_some() {
+            self.set_transport(false);
+        }
+        self.finish_return_to_start(ctx);
+    }
+
+    fn finish_return_to_start(&mut self, ctx: &Context) {
+        if !self.start_requested
+            || self.pending
+            || self.audio_capture.is_some()
+            || self.voice_mic.busy()
+        {
+            return;
+        }
+        self.start_requested = false;
+        self.panic_silence();
+        self.reset_guide_modules();
+        self.close_sound_lab();
+        self.studio_sound_lab = false;
+        if self.doc.is_some() {
+            self.reset_agent_chat();
+            self.reset_kweek_document(false);
+        } else {
+            self.cancel_ask();
+        }
+        self.cancel_stage();
+        self.discard_change();
+        self.close_agent_nada(ctx);
+        self.track = None;
+        self.clip = None;
+        self.send_selected_track();
+        self.doc = None;
+        self.saved = None;
+        self.position = Position::default();
+        self.audio(AudioCommand::OrganismProject(None));
+        self.main_mode = MainMode::Studio;
+        self.songkits_open = false;
+        self.sounds_open = false;
+        self.reset_start_audio();
+        self.dialog = None;
+        self.export = None;
+        self.notice("");
+        self.send(Command::Close);
+    }
+
     fn edit(&mut self, base: &Arc<Document>, project: Project) {
         if project == base.project {
             self.send(Command::Restore);
@@ -3148,6 +3224,7 @@ impl Studio {
             && !self.settings
             && !self.agent_nada.focus
             && !self.songkits_open
+            && !(self.main_mode == MainMode::Studio && self.studio_sound_lab)
             && self.dialog.is_none()
             && self.export.is_none()
     }
@@ -3602,6 +3679,7 @@ impl eframe::App for Studio {
         self.hover_info = None;
         self.poll(&ctx);
         self.voice_mic_tick(&ctx);
+        self.finish_return_to_start(&ctx);
         self.paint_tick(&ctx);
         self.info_shortcut(&ctx);
         self.agent_shortcut(&ctx);
@@ -3641,7 +3719,7 @@ impl eframe::App for Studio {
                 .exact_size(66.)
                 .frame(frame(PANEL, 14, 0))
                 .show(ui, |ui| {
-                    paint_brushed_surface(ui, ui.max_rect(), 0., 0.82, true);
+                    paint_brushed_surface(ui, ui.max_rect(), 0., 0.82, false);
                     self.transport(ui);
                 });
             if self.doc.is_some() || self.main_mode == MainMode::Kweek {
@@ -3657,7 +3735,6 @@ impl eframe::App for Studio {
                 self.visuals_listen(false);
             }
         }
-        let drawer_presented = self.agent_nada.open;
         self.agent_drawer(ui);
         let mut workspace = ui.available_rect_before_wrap();
         if let Some(bottom_bar_top) = self.stillness_frame(ui) {
@@ -3684,7 +3761,7 @@ impl eframe::App for Studio {
             self.dropped_files(&ctx);
             guide.inner
         } else if let Some(doc) = self.doc.clone() {
-            let bottom = if self.pending_change.is_some() && !self.agent_nada.open {
+            let bottom = if self.pending_change.is_some() && !self.agent_drawer_visible() {
                 Panel::bottom("workspace_preview")
                     .exact_size(58.)
                     .frame(frame(PANEL, 12, 5))
@@ -3737,13 +3814,14 @@ impl eframe::App for Studio {
                 .frame(frame(INK, 0, 0))
                 .show(ui, |ui| self.studio_view(ui, &doc));
             self.dropped_files(&ctx);
+            self.studio_sound_lab_modal(&ctx);
             bottom
         } else {
             let start = egui::CentralPanel::default()
                 .frame(frame(DARK, 0, 0))
                 .show(ui, |ui| {
                     paint_brushed_surface(ui, ui.max_rect(), 0., 0.42, false);
-                    self.obsidian_page(ui, drawer_presented)
+                    self.obsidian_page(ui)
                 });
             workspace = start.inner.unwrap_or(egui::Rect::NOTHING);
             status_bar.response.rect.top()

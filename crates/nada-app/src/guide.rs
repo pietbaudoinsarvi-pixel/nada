@@ -1,35 +1,19 @@
-//! `Guide` · Nada Shesha's alternative single-focus, AI-directed music-making & mentor interface.
-//!
-//! Core design principles:
-//! 1. **Strictly one calm focus element at a time**: Spark prompt, A/B/C live-auditionable choice
-//!    cards, 4–6 soulful controls with compass anchors, Full-Song Arrangement & Living Automation,
-//!    Voice Hum/Sketch → AI Instrument, Field Cross-Warp mini-card, or AI Master & Export.
-//! 2. **Always grounded in the bigger picture**: Top Journey ribbon + live miniature Tension/Chaos
-//!    arc showing the whole song and highlighting exactly where you are working right now.
-//! 3. **Adaptive Nada Shesha Mentor**: Learns your experience level slowly over time (`Verkenner` →
-//!    `Bouwer` → `Alchemist`, persisted in `studio.json`) AND responds immediately on command
-//!    ("te beginner / te basic" or "simpeler"), teaching *why* each musical move works.
-//! 4. **Whole-Song Composition & Living Automation**: One-click full-song arcs (48–64 bars) with
-//!    breathing `gain_db` & `cutoff_hz` automation lanes and live `▶ Proefluister` auditioning.
-//! 5. **Every full-Studio capability potentially reachable** + calm "Ook mogelijk (buiten het plan)"
-//!    discovery hints for extra DSPs & effects outside the current blueprint.
+//! Guide keeps the Agent Nada conversation and one musical workform in focus.
 
+mod conversation;
 mod crafter;
 
 use super::*;
-use crate::model::{add_track, device};
+use crate::model::device;
 use eframe::egui::{
     Align, Color32, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
 };
 use nada_core::{
-    cadence::{CadenceTarget, SpeechProfile, UnderlayerStyle},
+    cadence::{CadenceTarget, SpeechProfile},
     devices::{Control, spec},
     master::MasterStyle,
     project::{Setting, WarpLink},
-    rigs::EmoRigStyle,
 };
-
-// Warm obsidian-walnut surface harmonizing strictly with theme.rs (zero cold blue-slate split).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MentorLevel {
@@ -55,14 +39,6 @@ impl MentorLevel {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Verkenner => Self::Bouwer,
-            Self::Bouwer => Self::Alchemist,
-            Self::Alchemist => Self::Verkenner,
-        }
-    }
-
     pub fn max_knobs(self) -> usize {
         match self {
             Self::Verkenner => 4,
@@ -74,7 +50,6 @@ impl MentorLevel {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceStep {
-    SoundCraft,
     CadenceAndPauses,
 }
 
@@ -87,7 +62,6 @@ pub enum TweakTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FocusKind {
-    Spark,
     Choices(ChoiceStep),
     SoulTweaker(TweakTarget),
     FieldMini,
@@ -100,12 +74,14 @@ pub enum FocusKind {
 #[derive(Default)]
 pub struct GuideState {
     pub selected_step: Option<String>,
-    starter_open: bool,
+    pub(crate) active_module: Option<nada_agent::GuideModule>,
+    pub(crate) completed_modules: Vec<nada_agent::GuideModule>,
+    module_opened: bool,
+    lab_needs_open: bool,
+    module_completed: bool,
+    module_editor: conversation::ModuleEditor,
     pub detour: Option<(String, String, FocusKind)>,
     pub last_applied: Option<String>,
-    /// Key of the currently dismissed Wekker whisper chip, if any.
-    pub dismissed_whisper: Option<String>,
-    pub show_all_studio_tools: bool,
     pub(crate) crafter: crafter::Crafter,
 }
 
@@ -673,8 +649,14 @@ impl Studio {
         if self.doc.is_none() {
             self.reset_start_audio();
         }
+        self.close_sound_lab();
         self.main_mode = mode;
         self.songkits_open = false;
+        if mode == MainMode::Guide && self.doc.is_some() {
+            self.guide.module_opened = true;
+            self.guide.lab_needs_open = true;
+            self.open_agent_nada();
+        }
     }
 
     pub(crate) fn mentor_level(&self) -> MentorLevel {
@@ -688,16 +670,23 @@ impl Studio {
     }
 
     pub(crate) fn guide_current_step_label(&self) -> Option<String> {
-        if let Some((title, _, _)) = &self.guide.detour {
-            return Some(format!("Uitstapje · {title}"));
-        }
         if self.main_mode != MainMode::Guide {
             return None;
+        }
+        if let Some((title, _, _)) = &self.guide.detour {
+            return Some(format!("Uitstapje · {title}"));
         }
         self.doc
             .as_ref()
             .and_then(|doc| self.guide_plan_step(&doc.project))
+            .filter(|_| self.guide.selected_step.is_some() || self.guide.active_module.is_none())
             .map(|step| step.title.clone())
+            .or_else(|| {
+                self.guide
+                    .active_module
+                    .as_ref()
+                    .map(|module| conversation::module_label(module.workform).to_owned())
+            })
     }
 
     fn guide_plan_step<'a>(&self, project: &'a Project) -> Option<&'a nada_core::PlanStep> {
@@ -726,12 +715,40 @@ impl Studio {
                     .iter()
                     .find(|step| step.id.eq_ignore_ascii_case(focus)),
             } {
-                self.guide.selected_step = Some(step.id.clone());
+                self.open_guide_step(step);
                 return;
             }
         }
+        if let Some(workform) = conversation::module_from_label(&low) {
+            self.open_guide_module(nada_agent::GuideModule {
+                workform,
+                role: None,
+                offer: None,
+            });
+            return;
+        }
         if let Some((title, body, kind, advice)) = route_tweak_request(&low, &doc.project) {
-            self.guide.detour = Some((title, body, kind));
+            use nada_core::PlanWorkform;
+            let workform = match &kind {
+                FocusKind::Choices(_) => Some(PlanWorkform::Groove),
+                FocusKind::SimpleArrangement | FocusKind::MasterExport => {
+                    Some(PlanWorkform::Master)
+                }
+                FocusKind::VoiceSketch => Some(PlanWorkform::Voice),
+                FocusKind::FieldMini => Some(PlanWorkform::Field),
+                _ => None,
+            };
+            if let Some(workform) = workform {
+                self.open_guide_module(nada_agent::GuideModule {
+                    workform,
+                    role: None,
+                    offer: Some(body),
+                });
+            } else {
+                self.close_guide_module();
+                self.guide.detour = Some((title, body, kind));
+                self.guide.module_opened = true;
+            }
             self.notice(advice);
         }
     }
@@ -780,297 +797,6 @@ impl Studio {
             self.seek(0.0);
         }
         self.play_guide_audition();
-    }
-
-    pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
-        use nada_core::PlanWorkform;
-        let has_preview = self.pending_change.is_some();
-        let coach = Panel::bottom("guide_coach")
-            .frame(frame(PANEL, 12, 7).stroke(Stroke::new(1., NEON_SOFT)))
-            .exact_size(if has_preview { 96. } else { 36. })
-            .show(ui, |ui| {
-                if has_preview {
-                    self.preview_bar(ui);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if !self.agent_nada.open && action(ui, "Vraag Agent Nada →", true).clicked() {
-                        self.open_agent_nada();
-                    }
-                    for (title, description, focus) in [
-                        (
-                            "Zielen",
-                            "Meng klanken en speelgebaren uit je gekozen Zielen.",
-                            FocusKind::SongKits,
-                        ),
-                        (
-                            "Field",
-                            "Geef je sporen een plek in het klankveld.",
-                            FocusKind::FieldMini,
-                        ),
-                        (
-                            "Master",
-                            "Vergelijk de eindmix op gelijk luistervolume.",
-                            FocusKind::MasterExport,
-                        ),
-                    ] {
-                        if cockpit_button(ui, title, false).clicked() {
-                            self.stop_all_auditions();
-                            self.guide.detour = Some((title.into(), description.into(), focus));
-                        }
-                    }
-                    if cockpit_button(ui, "Studio", false).clicked() {
-                        self.switch_main_mode(MainMode::Studio);
-                    }
-                });
-            });
-        let level = self.mentor_level();
-        ui.horizontal(|ui| {
-            ui.label(strong("Guide", 17.).color(NEON_BRIGHT));
-            if ui
-                .small_keycap(level.label())
-                .on_hover_text("Hoeveel uitleg wil je bij de knoppen?")
-                .clicked()
-            {
-                self.set_mentor_level(level.next());
-            }
-            if self.guide.detour.is_some() && ui.small_keycap("← Terug").clicked() {
-                self.stop_all_auditions();
-                self.guide.detour = None;
-            }
-        });
-        if let Some(plan) = &doc.project.plan
-            && let Some(id) = theme::plan_arc(ui, plan, self.guide.selected_step.as_deref())
-        {
-            self.stop_all_auditions();
-            self.guide.selected_step = Some(id);
-            self.guide.detour = None;
-            self.guide.last_applied = None;
-        }
-
-        let current = self.guide_plan_step(&doc.project).cloned();
-        let blank = doc.project.order.is_empty()
-            && doc.project.plan.is_none()
-            && doc.project.story.as_deref().is_none_or(str::is_empty);
-        let (title, task, focus) = if let Some((title, task, focus)) = &self.guide.detour {
-            (title.clone(), task.clone(), Some(focus.clone()))
-        } else if let Some(step) = &current {
-            let focus = match step.workform {
-                PlanWorkform::Sound => Some(FocusKind::Choices(ChoiceStep::SoundCraft)),
-                PlanWorkform::Voice => Some(FocusKind::VoiceSketch),
-                PlanWorkform::Arrangement => Some(FocusKind::SimpleArrangement),
-                PlanWorkform::Field => Some(FocusKind::FieldMini),
-                PlanWorkform::Master => Some(FocusKind::MasterExport),
-                _ => None,
-            };
-            (step.title.clone(), step.task.clone(), focus)
-        } else if blank {
-            (
-                "Begin met een klank".into(),
-                String::new(),
-                Some(FocusKind::Spark),
-            )
-        } else if doc.project.plan.is_some() {
-            ("Je plan staat".into(), String::new(), None)
-        } else {
-            (
-                "Bouw verder op je eerste klank".into(),
-                String::new(),
-                Some(FocusKind::Choices(ChoiceStep::SoundCraft)),
-            )
-        };
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10., 8.);
-                ui.label(strong(title, 25.));
-                if !task.is_empty() {
-                    cockpit_frame(false).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(task).size(14.).color(BONE));
-                        if let Some(choice) = current.as_ref().and_then(|step| step.choice.as_ref())
-                        {
-                            ui.label(strong(choice, 12.).color(GOLD));
-                        }
-                    });
-                }
-                if let Some(card) = self.audition.guide_card().map(str::to_owned) {
-                    ui.horizontal(|ui| {
-                        ui.label(small(format!("Proefluisteren · {card}")).color(GOLD));
-                        if ui.small_keycap("▪ Stop proefluister").clicked() {
-                            self.stop_all_auditions();
-                        }
-                    });
-                } else if let Some(msg) = &self.guide.last_applied {
-                    ui.label(small(msg).color(GOLD));
-                }
-                if self.guide.detour.is_none()
-                    && (focus == Some(FocusKind::Choices(ChoiceStep::SoundCraft))
-                        || current
-                            .as_ref()
-                            .is_some_and(|step| step.workform == PlanWorkform::Groove))
-                    && let Some(track) = self.track.as_ref()
-                    && track
-                        .track(&doc.project)
-                        .is_some_and(|track| !track.clips.is_empty())
-                {
-                    let name = track.name();
-                    let label = format!("Hoor · {name}");
-                    if self.audition.guide_card() != Some(name)
-                        && cockpit_led_button(ui, label, false, GOLD).clicked()
-                        && let Some(project) =
-                            crate::model::isolated_phrase(&doc.project, name, self.clip)
-                    {
-                        let name = name.to_owned();
-                        self.seek(0.);
-                        self.start_guide_audition(doc, &name, project);
-                    }
-                }
-                if let Some(focus) = focus {
-                    if current.is_none() {
-                        self.guide_wekker_whisper(ui, doc, &focus);
-                    }
-                    match focus {
-                        FocusKind::Spark => self.guide_spark_card(ui, doc),
-                        FocusKind::Choices(ChoiceStep::SoundCraft) => {
-                            ui.collapsing("Vorm de klank", |ui| self.craft_card(ui, doc));
-                            ui.collapsing("Zielknoppen & effecten", |ui| {
-                                self.guide_tweaker_card(ui, doc, TweakTarget::Track(None), level);
-                            });
-                        }
-                        FocusKind::Choices(step) => self.guide_choices_card(ui, doc, step),
-                        FocusKind::SoulTweaker(target) => {
-                            self.guide_tweaker_card(ui, doc, target, level)
-                        }
-                        FocusKind::FieldMini => self.guide_field_mini_card(ui, doc),
-                        FocusKind::SimpleArrangement => self.guide_arrangement_card(ui, doc),
-                        FocusKind::VoiceSketch => self.guide_voice_sketch_card(ui, doc),
-                        FocusKind::SongKits => self.guide_songkits_view(ui, doc),
-                        FocusKind::MasterExport => self.guide_master_card(ui, doc),
-                    }
-                } else if self.guide.detour.is_none()
-                    && let Some(step) = current
-                {
-                    if step.workform == PlanWorkform::Chords
-                        && let Some(plan) = &doc.project.plan
-                        && !plan.chords.is_empty()
-                    {
-                        ui.label(strong(plan.chords.join(" · "), 18.).color(GOLD));
-                    }
-                    match step.workform {
-                        PlanWorkform::Chords | PlanWorkform::Groove => {
-                            self.craft_card(ui, doc);
-                        }
-                        PlanWorkform::Paint if action(ui, "Open Paint", true).clicked() => {
-                            self.switch_main_mode(MainMode::Studio);
-                            self.editor = Editor::Paint;
-                        }
-                        _ => {}
-                    }
-                }
-                if cockpit_button(ui, "Meer gereedschap", self.guide.show_all_studio_tools)
-                    .clicked()
-                {
-                    self.guide.show_all_studio_tools = !self.guide.show_all_studio_tools;
-                }
-                if self.guide.show_all_studio_tools {
-                    self.guide_all_tools_drawer(ui, doc);
-                }
-            });
-        coach.response.rect.top()
-    }
-
-    /// Unobtrusive audio-reactive Wekker whisper chip based on live engine telemetry & project state.
-    fn guide_wekker_whisper(&mut self, ui: &mut Ui, doc: &Arc<Document>, focus: &FocusKind) {
-        let ft = self.position.field;
-        let has_auto = doc
-            .project
-            .tracks
-            .values()
-            .any(|t| !t.automation.is_empty());
-        let whisper: Option<(&str, &str, &str, FocusKind)> = if self.running
-            && ft.predictability > 0.62
-        {
-            Some((
-                "predictability",
-                "Wekker merkt sterke herhaling (autopiloot) · breek hem open met Warp of een Osho-pauze?",
-                "Open Warp →",
-                FocusKind::SoulTweaker(TweakTarget::GlobalWarp),
-            ))
-        } else if doc.project.order.len() >= 2
-            && !doc.project.has_field_warp()
-            && !matches!(focus, FocusKind::FieldMini | FocusKind::Spark)
-        {
-            Some((
-                "field_warp",
-                "Tip buiten het plan: je hebt losse sporen · proefluister hoe ze versmelten in het Field.",
-                "Open Field →",
-                FocusKind::FieldMini,
-            ))
-        } else if !doc.project.order.is_empty()
-            && !has_auto
-            && !matches!(focus, FocusKind::SimpleArrangement | FocusKind::Spark)
-        {
-            Some((
-                "whole_song_auto",
-                "Tip voor een heel nummer: je volumes staan nog stil · bouw een ademende 48-maten opbouw.",
-                "Open Automation →",
-                FocusKind::SimpleArrangement,
-            ))
-        } else {
-            None
-        };
-        if let Some((key, msg, btn, next_focus)) = whisper {
-            if self.guide.dismissed_whisper.as_deref() == Some(key) {
-                return;
-            }
-            Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(
-                    1.0,
-                    Color32::from_rgba_unmultiplied(90, 212, 232, 85),
-                ))
-                .corner_radius(6.0)
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(format!("• {msg}")).size(11.5).color(CYAN));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_keycap("×")
-                                .on_hover_text("Verberg deze suggestie")
-                                .clicked()
-                            {
-                                self.guide.dismissed_whisper = Some(key.to_owned());
-                            }
-                            if ui.small_keycap(btn).clicked() {
-                                self.stop_all_auditions();
-                                self.guide.detour =
-                                    Some(("Wekker Suggestie".into(), msg.into(), next_focus));
-                            }
-                        });
-                    });
-                });
-        }
-    }
-
-    fn guide_spark_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        if cockpit_button(ui, "Geef me een startidee", self.guide.starter_open).clicked() {
-            self.guide.starter_open = !self.guide.starter_open;
-        }
-        if self.guide.starter_open {
-            self.render_choice_option(
-                ui,
-                doc,
-                "Open snaren in 3+3+2",
-                "Een FACGCE-gitaar laat de hoge snaren liggen boven korte, ongelijke accenten.",
-                |project| nada_core::rigs::add_emo_rig(project, EmoRigStyle::FacgceTwinkle),
-            );
-            self.render_choice_option(ui, doc, "Glas en adem",
-                "Een zachte koortoon ademt door een glasresonator en laat ruimte vóór de volgende inzet.",
-                |project| nada_core::cadence::add_organic_underlayer(project, UnderlayerStyle::LivingBed));
-        }
     }
 
     /// Reusable live A/B/C auditionable choice card!
@@ -1138,7 +864,6 @@ impl Studio {
     fn guide_choices_card(&mut self, ui: &mut Ui, doc: &Arc<Document>, step: ChoiceStep) {
         let bpb = doc.project.beats_per_bar();
         match step {
-            ChoiceStep::SoundCraft => {}
             ChoiceStep::CadenceAndPauses => {
                 self.render_choice_option(
                     ui,
@@ -2065,293 +1790,134 @@ impl Studio {
             });
     }
 
-    /// Voice Hum / Recording → AI Instrument (`Sketch`: Lyria / Stability / Fal) / Neural Drone / Cadence.
     fn guide_voice_sketch_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, LINE))
-            .corner_radius(10.0)
-            .inner_margin(18.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let recording = self.audio_capture.is_some();
-                ui.label(strong("1. Spreek of neurie een idee in", 14.0).color(BONE));
-                ui.label(small(
-                    "Neem een melodie, ritme of gesproken zin op · daarna stuur je hem door naar een AI-instrument (Sketch), Neural Voice-Drone of Osho-pauzes.",
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+        use crate::voice_mic::VoiceTarget;
+
+        ui.horizontal_wrapped(|ui| {
+            self.voice_mic_button(
+                ui,
+                VoiceTarget::Sounds,
+                "Neem stem op",
+                "Stemopname",
+                "Neurie een melodie of spreek een ritme in. Je opname komt hieronder te staan.",
+            );
+            if self.voice_mic.busy() {
+                meter(ui, self.position.input.unwrap_or_default(), vec2(88., 10.));
+            }
+        });
+        let mut heard = false;
+        for name in doc.project.sounds.keys() {
+            let Some(frames) = doc.assets.sound_frames(name) else {
+                continue;
+            };
+            heard = true;
+            conversation::surface(ui, PANEL, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(strong(name, 13.));
+                    let playing = self.audition.sound_name() == Some(name);
                     if ui
-                        .add(
-                            Keycap::new(
-                                strong(
-                                    if recording {
-                                        "▪ Stop microfoon-opname"
-                                    } else {
-                                        "● Start microfoon-opname"
-                                    },
-                                    13.0,
-                                )
-                                .color(if recording { CLIP } else { GOLD }),
-                            ),
+                        .add_enabled(
+                            !self.voice_mic.busy(),
+                            Keycap::selectable(
+                                playing,
+                                if playing { "Stop" } else { "Hoor opname" },
+                            )
+                            .small()
+                            .led(GOLD),
                         )
                         .clicked()
                     {
-                        self.stop_all_auditions();
-                        // Voice sketch records directly into a project sound (no unused track created).
-                        self.record(true);
+                        if playing {
+                            self.stop_all_auditions();
+                        } else {
+                            self.audition_library(name, frames.clone());
+                        }
                     }
-                    if recording {
-                        meter(ui, self.position.input.unwrap_or_default(), vec2(74., 11.));
-                        let elapsed = self
-                            .capture_started
-                            .map_or(0.0, |at| at.elapsed().as_secs_f64());
-                        let mins = (elapsed / 60.0).floor() as u64;
-                        let secs = elapsed - (mins as f64) * 60.0;
-                        ui.label(
-                            strong(format!("Opname · {mins}:{secs:04.1}"), 12.5).color(CLIP),
-                        );
+                    if ui.keycap("Maak een stemdrone").clicked() {
+                        let mut candidate = doc.project.clone();
+                        match nada_core::cadence::add_voice_neural_drone(&mut candidate, name) {
+                            Ok(track) => {
+                                self.stop_all_auditions();
+                                self.mark_guide_step(&mut candidate, "Stemdrone gemaakt");
+                                self.edit(doc, candidate);
+                                self.select(Channel::Track(track), None);
+                                self.complete_guide_module();
+                            }
+                            Err(error) => self.error(error),
+                        }
+                    }
+                    if ui.keycap("Zet pauzes om in ruimte").clicked() {
+                        let analysis =
+                            nada_core::cadence::analyse_audio(&frames, doc.project.tempo_bpm);
+                        if analysis.pauses.is_empty() {
+                            self.notice("Ik vond geen duidelijke pauzes in deze opname.");
+                        } else {
+                            let mut candidate = doc.project.clone();
+                            nada_core::cadence::apply_pauses_to_tide(
+                                &mut candidate,
+                                &analysis,
+                                true,
+                            );
+                            self.stop_all_auditions();
+                            self.mark_guide_step(&mut candidate, "Stempauzes in Tide gezet");
+                            self.edit(doc, candidate);
+                            self.show_tide = true;
+                            self.complete_guide_module();
+                        }
+                    }
+                    if ui.keycap("Vorm met AI").clicked() {
+                        self.switch_main_mode(MainMode::Studio);
+                        self.sounds_open = true;
+                        self.alchemy(crate::panels::Mode::Sketch, [name.clone(), String::new()]);
+                        self.edit_sound_prompt();
                     }
                 });
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(strong("2. Stuur jouw opname naar AI-instrument, Drone of Kadans", 14.0).color(BONE));
-                ui.add_space(8.0);
-                if doc.project.sounds.is_empty() {
-                    ui.label(small(
-                        "Zodra je een opname stopt (of een stem-WAV in het project sleept) verschijnt hij hier direct met knoppen voor AI Sketch, Neural Drone en Osho-pauzes.",
-                    ));
-                } else {
-                    for name in doc.project.sounds.keys().cloned().collect::<Vec<_>>() {
-                        Frame::new()
-                            .fill(FIELD)
-                            .stroke(Stroke::new(1.0, SOFT_LINE))
-                            .corner_radius(6.0)
-                            .inner_margin(8.0)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(strong(&name, 12.5).color(BONE));
-                                    if ui
-                                        .keycap("AI Instrument (Sketch)")
-                                        .on_hover_text(
-                                            "Opent de Voice Sketch generator (Lyria / Stability / Fal) met deze opname als schets",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.switch_main_mode(crate::MainMode::Studio);
-                                        self.sounds_open = true;
-                                        self.alchemy(
-                                            crate::panels::Mode::Sketch,
-                                            [name.clone(), String::new()],
-                                        );
-                                        self.edit_sound_prompt();
-                                    }
-                                    if ui.keycap("Neural Voice-Drone").clicked() {
-                                        let mut p = doc.project.clone();
-                                        match nada_core::cadence::add_voice_neural_drone(&mut p, &name) {
-                                            Ok(track) => {
-                                                self.select(Channel::Track(track.clone()), None);
-                                                self.edit(doc, p);
-                                                self.guide.last_applied = Some(format!(
-                                                    "Neural Voice-Drone '{track}' gemaakt uit '{name}'"
-                                                ));
-                                            }
-                                            Err(e) => self.error(e),
-                                        }
-                                    }
-                                    if ui.keycap("Pauzes → Tide").clicked()
-                                        && let Some(frames) = doc.assets.sound_frames(&name)
-                                    {
-                                        let a = nada_core::cadence::analyse_audio(
-                                            &frames,
-                                            doc.project.tempo_bpm,
-                                        );
-                                        let mut p = doc.project.clone();
-                                        nada_core::cadence::apply_pauses_to_tide(&mut p, &a, true);
-                                        self.show_tide = true;
-                                        self.edit(doc, p);
-                                        self.guide.last_applied = Some(format!(
-                                            "{} stiltes uit '{name}' op de Tide gezet",
-                                            a.pauses.len()
-                                        ));
-                                    }
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-                }
             });
+        }
+        if !heard {
+            ui.label(small("Neurie een lijn of tik een ritme met je stem. Zodra je stopt kun je hier terugluisteren."));
+        }
+        ui.collapsing("Speel de opname met een instrument", |ui| {
+            self.craft_card(ui, doc)
+        });
     }
 
     fn guide_master_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, LINE))
-            .corner_radius(10.0)
-            .inner_margin(18.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(strong("Kies jouw AI Mastering-kleur", 14.5).color(BONE));
-                ui.label(small(
-                    "Analyseert loudness (LUFS), true peak, stereobreedte en balans en laat je direct Voor/Na luisteren.",
-                ));
-                ui.add_space(10.0);
-                let mastering = self.master_job.is_some();
-                ui.add_enabled_ui(!mastering, |ui| {
-                    for style in MasterStyle::ALL {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    Keycap::new(
-                                        strong(
-                                            format!("{} · {}", style.label(), style.subtitle()),
-                                            13.0,
-                                        )
-                                        .color(GOLD),
-                                    ).accent(GOLD),
-                                )
-                                .clicked()
-                            {
-                                self.stop_all_auditions();
-                                self.run_ai_master(ui.ctx(), doc, style);
-                            }
-                        });
-                        ui.add_space(4.0);
+        conversation::surface(ui, PANEL, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(strong("AI Master", 15.).color(BONE));
+                    ui.label(small("Vergelijk de eindmix op gelijk luistervolume."));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action(ui, "Exporteer WAV, MP3 of stems…", false).clicked() {
+                        self.stop_all_auditions();
+                        self.project_dialog(crate::panels::ProjectAction::Export);
                     }
                 });
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if ui
-                    .add(
-                        Keycap::new(
-                            strong("Exporteer nummer (WAV / MP3 / Stems)…", 13.0).color(BONE),
-                        ),
-                    )
-                    .clicked()
-                {
-                    self.stop_all_auditions();
-                    self.project_dialog(crate::panels::ProjectAction::Export);
-                }
             });
-    }
-
-    /// Collapsible drawer exposing ALL Studio capabilities inside `Guide` without overwhelming the default screen.
-    fn guide_all_tools_drawer(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        Frame::new()
-            .fill(DARK)
-            .stroke(Stroke::new(1.0, SOFT_LINE))
-            .corner_radius(8.0)
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(label(
-                    "ALLE STUDIO-INSTRUMENTEN & GEREEDSCHAPPEN (OPTIONEEL)",
-                ));
-                ui.add_space(4.0);
+            ui.add_enabled_ui(self.master_job.is_none(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for (lbl, kind) in [
-                        ("+ Guitar", "guitar"),
-                        ("+ Bansuri", "bansuri"),
-                        ("+ Chimera", "chimera"),
-                        ("+ Kala", "kala"),
-                        ("+ Drum Kit", "kit"),
-                        ("+ Synth", "synth"),
-                    ] {
-                        if ui.small_keycap(lbl).clicked() {
+                    for style in MasterStyle::ALL {
+                        if ui
+                            .add(Keycap::new(style.label()).small().accent(GOLD))
+                            .on_hover_text(style.subtitle())
+                            .clicked()
+                        {
                             self.stop_all_auditions();
-                            let mut p = doc.project.clone();
-                            let inst = device(kind, &p.sounds);
-                            let name = add_track(&mut p, kind, Some(inst));
-                            self.select(Channel::Track(name.clone()), None);
-                            self.edit(doc, p);
-                            self.guide.detour = Some((
-                                format!("Tweak: {name} ({kind})"),
-                                "Nieuw spoor toegevoegd vanuit het volledige Studio-palet.".into(),
-                                FocusKind::SoulTweaker(TweakTarget::Track(Some(name))),
-                            ));
+                            self.run_ai_master(ui.ctx(), doc, style);
                         }
                     }
-                    if ui.small_keycap("Zielen Blender").clicked() {
-                        self.stop_all_auditions();
-                        self.guide.detour = Some((
-                            "Zielen · 15 Artiesten & Stijlen Mengen".into(),
-                            "Kies tot 3 neurale Zielen en meng precies de lagen die je wilt."
-                                .into(),
-                            FocusKind::SongKits,
-                        ));
-                    }
-                    if ui.small_keycap("Indian Sacred Tabla & Kala").clicked() {
-                        self.stop_all_auditions();
-                        let mut p = doc.project.clone();
-                        let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
-                            &mut p,
-                            nada_core::rigs::PercEnsembleStyle::IndianSacredEnsemble,
-                        );
-                        self.select(Channel::Track(a.clone()), None);
-                        self.edit(doc, p);
-                        self.guide.last_applied =
-                            Some(format!("Indian Sacred Tabla & Kala ({a} ↔ {b}) toegevoegd"));
-                    }
-                    if ui.small_keycap("Neural Percussion Swarm").clicked() {
-                        self.stop_all_auditions();
-                        let mut p = doc.project.clone();
-                        let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
-                            &mut p,
-                            nada_core::rigs::PercEnsembleStyle::TransformingNeuralSwarm,
-                        );
-                        self.select(Channel::Track(a.clone()), None);
-                        self.edit(doc, p);
-                        self.guide.last_applied =
-                            Some(format!("Neural Percussion Swarm ({a} ↔ {b}) toegevoegd"));
-                    }
-                    if ui.small_keycap("Western Studio Kit").clicked() {
-                        self.stop_all_auditions();
-                        let mut p = doc.project.clone();
-                        let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
-                            &mut p,
-                            nada_core::rigs::PercEnsembleStyle::WesternStudioKit,
-                        );
-                        self.select(Channel::Track(a.clone()), None);
-                        self.edit(doc, p);
-                        self.guide.last_applied =
-                            Some(format!("Western Studio Kit ({a} ↔ {b}) toegevoegd"));
-                    }
-                    if ui.small_keycap("Alien Percussion Shots").clicked() {
-                        self.stop_all_auditions();
-                        let mut p = doc.project.clone();
-                        let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(
-                            &mut p,
-                            nada_core::rigs::PercEnsembleStyle::AlienShotEnsemble,
-                        );
-                        self.select(Channel::Track(a.clone()), None);
-                        self.edit(doc, p);
-                        self.guide.last_applied =
-                            Some(format!("Alien Percussion Shots ({a} ↔ {b}) toegevoegd"));
-                    }
-                    if ui.small_keycap("Paint Canvas").clicked() {
-                        self.switch_main_mode(crate::MainMode::Studio);
-                        self.editor = Editor::Paint;
-                    }
-                    if ui.small_keycap("2D Field").clicked() {
-                        self.switch_main_mode(crate::MainMode::Studio);
-                        self.view = View::Field;
-                    }
-                    if ui.small_keycap("Mixer").clicked() {
-                        self.switch_main_mode(crate::MainMode::Studio);
-                        self.view = View::Mixer;
-                    }
                 });
             });
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nada_core::{cadence::UnderlayerStyle, rigs::EmoRigStyle};
 
     #[test]
     fn skill_commands_route_and_whole_song_arc_automates_every_track() {

@@ -192,14 +192,13 @@ pub enum LaunchMode {
     Paint,
     Void,
     StoryGuide,
-    StoryKweek,
     StoryStudio,
     Kweek,
 }
 
 pub enum Command {
     Open(PathBuf),
-    New(PathBuf),
+    Close,
     NewStory(Box<Project>, LaunchMode, Option<Arc<[u8]>>),
     NewKweek(Box<Project>),
     Example,
@@ -454,18 +453,17 @@ impl Worker {
     pub(super) fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
         match command {
             Command::Open(path) => self.open(path, LaunchMode::Normal, emit),
-            Command::New(path) => {
-                let mut project = Project::default();
-                crate::model::add_track(
-                    &mut project,
-                    "Keys",
-                    Some(nada_core::project::Device {
-                        kind: "synth".into(),
-                        ..Default::default()
-                    }),
-                );
-                nada_core::new_project_from_text(&path, &project.to_text()?)?;
-                self.open(path, LaunchMode::New, emit)
+            Command::Close => {
+                if self.current.take().is_some() {
+                    let engine =
+                        nada_core::Engine::prepare(&Project::default(), Path::new("."), None)?;
+                    self.audio
+                        .send(AudioCommand::Engine(Box::new(engine), true))
+                        .map_err(|error| error.to_string())?;
+                }
+                self.previewed = false;
+                self.rejected = None;
+                Ok(())
             }
             Command::NewStory(project, mode, voice) => {
                 let path = unique_studio_folder("Obsidian")?;

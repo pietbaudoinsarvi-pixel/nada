@@ -103,27 +103,29 @@ impl Studio {
                 "Lees wat een bediening muzikaal doet terwijl je die aanwijst.",
                 Some("F1"),
             );
-            ui.separator();
-            let activity = if self.agent_nada.busy() {
-                crate::agent_nada::agent_pulse(ui.ctx())
-            } else {
-                0.
-            };
-            let agent = glyphs::button(
-                ui,
-                Glyph::AgentNada,
-                "Agent Nada",
-                self.agent_nada.open || self.agent_nada.busy(),
-                activity,
-            );
-            self.note_hover(
-                &agent,
-                "Agent Nada",
-                "Vraag om advies of laat een bewerkbaar voorstel maken.",
-                None,
-            );
-            if agent.clicked() {
-                self.toggle_agent_nada(ui.ctx());
+            if !self.on_start() && self.main_mode != MainMode::Guide {
+                ui.separator();
+                let activity = if self.agent_nada.busy() {
+                    crate::agent_nada::agent_pulse(ui.ctx())
+                } else {
+                    0.
+                };
+                let agent = glyphs::button(
+                    ui,
+                    Glyph::AgentNada,
+                    "Agent Nada",
+                    self.agent_drawer_visible() || self.agent_nada.busy(),
+                    activity,
+                );
+                self.note_hover(
+                    &agent,
+                    "Agent Nada",
+                    "Vraag om advies of laat een bewerkbaar voorstel maken.",
+                    Some("Ctrl+L"),
+                );
+                if agent.clicked() {
+                    self.toggle_agent_nada(ui.ctx());
+                }
             }
             self.voice_stop_button(ui);
             let status = self.status.lines().next().unwrap_or_default();
@@ -203,13 +205,17 @@ impl Studio {
                         ui.spacing_mut().item_spacing.y = 3.;
                         ui.spacing_mut().interact_size.y = 18.;
                         let header = ui.horizontal_top(|ui| {
-                            let max_title = (ui.available_width() - 99.).max(46.);
+                            let max_title = if start {
+                                ui.available_width()
+                            } else {
+                                (ui.available_width() - 99.).max(46.)
+                            };
                             ui.add_sized(
                                 [max_title, 0.],
                                 egui::Label::new(strong(&info.title, 14.)).truncate(),
                             )
                             .on_hover_text(&info.title);
-                            ask(ui)
+                            !start && ask(ui)
                         });
                         let room = height - header.response.rect.height() - margin - 6.;
                         egui::ScrollArea::vertical()
@@ -243,7 +249,9 @@ mod tests {
     #[test]
     fn info_card_stays_opposite_the_hover_and_can_be_clicked() {
         let ctx = Context::default();
-        let mut studio = TestUi::new().studio;
+        let mut harness = TestUi::new();
+        harness.open_empty_project();
+        let mut studio = harness.studio;
         studio.info_view = true;
         studio.main_mode = MainMode::Studio;
         let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(1080., 620.));
@@ -346,13 +354,18 @@ mod tests {
                 ui.draw(vec![]);
                 let frame = ui.draw(vec![]);
                 let card = card(&ui.ctx);
-                for control in ["Voor", "Na", "Zet in mijn stuk", "Weggooien"] {
+                let discard = if mode == MainMode::Guide {
+                    "Laat vallen"
+                } else {
+                    "Weggooien"
+                };
+                for control in ["Voor", "Na", "Zet in mijn stuk", discard] {
                     assert!(
                         !card.intersects(text_rect(&frame, control)),
                         "{mode:?}, {control}"
                     );
                 }
-                if drawer {
+                if drawer && mode == MainMode::Studio {
                     assert!(card.right() < text_rect(&frame, "(·) Agent Nada").left());
                 }
             }
@@ -367,112 +380,42 @@ mod tests {
     }
 
     #[test]
-    fn start_info_card_has_clearance_on_every_step_at_both_window_sizes() {
-        let breadcrumb = ["1. Verhaal", "2. Eerste klank", "3. Werkplek"];
-        let files = ["Open een project…", "Recent", "Voorbeelden"];
-        let step_controls: &[&[&str]] = &[
-            &["Waar begint je stuk?", "Neurie je begin", "Verras me"],
-            &[
-                "← Terug naar verhaal",
-                "Bouw je eerste klank",
-                "Luister schets",
-                "Verras me",
-                "Herstel",
-                "15 Zielen",
-                "18 Klanken",
-            ],
-            &["Guide", "Kweek", "Studio", "← Opnieuw kiezen"],
-        ];
-        for compact in [true, false] {
-            for drawer in [true, false] {
-                for side in [CardSide::Left, CardSide::Right] {
-                    let mut ui = TestUi::new();
-                    ui.size = if compact {
-                        vec2(1080., 620.)
-                    } else {
-                        vec2(1280., 760.)
-                    };
-                    ui.studio.agent_nada.open = drawer;
-                    ui.studio.info_view = true;
-                    ui.studio.last_hover_info = Some(HoverInfo {
-                        title: "Inktstreek".into(),
-                        body: "Houd de streek vast om te luisteren. Laat los om een klank uit te laten waaieren. ".repeat(4),
-                        tip: Some("Spatie".into()),
-                        side,
-                    });
-                    for (step, controls) in breadcrumb.into_iter().zip(step_controls) {
-                        let frame = ui.draw(vec![]);
-                        ui.click(text_rect(&frame, step).center());
-                        ui.draw(vec![]);
-                        let frame = ui.draw(vec![]);
-                        let card =
-                            egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
-                                .unwrap()
-                                .rect();
-                        assert!(card.bottom() <= ui.size.y - 27.);
-                        for name in breadcrumb.into_iter().chain(controls.iter().copied()) {
-                            let control = text_rect(&frame, name);
-                            assert!(
-                                control.bottom() < card.top(),
-                                "{step}: overlapping {name} at {:?}, drawer={drawer}, {side:?}",
-                                ui.size
-                            );
-                        }
-                        for file in files {
-                            if step != "1. Verhaal" {
-                                assert!(
-                                    crate::test_ui::text_rects(&frame, file).is_empty(),
-                                    "{step}: {file}"
-                                );
-                                continue;
-                            }
-                            let control = text_rect(&frame, file);
-                            if compact {
-                                assert!(card.bottom() < control.top(), "{step}: {file}");
-                            } else {
-                                assert!(card.top() > control.bottom(), "{step}: {file}");
-                            }
-                        }
-                        if let Some(response) =
-                            ui.ctx.read_response(egui::Id::unique("agent_nada_input"))
-                            && response.interact_rect.is_positive()
-                            && step == "1. Verhaal"
-                        {
-                            assert!(!card.intersects(response.interact_rect), "{step}: verhaal");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn start_sculptor_info_view_leaves_scrolled_controls_and_the_next_action_reachable() {
+    fn info_card_keeps_start_modes_and_projects_reachable() {
         for size in [vec2(1080., 620.), vec2(1280., 760.)] {
-            let mut ui = TestUi::new();
-            ui.size = size;
-            ui.studio.info_view = true;
-            let first = ui.draw(vec![]);
-            ui.click(text_rect(&first, "2. Eerste klank").center());
-            let frame = ui.draw(vec![]);
-            ui.click(text_rect(&frame, "18 Klanken").center());
-            let frame = ui.draw(vec![]);
-            ui.click(text_rect(&frame, "Glas, Piano & Orgel").center());
-            let frame = ui.draw(vec![]);
-            let start = text_rect(&frame, "Glas dat zacht oplicht").center();
-            let frame = ui.scroll(start, -1000.);
-            let next = text_rect(&frame, "Verder naar werkplek →");
-            ui.draw(vec![egui::Event::PointerMoved(next.center())]);
-            let frame = ui.draw(vec![]);
-            text_rect(&frame, "Verder naar werkplek");
-            let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
-                .unwrap()
-                .rect();
-            let question = text_rect(&frame, "Vraag akkoorden of tips aan Agent Nada →");
-            assert!(!card.intersects(question));
-            assert!(next.bottom() < card.top());
-            ui.click(next.center());
-            text_rect(&ui.draw(vec![]), "Kweek");
+            for side in [CardSide::Left, CardSide::Right] {
+                let mut ui = TestUi::new();
+                ui.size = size;
+                ui.studio.info_view = true;
+                ui.studio.last_hover_info = Some(HoverInfo {
+                    title: "Inktstreek".into(),
+                    body: "Houd de streek vast om te luisteren. Laat los om een klank uit te laten waaieren. ".repeat(4),
+                    tip: Some("Spatie".into()),
+                    side,
+                });
+                ui.draw(vec![]);
+                let frame = ui.draw(vec![]);
+                let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
+                    .unwrap()
+                    .rect();
+                for name in [
+                    "Guide",
+                    "Kweek",
+                    "Studio",
+                    "Open een project...",
+                    "Recent",
+                    "Voorbeelden",
+                ] {
+                    assert!(
+                        !card.intersects(text_rect(&frame, name)),
+                        "{name} at {size:?}"
+                    );
+                }
+                assert!(
+                    ui.ctx
+                        .read_response(egui::Id::unique("agent_nada_input"))
+                        .is_none()
+                );
+            }
         }
     }
 

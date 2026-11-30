@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_ui::{TestUi, text_rect};
+use crate::test_ui::{TestUi, text_rect, text_rects};
 use egui::{Event as UiEvent, FullOutput, Pos2};
 use std::fs;
 
@@ -74,7 +74,7 @@ impl Drop for TempProject {
 }
 
 #[test]
-fn start_keeps_one_composer_when_ctrl_l_moves_it_between_surfaces() {
+fn only_one_agent_composer_follows_the_active_workspace() {
     for (mode, project, stillness) in [
         (MainMode::Studio, false, false),
         (MainMode::Guide, true, false),
@@ -90,23 +90,16 @@ fn start_keeps_one_composer_when_ctrl_l_moves_it_between_surfaces() {
         ui.studio.main_mode = mode;
         ui.studio.stillness = stillness;
         ui.draw(vec![]);
-        assert!(!ui.studio.agent_nada.open);
-        assert_eq!(
-            ui.ctx.read_response(Id::unique(INPUT_ID)).is_some(),
-            !project
-        );
-        let ctrl_l = || tap(Key::L, Modifiers::CTRL | Modifiers::COMMAND);
-        for (open, focused) in [(true, true), (false, false), (true, true)] {
-            ui.draw(ctrl_l());
-            assert_eq!(ui.studio.agent_nada.open, open);
-            if !project {
-                ui.draw(vec![]);
-                let composer = ui.ctx.read_response(Id::unique(INPUT_ID)).unwrap();
-                assert_eq!(composer.rect.center().x > ui.size.x * 0.7, open);
-            }
+        assert!(!ui.studio.agent_drawer_visible());
+        let guide = mode == MainMode::Guide;
+        assert_eq!(ui.ctx.read_response(Id::unique(INPUT_ID)).is_some(), guide);
+        for toggle in [true, false, true] {
+            ui.draw(tap(Key::L, Modifiers::CTRL | Modifiers::COMMAND));
+            let drawer = project && !guide && toggle;
+            assert_eq!(ui.studio.agent_drawer_visible(), drawer);
             assert_eq!(
                 ui.ctx.memory(|m| m.has_focus(Id::unique(INPUT_ID))),
-                focused
+                drawer || guide
             );
             assert_eq!(ui.studio.stillness, stillness);
         }
@@ -114,27 +107,29 @@ fn start_keeps_one_composer_when_ctrl_l_moves_it_between_surfaces() {
 }
 
 #[test]
-fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
+fn guide_turn_streams_in_place_and_reappears_when_project_is_reopened() {
     let mut ui = TestUi::new();
-    ui.studio.agent_nada.open = true;
+    ui.size = vec2(1280., 760.);
     let temp = TempProject::new();
     let requests = mock_worker(&mut ui.studio);
-    let answer = r#"Laat de toon uitklinken. <nada-optie label="Meer ruimte">Voeg meer ruimte toe</nada-optie>"#;
-    click_text(&mut ui, "2. Eerste klank");
-    ui.size.y = 1000.;
-    click_text(&mut ui, "Hout en snaren dichtbij");
-    click_text(&mut ui, "3. Werkplek");
-    let id = ui.studio.agent_nada.conversation.session_id();
+    click_text(&mut ui, "Guide");
+    let Command::NewStory(project, LaunchMode::StoryGuide, None) = ui.commands.try_recv().unwrap()
+    else {
+        panic!("expected blank Guide project");
+    };
+    let doc = temp.write_doc(*project);
+    ui.replies
+        .send(Event::Loaded(doc.clone(), true, LaunchMode::StoryGuide))
+        .unwrap();
+    ui.draw(vec![]);
+    assert!(ui.ctx.memory(|m| m.has_focus(Id::unique(INPUT_ID))));
     let prompt = "Hoe geef ik de toon ruimte?";
-    type_in(&mut ui, INPUT_ID, prompt);
+    ui.draw(vec![UiEvent::Text(prompt.into())]);
     ui.draw(tap(Key::Enter, Modifiers::NONE));
     assert!(ui.studio.agent_nada.busy());
-    assert!(ui.studio.agent_nada.messages[0].answer.is_empty());
-    text_rect(&ui.draw(vec![]), "Stop");
     let request = requests.try_recv().unwrap();
-    assert!(matches!(request.0.project, AskProject::Sketch(_)));
-    assert_eq!(request.0.direction.studio.surface.as_deref(), Some("Start"));
-    assert!(request.0.direction.studio.unsaved_sketch);
+    assert!(matches!(request.0.project, AskProject::Open(_)));
+    assert_eq!(request.0.direction.studio.surface.as_deref(), Some("Guide"));
     assert_eq!(request.0.prompt, prompt);
     request
         .1
@@ -149,66 +144,43 @@ fn a_start_turn_thinks_live_survives_new_story_and_reappears_on_reopen() {
         ))
         .unwrap();
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Ik luister naar de inzet.");
     text_rect(&frame, "Laat de toon");
-    assert!(
-        ui.studio
-            .agent_nada
-            .phase_label()
-            .unwrap()
-            .starts_with("Agent Nada denkt na")
-    );
-
-    click_text(&mut ui, "Studio");
-    let (project, mode) = ui
-        .commands
-        .try_iter()
-        .find_map(|command| match command {
-            Command::NewStory(project, mode, _) => Some((project, mode)),
-            _ => None,
-        })
-        .expect("the finished Start picker opens a new project");
-    let doc = temp.write_doc(*project);
-    ui.replies
-        .send(Event::Loaded(doc.clone(), true, mode))
-        .unwrap();
-    ui.draw(vec![]);
-    assert!(ui.studio.agent_nada.busy());
-    assert_eq!(ui.studio.agent_nada.conversation.session_id(), id);
-    assert!(temp.0.join("chat.json").is_file());
-    assert!(ui.studio.agent_nada.phase_label().unwrap().contains('s'));
-
+    let phase = ui.studio.agent_nada.phase_label(true).unwrap();
+    assert!(phase.starts_with("Agent Nada denkt na"));
+    assert_eq!(text_rects(&frame, &phase).len(), 1);
+    assert_eq!(text_rects(&frame, "Stop").len(), 1);
+    assert!(text_rects(&frame, "Claude").is_empty());
+    assert!(text_rects(&frame, "Agent Nada").is_empty());
+    text_rect(&frame, "Stijl:");
+    let answer = r#"Laat de toon uitklinken. <nada-optie label="Meer ruimte">Voeg meer ruimte toe</nada-optie>"#;
     finish(request, answer);
     let frame = ui.draw(vec![]);
     text_rect(&frame, "Laat de toon uitklinken.");
     text_rect(&frame, "Meer ruimte");
     assert_eq!(
-        ui.studio.agent_nada.messages[0].thinking,
-        "Ik luister naar de inzet."
-    );
-    assert_eq!(
         Conversation::load(&temp.0).unwrap().visible_turns(),
-        vec![(prompt.into(), answer.into())]
+        [(prompt.into(), answer.into())]
     );
-    assert!(ui.studio.editor == Editor::Devices);
-
+    click_text(&mut ui, "Start");
+    assert!(ui.studio.on_start());
+    assert!(ui.studio.agent_nada.messages.is_empty());
     ui.replies
         .send(Event::Loaded(doc, true, LaunchMode::Normal))
         .unwrap();
+    ui.draw(vec![]);
+    ui.studio.switch_main_mode(MainMode::Guide);
     let frame = ui.draw(vec![]);
-    assert_ne!(ui.studio.agent_nada.conversation.session_id(), id);
-    assert_eq!(ui.studio.agent_nada.messages.len(), 1);
-    assert_eq!(ui.studio.agent_nada.messages[0].prompt, prompt);
     text_rect(&frame, "Laat de toon uitklinken.");
     text_rect(&frame, "Meer ruimte");
 }
 
 #[test]
-fn start_draft_opens_as_a_new_guide_piece_from_its_chat_turn() {
+fn kweek_draft_opens_as_a_new_guide_piece_from_its_chat_turn() {
     let mut ui = TestUi::new();
+    ui.studio.main_mode = MainMode::Kweek;
     ui.studio.agent_nada.open = true;
     let requests = mock_worker(&mut ui.studio);
-    click_text(&mut ui, "Geef een startidee");
+    click_text(&mut ui, "Geef een ritme-idee");
     let (mut request, reply) = requests.try_recv().unwrap();
     let AskProject::Sketch(sketch) = request.project else {
         panic!("expected a Start sketch");
@@ -318,109 +290,71 @@ fn creating_a_kweek_piece_saves_start_chat_and_keeps_its_in_flight_turn() {
 }
 
 #[test]
-fn start_starter_asks_for_a_plain_dutch_line_about_each_workspace() {
+fn guide_starter_sends_a_rendition_request_to_the_shared_agent() {
     let mut ui = TestUi::new();
-    ui.studio.agent_nada.open = true;
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
     let requests = mock_worker(&mut ui.studio);
-    let frame = ui.draw(vec![]);
-    text_rect(&frame, "Help mij beginnen");
-    text_rect(&frame, "Geef een startidee");
-    assert!(crate::test_ui::text_rects(&frame, "Naar Kweek").is_empty());
-    ui.click(text_rect(&frame, "Wat doet elk scherm?").center());
+    let rendition = "Ik wil mijn eigen versie van een nummer maken";
+    click_text(&mut ui, rendition);
+    ui.draw(tap(Key::Enter, Modifiers::NONE));
     let (request, _) = requests.try_recv().unwrap();
-    assert_eq!(
-        request.prompt,
-        "Leg in drie korte regels in gewoon Nederlands uit wat ik kan doen in Guide, Kweek en Studio. Geef elk scherm één regel."
-    );
-    assert_eq!(request.direction.studio.surface.as_deref(), Some("Start"));
-    assert_eq!(ui.studio.main_mode, MainMode::Studio);
-    assert!(ui.studio.doc.is_none());
+    assert_eq!(request.prompt, rendition);
+    assert_eq!(request.direction.studio.surface.as_deref(), Some("Guide"));
+    assert!(!ui.studio.agent_drawer_visible());
 }
 
 #[test]
-fn starter_chips_follow_the_surface_and_navigation_stays_local() {
+fn kweek_starters_and_start_navigation_preserve_projectless_entry() {
     let mut ui = TestUi::new();
-    ui.studio.agent_nada.open = true;
     let requests = mock_worker(&mut ui.studio);
-    click_text(&mut ui, "3. Werkplek");
     click_text(&mut ui, "Kweek");
     assert_eq!(ui.studio.main_mode, MainMode::Kweek);
-    assert!(requests.try_recv().is_err());
+    assert!(ui.studio.doc.is_none());
+    ui.studio.open_agent_nada();
     let frame = ui.draw(vec![]);
     text_rect(&frame, "Hoe kruis ik twee lijnen?");
     text_rect(&frame, "Geef een ritme-idee");
     click_text(&mut ui, "Naar Start");
-    assert_eq!(ui.studio.main_mode, MainMode::Studio);
-    assert!(ui.studio.doc.is_none());
+    assert!(ui.studio.on_start());
     assert!(requests.try_recv().is_err());
-
-    ui.open_empty_project();
-    for mode in [MainMode::Kweek, MainMode::Studio, MainMode::Guide] {
-        ui.studio.switch_main_mode(mode);
-        let frame = ui.draw(vec![]);
-        if mode == MainMode::Kweek {
-            text_rect(&frame, "Hoe kruis ik twee lijnen?");
-            text_rect(&frame, "Geef een ritme-idee");
-        } else {
-            text_rect(&frame, "Drie richtingen");
-            text_rect(&frame, "Breek herhaling open");
-        }
-        click_text(&mut ui, "Open Zielen");
-        if mode == MainMode::Guide {
-            assert!(matches!(
-                ui.studio.guide.detour,
-                Some((_, _, guide::FocusKind::SongKits))
-            ));
-        } else {
-            assert!(ui.studio.songkits_open);
-            ui.studio.songkits_open = false;
-        }
-        assert!(requests.try_recv().is_err());
-    }
 }
 
 #[test]
-fn story_button_sends_musical_words_to_one_agent_and_keeps_the_story() {
+fn guide_composer_button_sends_multiline_words_and_keeps_focus() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);
-    ui.studio.agent_nada.open = false;
+    let temp = TempProject::new();
+    ui.studio.doc = Some(temp.write_doc(Project::default()));
+    ui.studio.switch_main_mode(MainMode::Guide);
     let requests = mock_worker(&mut ui.studio);
-    let story = "Piano, warmer en sneller";
-    type_in(&mut ui, INPUT_ID, story);
-    click_text(&mut ui, "Stuur");
-    assert!(!ui.studio.agent_nada.open);
-    assert_eq!(ui.studio.obsidian.story, story);
+    type_in(&mut ui, INPUT_ID, "Piano, warmer en sneller");
+    ui.draw(tap(Key::Enter, Modifiers::SHIFT));
+    assert!(!ui.studio.agent_nada.busy());
+    ui.draw(vec![UiEvent::Text("met meer lucht".into())]);
+    click_text(&mut ui, "Verstuur");
     let request = requests.try_recv().unwrap();
-    assert_eq!(request.0.prompt, story);
-    let AskProject::Sketch(ref sketch) = request.0.project else {
-        panic!("Start sends the sketch")
-    };
-    assert_eq!(sketch.story.as_deref(), Some(story));
+    assert_eq!(request.0.prompt, "Piano, warmer en sneller\nmet meer lucht");
+    assert!(matches!(request.0.project, AskProject::Open(_)));
     finish(request, "Begin bij de aanslag.");
     ui.draw(vec![]);
     assert!(
         ui.ctx
             .memory(|memory| memory.has_focus(Id::unique(INPUT_ID)))
     );
-    click_text(&mut ui, "2. Eerste klank");
-    let frame = ui.draw(vec![]);
-    text_rect(&frame, "Bouw je eerste klank");
-    assert!(
-        ui.ctx
-            .read_response(Id::unique("obsidian_answer"))
-            .is_none()
-    );
+    assert!(!ui.studio.agent_drawer_visible());
 }
 
 #[test]
-fn ctrl_enter_sends_the_story_without_adding_a_newline() {
+fn ctrl_enter_sends_the_guide_prompt_without_adding_a_newline() {
     let mut ui = TestUi::new();
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
     let requests = mock_worker(&mut ui.studio);
     type_in(&mut ui, INPUT_ID, "Een nachtelijke bas");
     ui.draw(tap(Key::Enter, Modifiers::CTRL));
     let (request, _) = requests.try_recv().unwrap();
     assert_eq!(request.prompt, "Een nachtelijke bas");
-    assert_eq!(ui.studio.obsidian.story, request.prompt);
 }
 
 #[test]
@@ -459,16 +393,14 @@ fn opening_recording_and_keeping_a_proposal_use_dutch_status_messages() {
 }
 
 #[test]
-fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
+fn guide_error_offers_settings_in_the_same_chat() {
     let mut ui = TestUi::new();
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
     let requests = mock_worker(&mut ui.studio);
-    ui.studio.agent_nada.open = false;
-    click_text(&mut ui, "2. Eerste klank");
-    click_text(&mut ui, "Vraag akkoorden of tips aan Agent Nada →");
     type_in(&mut ui, INPUT_ID, "wat betekent dit?");
     ui.draw(tap(Key::Enter, Modifiers::NONE));
-    assert!(ui.studio.agent_nada.open);
-    assert_eq!(ui.studio.agent_nada.messages[0].prompt, "wat betekent dit?");
+    assert!(!ui.studio.agent_drawer_visible());
     let (_, reply) = requests.try_recv().unwrap();
     reply
         .send(cloud::Reply::Done(Err(
@@ -476,7 +408,6 @@ fn start_question_keeps_the_picker_on_its_step_and_offers_settings_on_error() {
         )))
         .unwrap();
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Bouw je eerste klank");
     assert!(ui.studio.agent_nada.messages[0].answer.is_empty());
     text_rect(
         &frame,
@@ -528,47 +459,59 @@ fn option_sends_its_prompt_and_action_controls_the_project_without_switching_edi
 }
 
 #[test]
-fn guide_detours_are_clickable_and_questions_use_the_shared_agent() {
+fn guide_quick_modules_use_the_same_agent_context() {
     let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
     let temp = TempProject::new();
     ui.studio.doc = Some(temp.write_doc(Project::default()));
-    ui.studio.main_mode = MainMode::Guide;
-    ui.studio.agent_nada.open = false;
+    ui.studio.switch_main_mode(MainMode::Guide);
     let requests = mock_worker(&mut ui.studio);
-    click_text(&mut ui, "Field");
-    ui.draw(vec![]);
+    click_text(&mut ui, "Akkoorden");
     assert_eq!(
-        ui.studio.guide_current_step_label().as_deref(),
-        Some("Uitstapje · Field")
+        ui.studio.guide.active_module.as_ref().unwrap().workform,
+        nada_core::PlanWorkform::Chords
     );
     assert!(requests.try_recv().is_err());
-
-    click_text(&mut ui, "Vraag Agent Nada →");
-    ui.draw(vec![]);
+    for id in ["guide_quick_input", "guide_spark_input", "obsidian_answer"] {
+        assert!(ui.ctx.read_response(Id::unique(id)).is_none(), "{id}");
+    }
+    type_in(&mut ui, INPUT_ID, "Wat doet een grote none?");
+    let compact = ui.ctx.read_response(Id::unique(INPUT_ID)).unwrap().rect;
+    assert_eq!(
+        ui.studio.agent_nada.input, "Wat doet een grote none?",
+        "{compact:?}"
+    );
     assert!(
         ui.ctx
             .memory(|memory| memory.has_focus(Id::unique(INPUT_ID)))
     );
-    for id in ["guide_quick_input", "guide_spark_input", "obsidian_answer"] {
-        assert!(ui.ctx.read_response(Id::unique(id)).is_none(), "{id}");
-    }
-    let question = "Wat doet Delay?";
-    type_in(&mut ui, INPUT_ID, question);
-    ui.draw(tap(Key::Enter, Modifiers::NONE));
-    assert_eq!(
-        ui.studio.agent_nada.messages.last().unwrap().prompt,
-        question
+    assert!(compact.height() < 32.);
+    ui.draw(tap(Key::Enter, Modifiers::SHIFT));
+    assert_eq!(ui.studio.agent_nada.input, "Wat doet een grote none?\n");
+    ui.draw(vec![UiEvent::Text("En hoe klinkt die?".into())]);
+    ui.draw(vec![]);
+    let expanded = ui.ctx.read_response(Id::unique(INPUT_ID)).unwrap().rect;
+    assert!(
+        expanded.height() > compact.height() + 16.,
+        "{compact:?} vs {expanded:?}"
     );
+    ui.draw(tap(Key::Enter, Modifiers::NONE));
     let request = requests.try_recv().unwrap();
-    assert_eq!(request.0.prompt, question);
+    assert_eq!(
+        request.0.prompt,
+        "Wat doet een grote none?\nEn hoe klinkt die?"
+    );
     assert_eq!(request.0.direction.studio.surface.as_deref(), Some("Guide"));
-    assert!(request.0.direction.studio.mentor_level.is_some());
     assert_eq!(
         request.0.direction.studio.guide_step.as_deref(),
-        Some("Uitstapje · Field")
+        Some("Akkoorden")
     );
-    finish(request, "Draai Feedback naar links.");
-    text_rect(&ui.draw(vec![]), "Draai Feedback naar links.");
+    finish(request, "Een grote none geeft een open boventoon.");
+    ui.draw(vec![]);
+    assert_eq!(
+        ui.studio.agent_nada.messages.last().unwrap().answer,
+        "Een grote none geeft een open boventoon."
+    );
 }
 
 #[test]
@@ -645,79 +588,52 @@ fn busy_pulse_moves_with_wall_clock_at_rest() {
 }
 
 #[test]
-fn start_auditions_the_agreement_and_opens_the_requested_plan_step() {
+fn completed_agent_turn_opens_the_module_and_a_second_turn_replaces_it() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);
-    let requests = mock_worker(&mut ui.studio);
-    type_in(&mut ui, INPUT_ID, "Ik wil Hurricane zingen in D klein.");
-    ui.draw(tap(Key::Enter, Modifiers::NONE));
-    finish(
-        requests.try_recv().unwrap(),
-        r#"Je wilt Hurricane in je eigen stemligging zingen.
-<nada-actie label="Hoor D klein">{"klank":{"soul":"cannons-hurricane","key":"D minor","tempo_bpm":104,"antwoord":"Laat D klein op 104 staan."}}</nada-actie>"#,
-    );
-    click_text(&mut ui, "Hoor D klein");
-    let request = requests.try_recv().unwrap();
-    assert_eq!(request.0.prompt, "Laat D klein op 104 staan.");
-    let AskProject::Sketch(project) = &request.0.project else {
-        panic!("expected a Start sketch")
-    };
-    assert_eq!(project.key, "D minor");
-    assert_eq!(project.tempo_bpm, 104.);
-    assert!(ui.studio.audition.is(&AuditionOwner::StartSketch));
-    finish(
-        request,
-        r#"Je stem ligt goed in D klein.
-<nada-actie label="Zet mijn plan klaar">{"plan":{
-    "understood":"Je zingt Hurricane in D klein op 104 BPM.",
-    "summary":"Nachtelijke cover","key":"D minor","tempo_bpm":104,
-    "steps":[
-        {"id":"stem","title":"Stemligging","task":"Zing de hoogste zin twee halve tonen lager.","workform":"chords","choice":"D klein"},
-        {"id":"klank","title":"Nachtklank","task":"Laat een droge snaar tussen de basnoten antwoorden.","workform":"sound"},
-        {"id":"mix","title":"Eindmix","task":"Vergelijk de aanslag op gelijk volume.","workform":"master"}
-    ]
-}}</nada-actie>"#,
-    );
-    click_text(&mut ui, "Zet mijn plan klaar");
-    let frame = ui.draw(vec![]);
-    text_rect(
-        &frame,
-        "Begrepen · Je zingt Hurricane in D klein op 104 BPM.",
-    );
-    assert!(!ui.studio.agent_nada.open);
-    assert_eq!(
-        ui.studio
-            .obsidian
-            .plan
-            .as_ref()
-            .unwrap()
-            .active_step()
-            .unwrap()
-            .id,
-        "klank"
-    );
-
-    click_text(&mut ui, "Eindmix");
-    let (draft, mode) = ui
-        .commands
-        .try_iter()
-        .find_map(|command| match command {
-            Command::NewStory(project, mode, None) => Some((project, mode)),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(mode, LaunchMode::StoryGuide);
-    assert_eq!(draft.plan, ui.studio.obsidian.plan);
     let temp = TempProject::new();
-    ui.replies
-        .send(Event::Loaded(temp.write_doc(*draft), true, mode))
-        .unwrap();
-    let frame = ui.draw(vec![]);
-    text_rect(&frame, "Vergelijk de aanslag op gelijk volume.");
-    assert_eq!(
-        ui.studio.guide_current_step_label().as_deref(),
-        Some("Eindmix")
-    );
+    ui.studio.doc = Some(temp.write_doc(Project::default()));
+    ui.studio.switch_main_mode(MainMode::Guide);
+    let requests = mock_worker(&mut ui.studio);
+    for (workform, answer) in [
+        (nada_core::PlanWorkform::Chords, "Probeer een open kwint."),
+        (
+            nada_core::PlanWorkform::Groove,
+            "Laat een tel leeg na de aanslag.",
+        ),
+    ] {
+        type_in(&mut ui, INPUT_ID, "Wat kan ik hier spelen?");
+        ui.draw(tap(Key::Enter, Modifiers::NONE));
+        let (mut request, reply) = requests.try_recv().unwrap();
+        request
+            .conversation
+            .record_local_reply(&request.prompt, answer);
+        reply
+            .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+                request.conversation,
+                nada_agent::Outcome {
+                    answer: answer.into(),
+                    committed: false,
+                    usage: Default::default(),
+                    pending: None,
+                    studio_actions: vec![nada_agent::StudioAction {
+                        module: Some(nada_agent::GuideModule {
+                            workform,
+                            role: None,
+                            offer: Some(answer.into()),
+                        }),
+                        ..Default::default()
+                    }],
+                },
+            ))))
+            .unwrap();
+        ui.draw(vec![]);
+        assert_eq!(
+            ui.studio.guide.active_module.as_ref().unwrap().workform,
+            workform
+        );
+        assert!(!ui.studio.agent_drawer_visible());
+    }
 }
 
 #[test]

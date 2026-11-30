@@ -2,7 +2,6 @@
 use crate::{
     AudioCommand, Channel, Command, Document, Studio,
     audio::{NO_MIC, NO_SOUND},
-    audition::AuditionOwner,
     glyphs::{self, Glyph},
     kweek::Ground,
     model,
@@ -26,8 +25,7 @@ pub(crate) const START_SOUND: &str = "stem-begin";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VoiceTarget {
-    StartSeed,
-    AgentIdea,
+    Composer,
     GuideCrafterRhythm,
     GuideCrafterMelody,
     GuideCrafterLayer,
@@ -72,7 +70,6 @@ struct VoiceJob {
 }
 
 enum PreparedVoice {
-    Start(VoiceSeed),
     AgentIdea(Arc<[Frame]>),
     Rhythm(VoicePhrase),
     Melody(VoicePhrase),
@@ -85,8 +82,7 @@ impl PreparedVoice {
     fn new(request: &PendingVoice, capture: Capture) -> Result<Self, String> {
         let take = VoiceTake::trim(capture).ok_or(NO_SOUND)?;
         Ok(match request.target {
-            VoiceTarget::StartSeed => Self::Start(VoiceSeed::new(take)?),
-            VoiceTarget::AgentIdea => Self::AgentIdea(take.playback()?),
+            VoiceTarget::Composer => Self::AgentIdea(take.playback()?),
             VoiceTarget::GuideCrafterRhythm => Self::Rhythm(VoicePhrase {
                 rhythm: VoicePhrase::analyse_rhythm(&take.playback()?),
                 ..VoicePhrase::default()
@@ -243,34 +239,6 @@ impl VoicePhrase {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct VoiceSeed {
-    pub wav: Arc<[u8]>,
-    pub seconds: f64,
-    pub playback: Arc<[Frame]>,
-    pub phrase: VoicePhrase,
-    pub assets: nada_core::Assets,
-}
-
-impl VoiceSeed {
-    fn new(take: VoiceTake) -> Result<Self, String> {
-        let playback = take.playback()?;
-        let phrase = VoicePhrase::analyse(&playback);
-        let assets = nada_core::Assets::from_recording(
-            START_SOUND,
-            &voice_sound(START_SOUND).file,
-            playback.clone(),
-        )?;
-        Ok(Self {
-            wav: crate::project_io::voice_wave(&take)?,
-            seconds: take.seconds(),
-            playback,
-            phrase,
-            assets,
-        })
-    }
-}
-
 pub(crate) fn can_record_track(kind: Option<&str>) -> bool {
     matches!(
         kind,
@@ -337,12 +305,12 @@ impl Studio {
         self.voice_mic
             .pending_target
             .as_ref()
-            .is_some_and(|request| request.target == VoiceTarget::AgentIdea)
+            .is_some_and(|request| request.target == VoiceTarget::Composer)
             || self
                 .voice_mic
                 .processing
                 .as_ref()
-                .is_some_and(|job| job.request.target == VoiceTarget::AgentIdea)
+                .is_some_and(|job| job.request.target == VoiceTarget::Composer)
     }
 
     pub(crate) fn clear_agent_idea_capture(&mut self) {
@@ -432,11 +400,7 @@ impl Studio {
             .voice_mic
             .processing
             .as_ref()
-            .filter(|job| {
-                !self.pending
-                    || job.request.target == VoiceTarget::StartSeed
-                    || job.request.discarded
-            })
+            .filter(|job| !self.pending || job.request.discarded)
             .and_then(|job| match job.result.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
@@ -452,14 +416,12 @@ impl Studio {
     }
 
     pub(crate) fn voice_document_reset(&mut self) {
-        if let Some(pending) = &mut self.voice_mic.pending_target
-            && pending.target != VoiceTarget::StartSeed
-        {
+        if let Some(pending) = &mut self.voice_mic.pending_target {
             pending.discarded = true;
         }
         self.finish_voice_mic();
         if let Some(job) = &mut self.voice_mic.processing {
-            job.request.discarded |= job.request.target != VoiceTarget::StartSeed;
+            job.request.discarded = true;
         }
     }
 
@@ -499,9 +461,7 @@ impl Studio {
         if request.discarded {
             return;
         }
-        if request.target != VoiceTarget::StartSeed
-            && request.project.as_deref() != self.doc.as_ref().map(|doc| doc.dir.as_path())
-        {
+        if request.project.as_deref() != self.doc.as_ref().map(|doc| doc.dir.as_path()) {
             self.error("Het stuk is gewisseld tijdens de opname.");
             return;
         }
@@ -521,11 +481,6 @@ impl Studio {
             .map_or_else(|| Project::default().tempo_bpm, |doc| doc.project.tempo_bpm);
         match take {
             PreparedVoice::AgentIdea(frames) => self.add_spoken_agent_idea(frames),
-            PreparedVoice::Start(seed) => {
-                self.release_audition(&AuditionOwner::StartVoice);
-                self.obsidian.voice_seed = Some(seed);
-                self.notice("Je stem staat klaar bij je verhaal.");
-            }
             PreparedVoice::Rhythm(phrase) => {
                 self.guide.crafter.spec.vocal_rhythm = phrase.rhythm(tempo);
                 self.notice("Je stemritme staat klaar in de Crafter.");
@@ -700,30 +655,19 @@ fn bind_track(
     Ok(())
 }
 
-pub(crate) fn apply_start_voice(
-    tempo: f64,
-    seed: &VoiceSeed,
-    spec: &mut nada_core::rigs::SoundCraftSpec,
-) {
-    spec.vocal_melody = seed.phrase.melody(tempo);
-    if spec.vocal_melody.is_empty() {
-        spec.vocal_rhythm = seed.phrase.rhythm(tempo);
-    }
-    spec.voice_sample_name = Some(START_SOUND.into());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::glyphs::EMBER;
     use crate::{
         AudioEvent, MainMode,
+        audition::AuditionOwner,
         project_io::{self, LaunchMode, Worker},
         test_ui::{TestUi, text_rect},
     };
     use eframe::egui::{self, FullOutput, Pos2, Shape};
     use nada_core::{Session, project::parse_tuned_notes, rigs::build_crafted_track};
-    use std::{fs, io::Cursor};
+    use std::fs;
 
     const RATE: u32 = 44_100;
 
@@ -893,11 +837,13 @@ mod tests {
     #[test]
     fn one_click_interrupts_audition_and_the_ember_stop_button_finishes() {
         let mut ui = TestUi::new();
+        ui.open_empty_project();
+        ui.studio.switch_main_mode(MainMode::Guide);
         ui.studio
             .audition_oneshot(AuditionOwner::SoundLibrary, vec![[0.1; 2]; 96_000].into());
         let idle = ui.draw(vec![]);
         ui.audio.try_iter().for_each(drop);
-        ui.click(text_rect(&idle, "Neurie je begin").center());
+        ui.click(text_rect(&idle, "Mic").center());
         let commands: Vec<_> = ui.audio.try_iter().collect();
         let quiet = commands
             .iter()
@@ -910,7 +856,7 @@ mod tests {
         assert!(quiet < capture && ui.studio.audition.owner().is_none());
         assert_eq!(
             ui.studio.voice_mic.active.as_ref().unwrap().target,
-            VoiceTarget::StartSeed
+            VoiceTarget::Composer
         );
 
         let active = ui.draw(vec![]);
@@ -926,15 +872,15 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_voice_take_interrupts_a_running_start_sketch() {
+    fn starting_a_voice_take_interrupts_a_running_sound_lab_audition() {
         let mut ui = TestUi::new();
         ui.studio
-            .audition_loop(AuditionOwner::StartSketch, Arc::from([[0.2; 2]; 24]));
+            .audition_loop(AuditionOwner::SoundLab, Arc::from([[0.2; 2]; 24]));
         assert!(matches!(
             ui.audio.try_recv(),
             Ok(AudioCommand::AuditionLoop(_))
         ));
-        ui.studio.start_voice_mic(VoiceTarget::StartSeed);
+        ui.studio.start_voice_mic(VoiceTarget::Composer);
         assert!(ui.studio.audition.owner().is_none());
         assert!(matches!(
             ui.audio.try_recv(),
@@ -973,35 +919,28 @@ mod tests {
     }
 
     #[test]
-    fn leaving_start_for_kweek_or_an_existing_project_finishes_its_voice_take() {
-        for leave in [
-            |ui: &mut TestUi| ui.studio.switch_main_mode(MainMode::Kweek),
-            |ui: &mut TestUi| ui.studio.open_document("recent".into()),
-            |ui: &mut TestUi| {
-                // An open sent from another entry point still stops when the document arrives.
-                let mut maker = TestUi::new();
-                let doc = maker.open_empty_project();
-                ui.replies
-                    .send(project_io::Event::Loaded(doc, true, LaunchMode::Normal))
-                    .unwrap();
-                ui.studio.poll(&ui.ctx);
-            },
-        ] {
-            let mut ui = TestUi::new();
-            ui.studio.start_voice_mic(VoiceTarget::StartSeed);
-            leave(&mut ui);
-            assert!(ui.studio.voice_mic.active.is_none());
-            assert_eq!(
-                ui.audio
-                    .try_iter()
-                    .filter(|cmd| matches!(cmd, AudioCommand::FinishCapture))
-                    .count(),
-                1
-            );
-            send_take(&mut ui, hum());
-            assert!(ui.studio.obsidian.voice_seed.is_some());
-            assert!(!ui.studio.voice_mic.busy());
-        }
+    fn leaving_guide_finishes_its_recording_before_switching_workspace() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let (_worker, _audio) = dir.open(&mut ui, &Project::default());
+        ui.studio.switch_main_mode(MainMode::Guide);
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Mic").center());
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Kweek").center());
+        assert_eq!(ui.studio.main_mode, MainMode::Kweek);
+        assert!(ui.studio.voice_mic.active.is_none());
+        assert_eq!(
+            ui.audio
+                .try_iter()
+                .filter(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+                .count(),
+            1
+        );
+        send_take(&mut ui, hum());
+        assert!(!ui.studio.voice_mic.busy());
+        assert_eq!(ui.studio.agent_nada.messages.len(), 1);
+        assert!(ui.studio.agent_nada.messages[0].voice.is_some());
     }
 
     #[test]
@@ -1053,29 +992,34 @@ mod tests {
     }
 
     #[test]
-    fn start_hum_and_story_carry_the_trimmed_wave_crafted_part_and_chat_into_kweek() {
+    fn guide_composer_keeps_a_trimmed_voice_take_with_the_project_chat() {
         let mut ui = TestUi::new();
-        let story = "Wind door het lege huis.";
-        ui.studio.obsidian.story = story.into();
-        route(&mut ui, VoiceTarget::StartSeed);
-        let seed = ui.studio.obsidian.voice_seed.as_ref().unwrap();
-        let wav = hound::WavReader::new(Cursor::new(&seed.wav)).unwrap();
-        assert_eq!(wav.spec().sample_rate, RATE);
-        assert!(seed.seconds > 1.04 && seed.seconds < 1.14);
-        assert!(seed.phrase.melody(120.).iter().any(|note| note.pitch == 69));
-        let voice_link = format!("Stem · {:.1}s", seed.seconds);
-        let heard = seed.playback.clone();
-        let out = ui.draw(vec![]);
-        ui.click(text_rect(&out, "Luister naar je stem").center());
-        assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
+        let dir = TestProject::new();
+        let (_worker, _audio) = dir.open(&mut ui, &Project::default());
+        ui.studio.switch_main_mode(MainMode::Guide);
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Mic").center());
+        send_take(&mut ui, hum());
+        let frames = ui.studio.agent_nada.messages[0]
+            .voice
+            .as_ref()
+            .unwrap()
+            .frames
+            .clone();
+        let seconds = frames.len() as f64 / f64::from(SAMPLE_RATE);
+        assert!(seconds > 1.04 && seconds < 1.14);
+        assert!(
+            VoicePhrase::analyse(&frames)
+                .melody(120.)
+                .iter()
+                .any(|note| note.pitch == 69)
+        );
 
         let requests = crate::agent_nada::mock_worker(&mut ui.studio);
-        ui.studio.agent_nada.open = true;
-        let prompt = "Hoe kan ik het ritme kruisen?";
-        let answer = "Voeg een tweede puls toe.";
+        let prompt = "Hoe kan ik dit ritme kruisen?";
         assert!(ui.studio.ask_agent_nada(&ui.ctx, prompt.into()));
         let (mut request, reply) = requests.try_recv().unwrap();
-        let chat_id = request.conversation.session_id();
+        let answer = "Voeg een tweede puls toe.";
         request.conversation.record_local_reply(prompt, answer);
         reply
             .send(crate::cloud::Reply::Done(Ok(crate::cloud::Completed::new(
@@ -1089,111 +1033,22 @@ mod tests {
                 },
             ))))
             .unwrap();
-        ui.size.y = 1440.;
-        ui.ctx.all_styles_mut(|style| style.animation_time = 0.);
-        for label in ["2. Eerste klank", &voice_link] {
-            let out = ui.draw(vec![]);
-            ui.click(text_rect(&out, label).center());
-        }
-        assert!(ui.audio.try_iter().any(|cmd| matches!(cmd, AudioCommand::Audition(Some(frames)) if Arc::ptr_eq(&frames, &heard))));
-        for label in [
-            "18 Klanken",
-            "Adem & Stem",
-            "Bamboe met hoorbare adem",
-            "Beweging & FX",
-            "3-3-2 tred",
-            "Warme herinnering",
-        ] {
-            let out = ui.draw(vec![]);
-            ui.click(text_rect(&out, label).center());
-        }
-        let out = ui.draw(vec![]);
-        let key = crate::test_ui::text_rects(&out, "D groot");
-        ui.click(key.last().unwrap().center());
-        for label in ["D klein", "Houtlichaam"] {
-            let out = ui.draw(vec![]);
-            ui.click(text_rect(&out, label).center());
-        }
-        let draft = ui.studio.obsidian.project();
-        assert_eq!(draft.key, "D minor");
-        let out = ui.draw(vec![]);
-        ui.click(text_rect(&out, "D↑").center());
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            ui.draw(vec![]);
-            if let Some(frames) = ui.audio.try_iter().find_map(|cmd| match cmd {
-                AudioCommand::Audition(Some(frames))
-                    if frames.len() == (SAMPLE_RATE * 5 / 4) as usize =>
-                {
-                    Some(frames)
-                }
-                _ => None,
-            }) {
-                assert!(frames.iter().flatten().any(|x| x.abs() > 0.01));
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "recorded voice pad did not render"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        for label in ["3. Werkplek", "Kweek"] {
-            let out = ui.draw(vec![]);
-            ui.click(text_rect(&out, label).center());
-        }
-        let (project, mode, wave) = ui
-            .commands
-            .try_iter()
-            .find_map(|cmd| match cmd {
-                Command::NewStory(project, mode, Some(wave)) => Some((project, mode, wave)),
-                _ => None,
-            })
-            .expect("Kweek opens a new project with the Start voice");
-        assert_eq!(mode, LaunchMode::StoryKweek);
-        assert_eq!(project.story.as_deref(), Some(story));
-        assert_eq!(project.tempo_bpm, 92.);
-        assert_eq!(project.key, "D minor");
-        let dir = TestProject::new();
-        project_io::new_story(&dir.0, &project, Some(&wave)).unwrap();
-        let text = project.to_text().unwrap();
-        let session = Session::for_studio(&dir.0, &text).unwrap();
-        let doc = Arc::new(Document::new(dir.0.clone(), text, &session));
-        ui.replies
-            .send(project_io::Event::Loaded(doc, true, mode))
-            .unwrap();
-        let out = ui.draw(vec![]);
-        assert_eq!(ui.studio.main_mode, MainMode::Kweek);
-        assert_eq!(ui.studio.doc.as_ref().unwrap().project, *project);
-        assert_eq!(
-            ui.studio.guide.crafter.spec.organic_layer,
-            nada_core::rigs::OrganicLayer::WoodBridgeBody
+        ui.draw(vec![]);
+        ui.studio.load_agent_chat(&dir.0);
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Hoor je idee").center());
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::Audition(Some(heard)) if frames == heard))
         );
-        assert_eq!(ui.studio.agent_nada.conversation.session_id(), chat_id);
-        text_rect(&out, answer);
-        text_rect(&out, &format!("{} · Frase 1", project.order[0]));
         assert_eq!(
             nada_agent::Conversation::load(&dir.0)
                 .unwrap()
                 .visible_turns(),
             [(prompt.into(), answer.into())]
         );
-        assert_eq!(
-            fs::read(dir.0.join(&project.sounds[START_SOUND].file)).unwrap(),
-            &*wave
-        );
-        let part = &project.tracks[&project.order[0]];
-        let Clip::Notes(clip) = &part.clips[0] else {
-            panic!("expected a crafted phrase")
-        };
-        let notes = parse_tuned_notes(&clip.notes).unwrap();
-        assert!(notes.len() >= 3 && notes.iter().all(|note| note.pitch == 69));
-        let layer = project.tracks[&project.order[1]]
-            .instrument
-            .as_ref()
-            .unwrap();
-        assert!(layer.corners.iter().any(|name| name == START_SOUND));
-        play_some(&project, &dir.0, 0.);
+        assert!(ui.studio.doc.as_ref().unwrap().project.sounds.is_empty());
     }
 
     #[test]

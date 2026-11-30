@@ -6,7 +6,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AuditionOwner {
     StartSketch,
-    StartVoice,
+    SoundLab,
     AgentVoice(usize),
     GuideCard(String),
     GuideCrafter,
@@ -140,6 +140,7 @@ impl Studio {
             AuditionOwner::StartSketch if end != AuditionEnd::Finished => {
                 self.cancel_start_sketch()
             }
+            AuditionOwner::SoundLab => self.cancel_sound_lab_preview(),
             AuditionOwner::GuideCrafter => self.clear_craft_preview(),
             AuditionOwner::Kweek => self.clear_kweek_request(),
             AuditionOwner::Paint => self.clear_paint_preview(),

@@ -37,7 +37,7 @@ pub enum AudioCommand {
     Midi(u16, u8, Option<f64>),
     ComputerKey(u8, Option<f64>),
     OrganismKeys(bool),
-    OrganismProject(Arc<Document>),
+    OrganismProject(Option<Arc<Document>>),
     ModWheel(u8),
     ProjectLight(f64),
     Audition(Option<Arc<[Frame]>>),
@@ -389,7 +389,7 @@ impl Audio {
                     }
                 }
             }
-            AudioCommand::OrganismProject(doc) => {
+            AudioCommand::OrganismProject(Some(doc)) => {
                 if self
                     .organism_project
                     .as_ref()
@@ -403,6 +403,10 @@ impl Audio {
                     self.light_override = None;
                 }
                 self.organism_project = Some(doc);
+            }
+            AudioCommand::OrganismProject(None) => {
+                self.organism_project = None;
+                self.light_override = None;
             }
             AudioCommand::ProjectLight(light) => {
                 self.light_override = None;
