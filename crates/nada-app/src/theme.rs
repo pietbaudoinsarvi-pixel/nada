@@ -1048,3 +1048,84 @@ pub(crate) fn paint_preview_strip(p: &egui::Painter, rect: egui::Rect) {
 pub(crate) fn preview_badge() -> RichText {
     strong("PROEF", 10.).color(GOLD)
 }
+
+pub(crate) fn library_plate(
+    ui: &mut Ui,
+    size: Vec2,
+    playing: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let (_, rect) = ui.allocate_space(size);
+    let clip = rect.intersect(ui.clip_rect());
+    let painter = ui.painter_at(clip);
+    let hovered = ui.rect_contains_pointer(rect);
+    painter.rect_filled(rect, 7., PANEL.gamma_multiply(0.94));
+    paint_brushed_surface(ui, clip, 6., 0.72, false);
+    painter.hline(
+        rect.left() + 7. ..=rect.right() - 7.,
+        rect.top() + 1.5,
+        Stroke::new(1., STEEL_SPECULAR.gamma_multiply(0.19)),
+    );
+    painter.rect_stroke(
+        rect,
+        7.,
+        Stroke::new(1., if playing || hovered { NEON } else { LINE }),
+        egui::StrokeKind::Inside,
+    );
+    painter.hline(
+        rect.left() + 6. ..=rect.right() - 6.,
+        rect.bottom() - 1.5,
+        Stroke::new(1.5, OBSIDIAN),
+    );
+    if playing || hovered {
+        paint_neon_halo(&painter, rect.shrink(1.), 6., playing, hovered);
+    }
+    let mut inset = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(7., 4.))));
+    inset.set_clip_rect(clip);
+    contents(&mut inset);
+}
+
+pub(crate) fn library_scope(ui: &mut Ui, peaks: &[u8], progress: Option<f32>) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(18.), 20.), Sense::drag());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4., OBSIDIAN);
+    p.rect_stroke(
+        rect,
+        4.,
+        Stroke::new(1., SOFT_LINE),
+        egui::StrokeKind::Inside,
+    );
+    let graph = rect.shrink2(vec2(4., 3.));
+    let center = graph.center().y;
+    p.hline(graph.x_range(), center, Stroke::new(1., SOFT_LINE));
+    let columns = graph.width().max(1.) as usize;
+    let stride = peaks.len().div_ceil(columns).max(1);
+    let bins = peaks.len().div_ceil(stride).max(1) as f32;
+    let scale = f32::from(peaks.iter().copied().max().unwrap_or(0).max(9));
+    for (i, chunk) in peaks.chunks(stride).enumerate() {
+        let x = graph.left() + (i as f32 + 0.5) * graph.width() / bins;
+        let level = f32::from(chunk.iter().copied().max().unwrap_or(0)) / scale;
+        let amplitude = (level.sqrt() * graph.height() * 0.49).max(0.45);
+        p.vline(
+            x,
+            center - amplitude..=center + amplitude,
+            Stroke::new(
+                1.,
+                if progress.is_some() {
+                    NEON_BRIGHT
+                } else {
+                    MUTED
+                },
+            ),
+        );
+    }
+    if let Some(progress) = progress {
+        let x = egui::lerp(graph.x_range(), progress.clamp(0., 1.));
+        p.vline(x, graph.y_range(), Stroke::new(4., NEON_GLOW));
+        p.vline(x, graph.y_range(), Stroke::new(1.4, NEON));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    response
+}

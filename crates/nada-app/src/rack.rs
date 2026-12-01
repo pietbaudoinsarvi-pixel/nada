@@ -330,6 +330,9 @@ impl Studio {
             }
             self.studio_sound_lab = !self.studio_sound_lab;
         }
+        if crate::glyphs::library_star(ui, true, "Bewaar spoor in Bibliotheek").clicked() {
+            self.save_library_track(doc, name);
+        }
     }
 
     pub(super) fn studio_sound_lab_modal(&mut self, ctx: &Context) {
@@ -377,7 +380,7 @@ impl Studio {
             });
             return;
         };
-        frame(INK, 13, 6).show(ui, |ui| {
+        let rack = frame(INK, 13, 6).show(ui, |ui| {
             ScrollArea::both()
                 .id_salt("device_chain")
                 .auto_shrink([false, false])
@@ -412,6 +415,9 @@ impl Studio {
                     });
                 });
         });
+        if let Channel::Track(name) = &channel {
+            self.library_track_drop(&rack.response, name);
+        }
     }
 
     fn instrument(
@@ -1993,7 +1999,7 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-fn pretty(text: &str) -> String {
+pub(super) fn pretty(text: &str) -> String {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return String::new();

@@ -455,6 +455,9 @@ impl Studio {
                         if ui.keycap("Instellingen").clicked() {
                             self.open_settings();
                         }
+                        if ui.add(Keycap::selectable(self.sounds_open, "Klanken").accent(NEON)).clicked() {
+                            self.toggle_sounds_drawer();
+                        }
                     });
                     return;
                 }
@@ -555,13 +558,8 @@ impl Studio {
                             {
                                 self.open_settings();
                             }
-                            if action(ui, "Klanken", self.sounds_open && self.main_mode == MainMode::Studio).clicked() {
-                                if self.main_mode == MainMode::Guide {
-                                    self.switch_main_mode(MainMode::Studio);
-                                    self.sounds_open = true;
-                                } else {
-                                    self.sounds_open = !self.sounds_open;
-                                }
+                            if ui.add(Keycap::selectable(self.sounds_open, "Klanken").accent(NEON)).clicked() {
+                                self.toggle_sounds_drawer();
                             }
                             let meter_width: f32 = if tight {
                                 36.
@@ -877,14 +875,58 @@ impl Studio {
         }
     }
 
-    pub fn sounds_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+    pub fn sounds_panel(&mut self, ui: &mut Ui) {
+        use crate::library_ui::SoundsDrawerTab;
+        let doc = self.doc.clone();
         ui.painter().vline(
             ui.max_rect().left(),
             ui.max_rect().y_range(),
-            Stroke::new(1.0_f32, LINE),
+            Stroke::new(1., LINE),
         );
-        frame(PANEL, 15, 13).show(ui, |ui| {
+        paint_brushed_surface(ui, ui.max_rect(), 0., 0.62, false);
+        frame(PANEL.gamma_multiply(0.82), 10, 9).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(5., 5.);
+            let mut close = false;
+            ui.horizontal(|ui| {
+                if doc.is_some() {
+                    for (tab, text) in [
+                        (SoundsDrawerTab::ThisPiece, "Dit stuk"),
+                        (SoundsDrawerTab::Library, "Bibliotheek"),
+                    ] {
+                        if ui
+                            .add(Keycap::selectable(self.library.tab == tab, text).small())
+                            .clicked()
+                            && self.library.tab != tab
+                        {
+                            self.release_audition(&AuditionOwner::SoundLibrary);
+                            self.library.tab = tab;
+                        }
+                    }
+                } else {
+                    self.library.tab = SoundsDrawerTab::Library;
+                    ui.label(strong("Bibliotheek", 17.));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui
+                        .small_keycap("×")
+                        .on_hover_text("Sluit Klanken")
+                        .clicked();
+                });
+            });
+            if close {
+                self.set_sounds_drawer(false);
+            } else if let Some(doc) = doc.filter(|_| self.library.tab == SoundsDrawerTab::ThisPiece)
+            {
+                self.project_sounds(ui, &doc);
+            } else {
+                self.library_drawer_contents(ui);
+            }
+        });
+    }
+
+    fn project_sounds(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(strong("Klanken", 21.));
                 self.voice_mic_button(
@@ -976,6 +1018,9 @@ impl Studio {
                                     } else if let Some(frames) = doc.assets.sound_frames(name) {
                                         self.audition_library(name, frames);
                                     }
+                                }
+                                if missing.is_none() && glyphs::library_star(ui, true, "Bewaar opname in Bibliotheek").clicked() {
+                                    self.save_library_sample(doc, name);
                                 }
                                 let payload = SoundDrag(name.clone());
                                 let drag =
@@ -1346,7 +1391,7 @@ impl Studio {
         self.return_to_agent_chat();
         self.sound.error = None;
         self.sound.hint = None;
-        self.sounds_open = true;
+        self.library_for_project_sounds();
     }
 
     pub(crate) fn sound_maker(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -2419,7 +2464,7 @@ mod tests {
     use crate::test_ui::{TestUi, text_rect};
 
     #[test]
-    fn arrangement_toolbar_fits_with_the_agent_and_sounds_drawers_open() {
+    fn arrangement_toolbar_fits_when_klanken_replaces_the_agent_drawer() {
         let mut ui = TestUi::new();
         ui.size = vec2(1280., 760.);
         ui.open_empty_project();
@@ -2428,10 +2473,11 @@ mod tests {
         assert!(!ui.studio.sounds_open);
         ui.click(text_rect(&frame, "Klanken").center());
         assert!(ui.studio.sounds_open);
+        assert!(!ui.studio.agent_drawer_visible());
         let frame = ui.draw(vec![]);
-        let drawer = crate::test_ui::text_rects(&frame, "Klanken")
+        let drawer = crate::test_ui::text_rects(&frame, "Dit stuk")
             .into_iter()
-            .find(|rect| rect.top() > 100.)
+            .find(|rect| rect.center().x > 992.)
             .unwrap();
         let labels = [
             "Tijdlijn", "Field", "Mixer", "Zielen", "Zoom", "Levend", "Tide", "Warp", "Volg",

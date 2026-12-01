@@ -1390,6 +1390,9 @@ impl Studio {
                         }
                     }
                 }
+                if let Channel::Track(name) = channel {
+                    self.library_track_drop(&resp, name);
+                }
                 if let Some(payload) = resp.dnd_release_payload::<SoundDrag>() {
                     let beat = ui
                         .ctx()
@@ -1515,6 +1518,9 @@ impl Studio {
             {
                 self.piano_focus = false;
                 self.timeline_box = ui.input(|i| i.pointer.press_origin());
+            }
+            if let Some(payload) = resp.dnd_release_payload::<crate::library_ui::LibraryDrag>() {
+                self.drop_library_entry(&payload.0, None);
             }
             if let Some(payload) = resp.dnd_release_payload::<SoundDrag>() {
                 let at = ui
@@ -2138,6 +2144,9 @@ impl Studio {
                 Stroke::new(1.0_f32, SAFFRON),
                 StrokeKind::Inside,
             );
+        }
+        if let Channel::Track(name) = channel {
+            self.library_track_drop(&response, name);
         }
         if let Some(payload) = response.dnd_release_payload::<SoundDrag>() {
             self.drop_sound(doc, &payload.0, Some(channel), None);

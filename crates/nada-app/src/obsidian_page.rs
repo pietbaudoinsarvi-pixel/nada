@@ -392,6 +392,16 @@ impl Studio {
                     }
                 }
             });
+            if ui
+                .add(Keycap::selectable(self.sounds_open, "Bibliotheek"))
+                .clicked()
+            {
+                if self.sounds_open {
+                    self.set_sounds_drawer(false);
+                } else {
+                    self.open_library_drawer(false);
+                }
+            }
         });
     }
 }

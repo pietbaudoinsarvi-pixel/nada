@@ -201,6 +201,7 @@ pub enum Command {
     Close,
     NewStory(Box<Project>, LaunchMode, Option<Arc<[u8]>>),
     NewKweek(Box<Project>),
+    NewLibrary(Box<nada_core::library::PreparedImport>, LaunchMode),
     Example,
     SeedChimera(Option<String>),
     NewPaint,
@@ -468,6 +469,25 @@ impl Worker {
             Command::NewStory(project, mode, voice) => {
                 let path = unique_studio_folder("Obsidian")?;
                 new_story(&path, &project, voice.as_deref())?;
+                self.open(path, mode, emit)
+            }
+            Command::NewLibrary(prepared, mode) => {
+                let path = unique_studio_folder(if mode == LaunchMode::Kweek {
+                    "Kweek"
+                } else {
+                    "Bibliotheek"
+                })?;
+                fresh_folder(&path)?;
+                let result = (|| {
+                    prepared
+                        .materialize_into(&path)
+                        .map_err(|error| error.to_string())?;
+                    nada_core::new_project_from_text(&path, &prepared.project.to_text()?)
+                })();
+                if let Err(error) = result {
+                    let _ = fs::remove_dir_all(&path);
+                    return Err(error);
+                }
                 self.open(path, mode, emit)
             }
             Command::NewKweek(project) => {

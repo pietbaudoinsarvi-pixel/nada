@@ -367,6 +367,7 @@ impl Studio {
                 self.sound.prompt.clone(),
             ));
         }
+        self.set_sounds_drawer(false);
         self.agent_nada.open = true;
         self.agent_nada.focus = true;
     }
@@ -380,6 +381,9 @@ impl Studio {
     pub(super) fn open_agent_nada(&mut self) {
         self.return_to_agent_chat();
         self.agent_nada.open = !self.on_start() && self.main_mode != MainMode::Guide;
+        if self.agent_nada.open && self.sounds_open {
+            self.set_sounds_drawer(false);
+        }
         self.agent_nada.focus =
             self.agent_nada.open || (self.doc.is_some() && self.main_mode == MainMode::Guide);
     }
@@ -1313,10 +1317,11 @@ impl Studio {
             if editing_sound {
                 self.sound.prompt = prompt.trim().to_owned();
                 self.return_to_agent_chat();
+                self.library_for_project_sounds();
             } else {
                 self.ask_agent_nada(&ctx, prompt);
+                ctx.memory_mut(|memory| memory.request_focus(id));
             }
-            ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
 }

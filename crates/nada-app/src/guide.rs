@@ -1867,7 +1867,7 @@ impl Studio {
                     }
                     if ui.keycap("Vorm met AI").clicked() {
                         self.switch_main_mode(MainMode::Studio);
-                        self.sounds_open = true;
+                        self.library_for_project_sounds();
                         self.alchemy(crate::panels::Mode::Sketch, [name.clone(), String::new()]);
                         self.edit_sound_prompt();
                     }

@@ -5,9 +5,10 @@ use crate::{
     dialogs::{self, FileDialogJob},
     e8_constellation::Choice,
     glyphs::{self, Glyph},
+    library_ui::{add_sample_track, named_entry},
     model::{self, Channel},
     painting_walk::PaintingWalk,
-    project_io::Command,
+    project_io::{Command, Document, LaunchMode},
     theme::*,
     voice_mic::{VoicePhrase, VoiceTarget},
 };
@@ -16,6 +17,9 @@ use nada_core::{
     Assets, Frame, Project, SAMPLE_RATE, TunedNote,
     devices::chimera::{Archetype, detect_root_hz},
     e8_ontology::{E8NcaField, RootEcosystem, RootId, antipode, neighbors},
+    library::{
+        AssetSource, Library, LibraryEntry, LibraryId, LibraryOrigin, LoadMode, PreparedImport,
+    },
     project::{AudioClip, Clip, NoteClip, Setting, parse_tuned_notes},
     rigs::{
         apply_e8_composition_arc, apply_e8_drum_warp, apply_e8_quasicrystal_rhythm, apply_e8_world,
@@ -29,7 +33,10 @@ use std::{
     collections::BTreeMap,
     fmt::Write as _,
     path::PathBuf,
-    sync::{Arc, mpsc::TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -737,7 +744,75 @@ fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, St
     }
 }
 
+struct LibrarySeed {
+    doc: Arc<Document>,
+    prepared: PreparedImport,
+}
+
+impl Drop for LibrarySeed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.doc.dir);
+    }
+}
+
+struct RecentCapture {
+    tray: u64,
+    receiver: Receiver<Vec<Option<LibraryId>>>,
+}
+
+fn offspring_tracks(source: &Project, offspring: &Project) -> Vec<String> {
+    let added: Vec<_> = offspring
+        .order
+        .iter()
+        .filter(|name| !source.tracks.contains_key(*name))
+        .cloned()
+        .collect();
+    if added.is_empty() {
+        offspring
+            .order
+            .iter()
+            .filter(|name| offspring.tracks.get(*name) != source.tracks.get(*name))
+            .cloned()
+            .collect()
+    } else {
+        added
+    }
+}
+
+fn offspring_preview(
+    project: &Project,
+    tracks: &[String],
+    base: Option<&Document>,
+) -> Result<Arc<[Frame]>, String> {
+    let mut sketch = project.clone();
+    sketch.master = Default::default();
+    let mut has_solo = false;
+    for (name, track) in &mut sketch.tracks {
+        track.solo &= tracks.contains(name);
+        has_solo |= track.solo;
+        if !tracks.contains(name) {
+            track.mute = true;
+        }
+    }
+    if has_solo {
+        for name in tracks {
+            sketch.tracks.get_mut(name).unwrap().solo = true;
+        }
+    }
+    let engine = match base {
+        Some(doc) if doc.project.sounds == sketch.sounds => {
+            nada_core::Engine::with_assets(&sketch, &doc.assets, None)
+        }
+        Some(doc) => nada_core::Engine::prepare(&sketch, &doc.dir, None),
+        None => nada_core::Engine::prepare(&sketch, std::path::Path::new("."), None),
+    }?;
+    Ok(creative_preview::render_sketch(engine))
+}
+
 struct Tray {
+    token: u64,
+    ground: Ground,
+    recent_ids: Vec<Option<LibraryId>>,
     source: Project,
     dir: Option<PathBuf>,
     offspring: Vec<Offspring>,
@@ -767,6 +842,8 @@ pub(crate) struct Kweek {
     pub painting: Option<PaintingWalk>,
     pub image_chooser: Option<FileDialogJob>,
     tray: Option<Tray>,
+    library_seed: Option<Arc<LibrarySeed>>,
+    recent_captures: Vec<RecentCapture>,
     request: Option<Project>,
     hearing_original: bool,
     job: Option<SketchJob>,
@@ -850,39 +927,266 @@ impl Studio {
         if self.kweek.job.is_none()
             && let Some(project) = self.kweek.request.take()
         {
-            self.kweek.job = Some(creative_preview::sketch(ctx, self.doc.clone(), project));
+            self.kweek.job = Some(creative_preview::sketch(
+                ctx,
+                self.kweek_document(),
+                project,
+            ));
         }
     }
 
-    fn kweek_source(&self) -> Project {
-        self.doc
+    fn kweek_document(&self) -> Option<Arc<Document>> {
+        self.kweek
+            .library_seed
             .as_ref()
+            .map(|seed| seed.doc.clone())
+            .or_else(|| self.doc.clone())
+    }
+
+    fn kweek_source(&self) -> Project {
+        self.kweek_document()
             .map_or_else(Project::default, |doc| doc.project.clone())
     }
 
     fn habitat<'a>(&'a self, source: &'a Project) -> Habitat<'a> {
+        let seed = self.kweek.library_seed.as_ref();
         Habitat {
             source,
-            selected: match &self.track {
-                Some(Channel::Track(name)) => Some(name),
-                _ => None,
+            selected: if let Some(seed) = seed {
+                seed.prepared.primary_track.as_deref()
+            } else if let Some(Channel::Track(name)) = &self.track {
+                Some(name)
+            } else {
+                None
             },
-            selected_clip: self.clip,
-            assets: self.doc.as_ref().map(|doc| &doc.assets),
+            selected_clip: if seed.is_some() { Some(0) } else { self.clip },
+            assets: seed
+                .map(|seed| &seed.doc.assets)
+                .or_else(|| self.doc.as_ref().map(|doc| &doc.assets)),
             tone: self.kweek.tone,
-            voices: Some(&self.kweek.voices),
+            voices: seed.is_none().then_some(&self.kweek.voices),
         }
     }
 
     fn stage_kweek(&mut self, source: Project, offspring: Vec<Offspring>, painting: bool) {
+        let token = crate::vibes::fresh_salt();
+        let dir = self.kweek_document().map(|doc| doc.dir.clone());
+        let ground = self.kweek.ground;
+        if let Ok(library) = self.library.open() {
+            let children: Vec<_> = offspring
+                .iter()
+                .map(|child| {
+                    (
+                        child.label,
+                        offspring_tracks(&source, &child.project),
+                        child.project.clone(),
+                    )
+                })
+                .collect();
+            let base = self.kweek_document();
+            let seed = self.kweek.library_seed.clone();
+            let (sender, receiver) = mpsc::channel();
+            self.kweek.recent_captures.push(RecentCapture {
+                tray: token,
+                receiver,
+            });
+            std::thread::spawn(move || {
+                // Keep the copied source media alive until all the children have been saved.
+                let _seed = seed;
+                let ids = children
+                    .into_iter()
+                    .map(|(label, tracks, project)| {
+                        capture_offspring(
+                            &library,
+                            ground,
+                            label,
+                            &project,
+                            &tracks,
+                            base.as_deref(),
+                            true,
+                        )
+                        .ok()
+                        .map(|entry| entry.id)
+                    })
+                    .collect();
+                let _ = sender.send(ids);
+            });
+        }
         self.kweek.tray = Some(Tray {
+            token,
+            ground,
+            recent_ids: vec![None; offspring.len()],
             source,
-            dir: self.doc.as_ref().map(|doc| doc.dir.clone()),
+            dir,
             offspring,
             choice: 0,
             painting,
             keeping: false,
         });
+    }
+
+    fn poll_recent_kweek(&mut self, ctx: &Context) {
+        for capture in std::mem::take(&mut self.kweek.recent_captures) {
+            match capture.receiver.try_recv() {
+                Ok(ids) => {
+                    if let Some(tray) = self
+                        .kweek
+                        .tray
+                        .as_mut()
+                        .filter(|tray| tray.token == capture.tray)
+                    {
+                        tray.recent_ids = ids;
+                    }
+                    self.library.dirty = true;
+                }
+                Err(TryRecvError::Empty) => self.kweek.recent_captures.push(capture),
+                Err(TryRecvError::Disconnected) => (),
+            }
+        }
+        if !self.kweek.recent_captures.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
+    }
+
+    fn save_kweek_offspring(&mut self, index: usize) {
+        let recent = self
+            .kweek
+            .tray
+            .as_mut()
+            .and_then(|tray| tray.recent_ids[index].take());
+        if let Some(id) = recent {
+            let result = self.promote_library_recent(&id);
+            if !matches!(result, Err(nada_core::library::LibraryError::NotFound(_))) {
+                self.library_saved(result);
+                return;
+            }
+        }
+        let doc = self.kweek_document();
+        let Some(tray) = &self.kweek.tray else { return };
+        let Some(child) = tray.offspring.get(index) else {
+            return;
+        };
+        let tracks = offspring_tracks(&tray.source, &child.project);
+        let result = self.library.open().and_then(|library| {
+            capture_offspring(
+                &library,
+                tray.ground,
+                child.label,
+                &child.project,
+                &tracks,
+                doc.as_deref(),
+                false,
+            )
+        });
+        self.library_saved(result);
+    }
+
+    pub(super) fn use_library_kweek(&mut self, entry: &LibraryEntry, recent: bool) {
+        if self.pending {
+            return;
+        }
+        let result = (|| {
+            let library = self.library.open().map_err(|error| error.to_string())?;
+            let empty = Project::default();
+            let mut prepared = if recent {
+                library.apply_recent(&entry.id, &empty, None, LoadMode::NewProject)
+            } else {
+                library.apply(&entry.id, &empty, None, LoadMode::NewProject)
+            }
+            .map_err(|error| error.to_string())?;
+            add_sample_track(entry, &mut prepared, 0.);
+            let text = prepared.project.to_text()?;
+            let dir = std::env::temp_dir()
+                .join(format!("nada-kweek-source-{}", crate::vibes::fresh_salt()));
+            std::fs::create_dir(&dir).map_err(|error| error.to_string())?;
+            let session = prepared
+                .materialize_into(&dir)
+                .map_err(|error| error.to_string())
+                .and_then(|_| nada_core::Session::from_text(&dir, &text));
+            let session = match session {
+                Ok(session) => session,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(error);
+                }
+            };
+            for file in &mut prepared.staged_files {
+                file.source_path = dir.join(&file.rel_path);
+            }
+            Ok::<_, String>(LibrarySeed {
+                doc: Arc::new(Document::new(dir, text, &session)),
+                prepared,
+            })
+        })();
+        match result {
+            Ok(seed) => {
+                self.kweek.tray = None;
+                self.release_audition(&AuditionOwner::Kweek);
+                self.kweek.library_seed = Some(Arc::new(seed));
+                self.notice(format!("Kweekbron: {}", entry.name));
+            }
+            Err(error) => self.error(format!("Kweekbron laden lukt niet. {error}")),
+        }
+    }
+
+    fn recent_kweek_strip(&mut self, ui: &mut Ui) {
+        self.library.refresh();
+        if let Some(seed) = self.kweek.library_seed.clone() {
+            ui.horizontal(|ui| {
+                if let Some(track) = &seed.prepared.primary_track {
+                    ui.label(strong(format!("Kweekbron · {track}"), 13.));
+                }
+                if ui
+                    .add_enabled(!self.pending, Keycap::new("×").small())
+                    .on_hover_text("Laat deze kweekbron los")
+                    .clicked()
+                {
+                    self.kweek.library_seed = None;
+                    self.kweek.tray = None;
+                    self.release_audition(&AuditionOwner::Kweek);
+                }
+            });
+        }
+        if self.library.recent.is_empty() {
+            return;
+        }
+        ui.label(strong("Onlangs gekweekt", 13.));
+        let entries = self.library.recent.clone();
+        egui::ScrollArea::horizontal()
+            .id_salt("recent_kweek")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    for entry in &entries {
+                        ui.push_id(entry.id.as_str(), |ui| {
+                            let playing = self.library_playing(&entry.id, true);
+                            crate::theme::library_plate(ui, vec2(292., 42.), playing, |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                ui.spacing_mut().button_padding.x = 6.;
+                                ui.horizontal(|ui| {
+                                    if glyphs::library_play(ui, playing, &entry.name).clicked() {
+                                        self.play_library_entry(&entry.id, true);
+                                    }
+                                    ui.add_sized(
+                                        vec2(153., 26.),
+                                        egui::Label::new(small(&entry.name)).truncate(),
+                                    )
+                                    .on_hover_text(&entry.name);
+                                    if glyphs::library_star(ui, false, "Bewaar in Bibliotheek")
+                                        .clicked()
+                                    {
+                                        let result = self.promote_library_recent(&entry.id);
+                                        self.library_saved(result);
+                                    }
+                                    if ui.small_keycap("Gebruik").clicked() {
+                                        self.use_library_kweek(entry, true);
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+            });
     }
 
     pub(crate) fn stage_painting(&mut self, ctx: &Context) {
@@ -925,6 +1229,7 @@ impl Studio {
     }
 
     pub(crate) fn kweek_frame(&mut self, ui: &mut Ui) -> f32 {
+        self.poll_recent_kweek(ui.ctx());
         let dropped = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -951,7 +1256,7 @@ impl Studio {
             }
         }
 
-        let tray_height = if self.kweek.tray.is_some() { 88. } else { 43. };
+        let tray_height = if self.kweek.tray.is_some() { 117. } else { 43. };
         let tray = egui::Panel::bottom("kweek_tray")
             .exact_size(tray_height)
             .show_separator_line(false)
@@ -965,6 +1270,7 @@ impl Studio {
         egui::CentralPanel::default()
             .frame(frame(OBSIDIAN, 26, 18))
             .show(ui, |ui| {
+                self.recent_kweek_strip(ui);
                 self.kweek_grounds(ui);
                 ui.add_space(15.);
                 egui::ScrollArea::vertical()
@@ -1004,22 +1310,29 @@ impl Studio {
 
     fn kweek_ground(&mut self, ui: &mut Ui) {
         let ground = self.kweek.ground;
-        let has_voice = self
-            .kweek
-            .voices
-            .get(&ground)
-            .and_then(|voice| voice.frames(self.doc.as_ref().map(|doc| &doc.assets)))
-            .is_some();
+        let seed_active = self.kweek.library_seed.is_some();
+        let doc = self.kweek_document();
+        let has_voice = !seed_active
+            && self
+                .kweek
+                .voices
+                .get(&ground)
+                .and_then(|voice| voice.frames(self.doc.as_ref().map(|doc| &doc.assets)))
+                .is_some();
         let own_source = if has_voice {
             "je stem".into()
         } else {
-            self.doc
+            self.kweek
+                .library_seed
                 .as_ref()
-                .and_then(|doc| match self.track.as_ref() {
-                    Some(Channel::Track(name)) if doc.project.tracks.contains_key(name) => {
-                        Some(name)
-                    }
-                    _ => doc.project.order.first(),
+                .and_then(|seed| seed.prepared.primary_track.as_ref())
+                .or_else(|| {
+                    doc.as_ref().and_then(|doc| match self.track.as_ref() {
+                        Some(Channel::Track(name)) if doc.project.tracks.contains_key(name) => {
+                            Some(name)
+                        }
+                        _ => doc.project.order.first(),
+                    })
                 })
                 .map_or_else(|| "nieuwe schets".into(), Clone::clone)
         };
@@ -1031,10 +1344,11 @@ impl Studio {
         }
         let mut action = None;
         let mut hear_original = false;
-        let own_phrase = self.doc.as_ref().and_then(|doc| {
+        let own_phrase = doc.as_ref().and_then(|doc| {
             let track = doc.project.tracks.get(&own_source)?;
             let index = self
                 .clip
+                .filter(|_| !seed_active)
                 .filter(|index| *index < track.clips.len())
                 .unwrap_or(0);
             let clip = track.clips.get(index)?;
@@ -1091,13 +1405,12 @@ impl Studio {
                         ui.painter().rect_filled(scope, 4., OBSIDIAN);
                         let trace = ui.painter_at(scope);
                         let color = if playing { GOLD } else { NEON_BRIGHT };
-                        let notes = self
-                            .doc
+                        let notes = doc
                             .as_ref()
                             .and_then(|doc| doc.notes.get(&own_source))
                             .and_then(|clips| {
                                 clips
-                                    .get(self.clip.unwrap_or_default())
+                                    .get(self.clip.filter(|_| !seed_active).unwrap_or_default())
                                     .or_else(|| clips.first())
                             })
                             .filter(|clip| !clip.notes.is_empty());
@@ -1125,7 +1438,7 @@ impl Studio {
                                 );
                             }
                         } else {
-                            let doc = self.doc.as_ref();
+                            let doc = doc.as_ref();
                             let voice = self
                                 .kweek
                                 .voices
@@ -1156,11 +1469,13 @@ impl Studio {
             } else if has_voice {
                 self.audition_specimen(Specimen(ground, Line::Own));
                 self.kweek.hearing_original = true;
-            } else if let Some(project) = self
-                .doc
-                .as_ref()
-                .and_then(|doc| crate::model::isolated_phrase(&doc.project, &own_source, self.clip))
-            {
+            } else if let Some(project) = doc.as_ref().and_then(|doc| {
+                crate::model::isolated_phrase(
+                    &doc.project,
+                    &own_source,
+                    self.clip.filter(|_| !seed_active),
+                )
+            }) {
                 self.kweek_audition(project);
                 self.kweek.hearing_original = true;
             }
@@ -1253,10 +1568,14 @@ impl Studio {
                 "Schrijf vier wortelwissels over het stuk. De thuiswortel keert via zijn antipode en Coxeter-buur terug, met tussenruimtes uit het quasikristal.",
             )
         };
-        let target = self.doc.as_ref().and_then(|doc| {
-            let selected = match &self.track {
-                Some(Channel::Track(name)) => Some(name),
-                _ => None,
+        let doc = self.kweek_document();
+        let target = doc.as_ref().and_then(|doc| {
+            let selected = if let Some(seed) = &self.kweek.library_seed {
+                seed.prepared.primary_track.as_ref()
+            } else if let Some(Channel::Track(name)) = &self.track {
+                Some(name)
+            } else {
+                None
             };
             let accepts = |name: &&String| {
                 doc.project.tracks.get(*name).is_some_and(|track| {
@@ -1317,8 +1636,7 @@ impl Studio {
             && self.essence_controls(
                 ui,
                 true,
-                self.doc
-                    .as_ref()
+                doc.as_ref()
                     .is_some_and(|doc| !doc.project.tracks.is_empty()),
             )
         {
@@ -1345,6 +1663,7 @@ impl Studio {
         let source = self.kweek_source();
         let habitat = self.habitat(&source);
         if specimen.1 == Line::Own
+            && self.kweek.library_seed.is_none()
             && from.is_none()
             && let Some(frames) = self
                 .kweek
@@ -1486,12 +1805,13 @@ impl Studio {
         let mut audition = None;
         let mut keep = false;
         let mut discard = false;
+        let mut star = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label(strong("Staging Tray", 14.));
+            ui.label(strong("Proefbak", 14.));
             ui.add_space(7.);
             for (i, child) in tray.offspring.iter().enumerate() {
                 let label = egui::RichText::new(child.label).color(if tray.choice == i {
-                    GOLD
+                    BONE
                 } else {
                     MUTED
                 });
@@ -1501,15 +1821,21 @@ impl Studio {
                 {
                     tray.choice = i;
                 }
+                if glyphs::library_star(ui, true, &format!("Bewaar {}", child.label)).clicked() {
+                    star = Some(i);
+                }
             }
-            ui.separator();
+        });
+        ui.horizontal_wrapped(|ui| {
             if cockpit_button(ui, "Voor", false).clicked() {
                 audition = Some(tray.source.clone());
             }
             if cockpit_button(ui, "Na", false).clicked() {
                 audition = Some(tray.offspring[tray.choice].project.clone());
             }
-            let label = if tray.painting {
+            let label = if self.kweek.library_seed.is_some() {
+                "Behoud als nieuw stuk"
+            } else if tray.painting {
                 "Behoud in stuk"
             } else {
                 "Behoud"
@@ -1517,18 +1843,29 @@ impl Studio {
             keep = ui
                 .add_enabled(!self.pending, egui::Link::new(label))
                 .clicked();
+            if glyphs::library_star(ui, true, "Bewaar gekozen kweek in Bibliotheek").clicked() {
+                star = Some(tray.choice);
+            }
             discard = ui
                 .add_enabled(!tray.keeping || !self.pending, egui::Link::new("Laat los"))
                 .clicked();
         });
-        if keep {
+        if let Some(index) = star {
+            self.save_kweek_offspring(index);
+        } else if keep {
             let source = self.kweek_source();
             let tray = self.kweek.tray.as_ref().unwrap();
-            let current = self.doc.as_ref().map(|doc| &doc.dir);
-            if tray.dir.as_ref() == current {
+            let current = self.kweek_document();
+            if tray.dir.as_ref() == current.as_ref().map(|doc| &doc.dir) {
                 match tray.candidate(&source) {
                     Ok(project) => {
-                        if self.keep_kweek_project(project) {
+                        if let Some(seed) = &self.kweek.library_seed {
+                            let mut prepared = seed.prepared.clone();
+                            prepared.project = project;
+                            self.pending = true;
+                            self.send(Command::NewLibrary(Box::new(prepared), LaunchMode::Kweek));
+                            self.kweek.tray.as_mut().unwrap().keeping = true;
+                        } else if self.keep_kweek_project(project) {
                             self.kweek.tray.as_mut().unwrap().keeping = true;
                         }
                     }
@@ -1558,6 +1895,7 @@ impl Studio {
 
     pub(crate) fn reset_kweek_document(&mut self, keep_painting: bool) {
         self.kweek.tray = None;
+        self.kweek.library_seed = None;
         self.kweek.voices.retain(|_, voice| voice.sound.is_none());
         self.kweek.tone.light = None;
         self.ear = Default::default();
@@ -1565,6 +1903,33 @@ impl Studio {
             self.kweek.painting = None;
             self.kweek.image_chooser = None;
         }
+    }
+}
+
+fn capture_offspring(
+    library: &Library,
+    ground: Ground,
+    label: &str,
+    project: &Project,
+    tracks: &[String],
+    base: Option<&Document>,
+    recent: bool,
+) -> Result<LibraryEntry, nada_core::library::LibraryError> {
+    let mut new = named_entry(
+        LibraryOrigin::Kweek,
+        ground.label(),
+        label,
+        Some(&project.key),
+    );
+    let assets = base.map_or_else(AssetSource::default, |doc| {
+        AssetSource::from_project(&doc.dir)
+    });
+    let frames = offspring_preview(project, tracks, base).ok();
+    if recent {
+        new.favorite = false;
+        library.save_recent_creation(new, project, tracks, None, None, assets, frames.as_deref())
+    } else {
+        library.save_creation(new, project, tracks, None, None, assets, frames.as_deref())
     }
 }
 
@@ -1746,10 +2111,81 @@ mod tests {
     }
 
     #[test]
+    fn kweek_stars_save_only_the_offspring_and_recent_can_seed_without_a_piece() {
+        use crate::library_ui::tests::{click, document, fixture_project, star_rects, ui};
+
+        let mut ui = ui();
+        let source = fixture_project();
+        document(&mut ui, &source);
+        ui.studio.switch_main_mode(crate::MainMode::Kweek);
+        click(&mut ui, "Drie ritmevarianten", 0. ..900.);
+        let capture_deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while ui.studio.library.recent.is_empty() && std::time::Instant::now() < capture_deadline {
+            ui.draw(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ui.studio.library.recent.len(), 3);
+        let capture = &ui.studio.kweek.tray.as_ref().unwrap().recent_ids;
+        assert!(capture.iter().all(Option::is_some));
+        let frame = ui.draw(vec![]);
+        let tray_star = star_rects(&frame)
+            .into_iter()
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+            .center();
+        ui.click(tray_star);
+        let library = ui.studio.library.open().unwrap();
+        let permanent = library.list(&Default::default()).unwrap().0;
+        assert_eq!(permanent.len(), 1);
+        assert!(permanent[0].favorite);
+        let (_, cut) = library.get(&permanent[0].id).unwrap();
+        assert_eq!(cut.tracks.len(), 2);
+        assert!(
+            cut.tracks
+                .keys()
+                .all(|track| !source.tracks.contains_key(track))
+        );
+        assert!(
+            library
+                .load_preview_frames(&permanent[0].id)
+                .unwrap()
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.01)
+        );
+        let recent = library.list_recent().unwrap().0;
+        assert_eq!(recent.len(), 2);
+
+        ui.studio.doc = None;
+        let frame = ui.draw(vec![]);
+        let recent_star = star_rects(&frame)
+            .into_iter()
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+            .center();
+        ui.click(recent_star);
+        assert_eq!(library.list(&Default::default()).unwrap().0.len(), 2);
+        assert_eq!(library.list_recent().unwrap().0.len(), 1);
+        click(&mut ui, "Gebruik", 0. ..900.);
+        let project = ui.studio.kweek_source();
+        assert_eq!(project.order.len(), 2);
+        assert_eq!(
+            ui.studio.habitat(&project).selected,
+            project.order.first().map(String::as_str)
+        );
+        assert!(ui.studio.doc.is_none());
+        click(&mut ui, "Drie ritmevarianten", 0. ..900.);
+        assert_eq!(ui.studio.kweek.tray.as_ref().unwrap().offspring.len(), 3);
+    }
+
+    #[test]
     fn hook_form_preserves_the_room_and_keeps_in_one_revision() {
         let source = Project::default();
         let offspring = sprout(habitat(&source), SeedAction::MissedAppointment).unwrap();
         let tray = Tray {
+            token: 0,
+            ground: Ground::Form,
+            recent_ids: vec![None; offspring.len()],
             source: source.clone(),
             dir: None,
             offspring,

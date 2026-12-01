@@ -381,6 +381,70 @@ fn widget(
     response
 }
 
+pub(crate) fn library_star(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
+    use crate::theme::GOLD;
+    let id = egui::IdSalt::new("library star");
+    let atom = egui::Atom::custom(id, vec2(12., 12.));
+    let result = Keycap::new(atom).small().atom_ui(ui);
+    if let Some(rect) = result.rect(id) {
+        let mut mesh = egui::Mesh::default();
+        let gold = if selected { GOLD } else { crate::theme::MUTED };
+        let center = rect.center();
+        mesh.colored_vertex(center, gold);
+        for i in 0..10 {
+            let angle = i as f32 * TAU / 10. - PI * 0.5;
+            let radius = if i % 2 == 0 { 6.4 } else { 2.85 };
+            mesh.colored_vertex(center + vec2(angle.cos(), angle.sin()) * radius, gold);
+            mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+        }
+        ui.painter().add(Shape::mesh(mesh));
+    }
+    let response = result.response;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name)
+    });
+    response.on_hover_text(name)
+}
+
+pub(crate) fn library_play(ui: &mut Ui, playing: bool, name: &str) -> egui::Response {
+    let id = egui::IdSalt::new("library play");
+    let atom = egui::Atom::custom(id, vec2(10., 12.));
+    let result = Keycap::selectable(playing, atom)
+        .led(crate::theme::NEON)
+        .small()
+        .atom_ui(ui);
+    if let Some(rect) = result.rect(id) {
+        let center = rect.center();
+        let ink = if playing {
+            crate::theme::NEON_BRIGHT
+        } else {
+            BONE
+        };
+        if playing {
+            ui.painter()
+                .rect_filled(Rect::from_center_size(center, vec2(7., 7.)), 1.1, ink);
+        } else {
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    center + vec2(-3.5, -4.5),
+                    center + vec2(4.5, 0.),
+                    center + vec2(-3.5, 4.5),
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+    }
+    let label = if playing {
+        format!("Stop {name}")
+    } else {
+        format!("Beluister {name}")
+    };
+    let response = result.response;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+    response.on_hover_text(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

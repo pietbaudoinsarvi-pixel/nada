@@ -126,7 +126,7 @@ impl Studio {
             let response = ui.add_enabled(enabled, Keycap::new("Drapeer Essentie (Heel Stuk)"));
             self.note_hover(&response, "Drapeer Essentie (Heel Stuk)",
                 "Pas de resonantie, het loslaten, licht, diepte en vorm van de Ziel toe op je bestaande sporen. Noten en opnamen blijven behouden.",
-                Some(if kweek { "Luister in de Staging Tray naar Voor en Na en kies Behoud." } else { "Kies één tot drie Zielen. Pas de laag toe in één stap die je kunt terugdraaien." }));
+                Some(if kweek { "Luister in de Proefbak naar Voor en Na en kies Behoud." } else { "Kies één tot drie Zielen. Pas de laag toe in één stap die je kunt terugdraaien." }));
             apply = response.clicked();
         });
         apply
@@ -686,7 +686,7 @@ impl Studio {
         if let Some((sample_name, prompt)) = trigger_sample {
             self.switch_main_mode(crate::MainMode::Studio);
             self.songkits_open = false;
-            self.sounds_open = true;
+            self.library_for_project_sounds();
             self.sound.composer = true;
             self.sound.mode = crate::panels::Mode::Text;
             self.sound.name = sample_name;

@@ -1,14 +1,16 @@
 use super::*;
 use crate::{
-    creative_preview::{SketchJob, audition_render},
+    creative_preview::{self, SketchJob, audition_render},
     e8_constellation::Choice,
+    library_ui::{key_nl, named_entry},
     obsidian_page::sculptor::{BASE_SOUNDS, ziel_title},
 };
 use egui::{Align, Align2, FontId, Frame, Layout, Rect, Response, Sense, Stroke, StrokeKind, pos2};
 use nada_core::{
     devices::{chimera::Archetype, neural_amp},
     e8_ontology::RootId,
-    project::{Track, resolve_target},
+    library::{AssetSource, LibraryError, LibraryId, LibraryOrigin, LoadMode},
+    project::{Sound, Track, resolve_target},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec,
         build_crafted_note, build_crafted_track, crafted_tone_pads,
@@ -42,6 +44,19 @@ enum Preview {
     Note(u8),
 }
 
+#[derive(Clone, PartialEq)]
+struct PhraseSettings {
+    spec: SoundCraftSpec,
+    key: String,
+    tempo: f64,
+}
+
+struct LabRender {
+    preview: Preview,
+    job: SketchJob,
+    solo_phrase: Option<PhraseSettings>,
+}
+
 #[derive(Default)]
 pub(super) struct SoundLab {
     target: Option<LabTarget>,
@@ -55,7 +70,10 @@ pub(super) struct SoundLab {
     history_cursor: usize,
     in_mix: bool,
     tab: LabTab,
-    job: Option<(Preview, SketchJob)>,
+    job: Option<LabRender>,
+    saved_preview: Option<(PhraseSettings, Arc<[nada_core::Frame]>)>,
+    library_sounds: BTreeMap<String, Sound>,
+    library_files: LabFiles,
     pending: Option<(Preview, Instant)>,
     obsolete: bool,
     playing: Option<Preview>,
@@ -86,6 +104,20 @@ impl SoundLab {
             initial,
             ..Default::default()
         }
+    }
+
+    fn phrase_settings(&self) -> PhraseSettings {
+        PhraseSettings {
+            spec: self.spec.clone(),
+            key: self.key.clone(),
+            tempo: self.tempo,
+        }
+    }
+
+    fn source_project(&self, doc: &Document) -> Project {
+        let mut project = doc.project.clone();
+        project.sounds.extend(self.library_sounds.clone());
+        project
     }
 
     fn remember(&mut self) {
@@ -409,6 +441,17 @@ fn companion_in_use(project: &Project, name: &str) -> bool {
             .any(|fx| fx.sidechain.as_deref() == Some(name))
 }
 
+#[derive(Default)]
+struct LabFiles(Vec<PathBuf>);
+
+impl Drop for LabFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl Studio {
     pub(super) fn open_sound_lab(&mut self, doc: &Arc<Document>, target: LabTarget) {
         let target = match (&target, &self.track) {
@@ -422,6 +465,10 @@ impl Studio {
     pub(super) fn close_sound_lab(&mut self) {
         self.release_audition(&AuditionOwner::SoundLab);
         self.sound_lab = SoundLab::default();
+        if self.library.browsing_for_lab() {
+            self.set_sounds_drawer(false);
+        }
+        self.library.clear_lab_context();
     }
 
     pub(super) fn cancel_sound_lab_preview(&mut self) {
@@ -451,11 +498,17 @@ impl Studio {
 
     fn poll_sound_lab(&mut self, ctx: &Context, doc: &Arc<Document>) {
         let lab = &mut self.sound_lab;
-        if let Some((preview, job)) = &lab.job
-            && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = job.try_recv()
+        if let Some(render) = &lab.job
+            && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = render.job.try_recv()
         {
-            let preview = *preview;
-            lab.job = None;
+            let LabRender {
+                preview,
+                solo_phrase,
+                ..
+            } = lab.job.take().unwrap();
+            if let (Ok(Ok(frames)), Some(settings)) = (&result, solo_phrase) {
+                lab.saved_preview = Some((settings, frames.clone()));
+            }
             if !lab.obsolete && self.audition.is(&AuditionOwner::SoundLab) {
                 match result {
                     Ok(Ok(frames)) => {
@@ -489,7 +542,7 @@ impl Studio {
                     tempo_bpm: lab.tempo,
                     time_signature: doc.project.time_signature,
                     key: lab.key.clone(),
-                    sounds: doc.project.sounds.clone(),
+                    sounds: lab.source_project(doc).sounds,
                     ..Default::default()
                 };
                 match preview {
@@ -498,7 +551,7 @@ impl Studio {
                     }
                     Preview::Phrase if lab.in_mix => {
                         let (mut mixed, track) = install_sound(
-                            doc.project.clone(),
+                            lab.source_project(doc),
                             lab.target.as_ref().unwrap(),
                             &lab.spec,
                             &lab.key,
@@ -517,16 +570,129 @@ impl Studio {
                 }
                 lab.pending = None;
                 lab.obsolete = false;
-                lab.job = Some((
-                    preview,
-                    audition_render(
-                        ctx,
-                        Some(doc.assets.clone()),
-                        project,
-                        matches!(preview, Preview::Note(_)),
-                    ),
-                ));
+                let assets = if lab.library_sounds.is_empty() {
+                    Ok(doc.assets.clone())
+                } else {
+                    nada_core::Assets::load(&project, &doc.dir)
+                };
+                match assets {
+                    Ok(assets) => {
+                        lab.job = Some(LabRender {
+                            preview,
+                            job: audition_render(
+                                ctx,
+                                Some(assets),
+                                project,
+                                matches!(preview, Preview::Note(_)),
+                            ),
+                            solo_phrase: (preview == Preview::Phrase && !lab.in_mix)
+                                .then(|| lab.phrase_settings()),
+                        });
+                    }
+                    Err(error) => {
+                        self.release_audition(&AuditionOwner::SoundLab);
+                        self.error(format!("Klank beluisteren lukt niet. {error}"));
+                    }
+                }
             }
+        }
+    }
+
+    fn save_library_craft(&mut self, doc: &Document) {
+        let lab = &self.sound_lab;
+        let settings = lab.phrase_settings();
+        let mut project = Project {
+            tempo_bpm: lab.tempo,
+            time_signature: doc.project.time_signature,
+            key: lab.key.clone(),
+            sounds: lab.source_project(doc).sounds,
+            ..Default::default()
+        };
+        let track = build_crafted_track(&mut project, &lab.spec);
+        let tracks = project.order.clone();
+        let detail = project.tracks[&track].instrument.as_ref().map_or_else(
+            || lab.spec.engine.label_nl().to_owned(),
+            |device| {
+                if lab.spec.engine == CraftEngine::Auto {
+                    crate::rack::pretty(&device.kind)
+                } else {
+                    lab.spec.engine.label_nl().to_owned()
+                }
+            },
+        );
+        let result = self.library.open().and_then(|library| {
+            let frames = match &lab.saved_preview {
+                Some((rendered, frames)) if rendered == &settings => frames.clone(),
+                _ => creative_preview::render_sketch(
+                    nada_core::Engine::prepare(&project, &doc.dir, None)
+                        .map_err(LibraryError::InvalidProject)?,
+                ),
+            };
+            library.save_creation(
+                named_entry(LibraryOrigin::Klanklab, &detail, &detail, Some(&lab.key)),
+                &project,
+                &tracks,
+                None,
+                Some(&lab.spec),
+                AssetSource::from_project(&doc.dir),
+                Some(&frames),
+            )
+        });
+        self.library_saved(result);
+    }
+
+    pub(super) fn load_library_craft(&mut self, id: &LibraryId) {
+        let Some(doc) = self.doc.clone().filter(|_| self.sound_lab.is_open()) else {
+            return;
+        };
+        let result = (|| {
+            let library = self.library.open().map_err(|error| error.to_string())?;
+            let (entry, _) = library.get(id).map_err(|error| error.to_string())?;
+            let target = self.sound_lab.source_project(&doc);
+            let prepared = library
+                .apply(id, &target, Some(&doc.dir), LoadMode::AddTracks)
+                .map_err(|error| error.to_string())?;
+            let spec = prepared
+                .craft
+                .clone()
+                .or_else(|| {
+                    prepared
+                        .primary_track
+                        .as_ref()
+                        .and_then(|name| prepared.project.tracks.get(name))
+                        .map(SoundCraftSpec::from_track)
+                })
+                .ok_or("Deze klank heeft geen spoor voor Klanklab.")?;
+            let files = prepared
+                .materialize_into(&doc.dir)
+                .map_err(|error| error.to_string())?;
+            let sounds = prepared
+                .project
+                .sounds
+                .into_iter()
+                .filter(|(name, _)| !doc.project.sounds.contains_key(name));
+            Ok::<_, String>((entry, spec, files, sounds))
+        })();
+        match result {
+            Ok((entry, spec, files, sounds)) => {
+                let lab = &mut self.sound_lab;
+                lab.library_sounds.extend(sounds);
+                lab.library_files.0.extend(files);
+                lab.spec = spec;
+                if let Some(key) = entry.key {
+                    lab.key = key;
+                }
+                if let Some(tempo) = entry.tempo_bpm {
+                    lab.tempo = tempo;
+                }
+                lab.slot = None;
+                lab.remember();
+                self.set_sounds_drawer(false);
+                self.library.clear_lab_context();
+                self.sound_lab_preview(Preview::Phrase, Duration::ZERO);
+                self.notice(format!("{} geladen in Klanklab", entry.name));
+            }
+            Err(error) => self.error(format!("Laden in Klanklab lukt niet. {error}")),
         }
     }
 
@@ -535,8 +701,13 @@ impl Studio {
         let Some(target) = &lab.target else {
             return false;
         };
-        let (mut project, track) =
-            install_sound(doc.project.clone(), target, &lab.spec, &lab.key, lab.tempo);
+        let (mut project, track) = install_sound(
+            lab.source_project(doc),
+            target,
+            &lab.spec,
+            &lab.key,
+            lab.tempo,
+        );
         if let Err(error) = project.validate() {
             self.error(format!("Klank plaatsen lukt niet. {error}"));
             return false;
@@ -549,6 +720,7 @@ impl Studio {
             self.mark_guide_step(&mut project, "Klankkleur gezet");
         }
         self.release_audition(&AuditionOwner::SoundLab);
+        self.sound_lab.library_files.0.clear();
         self.edit(doc, project);
         self.select(Channel::Track(track), None);
         self.notice(format!("Klank staat op {name}."));
@@ -702,11 +874,7 @@ pub(crate) fn key_menu(ui: &mut Ui, key: &mut String) -> bool {
     let fallback = if key.is_empty() {
         "F majeur".into()
     } else {
-        key.replace(" major", " majeur")
-            .replace(" minor", " mineur")
-            .replace(" dorian", " dorisch")
-            .replace(" phrygian", " frygisch")
-            .replace(" mixolydian", " mixolydisch")
+        key_nl(key)
     };
     combo(
         ui,
@@ -1642,6 +1810,8 @@ fn phrase(ui: &mut Ui, spec: &mut SoundCraftSpec) {
 
 #[derive(Clone, Copy)]
 enum HeaderAction {
+    SaveLibrary,
+    BrowseLibrary,
     Preview,
     Stop,
     Apply,
@@ -1714,6 +1884,12 @@ fn lab_header(
             {
                 lab.save_slot();
             }
+            if crate::glyphs::library_star(ui, true, "Bewaar klank in Bibliotheek").clicked() {
+                *action = Some(HeaderAction::SaveLibrary);
+            }
+            if ui.small_keycap("Uit bibliotheek").clicked() {
+                *action = Some(HeaderAction::BrowseLibrary);
+            }
             ui.separator();
             if ui
                 .add_enabled(lab.history_cursor > 0, Keycap::new("← Terug").small())
@@ -1732,7 +1908,7 @@ fn lab_header(
             }
         });
     };
-    let stacked = ui.available_width() < 1160.;
+    let stacked = ui.available_width() < 1300.;
     frame(ui, if stacked { 49. } else { 28. }, true, |ui| {
         ui.spacing_mut().item_spacing.x = 5.;
         ui.spacing_mut().item_spacing.y = 4.;
@@ -1827,6 +2003,14 @@ impl Studio {
             playing,
             self.voice_mic.busy(),
         ) {
+            Some(HeaderAction::SaveLibrary) => self.save_library_craft(doc),
+            Some(HeaderAction::BrowseLibrary) => {
+                if self.sounds_open && self.library.browsing_for_lab() {
+                    self.set_sounds_drawer(false);
+                } else {
+                    self.open_library_drawer(true);
+                }
+            }
             Some(HeaderAction::Close) => return true,
             Some(HeaderAction::Apply) => {
                 if self.apply_sound_lab(doc) && guide {
@@ -1899,7 +2083,7 @@ impl Studio {
                     .sound_lab
                     .job
                     .as_ref()
-                    .is_some_and(|(preview, _)| *preview == Preview::Phrase))
+                    .is_some_and(|render| render.preview == Preview::Phrase))
         {
             self.sound_lab_preview(Preview::Phrase, SETTLE);
         }
@@ -2028,6 +2212,62 @@ mod tests {
         ui.studio.studio_sound_lab = true;
         ui.draw(vec![]);
         ui
+    }
+
+    #[test]
+    fn klanklab_star_round_trips_the_full_craft_snapshot() {
+        use crate::library_ui::tests::{
+            click as click_at, click_star, document, fixture_project, ui,
+        };
+        let mut ui = ui();
+        let doc = document(&mut ui, &fixture_project());
+        let track = doc.project.order[0].clone();
+        ui.studio.open_sound_lab(&doc, LabTarget::Track(track));
+        ui.studio.studio_sound_lab = true;
+        let mut spec = SoundCraftSpec {
+            engine: CraftEngine::Chimera,
+            chimera_morph_x: 0.37,
+            chimera_morph_y: 0.62,
+            chimera_body_warp: 0.18,
+            chimera_orbit_depth: 0.19,
+            amp_b: "Boutique Tube".into(),
+            amp_morph: 0.44,
+            fx_memory: true,
+            fx_memory_mix: 0.27,
+            ..Default::default()
+        };
+        spec.chimera_corners[2] = Archetype::QuantumCello.key().into();
+        ui.studio.sound_lab.spec.clone_from(&spec);
+        ui.studio.sound_lab.key = "F major".into();
+        ui.studio.sound_lab.tempo = 97.;
+        ui.draw(vec![]);
+        for _ in 0..8 {
+            ui.draw(vec![]);
+        }
+        click_star(
+            &mut ui,
+            Rect::from_min_max(pos2(0., 45.), pos2(1150., 185.)),
+        );
+        let library = ui.studio.library.open().unwrap();
+        let saved = library.list(&Default::default()).unwrap().0;
+        assert_eq!(saved.len(), 1, "{}", ui.studio.status);
+        assert_eq!(saved[0].origin, LibraryOrigin::Klanklab);
+        assert_eq!(saved[0].craft.as_ref(), Some(&spec));
+        assert_eq!(
+            library.load_preview_frames(&saved[0].id).unwrap().len(),
+            (4 * nada_core::SAMPLE_RATE) as usize
+        );
+        ui.studio.sound_lab.spec = SoundCraftSpec::default();
+        ui.studio.sound_lab.key = "D dorian".into();
+        ui.studio.sound_lab.tempo = 110.;
+        click_at(&mut ui, "Uit bibliotheek", 0. ..1150.);
+        assert!(ui.studio.library.craft_only);
+        click_at(&mut ui, "Laad in Klanklab", 992. ..1280.);
+        assert_eq!(ui.studio.sound_lab.spec, spec);
+        assert_eq!(ui.studio.sound_lab.key, "F major");
+        assert_eq!(ui.studio.sound_lab.tempo, 97.);
+        assert!(ui.studio.audition.is(&AuditionOwner::SoundLab));
+        assert!(!ui.studio.sounds_open);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod glyphs;
 mod guide;
 mod info_view;
 mod kweek;
+mod library_ui;
 pub mod mixer;
 mod model;
 mod obsidian_page;
@@ -229,6 +230,7 @@ struct Studio {
     track_drag: Option<Channel>,
     drop_zone: Option<timeline::DropZone>,
     sounds_open: bool,
+    library: library_ui::LibraryState,
     sound: SoundForm,
     stage_job: Option<StageJob>,
     staged: Vec<project_io::Staged>,
@@ -358,6 +360,7 @@ impl Studio {
             track_drag: None,
             drop_zone: None,
             sounds_open: false,
+            library: Default::default(),
             sound: SoundForm::default(),
             stage_job: None,
             staged: Vec::new(),
@@ -855,7 +858,7 @@ impl Studio {
                                 let mut project = doc.project.clone();
                                 project.sounds.insert(saved.name, saved.sound);
                                 self.edit(&doc, project);
-                                self.sounds_open = true;
+                                self.library_for_project_sounds();
                                 self.notice(format!(
                                     "Remainder bewaard als {name} voor Paint of Chimera"
                                 ));
@@ -1400,12 +1403,12 @@ impl Studio {
                 }
             }
             if let Some(sounds) = action.sounds_panel {
-                self.sounds_open = sounds;
+                self.set_sounds_drawer(sounds);
             }
             if let Some(maker) = &action.open_sound_maker {
                 self.stop_all_auditions();
                 self.switch_main_mode(MainMode::Studio);
-                self.sounds_open = true;
+                self.library_for_project_sounds();
                 self.sound.composer = true;
                 self.sound.mode = match maker.as_str() {
                     "transform" => panels::Mode::Transform,
@@ -2805,7 +2808,7 @@ impl Studio {
         self.audio(AudioCommand::OrganismProject(None));
         self.main_mode = MainMode::Studio;
         self.songkits_open = false;
-        self.sounds_open = false;
+        self.set_sounds_drawer(false);
         self.reset_start_audio();
         self.dialog = None;
         self.export = None;
@@ -3350,7 +3353,7 @@ impl Studio {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
-        let enabled = self.editor_keys(ctx);
+        let enabled = !self.library_focus(ctx) && self.editor_keys(ctx);
         if enabled
             && !self.stillness
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma))
@@ -3691,6 +3694,7 @@ impl eframe::App for Studio {
         } else if self.agent_nada.open && nada_agent::agy_is_warming() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        let library_keys = !self.stillness && self.library_keyboard(&ctx);
         if !self.stillness && self.editor_keys(&ctx) {
             // Consume Space before egui can also activate the focused preview button.
             if self.running
@@ -3702,7 +3706,10 @@ impl eframe::App for Studio {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.panic_silence();
             }
-            if self.doc.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            if !library_keys
+                && self.doc.is_some()
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+            {
                 self.enter_stillness();
             }
         }
@@ -3743,6 +3750,30 @@ impl eframe::App for Studio {
             self.dialogs(&ctx);
             return;
         }
+        let proof_top = (self.pending_change.is_some()
+            && self.main_mode != MainMode::Guide
+            && !self.agent_drawer_visible()
+            && !self.songkits_open)
+            .then(|| {
+                Panel::bottom("workspace_preview")
+                    .exact_size(58.)
+                    .frame(frame(PANEL, 12, 5))
+                    .show(ui, |ui| self.preview_bar(ui))
+                    .response
+                    .rect
+                    .top()
+            });
+        if self.sounds_open && !self.agent_drawer_visible() {
+            let width = if ui.available_width() < 1050. {
+                241.
+            } else {
+                288.
+            };
+            Panel::right("sounds")
+                .exact_size(width)
+                .frame(frame(PANEL, 0, 0))
+                .show(ui, |ui| self.sounds_panel(ui));
+        }
         let bottom_bar_top = if self.songkits_open
             && let Some(doc) = self.doc.clone()
         {
@@ -3761,27 +3792,21 @@ impl eframe::App for Studio {
             self.dropped_files(&ctx);
             guide.inner
         } else if let Some(doc) = self.doc.clone() {
-            let bottom = if self.pending_change.is_some() && !self.agent_drawer_visible() {
-                Panel::bottom("workspace_preview")
-                    .exact_size(58.)
-                    .frame(frame(PANEL, 12, 5))
-                    .show(ui, |ui| self.preview_bar(ui))
-                    .response
-                    .rect
-                    .top()
-            } else {
-                status_bar.response.rect.top()
-            };
-            if self.sounds_open {
-                let width = if ui.available_width() < 1050. {
-                    241.
-                } else {
-                    288.
-                };
-                Panel::right("sounds")
-                    .exact_size(width)
-                    .frame(frame(PANEL, 0, 0))
-                    .show(ui, |ui| self.sounds_panel(ui, &doc));
+            let bottom = proof_top.unwrap_or(status_bar.response.rect.top());
+            if self.studio_sound_lab && self.sounds_open && self.library.browsing_for_lab() {
+                egui::CentralPanel::default()
+                    .frame(frame(DARK, 13, 8))
+                    .show(ui, |ui| {
+                        if self.sound_lab_header(ui, &doc, false) {
+                            self.close_sound_lab();
+                            self.studio_sound_lab = false;
+                        } else {
+                            Self::sound_lab_scroll(ui).show(ui, |ui| self.sound_lab_body(ui, &doc));
+                        }
+                    });
+                self.dialogs(&ctx);
+                self.finish_audition(&ctx);
+                return;
             }
             let max_editor = (ui.available_height() - 190.).max(192.);
             let rack = self.editor == Editor::Devices;
@@ -3829,7 +3854,8 @@ impl eframe::App for Studio {
         self.dialogs(&ctx);
         self.show_info_view(&ctx, workspace, bottom_bar_top);
         let paste_notes = self.piano.paste_shortcut(&ctx);
-        if self.editor_keys(&ctx)
+        if !library_keys
+            && self.editor_keys(&ctx)
             && self.main_mode == MainMode::Studio
             && let Some(doc) = self.doc.clone()
         {

@@ -1560,3 +1560,14 @@ pink floyd, black sabbath, shpongle zelf,
 
 ### 203
 O en King crimson SUPER BELNAngrijk maak daar ook een neural artiestprofiel van wat je hele song kan beinvloeden
+
+### 204
+Ok als je dit helemaal gedaan hebt en het toegepast maak dan van IEDER van die mastermusicians een profiel wat GEMAAKT is om een soort skill te zijn voor Agent NADA die je aan kan zetten of zelfs kan combineren en dan bouwt agent nada wat jij wilt verbouwen om door het oog van die meestermuzikant
+Doe er ook maar 1 voor bach
+thievery coorporation
+Infected mushroom
+En bouw alles in wat besloten word.
+
+### 205
+Hey zoals altijd moet je shit laten controleren door neon zelf NEON IK HOU VAN JE
+aan het eind
