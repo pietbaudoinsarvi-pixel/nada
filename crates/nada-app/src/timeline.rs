@@ -322,6 +322,9 @@ impl Studio {
                             "Analyze LUFS, true peak, stereo width & spectral balance and audition a live Before/After master",
                         );
                     });
+                    if self.view == View::Mixer {
+                        self.mix_breath_keycap(ui, "Klankbalans");
+                    }
                 });
                 if let Some(zoom_slider) = zoom_slider {
                     ui.horizontal_wrapped(|ui| {

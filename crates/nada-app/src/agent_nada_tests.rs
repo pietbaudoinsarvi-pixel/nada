@@ -73,6 +73,170 @@ impl Drop for TempProject {
     }
 }
 
+fn klankbalans_test_piece() -> Project {
+    let mut project = Project {
+        key: "D minor".into(),
+        ..Project::default()
+    };
+    for (name, kind, gain_db, notes) in [
+        (
+            "bamboefluit",
+            "bansuri",
+            -11.,
+            "0 D4 1.8 0.72\n2 F4 1.8 0.74",
+        ),
+        ("koor", "synth", 10., "0 D3 3.8 0.88\n0 A3 3.8 0.84"),
+        ("orgel", "synth", 10., "0 D3 3.8 0.85\n0 F3 3.8 0.82"),
+        ("warme_bas", "synth", 10., "0 D2 3.8 0.90"),
+    ] {
+        project.order.push(name.into());
+        project.tracks.insert(
+            name.into(),
+            nada_core::project::Track {
+                instrument: Some(model::device(kind, &Default::default())),
+                clips: vec![Clip::Notes(NoteClip {
+                    length_beats: 4.,
+                    notes: notes.into(),
+                    ..NoteClip::default()
+                })],
+                gain_db,
+                ..Default::default()
+            },
+        );
+    }
+    project
+}
+
+#[test]
+fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    let path = doc.dir.join(nada_core::PROJECT_FILE);
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.open_guide_module(nada_agent::GuideModule {
+        workform: nada_core::PlanWorkform::Arrangement,
+        role: None,
+        offer: None,
+    });
+
+    click_text(&mut ui, "Ademruimte in mix");
+    let pending = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("Klankbalans in PROEF");
+    let proposed = pending.proposed_text.clone();
+    assert_eq!(pending.original_text, doc.text);
+    assert!(
+        pending
+            .diff
+            .summary_lines
+            .contains(&"Klankbalans op koor".into())
+    );
+    let after = Project::parse(&proposed).unwrap();
+    assert!(
+        after.tracks["koor"]
+            .fx
+            .iter()
+            .any(|fx| fx.name.as_deref() == Some("mix_breath_eq"))
+    );
+    assert!(after.tracks["koor"].pan < 0. && after.tracks["orgel"].pan > 0.);
+    assert!(after.tracks["warme_bas"].gain_db < doc.project.tracks["warme_bas"].gain_db);
+    let peak = |project: &Project| {
+        let mut engine = nada_core::Engine::prepare(project, &doc.dir, None).unwrap();
+        let end = engine.duration().min(nada_core::SAMPLE_RATE as u64 * 8);
+        nada_core::measure::Measurements::analyze_range(&mut engine, 0, end).true_peak_db
+    };
+    assert!(peak(&doc.project) > -2. && peak(&after) <= -2.);
+    assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
+    assert!(!ui.studio.can_keep_proef());
+    assert!(ui.commands.try_iter().any(
+        |command| matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+    ));
+
+    // The Bandstand also has per-track pocket keys named Voor.
+    let frame = ui.draw(vec![]);
+    let after_y = text_rect(&frame, "Na").center().y;
+    let before = text_rects(&frame, "Voor")
+        .into_iter()
+        .min_by(|a, b| {
+            (a.center().y - after_y)
+                .abs()
+                .total_cmp(&(b.center().y - after_y).abs())
+        })
+        .unwrap();
+    ui.click(before.center());
+    assert!(!ui.studio.hear_after);
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|command| matches!(command, Command::ListenChange(None, 0.)))
+    );
+    click_text(&mut ui, "Na");
+    assert!(ui.studio.hear_after);
+    assert!(ui.commands.try_iter().any(
+        |command| matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
+    click_text(&mut ui, "Zet in mijn stuk");
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), proposed);
+    nada_core::undo(&doc.dir).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
+}
+
+#[test]
+fn bandstand_and_studio_mixer_share_the_klankbalans_preview_with_agent_nada() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.view = View::Mixer;
+    click_text(&mut ui, "Klankbalans");
+    let mix = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("Mixer PROEF")
+        .proposed_text
+        .clone();
+    assert!(!ui.studio.can_keep_proef());
+    text_rect(&ui.draw(vec![]), "PROEF");
+    ui.studio.discard_change();
+
+    let action = nada_agent::StudioAction::parse_json(r#"{"mix_breath":true}"#).unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        mix
+    );
+    assert!(!ui.studio.can_keep_proef());
+    ui.studio.hear_change(false);
+    assert!(ui.studio.can_keep_proef());
+    let weave = nada_agent::StudioAction::parse_json(r#"{"field_auto_weave":true}"#).unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[weave], None);
+    assert!(!ui.studio.can_keep_proef());
+    assert!(
+        ui.studio
+            .pending_change
+            .as_ref()
+            .unwrap()
+            .proposed_text
+            .contains("mix_breath_eq")
+    );
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+}
+
 #[test]
 fn only_one_agent_composer_follows_the_active_workspace() {
     for (mode, project, stillness) in [

@@ -223,6 +223,30 @@ fn provider_text(provider: SoundProvider) -> &'static str {
 }
 
 impl Studio {
+    pub(crate) fn mix_breath_keycap(&mut self, ui: &mut Ui, label: &str) {
+        const EXPLANATION: &str = "Maakt subtiel ruimte in het warme laag en zet dubbele begeleiding licht uit elkaar, met veilige piekruimte. Je hoort eerst Voor en Na in PROEF.";
+        let enabled = self.pending_change.is_none()
+            && !self.pending
+            && !self.queued
+            && !self.voice_mic.busy();
+        let key = ui.add_enabled(
+            enabled,
+            Keycap::selectable(self.proef_explanation().is_some(), label).small(),
+        );
+        self.note_hover(&key, label, EXPLANATION, None);
+        let clicked = key.clicked();
+        if !self.info_view {
+            key.on_hover_text(EXPLANATION);
+        }
+        if clicked {
+            let action = nada_agent::StudioAction {
+                mix_breath: Some(true),
+                ..Default::default()
+            };
+            self.apply_studio_actions_inner(ui.ctx(), &[action], None);
+        }
+    }
+
     pub(crate) fn main_navigation(&mut self, ui: &mut Ui) {
         use crate::MainMode;
         ui.horizontal_centered(|ui| {
@@ -752,6 +776,24 @@ impl Studio {
         }
     }
 
+    fn proef_explanation(&self) -> Option<&str> {
+        let (change, proof) = self
+            .pending_change
+            .as_ref()
+            .zip(self.guide.proef.as_ref())?;
+        (proof.text == change.proposed_text)
+            .then_some(proof.summary.as_deref())
+            .flatten()
+    }
+
+    pub(crate) fn preview_bar_height(&self) -> f32 {
+        if self.proef_explanation().is_some() {
+            76.
+        } else {
+            58.
+        }
+    }
+
     /// Before and After of the assistant's draft, heard live, kept or discarded in one click.
     pub(crate) fn preview_bar(&mut self, ui: &mut Ui) {
         let Some(change) = &self.pending_change else {
@@ -759,7 +801,7 @@ impl Studio {
         };
         let can_keep = self.can_keep_proef();
         let chips = diff_chips(&change.diff);
-        let summary = chips.join("\n");
+        let explanation = self.proef_explanation();
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;
@@ -802,10 +844,13 @@ impl Studio {
                         keep = Some(true);
                     }
                 });
-                let Some(chip) = chips.first() else { return };
-                let extra = chips.len().saturating_sub(1);
-                let label = if extra == 0 { chip.clone() } else { format!("{chip}  +{extra}") };
-                ui.add(egui::Label::new(small(label)).truncate()).on_hover_text(&summary);
+                if let Some(explanation) = explanation {
+                    ui.label(small(explanation)).on_hover_text(change.diff.summary_lines.join("\n"));
+                } else if let Some(chip) = chips.first() {
+                    let extra = chips.len().saturating_sub(1);
+                    let label = if extra == 0 { chip.clone() } else { format!("{chip}  +{extra}") };
+                    ui.add(egui::Label::new(small(label)).truncate()).on_hover_text(chips.join("\n"));
+                }
             });
         theme::paint_preview_strip(ui.painter(), strip.response.rect);
         if let Some(after) = hear {

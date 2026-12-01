@@ -135,7 +135,7 @@ fn fx_map(track: Option<&Item>) -> BTreeMap<String, &dyn toml_edit::TableLike> {
     map
 }
 
-fn track_details(before: Option<&Item>, after: Option<&Item>) -> Vec<String> {
+fn track_details(before: Option<&Item>, after: Option<&Item>) -> (Vec<String>, bool) {
     let mut details = Vec::new();
     let corners_of = |track: Option<&Item>| {
         string_list(
@@ -157,9 +157,18 @@ fn track_details(before: Option<&Item>, after: Option<&Item>) -> Vec<String> {
 
     let old_fx = fx_map(before);
     let new_fx = fx_map(after);
+    let mut mix_breath = false;
     for (fx_name, fx_after) in &new_fx {
         let fx_before = old_fx.get(fx_name).copied();
         let kind = fx_after.get("kind").and_then(Item::as_str).unwrap_or("fx");
+        if fx_name == "mix_breath_eq" && kind == "eq" {
+            mix_breath = fx_before.is_none_or(|old| {
+                old.len() != fx_after.len()
+                    || old
+                        .iter()
+                        .any(|(key, prev)| !same_item(Some(prev), fx_after.get(key)))
+            });
+        }
 
         let mut model_changes = Vec::new();
         for field in ["model_a", "model_b"] {
@@ -187,7 +196,7 @@ fn track_details(before: Option<&Item>, after: Option<&Item>) -> Vec<String> {
             }
         }
     }
-    details
+    (details, mix_breath)
 }
 
 impl ProjectDiff {
@@ -222,11 +231,14 @@ impl ProjectDiff {
             .filter(|(a, b)| a != b);
         let mut lines = Vec::new();
         for name in &tracks_added {
-            let details = track_details(None, table_entry(after.get("tracks"), name));
+            let (details, mix_breath) = track_details(None, table_entry(after.get("tracks"), name));
             if details.is_empty() {
                 lines.push(format!("Added track {name}"));
             } else {
                 lines.push(format!("Added track {name} ({})", details.join("; ")));
+            }
+            if mix_breath {
+                lines.push(format!("Klankbalans op {name}"));
             }
         }
         lines.extend(
@@ -235,14 +247,17 @@ impl ProjectDiff {
                 .map(|name| format!("Removed track {name}")),
         );
         for name in &tracks_modified {
-            let details = track_details(
+            let (details, mix_breath) = track_details(
                 table_entry(before.get("tracks"), name),
                 table_entry(after.get("tracks"), name),
             );
-            if details.is_empty() {
-                lines.push(format!("Changed track {name}"));
-            } else {
+            if mix_breath {
+                lines.push(format!("Klankbalans op {name}"));
+            }
+            if !details.is_empty() {
                 lines.push(format!("Changed track {name} ({})", details.join("; ")));
+            } else if !mix_breath {
+                lines.push(format!("Changed track {name}"));
             }
         }
         for (names, verb) in [

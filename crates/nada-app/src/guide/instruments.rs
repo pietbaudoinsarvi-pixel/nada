@@ -269,16 +269,8 @@ impl Studio {
             change.discard();
             return Err("Je stuk is intussen gewijzigd. Probeer opnieuw.".into());
         }
-        self.stop_all_auditions();
-        self.guide.proef = Some(GuideProef {
-            text: change.proposed_text.clone(),
-            beat,
-            heard_before: false,
-            module: self.guide.active_module.clone(),
-        });
         self.pending_change = Some(change);
-        self.keep_conflict = None;
-        self.hear_change(true);
+        self.start_proef(beat, self.guide.active_module.clone(), None);
         Ok(())
     }
 

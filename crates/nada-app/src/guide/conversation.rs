@@ -205,7 +205,11 @@ impl Studio {
         let dock = Panel::bottom("guide_composer_dock")
             .exact_size(
                 if compact { 50. } else { 121. }
-                    + if preview { 60. } else { 0. }
+                    + if preview {
+                        self.preview_bar_height() + 2.
+                    } else {
+                        0.
+                    }
                     + if self.agent_nada.active_masters.is_empty() {
                         0.
                     } else {

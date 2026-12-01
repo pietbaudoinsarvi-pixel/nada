@@ -930,6 +930,11 @@ impl Studio {
                                 .is_some_and(|old| old.proposed_text == source_text)
                             {
                                 let old = self.pending_change.take().unwrap();
+                                Self::revise_proof(
+                                    &mut self.guide.proef,
+                                    &source_text,
+                                    &proposed_text,
+                                );
                                 Some((old.original_text, old.generated_files))
                             } else if self.pending_change.is_none() && doc.project == source_project
                             {
@@ -1566,9 +1571,7 @@ impl Studio {
                         {
                             let rep = blend_songkits(&mut project, &slots, true);
                             if let Ok(text) = project.to_text() {
-                                change.diff =
-                                    nada_agent::ProjectDiff::between(&change.original_text, &text);
-                                change.proposed_text = text;
+                                Self::revise_change(change, &mut self.guide.proef, text);
                                 summary = Some(format!(
                                     "Zielen gemengd op voorstel: {} sporen ({}), {} Field-links",
                                     rep.tracks_added.len(),
@@ -1620,9 +1623,7 @@ impl Studio {
                         let (a, b) =
                             nada_core::rigs::add_neural_percussion_ensemble(&mut project, style);
                         if let Ok(text) = project.to_text() {
-                            change.diff =
-                                nada_agent::ProjectDiff::between(&change.original_text, &text);
-                            change.proposed_text = text;
+                            Self::revise_change(change, &mut self.guide.proef, text);
                             summary = Some(format!(
                                 "Percussion ensemble ({a} ↔ {b}) toegevoegd op voorstel"
                             ));
@@ -1651,9 +1652,7 @@ impl Studio {
                     {
                         guide::apply_whole_song_arc(&mut project, true);
                         if let Ok(text) = project.to_text() {
-                            change.diff =
-                                nada_agent::ProjectDiff::between(&change.original_text, &text);
-                            change.proposed_text = text;
+                            Self::revise_change(change, &mut self.guide.proef, text);
                             updated = true;
                         }
                     }
@@ -1700,9 +1699,7 @@ impl Studio {
                         && apply_weave(&mut p)
                         && let Ok(text) = p.to_text()
                     {
-                        change.diff =
-                            nada_agent::ProjectDiff::between(&change.original_text, &text);
-                        change.proposed_text = text;
+                        Self::revise_change(change, &mut self.guide.proef, text);
                         updated = true;
                     }
                     if updated {
@@ -1762,8 +1759,7 @@ impl Studio {
                     && let Some(msg) = Self::apply_alternating_fx(&mut p, fx_kind)
                     && let Ok(text) = p.to_text()
                 {
-                    change.diff = nada_agent::ProjectDiff::between(&change.original_text, &text);
-                    change.proposed_text = text;
+                    Self::revise_change(change, &mut self.guide.proef, text);
                     applied_msg = Some(msg);
                 }
                 if let Some(msg) = applied_msg {
@@ -1779,71 +1775,77 @@ impl Studio {
             }
         }
 
-        // A Klankreis change joins the current draft or opens one Proef for the whole turn.
-        if actions
-            .iter()
-            .any(nada_agent::StudioAction::changes_klankreis)
+        // Balance the complete draft after the other project actions have run.
+        let mix_breath = actions.iter().any(|action| action.mix_breath == Some(true));
+        if (mix_breath
+            || actions
+                .iter()
+                .any(nada_agent::StudioAction::changes_klankreis))
+            && let Some(doc) = self.doc.clone()
         {
-            let base = self
+            let text = self
                 .pending_change
                 .as_ref()
-                .map(|change| change.proposed_text.as_str())
-                .or_else(|| self.doc.as_ref().map(|doc| doc.text.as_str()));
-            if let Some(text) = base {
-                let staged = (|| {
-                    let before = Project::parse(text)?;
-                    let mut project = working_project.take().unwrap_or_else(|| {
-                        if self.pending_change.is_some() {
-                            before.clone()
-                        } else {
-                            self.doc
-                                .as_ref()
-                                .map_or_else(|| before.clone(), |doc| doc.project.clone())
-                        }
-                    });
-                    for action in actions {
-                        action.apply_klankreis(&mut project);
+                .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
+            let staged = (|| -> Result<_, String> {
+                let before = Project::parse(text)?;
+                let mut project = working_project.take().unwrap_or_else(|| {
+                    if self.pending_change.is_some() {
+                        before.clone()
+                    } else {
+                        doc.project.clone()
                     }
-                    (project != before)
-                        .then(|| project_io::edited_project_text(text, &before, &project))
-                        .transpose()
-                })();
-                match staged {
-                    Ok(Some(proposed_text)) => {
-                        if let Some(change) = &mut self.pending_change {
-                            if let Some(proof) = &mut self.guide.proef
-                                && proof.text == change.proposed_text
-                            {
-                                proof.text = proposed_text.clone();
-                                proof.heard_before = false;
-                            }
-                            change.diff = nada_agent::ProjectDiff::between(
-                                &change.original_text,
-                                &proposed_text,
-                            );
-                            change.proposed_text = proposed_text;
-                        } else if let Some(doc) = &self.doc {
-                            let original_text = doc.text.clone();
-                            self.pending_change = Some(Box::new(PendingChange {
-                                dir: doc.dir.clone(),
-                                diff: nada_agent::ProjectDiff::between(
-                                    &original_text,
-                                    &proposed_text,
-                                ),
-                                original_text,
-                                proposed_text,
-                                generated_files: Vec::new(),
-                                wrote_full_project: false,
-                            }));
-                        }
+                });
+                for action in actions {
+                    action.apply_klankreis(&mut project);
+                }
+                let summary = mix_breath
+                    .then(|| nada_core::mix_breath::apply_mix_breath(&mut project, &doc.dir))
+                    .transpose()?
+                    .map(|report| report.summary_nl());
+                let text = (project != before)
+                    .then(|| project_io::edited_project_text(text, &before, &project))
+                    .transpose()?;
+                Ok((text, summary))
+            })();
+            match staged {
+                Ok((Some(proposed_text), summary)) => {
+                    if let Some(change) = &mut self.pending_change {
+                        Self::revise_change(change, &mut self.guide.proef, proposed_text);
+                    } else {
+                        self.pending_change = Some(Box::new(PendingChange {
+                            dir: doc.dir.clone(),
+                            diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+                            original_text: doc.text.clone(),
+                            proposed_text,
+                            generated_files: Vec::new(),
+                            wrote_full_project: false,
+                        }));
+                    }
+                    if let Some(summary) = summary {
+                        let previous = self.guide.proef.as_ref().filter(|proof| {
+                            self.pending_change
+                                .as_ref()
+                                .is_some_and(|change| change.proposed_text == proof.text)
+                        });
+                        self.start_proef(
+                            previous.map_or(0., |proof| proof.beat),
+                            previous.and_then(|proof| proof.module.clone()),
+                            Some(summary),
+                        );
+                        self.notice("Klankbalans staat klaar in PROEF.");
+                    } else {
                         self.keep_conflict = None;
                         self.hear_change(true);
                         self.notice("Luister hoe de klankreis je stuk verandert.");
                     }
-                    Ok(None) => {}
-                    Err(error) => self.error(error),
                 }
+                Ok((None, Some(summary))) => self.notice(summary),
+                Ok((None, None)) => {}
+                Err(error) => self.error(error),
             }
+        } else if mix_breath {
+            self.notice("Open een stuk om de mix te beluisteren.");
         }
 
         // Commit ALL accumulated project mutations in ONE single `self.edit` step!
@@ -2636,6 +2638,46 @@ impl Studio {
         }
         tips.push("Tip (AI-sleutel): Voeg via Settings een Anthropic/OpenAI/Gemini API-sleutel toe om ook vrije muzikale bewerkingen (zoals afwisselende reverb op de helft van je sporen) direct via elke prompt uit te laten voeren.".into());
         Some(tips.join("\n"))
+    }
+
+    fn start_proef(
+        &mut self,
+        beat: f64,
+        module: Option<nada_agent::GuideModule>,
+        summary: Option<String>,
+    ) {
+        self.guide.proef = self
+            .pending_change
+            .as_ref()
+            .map(|change| guide::GuideProef {
+                text: change.proposed_text.clone(),
+                beat,
+                heard_before: false,
+                module,
+                summary,
+            });
+        self.keep_conflict = None;
+        self.hear_change(true);
+    }
+
+    fn revise_change(
+        change: &mut PendingChange,
+        proof: &mut Option<guide::GuideProef>,
+        text: String,
+    ) {
+        Self::revise_proof(proof, &change.proposed_text, &text);
+        change.diff = nada_agent::ProjectDiff::between(&change.original_text, &text);
+        change.proposed_text = text;
+    }
+
+    fn revise_proof(proof: &mut Option<guide::GuideProef>, original: &str, revised: &str) {
+        if original != revised
+            && let Some(proof) = proof.as_mut().filter(|proof| proof.text == original)
+        {
+            proof.text = revised.to_owned();
+            proof.heard_before = false;
+            proof.summary = None;
+        }
     }
 
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
@@ -3917,7 +3959,7 @@ impl eframe::App for Studio {
             && !self.songkits_open)
             .then(|| {
                 Panel::bottom("workspace_preview")
-                    .exact_size(58.)
+                    .exact_size(self.preview_bar_height())
                     .frame(frame(PANEL, 12, 5))
                     .show(ui, |ui| self.preview_bar(ui))
                     .response

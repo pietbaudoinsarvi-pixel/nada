@@ -36,6 +36,7 @@ nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
 nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
+nada balance <dir>
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
 nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kala|bansuri|guitar|drone|bed|ghost-kala>]
@@ -500,9 +501,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
             }
         }
-        "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
-        | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask"
-        | "sound" | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" => {}
+        "new" | "check" | "render" | "play" | "measure" | "balance" | "master" | "distill"
+        | "cadence" | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo"
+        | "ask" | "sound" | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -1166,6 +1167,37 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             Ok(())
         }
         "measure" => measure::report(&Session::open(&dir)?),
+        "balance" => {
+            use nada_core::{
+                Project,
+                mix_breath::{TrackMixRole, apply_mix_breath},
+            };
+
+            let path = dir.join(nada_core::PROJECT_FILE);
+            let original =
+                fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let before = Project::parse(&original)?;
+            let mut project = before.clone();
+            let report = apply_mix_breath(&mut project, &dir)?;
+            if project != before {
+                nada_core::commit_if_current(&dir, &original, &project.to_text()?)?;
+            }
+            println!("{}", report.summary_nl());
+            for track in report.tracks {
+                let role = match track.role {
+                    TrackMixRole::Lead => "Hoofdpartij",
+                    TrackMixRole::Bass => "Bas",
+                    TrackMixRole::Foundation => "Grondtoon",
+                    TrackMixRole::Rhythm => "Ritme",
+                    TrackMixRole::Harmony => "Begeleiding",
+                };
+                println!(
+                    "{} · {role} · {:.1} LUFS",
+                    track.name, track.measurements.loudness_lufs
+                );
+            }
+            Ok(())
+        }
         "plan" => {
             let path = dir.join(nada_core::PROJECT_FILE);
             let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

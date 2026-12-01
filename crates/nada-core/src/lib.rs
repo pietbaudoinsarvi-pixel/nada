@@ -13,6 +13,7 @@ pub mod live;
 pub mod master;
 pub mod masters_play;
 pub mod measure;
+pub mod mix_breath;
 pub mod nada_yoga;
 pub mod neural_latent;
 pub mod project;

@@ -71,8 +71,9 @@ pub(super) fn ask(dir: &Path, args: impl Iterator<Item = OsString>) -> Result<()
 
 fn apply_cli_project_actions(
     project: &mut nada_core::Project,
+    dir: &Path,
     actions: &[nada_agent::StudioAction],
-) -> bool {
+) -> Result<bool, String> {
     let mut mutated = false;
     for action in actions {
         if let Some(raw_kits) = &action.blend_songkits {
@@ -134,7 +135,13 @@ fn apply_cli_project_actions(
         action.apply_klankreis(project);
         mutated = true;
     }
-    mutated
+    if actions.iter().any(|action| action.mix_breath == Some(true)) {
+        let before = project.clone();
+        let report = nada_core::mix_breath::apply_mix_breath(project, dir)?;
+        eprintln!("{}", report.summary_nl());
+        mutated |= *project != before;
+    }
+    Ok(mutated)
 }
 
 fn finalize_cli_ask(
@@ -262,7 +269,7 @@ fn finalize_cli_ask_inner(
 
     let mut project = nada_core::Project::parse(&working_text)?;
 
-    if apply_cli_project_actions(&mut project, actions) {
+    if apply_cli_project_actions(&mut project, dir, actions)? {
         working_text = project.to_text()?;
     }
 

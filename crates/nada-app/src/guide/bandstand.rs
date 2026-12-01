@@ -204,6 +204,7 @@ impl Studio {
                             Err(error) => self.error(error),
                         }
                     }
+                    self.mix_breath_keycap(ui, "Ademruimte in mix");
                 })
             });
         });

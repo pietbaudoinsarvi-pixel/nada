@@ -192,6 +192,7 @@ pub(crate) fn definitions() -> Value {
                 "set_ascent": {"type":"number","minimum":0,"maximum":1,"description":"Set the resonance level."},
                 "set_tanpura": {"type":"boolean","description":"Enable or disable the project's ground-tone setting."},
                 "apply_sadhana_arc": {"type":"boolean","description":"Build the four-phase Adem-reis and its audible ground-tone track."},
+                "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
                 "whole_song_arc": {"type":"boolean","description":"Apply a complete 48-bar 5-section arc with living gain_db and filter automation."},
                 "undo": {"type":"boolean","description":"Undo the last project revision."},
                 "redo": {"type":"boolean","description":"Redo the last undone project revision."},
@@ -625,6 +626,7 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
         ("set_ascent", "number"),
         ("set_tanpura", "boolean"),
         ("apply_sadhana_arc", "boolean"),
+        ("mix_breath", "boolean"),
     ] {
         if let Some(value) = input.get(field) {
             check_action_shape(value, &json!({"type":kind}), field)?;
@@ -794,6 +796,7 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
     for (field, value) in [
         ("set_tanpura", action.set_tanpura),
         ("apply_sadhana_arc", action.apply_sadhana_arc),
+        ("mix_breath", action.mix_breath),
     ] {
         if let Some(value) = value {
             parts.push(format!("{field}={value}"));
@@ -1087,6 +1090,53 @@ struct MakeSound {
 mod tests {
     use super::*;
     use std::{fs, path::Path, process::Command};
+
+    #[test]
+    fn control_studio_validates_and_queues_mix_breath() {
+        let schemas = definitions();
+        let schema = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "control_studio")
+            .unwrap();
+        assert_eq!(
+            schema["input_schema"]["properties"]["mix_breath"]["type"],
+            "boolean"
+        );
+        let temp = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-agent-balance",
+        )
+        .unwrap();
+        nada_core::new_project(&temp).unwrap();
+        let mut draft = Draft::open(&temp).unwrap();
+        let original = draft.text.clone();
+        let mut actions = Vec::new();
+        let result = execute(
+            &mut draft,
+            &mut actions,
+            None,
+            "control_studio",
+            &json!({"mix_breath": true}),
+            &|_| panic!("no generator"),
+        );
+        fs::remove_dir_all(&temp).unwrap();
+        assert!(result.unwrap().0.contains("mix_breath=true"));
+        assert_eq!(actions[0].mix_breath, Some(true));
+        assert_eq!(
+            actions,
+            [StudioAction::parse_json(r#"{"mix_breath":true}"#).unwrap()]
+        );
+        assert_eq!(draft.text, original);
+        for invalid in [json!("true"), Value::Null] {
+            assert!(
+                studio_action(&json!({"mix_breath": invalid}))
+                    .unwrap_err()
+                    .contains("mix_breath")
+            );
+        }
+    }
 
     #[test]
     fn library_tools_own_wav_and_nam_until_preview_is_kept_or_discarded() {

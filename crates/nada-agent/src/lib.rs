@@ -175,6 +175,9 @@ pub struct StudioAction {
     pub set_tanpura: Option<bool>,
     #[serde(default)]
     pub apply_sadhana_arc: Option<bool>,
+    /// Analyze the piece and propose a psychoacoustic mix balance.
+    #[serde(default)]
+    pub mix_breath: Option<bool>,
     /// Undo or redo the last project step.
     pub undo: Option<bool>,
     pub redo: Option<bool>,

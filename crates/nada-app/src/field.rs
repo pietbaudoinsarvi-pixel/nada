@@ -657,7 +657,7 @@ impl Studio {
                 continue;
             };
             let selected = self.track.as_ref() == Some(&Channel::Track(name.clone()));
-            let radius = 21.0 + peak.clamp(0.0, 1.0) * 10.0;
+            let radius = 28.0 + peak.clamp(0.0, 1.0) * 8.0;
             let base_col = lerp_color(SAFFRON, CYAN, norm.0 as f32);
 
             // Orbit halo ring when autonomous orbit is enabled
@@ -701,20 +701,24 @@ impl Studio {
                     if selected { BONE } else { base_col },
                 ),
             );
-            p.text(
-                pos2(pos.x, pos.y - 4.0),
-                Align2::CENTER_CENTER,
-                name,
-                FontId::proportional(11.5),
-                BONE,
-            );
-            p.text(
-                pos2(pos.x, pos.y + 9.0),
-                Align2::CENTER_CENTER,
-                instrument_kind_label(track),
-                FontId::proportional(9.5),
-                MUTED,
-            );
+            for (label, y, size, color) in [
+                (name.as_str(), -5.0_f32, 9.5, BONE),
+                (instrument_kind_label(track), 8.0, 9.0, MUTED),
+            ] {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label.into(),
+                    FontId::proportional(size),
+                    color,
+                );
+                let inset_radius = radius - 3.5;
+                let edge_y = y.abs() + size * 0.6;
+                job.wrap.max_width = 2.0 * (inset_radius.powi(2) - edge_y.powi(2)).sqrt();
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                let galley = p.layout_job(job);
+                let center = pos2(pos.x, pos.y + y);
+                p.galley(center - galley.size() * 0.5, galley, color);
+            }
 
             let hit = Rect::from_center_size(*pos, vec2(radius * 2.4, radius * 2.4));
             let r = ui
