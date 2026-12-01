@@ -157,6 +157,21 @@ pub fn rename_channel(p: &mut Project, channel: &Channel, name: &str) -> Option<
                     fx.sidechain = Some(name.into());
                 }
             }
+            for link in &mut p.links {
+                if &link.from == old {
+                    link.from = name.into();
+                }
+                if &link.to == old {
+                    link.to = name.into();
+                }
+            }
+            if let Some(plan) = &mut p.plan {
+                for role in &mut plan.roles {
+                    if role.track.as_ref() == Some(old) {
+                        role.track = Some(name.into());
+                    }
+                }
+            }
             Some(Channel::Track(name.into()))
         }
         Channel::Return(old) if !p.returns.contains_key(name) => {
@@ -188,6 +203,15 @@ pub fn remove_channel(p: &mut Project, channel: &Channel) {
         Channel::Track(name) => {
             p.tracks.remove(name);
             p.order.retain(|n| n != name);
+            p.links
+                .retain(|link| &link.from != name && &link.to != name);
+            if let Some(plan) = &mut p.plan {
+                for role in &mut plan.roles {
+                    if role.track.as_ref() == Some(name) {
+                        role.track = None;
+                    }
+                }
+            }
             for fx in p
                 .tracks
                 .values_mut()
@@ -412,6 +436,40 @@ pub fn device(kind: &str, sounds: &BTreeMap<String, nada_core::project::Sound>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_links_follow_renames_and_are_removed_with_the_track() {
+        let mut project = Project::parse(r#"
+order = ["lead", "pad", "bass"]
+[tracks.lead]
+[tracks.pad]
+[tracks.bass]
+[[links]]
+from = "lead"
+to = "pad"
+[[links]]
+from = "bass"
+to = "lead"
+[plan]
+understood = "Ruimte voor de fluit."
+summary = "Open met fluit."
+steps = [{ id = "fluit", title = "Fluit", task = "Speel zacht.", workform = "sound", role = "melodie" }]
+roles = [{ id = "melodie", name = "Fluit", job = "Speelt de melodie.", track = "lead" }]
+"#).unwrap();
+        let renamed =
+            rename_channel(&mut project, &Channel::Track("lead".into()), "fluit").unwrap();
+        project.validate().unwrap();
+        assert_eq!(project.links[0].from, "fluit");
+        assert_eq!(project.links[1].to, "fluit");
+        assert_eq!(
+            project.plan.as_ref().unwrap().roles[0].track.as_deref(),
+            Some("fluit")
+        );
+        remove_channel(&mut project, &renamed);
+        project.validate().unwrap();
+        assert!(project.links.is_empty());
+        assert!(project.plan.unwrap().roles[0].track.is_none());
+    }
 
     #[test]
     fn cents_survive_edits_and_plain_notes_keep_their_format() {

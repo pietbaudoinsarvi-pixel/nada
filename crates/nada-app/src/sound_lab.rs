@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     creative_preview::{self, SketchJob, audition_render},
+    display_nl::key_label_nl,
     e8_constellation::Choice,
-    library_ui::{key_nl, named_entry},
+    library_ui::named_entry,
     obsidian_page::sculptor::{BASE_SOUNDS, ziel_title},
 };
 use egui::{Align, Align2, FontId, Frame, Layout, Rect, Response, Sense, Stroke, StrokeKind, pos2};
@@ -793,25 +794,25 @@ const ENGINES: [(CraftEngine, &str); 7] = [
     (CraftEngine::Auto, "Snelle presets (18)"),
 ];
 
-const KEYS: &[(&str, &str)] = &[
-    ("C major", "C majeur"),
-    ("A minor", "A mineur"),
-    ("D minor", "D mineur"),
-    ("D dorian", "D dorisch"),
-    ("E phrygian", "E frygisch"),
-    ("F major", "F majeur"),
-    ("F# minor", "F# mineur"),
-    ("G major", "G majeur"),
-    ("D major", "D majeur"),
-    ("C minor", "C mineur"),
-    ("F phrygian", "F frygisch"),
-    ("G mixolydian", "G mixolydisch"),
-    ("Bb minor", "Bb mineur"),
-    ("E minor", "E mineur"),
-    ("E major", "E majeur"),
-    ("D mixolydian", "D mixolydisch"),
-    ("F minor", "F mineur"),
-    ("D phrygian", "D frygisch"),
+const KEYS: &[&str] = &[
+    "C major",
+    "A minor",
+    "D minor",
+    "D dorian",
+    "E phrygian",
+    "F major",
+    "F# minor",
+    "G major",
+    "D major",
+    "C minor",
+    "F phrygian",
+    "G mixolydian",
+    "Bb minor",
+    "E minor",
+    "E major",
+    "D mixolydian",
+    "F minor",
+    "D phrygian",
 ];
 
 const HARMONIES: [(CraftHarmony, &str, &str); 5] = [
@@ -863,11 +864,11 @@ fn frame<R>(
         })
 }
 
-fn combo<T: Eq + Clone>(
+fn combo<T: Eq + Clone, L: AsRef<str>>(
     ui: &mut Ui,
     title: &str,
     value: &mut T,
-    choices: impl IntoIterator<Item = (T, &'static str, &'static str)>,
+    choices: impl IntoIterator<Item = (T, L, &'static str)>,
     fallback: &str,
     width: f32,
 ) -> bool {
@@ -875,7 +876,7 @@ fn combo<T: Eq + Clone>(
     let shown = choices
         .iter()
         .find(|(candidate, _, _)| candidate == value)
-        .map_or(fallback, |(_, name, _)| *name);
+        .map_or(fallback, |(_, name, _)| name.as_ref());
     let mut changed = false;
     ui.vertical(|ui| {
         let label = ui.label(small(title));
@@ -885,16 +886,16 @@ fn combo<T: Eq + Clone>(
             .height(390.)
             .wrap_mode(egui::TextWrapMode::Truncate)
             .show_ui(ui, |ui| {
-                for (candidate, name, help) in choices {
-                    let response = ui.select_keycap(candidate == *value, name);
+                for (candidate, name, help) in &choices {
+                    let response = ui.select_keycap(candidate == value, name.as_ref());
                     let response = if help.is_empty() {
                         response
                     } else {
-                        response.on_hover_text(help)
+                        response.on_hover_text(*help)
                     };
                     if response.clicked() {
-                        changed = candidate != *value;
-                        *value = candidate;
+                        changed = candidate != value;
+                        value.clone_from(candidate);
                         ui.close();
                     }
                 }
@@ -929,13 +930,14 @@ pub(crate) fn key_menu(ui: &mut Ui, key: &mut String) -> bool {
     let fallback = if key.is_empty() {
         "F majeur".into()
     } else {
-        key_nl(key)
+        key_label_nl(key).into_owned()
     };
     combo(
         ui,
         "Toonsoort",
         key,
-        KEYS.iter().map(|&(key, label)| (key.to_owned(), label, "")),
+        KEYS.iter()
+            .map(|&key| (key.to_owned(), key_label_nl(key), "")),
         &fallback,
         98.,
     )

@@ -296,7 +296,7 @@ impl Studio {
                                     ui.label(
                                         RichText::new(format!(
                                             "{} · {:.0} BPM · {}",
-                                            style, prof.tempo_bpm, crate::obsidian_page::sculptor::key_name(prof.key)
+                                            style, prof.tempo_bpm, crate::display_nl::key_label_nl(prof.key)
                                         ))
                                         .size(10.8)
                                         .color(GOLD),

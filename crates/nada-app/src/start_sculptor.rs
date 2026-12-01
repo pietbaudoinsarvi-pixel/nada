@@ -184,31 +184,6 @@ enum Feeling {
     Glide,
 }
 
-const KEYS: [(&str, &str); 16] = [
-    ("D major", "D groot"),
-    ("D minor", "D klein"),
-    ("D dorian", "D dorisch"),
-    ("A minor", "A klein"),
-    ("F# minor", "F# klein"),
-    ("E phrygian", "E frygisch"),
-    ("C minor", "C klein"),
-    ("G major", "G groot"),
-    ("F phrygian", "F frygisch"),
-    ("G mixolydian", "G mixolydisch"),
-    ("Bb minor", "Bes klein"),
-    ("E minor", "E klein"),
-    ("E major", "E groot"),
-    ("D mixolydian", "D mixolydisch"),
-    ("F minor", "F klein"),
-    ("D phrygian", "D frygisch"),
-];
-
-pub(crate) fn key_name(key: &str) -> &str {
-    KEYS.iter()
-        .find(|(raw, _)| raw.eq_ignore_ascii_case(key))
-        .map_or(key, |(_, name)| name)
-}
-
 struct SoulPatch {
     name: &'static str,
     timbre: CraftTimbre,
@@ -399,7 +374,7 @@ impl Default for Sculptor {
         let mut sculptor = Self {
             spec: SoundCraftSpec::default(),
             tempo: 92.,
-            key: KEYS[0].0.into(),
+            key: "D major".into(),
             agreed_key: false,
             agreed_tempo: false,
         };
@@ -528,6 +503,7 @@ impl Studio {
         sculptor.spec.rhythm = rhythm;
         sculptor.feel(feeling);
         self.obsidian.felt_state = Some(level);
+        self.obsidian.has_sketch = true;
         self.claim_audition(AuditionOwner::StartSketch);
         self.obsidian.preview.pending = true;
     }
@@ -577,8 +553,10 @@ impl Studio {
         controls.reply = None;
         if controls != nada_agent::CockpitAction::default()
             && self.on_start()
+            && !self.obsidian.creating
             && !self.voice_mic.busy()
         {
+            self.obsidian.has_sketch = true;
             self.claim_audition(AuditionOwner::StartSketch);
             self.obsidian.preview.pending = true;
         }

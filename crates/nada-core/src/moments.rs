@@ -184,16 +184,19 @@ impl MomentBank {
         Ok(project)
     }
 
-    /// Clear `slot` from memory and disk.
-    pub fn clear(&mut self, slot: MomentSlot, project_dir: Option<&Path>) {
+    /// Clear `slot` from disk first (when persisted) and then from memory.
+    pub fn clear(&mut self, slot: MomentSlot, project_dir: Option<&Path>) -> Result<(), String> {
+        if let Some(dir) = project_dir {
+            let path = moments_dir(dir).join(slot.filename());
+            if path.exists() {
+                fs::remove_file(&path).map_err(|e| format!("Kon moment niet wissen: {e}"))?;
+            }
+        }
         self.slots[slot.index()] = None;
         if self.active == Some(slot) {
             self.active = None;
         }
-        if let Some(dir) = project_dir {
-            let path = moments_dir(dir).join(slot.filename());
-            let _ = fs::remove_file(path);
-        }
+        Ok(())
     }
 }
 
@@ -253,7 +256,7 @@ mod tests {
         assert_eq!(recalled_b.tempo_bpm, 118.0);
         assert_eq!(reloaded.active, Some(MomentSlot::B));
 
-        reloaded.clear(MomentSlot::A, Some(&dir));
+        reloaded.clear(MomentSlot::A, Some(&dir)).unwrap();
         assert!(!reloaded.is_filled(MomentSlot::A));
         assert_eq!(MomentBank::load(&dir).filled_count(), 1);
         let _ = fs::remove_dir_all(&dir);

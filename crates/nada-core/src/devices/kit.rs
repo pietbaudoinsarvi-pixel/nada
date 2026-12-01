@@ -595,9 +595,10 @@ impl HitVoice {
             }
             Piece::TablaDayanNa | Piece::TablaDayanTun => {
                 // Treble wood tabla with black Syahi iron-paste loading:
-                // Locks the circular membrane into true HARMONIC ratios 1 : 2 : 3 : 4 : 5!
+                // Both Na (rim) and Tun (open center) sound on the SAME drum pitch,
+                // differing by harmonic emphasis and decay rather than pitch offset.
                 let is_tun = self.piece == Piece::TablaDayanTun;
-                let base_hz = (if is_tun { 261.63 } else { 311.13 }) * tone_mul * self.tuning_ratio;
+                let base_hz = 261.63 * tone_mul * self.tuning_ratio;
                 let hz = base_hz * (1.0 + 0.035 * (-t / 0.012).exp());
                 self.phase = (self.phase + hz / RATE).fract();
                 let w = TAU * self.phase;

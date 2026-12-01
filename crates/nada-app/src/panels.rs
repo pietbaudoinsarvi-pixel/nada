@@ -224,15 +224,24 @@ fn provider_text(provider: SoundProvider) -> &'static str {
 
 impl Studio {
     pub(crate) fn moments_strip(&mut self, ui: &mut Ui) {
+        let enabled = self.can_start_local_proef() && !self.is_recording_any();
+        let unavailable = if self.is_recording_any() {
+            "Stop eerst de opname"
+        } else if self.pending_change.is_some() || self.master_job.is_some() {
+            "Rond eerst je proef af"
+        } else {
+            "Wacht tot je stuk is opgeslagen"
+        };
         titanium_key_strip(ui, |ui| {
-            ui.label(strong("Momenten", 11.).color(MUTED));
+            ui.label(strong("Momenten", 11.).color(MUTED))
+                .on_hover_text("Versies van je stuk");
             ui.add_space(3.);
             for slot in MomentSlot::ALL {
                 let entry = self.moments.get(slot);
                 let filled = entry.is_some();
                 let (title, help) = match entry {
                     Some(entry) => (
-                        entry.summary_nl(),
+                        display_nl::moment_label_nl(entry),
                         "Klik om direct live te laden · Shift+klik om te overschrijven",
                     ),
                     None => (
@@ -240,19 +249,22 @@ impl Studio {
                         "Klik om je hele stuk zoals het nu is vast te leggen.",
                     ),
                 };
-                let key = ui.add(
-                    Keycap::selectable(
-                        self.moments.active == Some(slot),
-                        strong(slot.label(), 11.),
+                let key = ui
+                    .add_enabled(
+                        enabled,
+                        Keycap::selectable(
+                            self.moments.active == Some(slot),
+                            strong(slot.label(), 11.),
+                        )
+                        .small()
+                        .min_size(vec2(24., 22.))
+                        .corner_radius(3)
+                        .accent(NEON)
+                        .corner_light(filled.then_some(GOLD)),
                     )
-                    .small()
-                    .min_size(vec2(24., 22.))
-                    .corner_radius(3)
-                    .accent(NEON)
-                    .corner_light(filled.then_some(GOLD)),
-                );
-                self.note_hover(&key, &title, help, None);
-                if filled {
+                    .on_disabled_hover_text(unavailable);
+                self.note_hover(&key, &title, if enabled { help } else { unavailable }, None);
+                if filled && enabled {
                     key.context_menu(|ui| {
                         if ui.add(Keycap::new("Overschrijf moment").left()).clicked() {
                             self.capture_moment(slot);
@@ -279,7 +291,7 @@ impl Studio {
     }
 
     pub(crate) fn mix_breath_keycap(&mut self, ui: &mut Ui, label: &str) {
-        const EXPLANATION: &str = "Maakt subtiel ruimte in het warme laag en zet dubbele begeleiding licht uit elkaar, met veilige piekruimte. Je hoort eerst Voor en Na in PROEF.";
+        const EXPLANATION: &str = "Maakt subtiel ruimte in het warme laag en zet dubbele begeleiding licht uit elkaar, met veilige piekruimte. Vergelijk je eigen stuk met het voorstel in PROEF.";
         let enabled = self.pending_change.is_none()
             && !self.pending
             && !self.queued
@@ -313,10 +325,11 @@ impl Studio {
             }
             self.note_hover(
                 &info,
-                "Info View",
+                "Uitleg bij bediening",
                 "Lees wat een bediening muzikaal doet terwijl je die aanwijst.",
                 None,
             );
+            info.on_hover_text("Toon uitleg bij de bediening die je aanwijst");
             let atlas = ui.add(Keycap::new("?").small().min_size(vec2(24., 18.)));
             if atlas.clicked() {
                 self.set_shortcuts_open(ui.ctx(), !self.shortcuts_open);
@@ -442,7 +455,7 @@ impl Studio {
                 "Spelen & luisteren",
                 &[
                     ("Spatie", "Speel of pauzeer"),
-                    ("Esc", "Direct stil"),
+                    ("Esc", "Sluit de kaart, daarna stilte"),
                     ("1–6", "Speel klankpads (Klanklab)"),
                     ("Ctrl+L", "Open of sluit Agent Nada"),
                 ],
@@ -450,7 +463,8 @@ impl Studio {
             (
                 "Vastleggen",
                 &[
-                    ("Shift+R", "Bewaar laatste spel"),
+                    ("Shift+R", "Bewaar gespeelde noten"),
+                    ("R", "Bewaar laatste 4 s geluid (in Stilte)"),
                     ("H", "Houd vast en laat los (Kweek)"),
                     ("T", "Tik je ritme mee"),
                 ],
@@ -470,6 +484,7 @@ impl Studio {
                     ("Alt+sleep", "Buig noot fijn (Noten)"),
                     ("Ctrl+Z", "Ongedaan maken"),
                     ("Ctrl+Shift+Z", "Opnieuw"),
+                    ("?/F1", "Open of sluit sneltoetsen"),
                 ],
             ),
         ];
@@ -495,7 +510,7 @@ impl Studio {
                             ui.spacing_mut().item_spacing.y = 3.;
                             ui.heading(strong("Sneltoetsen", 27.).color(BONE));
                             ui.label(
-                                RichText::new("Alle fysieke grepen van Nada Shesha op één kaart")
+                                RichText::new("Veelgebruikte sneltoetsen")
                                     .size(14.)
                                     .color(MUTED),
                             );
@@ -572,8 +587,8 @@ impl Studio {
             ui.separator();
             self.visuals_toggle(ui);
             if let Some(doc) = self.doc.clone() {
-                let keys = glyphs::button(ui, Mark::OrganismKeys, "Organism Keys", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
-                self.note_hover(&keys, "Organism Keys", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
+                let keys = glyphs::button(ui, Mark::OrganismKeys, "Levende toetsen", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
+                self.note_hover(&keys, "Levende toetsen", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
                 if keys.clicked() {
                     self.organism_keys = !self.organism_keys;
                     self.prefs.organism_keys = self.organism_keys;
@@ -712,20 +727,20 @@ impl Studio {
                     }
                     ui.separator();
                     if ui.keycap("Nieuw Paint-canvas").clicked() {
-                        self.send(Command::NewPaint);
+                        self.replace_document(Command::NewPaint);
                         ui.close();
                     }
                     if ui.keycap("Open First Light").clicked() {
-                        self.send(Command::Example);
+                        self.replace_document(Command::Example);
                         ui.close();
                     }
                     if ui.keycap("Roep een Chimera op").clicked() {
-                        self.send(Command::SeedChimera(None));
+                        self.replace_document(Command::SeedChimera(None));
                         ui.close();
                     }
                     if !self.prefs.recent.is_empty() {
                         ui.separator();
-                        ui.label(label("RECENT"));
+                        ui.label(label("RECENT GEOPEND"));
                         for path in &self.prefs.recent {
                             if ui
                                 .keycap(path.file_name().unwrap_or_default().to_string_lossy())
@@ -743,7 +758,7 @@ impl Studio {
                     if self.doc.is_some() {
                         ui.separator();
                         let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
-                let play = glyphs::button(ui, Mark::Play, if is_proof { "Proef" } else { "Stuk" }, self.running, 0.0);
+                let play = glyphs::button(ui, Mark::Play, if is_proof { "Luister" } else { "Stuk" }, self.running, 0.0);
                         self.note_hover(&play, "Afspelen", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
                             self.play(!self.running);
@@ -793,7 +808,7 @@ impl Studio {
                 };
                 ui.separator();
                 let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
-                let play = glyphs::button(ui, Mark::Play, if is_proof { "Proef" } else { "Stuk" }, self.running, 0.0);
+                let play = glyphs::button(ui, Mark::Play, if is_proof { "Luister" } else { "Stuk" }, self.running, 0.0);
                 self.note_hover(&play, "Afspelen", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
                 if play.clicked() {
                     self.play(!self.running);
@@ -977,11 +992,14 @@ impl Studio {
         );
         self.note_hover(
             &button,
-            "Bewaar laatste spel (Shift+R)",
-            "Zet je laatst gespeelde vrije noten direct als clip op je spoor, ook zonder dat Opnemen aan stond.",
-            None,
+            "Bewaar gespeelde noten",
+            "Zet je laatst gespeelde noten op je spoor, ook als je niet opnam.",
+            Some("Shift+R"),
         );
-        if button.clicked() {
+        if button
+            .on_hover_text("Bewaar gespeelde noten · Shift+R")
+            .clicked()
+        {
             self.harvest_live_memory(now_s);
         }
     }
@@ -1000,9 +1018,9 @@ impl Studio {
         );
         self.note_hover(
             &response,
-            "Light · Day/Night",
-            "Night dempt de sporen dicht bij het oppervlak. Diepe ankers behouden hun niveau.",
-            Some("Modwiel (CC1) met Organism Keys"),
+            "Dag en nacht",
+            "In de nacht klinken sporen aan de oppervlakte zachter. Diepe sporen blijven goed hoorbaar.",
+            Some("Modulatiewiel op je MIDI-klavier"),
         );
         if response.clicked() {
             let light = if day { 0. } else { 1. };
@@ -1034,7 +1052,7 @@ impl Studio {
                     }
                 }
             });
-            self.note_hover(&depth_button, "Diepte", "Plaats dit spoor verder van het oppervlak. Met meer diepte klinkt het zachter en donkerder en blijft het beter hoorbaar in Night.", None);
+            self.note_hover(&depth_button, "Diepte", "Plaats dit spoor verder van het oppervlak. Met meer diepte klinkt het zachter en donkerder en blijft het beter hoorbaar in de nacht.", None);
         }
     }
 
@@ -1074,13 +1092,13 @@ impl Studio {
                 }
             }
         }
-        if action(ui, "Snap", self.snap)
+        if action(ui, "Raster", self.snap)
             .on_hover_text("Laat noten en clips op het raster vallen · G")
             .clicked()
         {
             self.snap = !self.snap;
         }
-        if action(ui, "Click", self.metronome)
+        if action(ui, "Metronoom", self.metronome)
             .on_hover_text("Metronoom tijdens het afspelen")
             .clicked()
         {
@@ -1126,17 +1144,19 @@ impl Studio {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
                     ui.label(theme::preview_badge());
-                    for (text, after) in [("Voor", false), ("Na", true)] {
-                        if action(ui, text, self.hear_after == after)
+                    for (text, after) in [("Mijn stuk", false), ("Voorstel", true)] {
+                        let key = Keycap::selectable(self.hear_after == after, text);
+                        let key = if !after && !can_keep { key.corner_light(GOLD.into()) } else { key };
+                        if ui.add(key)
                             .on_hover_text(if after { "Hoor het voorstel" } else { "Hoor je huidige stuk" })
                             .clicked()
                         {
                             hear = Some(after);
                         }
                     }
-                    if ui.add_enabled(can_keep, Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(true))
+                    if ui.add_enabled(can_keep, Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(can_keep))
                         .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
-                        .on_disabled_hover_text("Luister eerst naar Voor om te vergelijken")
+                        .on_disabled_hover_text("Luister eerst naar je huidige stuk")
                         .clicked()
                     {
                         keep = Some(false);
@@ -1148,6 +1168,9 @@ impl Studio {
                             "Weggooien"
                         })
                         .clicked();
+                    if !can_keep {
+                        ui.label(small("Luister eerst naar je huidige stuk").color(GOLD));
+                    }
                     if self.keep_conflict.is_some()
                         && ui.keycap("Bewaar AI-versie")
                             .on_hover_text("Bewaar het hele voorstel. Je eigen bewerking blijft in de geschiedenis.")
@@ -2534,7 +2557,7 @@ impl Studio {
                 match dialog.action {
                     ProjectAction::Open => self.open_document(path),
                     ProjectAction::SaveAs | ProjectAction::Export => {
-                        self.send(Command::SaveAs(path));
+                        self.replace_document(Command::SaveAs(path));
                     }
                 }
             } else if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -2553,7 +2576,7 @@ impl Studio {
                 .min_height((ctx.content_rect().height() - 200.).clamp(300., 640.))
                 .show(ctx, |ui| {
                     ui.set_width(480.);
-                    ui.label(label("AUDIO AND MIDI"));
+                    ui.label(label("AUDIO EN MIDI"));
                     let outputs = self
                         .devices
                         .as_ref()
@@ -2565,13 +2588,19 @@ impl Studio {
                         .map(|d| d.inputs.as_slice())
                         .unwrap_or_default();
                     let default = if std::env::var_os("NADA_OUTPUT").is_some_and(|x| x == "null") {
-                        "null (test session)"
+                        "Stil (testsessie)"
                     } else {
-                        "System default"
+                        "Systeemstandaard"
                     };
-                    device_select(ui, "Output", default, &mut self.prefs.output, outputs);
+                    device_select(ui, "Uitvoer", default, &mut self.prefs.output, outputs);
                     let previous = self.prefs.input.clone();
-                    device_select(ui, "Input", "System default", &mut self.prefs.input, inputs);
+                    device_select(
+                        ui,
+                        "Invoer",
+                        "Systeemstandaard",
+                        &mut self.prefs.input,
+                        inputs,
+                    );
                     if self.prefs.input != previous {
                         self.prefs.input_channels = None;
                         self.inspect_input();
@@ -2582,14 +2611,19 @@ impl Studio {
                         self.input_channels.as_ref(),
                         self.prefs.input.is_none(),
                     );
-                    ComboBox::from_label("MIDI input")
-                        .selected_text(self.prefs.midi.as_deref().unwrap_or("All connected ports"))
+                    ComboBox::from_label("MIDI-invoer")
+                        .selected_text(
+                            self.prefs
+                                .midi
+                                .as_deref()
+                                .unwrap_or("Alle aangesloten poorten"),
+                        )
                         .width(215.)
                         .show_ui(ui, |ui| {
                             ui.select_keycap_value(
                                 &mut self.prefs.midi,
                                 None,
-                                "All connected ports",
+                                "Alle aangesloten poorten",
                             );
                             for port in &self.midi_ports {
                                 ui.select_keycap_value(
@@ -2602,7 +2636,7 @@ impl Studio {
                     let auto_buffer_label = if cfg!(target_os = "linux") {
                         "Auto (PulseAudio / 1024)"
                     } else {
-                        "System default"
+                        "Systeemstandaard"
                     };
                     ComboBox::from_label("Buffer")
                         .selected_text(
@@ -2629,12 +2663,9 @@ impl Studio {
                                 .suffix(" ms")
                                 .speed(1.),
                         );
-                        ui.label("Input latency offset");
+                        ui.label("Correctie invoervertraging");
                     });
-                    ui.keycap_toggle(
-                        &mut self.prefs.count_in,
-                        "One-bar count-in before recording",
-                    );
+                    ui.keycap_toggle(&mut self.prefs.count_in, "Tel één maat af voor de opname");
                     ui.separator();
                     ui.label(label("AGENT NADA"));
                     let provider: AssistantProvider =
@@ -2789,8 +2820,8 @@ fn record_from(
 ) {
     let available = channels.and_then(|result| result.as_ref().ok()).copied();
     let text = |choice| match choice {
-        InputChannels::Mono(n) => format!("Input {n} (mono)"),
-        InputChannels::Stereo(left, right) => format!("Inputs {left} + {right} (stereo)"),
+        InputChannels::Mono(n) => format!("Ingang {n} (mono)"),
+        InputChannels::Stereo(left, right) => format!("Ingangen {left} + {right} (stereo)"),
     };
     let active = selected.or_else(|| available.map(InputChannels::first));
     let current = match (available, channels) {
@@ -2799,16 +2830,16 @@ fn record_from(
             if choice.fits(n) {
                 text(choice)
             } else {
-                format!("{} unavailable", text(choice))
+                format!("{} niet beschikbaar", text(choice))
             }
         }
-        (None, Some(_)) => "Input unavailable".into(),
-        (None, None) => "Checking input…".into(),
+        (None, Some(_)) => "Invoer niet beschikbaar".into(),
+        (None, None) => "Invoer zoeken…".into(),
     };
     ui.horizontal(|ui| {
         let response = ui
             .add_enabled_ui(available.is_some(), |ui| {
-                ComboBox::from_label("Record from")
+                ComboBox::from_label("Opnamebron")
                     .selected_text(current)
                     .width(215.)
                     .show_ui(ui, |ui| {
@@ -2837,11 +2868,10 @@ fn record_from(
         if let Some(Err(error)) = channels {
             response.on_disabled_hover_text(error);
         } else if let Some(n) = available {
-            let kind = if system_default { "stream " } else { "" };
-            let suffix = if n == 1 { "" } else { "s" };
-            let label = ui.label(small(format!("{n} {kind}channel{suffix}")));
+            let unit = if n == 1 { "kanaal" } else { "kanalen" };
+            let label = ui.label(small(format!("{n} {unit}")));
             if system_default {
-                label.on_hover_text("System stream channels may be mixed by the sound server.");
+                label.on_hover_text("Het systeem kan invoerkanalen samenvoegen.");
             }
         }
     });
@@ -2870,7 +2900,7 @@ mod tests {
             .unwrap();
         let labels = [
             "Tijdlijn",
-            "Field",
+            "Klankveld",
             "Mixer",
             "Zielen",
             "Zoom",
@@ -2919,7 +2949,7 @@ mod tests {
                 usize::from(capture_ready)
             );
             let navigation = text_rect(&frame, "Klankbeeld");
-            for name in ["Organism Keys", "Dag"] {
+            for name in ["Levende toetsen", "Dag"] {
                 let rect = text_rect(&frame, name);
                 assert!(
                     rect.left() > navigation.right()

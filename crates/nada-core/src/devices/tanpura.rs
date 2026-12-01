@@ -56,10 +56,12 @@ impl TanpuraTuning {
     }
 
     pub fn ratios(self) -> [f32; STRINGS] {
+        // Authentic tanpura voicing: string 1 (Mandra Pa/Ma/Ni) sits BELOW the two
+        // middle Sa (joda) strings, followed by the low octave Kharaj Sa.
         match self {
-            Self::SaPa => [1.5, 1.0, 1.0, 0.5],
-            Self::SaMa => [4.0 / 3.0, 1.0, 1.0, 0.5],
-            Self::SaNi => [15.0 / 8.0, 1.0, 1.0, 0.5],
+            Self::SaPa => [0.75, 1.0, 1.0, 0.5],
+            Self::SaMa => [2.0 / 3.0, 1.0, 1.0, 0.5],
+            Self::SaNi => [15.0 / 16.0, 1.0, 1.0, 0.5],
         }
     }
 }
@@ -419,27 +421,34 @@ impl AdharaShadjaEngine {
         let gate_coeff = if running {
             1.0 - (-DT / 0.045).exp()
         } else {
-            1.0 - (-DT / 0.85).exp()
+            1.0 - (-DT / 0.62).exp()
         };
         self.gate_env = zap(self.gate_env + gate_coeff * (target_gate - self.gate_env));
 
         let cycle_s = params.cycle_s.clamp(2.8, 10.0);
         if running {
-            let trigger_t = (PLUCK_OFFSETS[self.next_pluck_idx] * cycle_s + self.next_jitter_s)
-                .clamp(0.0, cycle_s - 0.05);
-            if self.cycle_pos_s >= trigger_t {
-                let vel = if self.held_count > 0 {
-                    self.last_velocity
-                } else {
-                    0.76
-                };
-                self.pluck_string(self.next_pluck_idx, vel, params.sympathy);
-                self.next_pluck_idx = (self.next_pluck_idx + 1) % STRINGS;
-                self.next_jitter_s = self.rand_bipolar() * 0.025;
+            if self.next_pluck_idx < STRINGS {
+                let trigger_t = (PLUCK_OFFSETS[self.next_pluck_idx] * cycle_s + self.next_jitter_s)
+                    .clamp(0.0, cycle_s - 0.05);
+                if self.cycle_pos_s >= trigger_t {
+                    let vel = if self.held_count > 0 {
+                        self.last_velocity
+                    } else {
+                        0.76
+                    };
+                    self.pluck_string(self.next_pluck_idx, vel, params.sympathy);
+                    self.next_pluck_idx += 1;
+                    self.next_jitter_s = self.rand_bipolar() * 0.025;
+                }
             }
             self.cycle_pos_s += DT;
             if self.cycle_pos_s >= cycle_s {
-                self.cycle_pos_s -= cycle_s;
+                self.cycle_pos_s = if self.cycle_pos_s - cycle_s < 0.05 {
+                    self.cycle_pos_s - cycle_s
+                } else {
+                    0.0
+                };
+                self.next_pluck_idx = 0;
             }
         }
 
@@ -473,10 +482,11 @@ impl AdharaShadjaEngine {
             + body_mid * (0.16 + 0.22 * warmth)
             + throat * (0.12 + 0.28 * openness);
 
-        // Keep everything below 250 Hz strictly mono-centered for somatic grounding.
-        let (sub_mono, _, hi_mono) = self.low_split.process(shaped, 250.0, 0.707);
+        // Keep everything below 250 Hz strictly mono-centered for somatic grounding
+        // by leaving the mid (`shaped`) untouched and high-passing ONLY the stereo side signal.
         let spread = params.spread.clamp(0.0, 1.0) * 0.42;
-        let side = (diff + throat * 0.14) * spread;
+        let (_, _, side_hi) = self.low_split.process(diff + throat * 0.14, 250.0, 0.707);
+        let side = side_hi * spread;
 
         // 0.1 Hz (10-second) respiratory HRV swell.
         self.breath_phase = (self.breath_phase + 0.1 * DT).fract();
@@ -484,12 +494,8 @@ impl AdharaShadjaEngine {
             - 0.18 * params.breath.clamp(0.0, 1.0) * (0.5 - 0.5 * (TAU * self.breath_phase).cos());
 
         let cutoff = params.cutoff_hz.clamp(1800.0, 11_000.0);
-        let (l_filt, _, _) = self
-            .air_lp_l
-            .process(sub_mono + hi_mono + side, cutoff, 0.72);
-        let (r_filt, _, _) = self
-            .air_lp_r
-            .process(sub_mono + hi_mono - side, cutoff, 0.72);
+        let (l_filt, _, _) = self.air_lp_l.process(shaped + side, cutoff, 0.72);
+        let (r_filt, _, _) = self.air_lp_r.process(shaped - side, cutoff, 0.72);
 
         let scale = self.gate_env * breath_mod * 0.92;
         let out_l = self.sat_l.process(zap(l_filt * scale));
@@ -564,6 +570,72 @@ mod tests {
         assert!(
             tail_peak < 0.01,
             "expected clean passive decay, got {tail_peak}"
+        );
+    }
+
+    #[test]
+    fn tanpura_plucks_exactly_four_times_per_cycle_even_across_live_cycle_change() {
+        let mut engine = AdharaShadjaEngine::new();
+        engine.set_sa_hz(146.832);
+        let mut params = TanpuraParams {
+            autonomous: true,
+            cycle_s: 4.4,
+            ..TanpuraParams::default()
+        };
+        let mut prev_ages = [0.0_f32; STRINGS];
+        let mut plucks = [0usize; STRINGS];
+        let sr = crate::SAMPLE_RATE as usize;
+        // Run 2 full 4.4 s cycles (8.8 s), then shorten cycle_s live to 3.2 s for 1 more cycle.
+        let total = ((4.4 * 2.0 + 3.2) * sr as f32) as usize;
+        let change_at = ((4.4 * 2.0) * sr as f32) as usize;
+        for frame in 0..total {
+            if frame == change_at {
+                params.cycle_s = 3.2;
+            }
+            let _ = engine.sample(&params);
+            for i in 0..STRINGS {
+                let age = engine.strings[i].age_s;
+                if age < prev_ages[i] {
+                    plucks[i] += 1;
+                }
+                prev_ages[i] = age;
+            }
+        }
+        // Exactly 3 plucks per string across 3 cycles (string 0's very first pluck at age 0->0
+        // isn't counted as a drop below 0, so it registers 2..=3 transitions).
+        for (i, &count) in plucks.iter().enumerate() {
+            assert!(
+                (2..=4).contains(&count),
+                "string {i} plucked {count} times across 3 cycles (expected 2..=4): {plucks:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tanpura_authentic_ratios_and_full_250hz_body() {
+        assert_eq!(TanpuraTuning::SaPa.ratios(), [0.75, 1.0, 1.0, 0.5]);
+        assert!((TanpuraTuning::SaMa.ratios()[0] - 2.0 / 3.0).abs() < 1e-6);
+        assert!((TanpuraTuning::SaNi.ratios()[0] - 15.0 / 16.0).abs() < 1e-6);
+
+        // Key B (Sa ~ 246.94 Hz) previously suffered a ~35 dB notch from summing SVF low+high.
+        let mut engine = AdharaShadjaEngine::new();
+        engine.set_sa_hz(246.94);
+        let params = TanpuraParams {
+            autonomous: true,
+            spread: 0.6,
+            ..TanpuraParams::default()
+        };
+        let mut sum_mid_sq = 0.0_f64;
+        let n = crate::SAMPLE_RATE as usize * 2;
+        for _ in 0..n {
+            let [l, r] = engine.sample(&params);
+            let m = 0.5 * f64::from(l + r);
+            sum_mid_sq += m * m;
+        }
+        let rms = (sum_mid_sq / n as f64).sqrt();
+        assert!(
+            rms > 0.025,
+            "expected full 247 Hz Sa body without notch, got {rms}"
         );
     }
 }

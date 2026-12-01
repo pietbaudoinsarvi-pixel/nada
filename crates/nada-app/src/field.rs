@@ -144,7 +144,7 @@ mod tests {
             output
         };
         let frame = render(&mut test.studio, vec![]);
-        let start = text_rect(&frame, "Gravity").center();
+        let start = text_rect(&frame, "Aantrekking").center();
         let moved = start + vec2(90., 0.);
         let button = |pressed| Event::PointerButton {
             pos: start,
@@ -213,22 +213,6 @@ fn dist_to_bezier(pt: Pos2, a: Pos2, c: Pos2, b: Pos2) -> f32 {
     best
 }
 
-fn instrument_kind_label(track: &nada_core::project::Track) -> &'static str {
-    match track.instrument.as_ref().map(|d| d.kind.as_str()) {
-        Some("chimera") => "chimera",
-        Some("kala") => "kala",
-        Some("guitar") => "guitar",
-        Some("bansuri") => "bansuri",
-        Some("kit") => "kit",
-        Some("tanpura") => "4 snaren",
-        Some("synth") => "synth",
-        Some("sampler") => "sampler",
-        Some("texture") => "texture",
-        Some("drums") => "drums",
-        _ => "audio",
-    }
-}
-
 impl Studio {
     pub(crate) fn field_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         // Repaint at ~60 FPS only while audio is running or a node/warp thread is being dragged (zero idle CPU burn).
@@ -280,9 +264,9 @@ impl Studio {
                     let grav = held.map_or(doc.project.field_gravity, |(_, _, now)| now);
                     let gpct = (grav * 100.0).round() as u32;
                     let (gtext, gcol) = if gpct > 0 {
-                        (format!("Gravity {gpct}%"), CYAN)
+                        (format!("Aantrekking {gpct}%"), CYAN)
                     } else {
-                        ("Gravity".into(), FAINT)
+                        ("Aantrekking".into(), FAINT)
                     };
                     let gr = ui
                         .add(
@@ -291,9 +275,9 @@ impl Studio {
                         )
                         .on_hover_cursor(CursorIcon::ResizeHorizontal)
                         .on_hover_text(
-                            "Proximity magnetism · nearby tracks automatically warp into each other's timbre & cadence · click or drag 0–100% · double-click off",
+                            "Laat nabije sporen elkaars klank en ritme beïnvloeden. Sleep voor de sterkte en dubbelklik om uit te schakelen.",
                         );
-                    self.note_hover(&gr, "Gravity", "Bepaal hoe sterk nabije sporen elkaars klankkleur en beweging overnemen.", Some("Sleep voor sterkte. Dubbelklik om uit te zetten."));
+                    self.note_hover(&gr, "Aantrekking", "Bepaal hoe sterk nabije sporen elkaars klankkleur en beweging overnemen.", Some("Sleep voor sterkte. Dubbelklik om uit te zetten."));
                     let set_grav = |g: f64| {
                         let mut p = doc.project.clone();
                         if g != p.field_gravity {
@@ -351,7 +335,7 @@ impl Studio {
                         && ui
                             .keycap(strong("Verweef", 11.5).color(GOLD))
                             .on_hover_text(
-                                "One-click living weave: connects tracks with STFT Sound & Cadence warp, gentle orbits and proximity gravity",
+                                "Verbind twee sporen en hoor hoe ze elkaars klank en ritme beïnvloeden terwijl ze om elkaar bewegen.",
                             )
                             .clicked()
                     {
@@ -374,7 +358,7 @@ impl Studio {
                         }
                         self.field.selected_link = Some(0);
                         self.edit(doc, p);
-                        self.notice(format!("Auto-wove {a} ↔ {b} with live STFT Sound, Cadence & Orbits"));
+                        self.notice(format!("{a} en {b} bewegen om elkaar heen en delen kleur en ritme"));
                     }
 
                     // One-click reversible Parallel Universe mutation (preserves notes & tracks)
@@ -382,7 +366,7 @@ impl Studio {
                         && ui
                             .keycap(strong("Verander", 11.5).color(CYAN))
                             .on_hover_text(
-                                "Parallel Universum (1 undo-stap): kruisbestuift Chimera-DNA, Kala, neural_morph & STFT Field-links zonder noten te wissen",
+                                "Maak een variant van je stuk. Klankkleur, slagwerk en verbindingen veranderen. Je kunt in één stap terug.",
                             )
                             .clicked()
                     {
@@ -419,17 +403,17 @@ impl Studio {
                         };
                         mini_bar(ui, "Chaos", ft.chaos_pull, NEON_BRIGHT);
                         mini_bar(ui, "Herhaling", ft.predictability, NEON);
-                        mini_bar(ui, "Flux", ft.flux, NEON_BRIGHT);
+                        mini_bar(ui, "Beweging", ft.flux, NEON_BRIGHT);
                         if ft.pause_depth > 0.35 {
                             ui.label(
-                                RichText::new("PAUSE")
+                                RichText::new("STILTE")
                                     .size(10.5)
                                     .strong()
                                     .color(GOLD),
                             );
                         }
                         ui.label(
-                            RichText::new("ATTRACTOR")
+                            RichText::new("KLANKGEDRAG")
                                 .size(10.0)
                                 .color(FAINT),
                         )
@@ -703,7 +687,7 @@ impl Studio {
             );
             for (label, y, size, color) in [
                 (name.as_str(), -5.0_f32, 9.5, BONE),
-                (instrument_kind_label(track), 8.0, 9.0, MUTED),
+                (display_nl::instrument_badge(track), 8.0, 9.0, MUTED),
             ] {
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     label.into(),
@@ -729,8 +713,8 @@ impl Studio {
                     CursorIcon::Grab
                 })
                 .on_hover_text(format!(
-                    "{name} ({}) · Drag to move · Shift+drag (or Link mode) to warp into another track · Right-click for links & orbit",
-                    instrument_kind_label(track)
+                    "{name} ({}) · Sleep om te verplaatsen · Shift+sleep om te verbinden · rechtsklik voor verbindingen en omloop",
+                    display_nl::instrument_badge(track)
                 ));
 
             if r.clicked() {
@@ -849,7 +833,7 @@ impl Studio {
                 self.field.selected_link = Some(p.links.len() - 1);
             }
             self.edit(doc, p);
-            self.notice(format!("Linked {from} → {to} (STFT Sound & Cadence warp)"));
+            self.notice(format!("{from} kleurt het geluid en ritme van {to}"));
             return;
         }
         if let Some((name, orb)) = pending_orbit {

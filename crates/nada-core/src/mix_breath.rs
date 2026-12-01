@@ -14,10 +14,12 @@ use crate::{
 use std::path::Path;
 
 const MIX_BREATH_EQ: &str = "mix_breath_eq";
-/// Analyze up to 5 seconds per track (12+ BS.1770 blocks) so interactive UI stays snappy.
-const MAX_TRACK_FRAMES: u64 = SAMPLE_RATE as u64 * 5;
-/// Analyze up to 8 seconds for the full mix before/after measurement.
-const MAX_MIX_FRAMES: u64 = SAMPLE_RATE as u64 * 8;
+const MIX_BREATH_TRIM: &str = "mix_breath_trim";
+/// Analyze up to 4 seconds per track starting from its first audible clip (10+ BS.1770 blocks).
+const MAX_TRACK_FRAMES: u64 = SAMPLE_RATE as u64 * 4;
+/// Analyze up to 12 seconds directly, or two representative 6s windows (opening + climax) on longer pieces.
+const MAX_MIX_WINDOW_FRAMES: u64 = SAMPLE_RATE as u64 * 6;
+const FULL_MIX_THRESHOLD_FRAMES: u64 = SAMPLE_RATE as u64 * 12;
 
 fn sporen_label(n: usize) -> String {
     if n == 1 {
@@ -139,10 +141,81 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn first_clip_frame(project: &Project, track: &Track) -> u64 {
+    let first_beat = track
+        .clips
+        .iter()
+        .map(|c| match c {
+            crate::project::Clip::Notes(n) => n.start_beats,
+            crate::project::Clip::Audio(a) => a.start_beats,
+        })
+        .fold(f64::INFINITY, f64::min);
+    if !first_beat.is_finite() || first_beat <= 0.0 {
+        return 0;
+    }
+    let bpm = if project.tempo_bpm.is_finite() && project.tempo_bpm > 1.0 {
+        project.tempo_bpm
+    } else {
+        120.0
+    };
+    ((first_beat * 60.0 / bpm) * f64::from(SAMPLE_RATE))
+        .round()
+        .max(0.0) as u64
+}
+
+fn merge_measurements(a: Measurements, b: Measurements) -> Measurements {
+    let loudness_lufs = match (a.loudness_lufs.is_finite(), b.loudness_lufs.is_finite()) {
+        (true, true) => {
+            let ea = 10.0_f64.powf(a.loudness_lufs / 10.0);
+            let eb = 10.0_f64.powf(b.loudness_lufs / 10.0);
+            10.0 * (0.5 * (ea + eb)).log10()
+        }
+        (true, false) => a.loudness_lufs,
+        (false, true) => b.loudness_lufs,
+        (false, false) => f64::NEG_INFINITY,
+    };
+    let peak_dbfs = a.peak_dbfs.max(b.peak_dbfs);
+    let true_peak_db = a.true_peak_db.max(b.true_peak_db);
+    let mut band_power_dbfs = [f64::NEG_INFINITY; 4];
+    for (i, band) in band_power_dbfs.iter_mut().enumerate() {
+        let ba = a.band_power_dbfs[i];
+        let bb = b.band_power_dbfs[i];
+        *band = match (ba.is_finite(), bb.is_finite()) {
+            (true, true) => {
+                10.0 * (0.5 * (10.0_f64.powf(ba / 10.0) + 10.0_f64.powf(bb / 10.0))).log10()
+            }
+            (true, false) => ba,
+            (false, true) => bb,
+            (false, false) => f64::NEG_INFINITY,
+        };
+    }
+    Measurements {
+        loudness_lufs,
+        peak_dbfs,
+        true_peak_db,
+        crest_db: a.crest_db.max(b.crest_db),
+        width_percent: 0.5 * (a.width_percent + b.width_percent),
+        band_power_dbfs,
+    }
+}
+
 fn measure_mix(project: &Project, dir: &Path, max_frames: u64) -> Result<Measurements, String> {
     let mut engine = Engine::prepare(project, dir, None)?;
-    let end = engine.duration().min(max_frames);
-    Ok(Measurements::analyze_range(&mut engine, 0, end))
+    let dur = engine.duration();
+    if dur <= max_frames {
+        return Ok(Measurements::analyze_range(&mut engine, 0, dur));
+    }
+    let w = MAX_MIX_WINDOW_FRAMES.min(dur);
+    let first = Measurements::analyze_range(&mut engine, 0, w);
+    let mid_start = ((dur.saturating_sub(w)) / 2).max(w);
+    let mid_end = (mid_start.saturating_add(w)).min(dur);
+    if mid_end > mid_start + SAMPLE_RATE as u64 / 2 {
+        let mut engine2 = Engine::prepare(project, dir, None)?;
+        let second = Measurements::analyze_range(&mut engine2, mid_start, mid_end);
+        Ok(merge_measurements(first, second))
+    } else {
+        Ok(first)
+    }
 }
 
 fn measure_single_track(
@@ -151,32 +224,88 @@ fn measure_single_track(
     track_name: &str,
 ) -> Result<Measurements, String> {
     let mut solo_proj = project.clone();
+    let start_frame = solo_proj
+        .tracks
+        .get(track_name)
+        .map(|t| first_clip_frame(&solo_proj, t))
+        .unwrap_or(0);
     for (name, track) in &mut solo_proj.tracks {
         track.solo = name == track_name;
         if name == track_name {
             track.mute = false;
         }
     }
-    measure_mix(&solo_proj, dir, MAX_TRACK_FRAMES)
+    let mut engine = Engine::prepare(&solo_proj, dir, None)?;
+    let dur = engine.duration();
+    let start = start_frame.min(dur);
+    let end = (start.saturating_add(MAX_TRACK_FRAMES)).min(dur);
+    Ok(Measurements::analyze_range(&mut engine, start, end))
 }
 
 fn strip_mix_breath(project: &mut Project) {
     for track in project.tracks.values_mut() {
-        track
-            .fx
-            .retain(|d| d.name.as_deref() != Some(MIX_BREATH_EQ));
+        track.fx.retain(|d| {
+            !matches!(
+                d.name.as_deref(),
+                Some(MIX_BREATH_EQ) | Some(MIX_BREATH_TRIM)
+            )
+        });
+        track.automation.retain(|k, _| {
+            let mut parts = k.split('.');
+            !matches!(
+                (parts.next(), parts.next()),
+                (Some("fx"), Some(MIX_BREATH_EQ) | Some(MIX_BREATH_TRIM))
+            )
+        });
     }
+}
+
+fn set_managed_trim(track: &mut Track, trim_db: f64) {
+    let clamped = round2(trim_db.clamp(-24.0, 0.0));
+    if clamped >= -0.05 {
+        return;
+    }
+    if let Some(existing) = track
+        .fx
+        .iter_mut()
+        .find(|d| d.name.as_deref() == Some(MIX_BREATH_TRIM))
+    {
+        let prev = match existing.params.get("makeup_db") {
+            Some(Setting::Number(v)) => *v,
+            _ => 0.0,
+        };
+        existing.params.insert(
+            "makeup_db".into(),
+            Setting::Number(round2((prev + clamped).clamp(-24.0, 0.0))),
+        );
+        return;
+    }
+    // Transparent zero-latency managed trim via compressor at ratio 1.0 so user faders stay untouched.
+    let mut trim = Device {
+        kind: "compressor".into(),
+        name: Some(MIX_BREATH_TRIM.into()),
+        ..Device::default()
+    };
+    trim.params
+        .insert("threshold_db".into(), Setting::Number(0.0));
+    trim.params.insert("ratio".into(), Setting::Number(1.0));
+    trim.params
+        .insert("makeup_db".into(), Setting::Number(clamped));
+    trim.params.insert("mix".into(), Setting::Number(1.0));
+    track.fx.push(trim);
 }
 
 /// Analyze and gently balance an entire `Project` in-place so every voice breathes.
 ///
-/// Idempotent: removes prior `mix_breath_eq` stages before recomputing, never alters notes,
-/// and validates the resulting project cleanly.
+/// Idempotent & atomic: recomputes managed `mix_breath_eq` and `mix_breath_trim` stages
+/// from the musician's authored baseline on a candidate copy, never alters notes or user faders,
+/// and validates before publishing.
 pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathReport, String> {
-    strip_mix_breath(project);
-    let before = measure_mix(project, dir, MAX_MIX_FRAMES)?;
+    let mut candidate = project.clone();
+    strip_mix_breath(&mut candidate);
+    let before = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
 
-    let audible_names: Vec<String> = project
+    let audible_names: Vec<String> = candidate
         .tracks
         .iter()
         .filter(|(_, t)| !t.mute && (!t.clips.is_empty() || t.instrument.is_some()))
@@ -185,8 +314,8 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
 
     let mut analyses = Vec::with_capacity(audible_names.len());
     for name in &audible_names {
-        let role = classify_track_role(name, &project.tracks[name]);
-        let m = measure_single_track(project, dir, name)?;
+        let role = classify_track_role(name, &candidate.tracks[name]);
+        let m = measure_single_track(&candidate, dir, name)?;
         if m.peak_dbfs.is_finite() && m.peak_dbfs > -70.0 {
             let shares = band_shares(&m);
             analyses.push(TrackBreathAnalysis {
@@ -257,22 +386,22 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
             eq.params.insert("bell2_q".into(), Setting::Number(1.3));
         }
 
-        if needs_eq && let Some(track) = project.tracks.get_mut(&info.name) {
+        if needs_eq && let Some(track) = candidate.tracks.get_mut(&info.name) {
             track.fx.push(eq);
             if !adjusted.contains(&info.name) {
                 adjusted.push(info.name.clone());
             }
         }
 
-        // 2. Give Lead breathing space if background beds crowd it.
+        // 2. Give Lead breathing space via non-compounding managed trim stage.
         if lead_lufs.is_finite()
             && matches!(info.role, TrackMixRole::Harmony | TrackMixRole::Foundation)
             && info.measurements.loudness_lufs.is_finite()
             && info.measurements.loudness_lufs > lead_lufs - 1.5
         {
             let diff = (info.measurements.loudness_lufs - (lead_lufs - 3.5)).clamp(1.2, 3.8);
-            if let Some(track) = project.tracks.get_mut(&info.name) {
-                track.gain_db = round2((track.gain_db - diff).clamp(-48.0, 12.0));
+            if let Some(track) = candidate.tracks.get_mut(&info.name) {
+                set_managed_trim(track, -diff);
                 tucked_beds += 1;
                 if !adjusted.contains(&info.name) {
                     adjusted.push(info.name.clone());
@@ -285,13 +414,13 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
     let centered_harmonies: Vec<String> = analyses
         .iter()
         .filter(|a| a.role == TrackMixRole::Harmony)
-        .filter(|a| project.tracks[&a.name].pan.abs() < 0.04)
+        .filter(|a| candidate.tracks[&a.name].pan.abs() < 0.04)
         .map(|a| a.name.clone())
         .collect();
     if centered_harmonies.len() >= 2 {
         let pans = [-0.24, 0.24, -0.34, 0.34, -0.18, 0.18];
         for (i, name) in centered_harmonies.iter().enumerate() {
-            if let Some(track) = project.tracks.get_mut(name) {
+            if let Some(track) = candidate.tracks.get_mut(name) {
                 track.pan = pans[i % pans.len()];
                 if !adjusted.contains(name) {
                     adjusted.push(name.clone());
@@ -323,25 +452,26 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
         ));
     }
 
-    // 4. Headroom safety check: keep summed true peak cleanly <= -2.0 dBTP.
-    let mut after = measure_mix(project, dir, MAX_MIX_FRAMES)?;
+    // 4. Headroom safety check: keep summed true peak cleanly <= -2.0 dBTP via managed trim.
+    let mut after = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
     if after.true_peak_db.is_finite() && after.true_peak_db > -2.0 {
         let trim = round2((after.true_peak_db + 2.5).clamp(0.5, 18.0));
         for info in &analyses {
-            if let Some(track) = project.tracks.get_mut(&info.name) {
-                track.gain_db = round2((track.gain_db - trim).clamp(-48.0, 12.0));
+            if let Some(track) = candidate.tracks.get_mut(&info.name) {
+                set_managed_trim(track, -trim);
                 if !adjusted.contains(&info.name) {
                     adjusted.push(info.name.clone());
                 }
             }
         }
-        after = measure_mix(project, dir, MAX_MIX_FRAMES)?;
+        after = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
         notes_nl.push(format!(
             "Alle sporen gelijkmatig {trim:.1} dB teruggenomen voor veilige ruimte zonder clippen."
         ));
     }
 
-    project.validate()?;
+    candidate.validate()?;
+    *project = candidate;
     Ok(MixBreathReport {
         before,
         after,
@@ -455,7 +585,7 @@ mod tests {
         assert!(p.tracks["snaar_bed"].pan.abs() > 0.15);
         assert_eq!(p.tracks["warme_bas"].pan, 0.0);
         for note in &report.notes_nl {
-            assert!(!note.contains('—'));
+            assert!(!note.contains('\u{2014}'));
         }
         // Idempotency: re-running keeps at most one mix_breath_eq per track.
         let _second = apply_mix_breath(&mut p, Path::new(".")).expect("idempotent");

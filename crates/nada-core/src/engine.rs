@@ -263,6 +263,9 @@ impl Mixer {
     fn muted(&self) -> bool {
         self.values[MixerSlot::mute as usize].target() != 0.
     }
+    fn gain_linear(&self) -> f32 {
+        self.values[MixerSlot::gain_db as usize].target() as f32
+    }
     fn solo(&self) -> bool {
         self.values[MixerSlot::solo as usize].target() != 0.
     }
@@ -380,8 +383,11 @@ struct Strip {
     tide_fx_warp: Vec<TideFxWarp>,
     bypassed: Vec<(bool, Gate)>,
     bypass_delay: Vec<DelayLine>,
-    detectors: Vec<Option<usize>>,
+    /// `(track_index, post_level_mute)` — `true` for managed `kamerband_adem` so muting the lead stops ducking.
+    detectors: Vec<Option<(usize, bool)>>,
     detector_pdc: Vec<DelayLine>,
+    /// When the final effect is the managed `ai_master_limiter`, run it post-fader so master gain cannot defeat the ceiling.
+    post_fader_last: bool,
     latency: usize,
     mixer: Mixer,
     depth: Option<TrackDepth>,
@@ -572,11 +578,16 @@ impl Strip {
         let detectors: Vec<_> = fx
             .iter()
             .map(|d| {
+                let post_level_mute = d.name.as_deref() == Some("kamerband_adem");
                 d.sidechain
                     .as_ref()
                     .and_then(|s| routing.project.order.iter().position(|name| name == s))
+                    .map(|idx| (idx, post_level_mute))
             })
             .collect();
+        let post_fader_last = fx
+            .last()
+            .is_some_and(|d| d.name.as_deref() == Some("ai_master_limiter"));
         let mut bypass_delay = Vec::with_capacity(effects.len());
         let mut detector_pdc = Vec::with_capacity(effects.len());
         let mut acc_latency = 0usize;
@@ -671,6 +682,7 @@ impl Strip {
             bypass_delay,
             detectors,
             detector_pdc,
+            post_fader_last,
             latency: acc_latency,
             mixer,
             depth: None,
@@ -779,109 +791,156 @@ impl Strip {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn run_effect_at(
+        &mut self,
+        idx: usize,
+        frame: Frame,
+        tempo: f64,
+        dry: &[Frame],
+        audible_dry: &[Frame],
+        chaos: Option<f64>,
+        warp: f64,
+        min_gr_db: &mut f32,
+    ) -> Frame {
+        let fx = &mut self.effects[idx];
+        let fx_warp = &self.tide_fx_warp[idx];
+        let detector = self.detectors[idx];
+        let det_delay = &mut self.detector_pdc[idx];
+        let (bypassed, gate) = &mut self.bypassed[idx];
+        let dry_delay = &mut self.bypass_delay[idx];
+
+        fx.tick();
+        let wet = gate.next(!*bypassed);
+        let delayed_dry = dry_delay.process(frame);
+        let aligned_det = detector.map(|(i, post_level_mute)| {
+            let sig = if post_level_mute {
+                audible_dry[i]
+            } else {
+                dry[i]
+            };
+            det_delay.process(sig)
+        });
+        let processed = if let Some(c) = chaos
+            && !matches!(*fx_warp, TideFxWarp::None)
+        {
+            let mut eff_vals = [0.0f64; 32];
+            let n = fx.values.len().min(eff_vals.len());
+            let w = warp.clamp(0.0, 1.0);
+            let params: &[f64] = match *fx_warp {
+                TideFxWarp::ExperimentalMix(slot) if slot < n => {
+                    eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                    eff_vals[slot] = (eff_vals[slot] * c.powf(1.15)).clamp(0.0, 1.0);
+                    &eff_vals[..n]
+                }
+                TideFxWarp::NeuralAmp {
+                    morph,
+                    mutate,
+                    feedback,
+                } if w > 0.0 && morph < n && mutate < n && feedback < n => {
+                    eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                    let lift = w * c * c;
+                    eff_vals[morph] =
+                        (eff_vals[morph] + (1.0 - eff_vals[morph]) * 0.55 * w * c).clamp(0.0, 1.0);
+                    eff_vals[mutate] = (eff_vals[mutate] + 0.32 * lift).clamp(0.0, 1.0);
+                    eff_vals[feedback] = (eff_vals[feedback] + 0.18 * lift).clamp(0.0, 0.85);
+                    &eff_vals[..n]
+                }
+                TideFxWarp::Reverb { shimmer, mod_depth }
+                    if w > 0.0 && shimmer < n && mod_depth < n =>
+                {
+                    eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                    eff_vals[shimmer] = (eff_vals[shimmer] + 0.35 * w * c * c).clamp(0.0, 1.0);
+                    eff_vals[mod_depth] =
+                        (eff_vals[mod_depth] * (0.75 + 0.65 * w * c)).clamp(0.0, 2.0);
+                    &eff_vals[..n]
+                }
+                TideFxWarp::Delay { feedback, mix } if w > 0.0 && feedback < n && mix < n => {
+                    eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                    eff_vals[feedback] = (eff_vals[feedback] + 0.22 * w * c).clamp(0.0, 0.90);
+                    eff_vals[mix] = (eff_vals[mix] * (0.70 + 0.65 * c)).clamp(0.0, 1.0);
+                    &eff_vals[..n]
+                }
+                TideFxWarp::Modulation { depth, mix } if w > 0.0 && depth < n && mix < n => {
+                    eff_vals[..n].copy_from_slice(&fx.values[..n]);
+                    eff_vals[depth] = (eff_vals[depth] + 0.35 * w * c).clamp(0.0, 1.0);
+                    eff_vals[mix] = (eff_vals[mix] * (0.45 + 0.85 * c)).clamp(0.0, 1.0);
+                    &eff_vals[..n]
+                }
+                _ => &fx.values,
+            };
+            fx.dsp.process(frame, params, tempo, aligned_det)
+        } else {
+            fx.dsp.process(frame, &fx.values, tempo, aligned_det)
+        };
+        if wet > 0.0
+            && let Some(gr) = fx.dsp.gain_reduction_db()
+        {
+            *min_gr_db = (*min_gr_db).min(gr);
+        }
+        debug_assert!(
+            processed.into_iter().all(f32::is_finite),
+            "{} produced a non-finite frame: {processed:?}",
+            fx.spec.name
+        );
+        let processed = sanitize_frame(processed);
+        if wet == 1. {
+            processed
+        } else if wet != 0. {
+            sanitize_frame(crate::dsp::mix(delayed_dry, processed, wet))
+        } else {
+            delayed_dry
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn process(
         &mut self,
         mut frame: Frame,
         tempo: f64,
         dry: &[Frame],
+        audible_dry: &[Frame],
         audible: bool,
         chaos: Option<f64>,
         warp: f64,
     ) -> (Frame, f32) {
         frame = sanitize_frame(frame);
         let mut min_gr_db = 0.0f32;
-        for (((((fx, fx_warp), detector), det_delay), (bypassed, gate)), dry_delay) in self
-            .effects
-            .iter_mut()
-            .zip(&self.tide_fx_warp)
-            .zip(&self.detectors)
-            .zip(&mut self.detector_pdc)
-            .zip(&mut self.bypassed)
-            .zip(&mut self.bypass_delay)
-        {
-            fx.tick();
-            let wet = gate.next(!*bypassed);
-            let delayed_dry = dry_delay.process(frame);
-            let aligned_det = detector.map(|i| det_delay.process(dry[i]));
-            // Keep the delay lines and envelopes current while bypassed.
-            // Avoid zeroing [0.0f64; 32] on the stack when chaos is inactive or FX has no tide warp.
-            let processed = if let Some(c) = chaos
-                && !matches!(*fx_warp, TideFxWarp::None)
-            {
-                let mut eff_vals = [0.0f64; 32];
-                let n = fx.values.len().min(eff_vals.len());
-                let w = warp.clamp(0.0, 1.0);
-                let params: &[f64] = match *fx_warp {
-                    TideFxWarp::ExperimentalMix(slot) if slot < n => {
-                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                        eff_vals[slot] = (eff_vals[slot] * c.powf(1.15)).clamp(0.0, 1.0);
-                        &eff_vals[..n]
-                    }
-                    TideFxWarp::NeuralAmp {
-                        morph,
-                        mutate,
-                        feedback,
-                    } if w > 0.0 && morph < n && mutate < n && feedback < n => {
-                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                        let lift = w * c * c;
-                        eff_vals[morph] = (eff_vals[morph]
-                            + (1.0 - eff_vals[morph]) * 0.55 * w * c)
-                            .clamp(0.0, 1.0);
-                        eff_vals[mutate] = (eff_vals[mutate] + 0.32 * lift).clamp(0.0, 1.0);
-                        eff_vals[feedback] = (eff_vals[feedback] + 0.18 * lift).clamp(0.0, 0.85);
-                        &eff_vals[..n]
-                    }
-                    TideFxWarp::Reverb { shimmer, mod_depth }
-                        if w > 0.0 && shimmer < n && mod_depth < n =>
-                    {
-                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                        eff_vals[shimmer] = (eff_vals[shimmer] + 0.35 * w * c * c).clamp(0.0, 1.0);
-                        eff_vals[mod_depth] =
-                            (eff_vals[mod_depth] * (0.75 + 0.65 * w * c)).clamp(0.0, 2.0);
-                        &eff_vals[..n]
-                    }
-                    TideFxWarp::Delay { feedback, mix } if w > 0.0 && feedback < n && mix < n => {
-                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                        eff_vals[feedback] = (eff_vals[feedback] + 0.22 * w * c).clamp(0.0, 0.90);
-                        eff_vals[mix] = (eff_vals[mix] * (0.70 + 0.65 * c)).clamp(0.0, 1.0);
-                        &eff_vals[..n]
-                    }
-                    TideFxWarp::Modulation { depth, mix } if w > 0.0 && depth < n && mix < n => {
-                        eff_vals[..n].copy_from_slice(&fx.values[..n]);
-                        eff_vals[depth] = (eff_vals[depth] + 0.35 * w * c).clamp(0.0, 1.0);
-                        eff_vals[mix] = (eff_vals[mix] * (0.45 + 0.85 * c)).clamp(0.0, 1.0);
-                        &eff_vals[..n]
-                    }
-                    _ => &fx.values,
-                };
-                fx.dsp.process(frame, params, tempo, aligned_det)
-            } else {
-                fx.dsp.process(frame, &fx.values, tempo, aligned_det)
-            };
-            if wet > 0.0
-                && let Some(gr) = fx.dsp.gain_reduction_db()
-            {
-                min_gr_db = min_gr_db.min(gr);
-            }
-            debug_assert!(
-                processed.into_iter().all(f32::is_finite),
-                "{} produced a non-finite frame: {processed:?}",
-                fx.spec.name
+        let total = self.effects.len();
+        let pre_count = if self.post_fader_last && total > 0 {
+            total - 1
+        } else {
+            total
+        };
+        for idx in 0..pre_count {
+            frame = self.run_effect_at(
+                idx,
+                frame,
+                tempo,
+                dry,
+                audible_dry,
+                chaos,
+                warp,
+                &mut min_gr_db,
             );
-            let processed = sanitize_frame(processed);
-            if wet == 1. {
-                frame = processed;
-            } else if wet != 0. {
-                frame = sanitize_frame(crate::dsp::mix(delayed_dry, processed, wet));
-            } else {
-                frame = delayed_dry;
-            }
         }
         self.initialized = true;
         if let Some(depth) = &mut self.depth {
             frame = depth.process(frame);
         }
-        (self.mixer.process(frame, audible), min_gr_db)
+        frame = self.mixer.process(frame, audible);
+        if self.post_fader_last && total > 0 {
+            frame = self.run_effect_at(
+                total - 1,
+                frame,
+                tempo,
+                dry,
+                audible_dry,
+                chaos,
+                warp,
+                &mut min_gr_db,
+            );
+        }
+        (frame, min_gr_db)
     }
 }
 
@@ -1195,6 +1254,10 @@ impl Source {
             }
         }
         audio.sort_by_key(|c| c.start);
+        let is_percussion = track
+            .instrument
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind.as_str(), "kit" | "drums" | "kala"));
         Ok(Self {
             strip: Strip::track(track, routing)?,
             active: Vec::with_capacity(audio.len()),
@@ -1204,7 +1267,9 @@ impl Source {
             next_clip: 0,
             clip_cut: Default::default(),
             last_pitch: None,
-            shruti_follow: track.shruti_follow.unwrap_or(1.0) as f32,
+            shruti_follow: track
+                .shruti_follow
+                .unwrap_or(if is_percussion { 0.0 } else { 1.0 }) as f32,
         })
     }
 
@@ -1484,6 +1549,7 @@ pub struct Engine {
     duration: u64,
     stem: Option<usize>,
     dry: Vec<Frame>,
+    audible_dry: Vec<Frame>,
     track_names: Vec<String>,
     peaks: Vec<Frame>,
     rms_sq: Vec<[f64; 2]>,
@@ -1669,6 +1735,7 @@ impl Engine {
             range_stopped: false,
             panic_idle: false,
             dry: vec![[0.; 2]; track_count],
+            audible_dry: vec![[0.; 2]; track_count],
             peaks: vec![[0.; 2]; track_count],
             rms_sq: vec![[0.; 2]; track_count],
             gr_db: vec![0.; track_count],
@@ -2178,10 +2245,11 @@ impl Engine {
         let return_solo = self.returns.iter().any(|b| b.mixer.solo());
         self.inputs.fill([0.; 2]);
         let mut direct_mix = [0.; 2];
-        for ((source, dry), &chaos) in self
+        for (((source, dry), audible_dry), &chaos) in self
             .sources
             .iter_mut()
             .zip(&mut self.dry)
+            .zip(&mut self.audible_dry)
             .zip(&self.source_chaos)
         {
             *dry = sanitize_frame(source.sample(
@@ -2196,6 +2264,11 @@ impl Engine {
                 self.warp,
                 &self.shruti,
             ));
+            *audible_dry = if source.strip.mixer.muted() {
+                [0.; 2]
+            } else {
+                scale_frame(*dry, source.strip.mixer.gain_linear())
+            };
         }
         for (i, ((source, pdc), &chaos)) in self
             .sources
@@ -2206,10 +2279,15 @@ impl Engine {
         {
             // Keep non-muted donor tracks audible through post-FX so Field Cross-Warp & Cadence
             // Gravity hear real donors during Solo and Stems export; solo/stem gating happens right after!
-            let (raw_sig, gr) =
-                source
-                    .strip
-                    .process(self.dry[i], self.tempo, &self.dry, true, chaos, self.warp);
+            let (raw_sig, gr) = source.strip.process(
+                self.dry[i],
+                self.tempo,
+                &self.dry,
+                &self.audible_dry,
+                true,
+                chaos,
+                self.warp,
+            );
             self.post_signals[i] = pdc.process(raw_sig);
             if meter {
                 self.gr_db[i] = self.gr_db[i].min(gr);
@@ -2250,6 +2328,7 @@ impl Engine {
                 *input,
                 self.tempo,
                 &self.dry,
+                &self.audible_dry,
                 audible,
                 return_chaos,
                 self.warp,
@@ -2262,9 +2341,15 @@ impl Engine {
             }
             add(&mut mix, signal);
         }
-        let (raw_out, master_gr) = self
-            .master
-            .process(mix, self.tempo, &self.dry, true, None, 0.0);
+        let (raw_out, master_gr) = self.master.process(
+            mix,
+            self.tempo,
+            &self.dry,
+            &self.audible_dry,
+            true,
+            None,
+            0.0,
+        );
         let out = sanitize_frame(raw_out);
         // Feed the live finished mix into the self-listening 12-neuron Echo-State Attractor.
         if running {

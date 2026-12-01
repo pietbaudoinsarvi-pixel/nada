@@ -18,9 +18,9 @@ const AI_MASTER_STAGES: [&str; 5] = [
     "ai_master_width",
     "ai_master_limiter",
 ];
-/// Analyze up to 45 seconds so AI Master finishes quickly in the Studio UI even on
-/// dense multi-track Chimera + Kala + NeuralAmp arrangements.
-const MAX_ANALYZE_FRAMES: u64 = SAMPLE_RATE as u64 * 45;
+/// Analyze up to 36 seconds directly; on longer arrangements sample both opening and mid-climax windows.
+const MAX_ANALYZE_FRAMES: u64 = SAMPLE_RATE as u64 * 36;
+const CLIMAX_WINDOW_FRAMES: u64 = SAMPLE_RATE as u64 * 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MasterStyle {
@@ -48,19 +48,19 @@ impl MasterStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Streaming => "Streaming",
-            Self::Club => "Club / Loud",
-            Self::Vinyl => "Warm Vinyl",
-            Self::Cinema => "Cinema / Stillness",
+            Self::Streaming => "Online uitgave",
+            Self::Club => "Luide clubmix",
+            Self::Vinyl => "Warme plaat",
+            Self::Cinema => "Film met veel dynamiek",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Streaming => "−14 LUFS · balanced clarity",
-            Self::Club => "−9.5 LUFS · punchy glue",
-            Self::Vinyl => "−13.5 LUFS · analog warmth",
-            Self::Cinema => "−16.5 LUFS · wide dynamics",
+            Self::Streaming => "−14 LUFS · helder in balans",
+            Self::Club => "−9,5 LUFS · krachtige druk",
+            Self::Vinyl => "−13,5 LUFS · warme afronding",
+            Self::Cinema => "−16,5 LUFS · ruime dynamiek",
         }
     }
 
@@ -93,7 +93,7 @@ pub struct MasterReport {
 impl MasterReport {
     pub fn summary(&self) -> String {
         format!(
-            "AI Master ({}): {:.1} → {:.1} LUFS · True peak {:.1} dBTP · Width {:.0}% → {:.0}% · {}",
+            "Eindmix ({}): {:.1} -> {:.1} LUFS · Piek {:.1} dBTP · Breedte {:.0}% -> {:.0}% · {}",
             self.style.label(),
             self.before.loudness_lufs,
             self.after.loudness_lufs,
@@ -111,8 +111,54 @@ fn round2(v: f64) -> f64 {
 
 fn analyze_project(project: &Project, dir: &Path) -> Result<Measurements, String> {
     let mut engine = Engine::prepare(project, dir, None)?;
-    let end = engine.duration().min(MAX_ANALYZE_FRAMES);
-    Ok(Measurements::analyze_range(&mut engine, 0, end))
+    let dur = engine.duration();
+    if dur <= MAX_ANALYZE_FRAMES {
+        return Ok(Measurements::analyze_range(&mut engine, 0, dur));
+    }
+    let first_end = (MAX_ANALYZE_FRAMES - CLIMAX_WINDOW_FRAMES).min(dur);
+    let first = Measurements::analyze_range(&mut engine, 0, first_end);
+    let mid_start = ((dur.saturating_sub(CLIMAX_WINDOW_FRAMES)) / 2).max(first_end);
+    let mid_end = (mid_start.saturating_add(CLIMAX_WINDOW_FRAMES)).min(dur);
+    if mid_end <= mid_start + SAMPLE_RATE as u64 / 2 {
+        return Ok(first);
+    }
+    let mut engine2 = Engine::prepare(project, dir, None)?;
+    let second = Measurements::analyze_range(&mut engine2, mid_start, mid_end);
+    let loudness_lufs = match (
+        first.loudness_lufs.is_finite(),
+        second.loudness_lufs.is_finite(),
+    ) {
+        (true, true) => {
+            10.0 * (0.5
+                * (10.0_f64.powf(first.loudness_lufs / 10.0)
+                    + 10.0_f64.powf(second.loudness_lufs / 10.0)))
+            .log10()
+        }
+        (true, false) => first.loudness_lufs,
+        (false, true) => second.loudness_lufs,
+        (false, false) => f64::NEG_INFINITY,
+    };
+    let mut band_power_dbfs = [f64::NEG_INFINITY; 4];
+    for (i, band) in band_power_dbfs.iter_mut().enumerate() {
+        let a = first.band_power_dbfs[i];
+        let b = second.band_power_dbfs[i];
+        *band = match (a.is_finite(), b.is_finite()) {
+            (true, true) => {
+                10.0 * (0.5 * (10.0_f64.powf(a / 10.0) + 10.0_f64.powf(b / 10.0))).log10()
+            }
+            (true, false) => a,
+            (false, true) => b,
+            (false, false) => f64::NEG_INFINITY,
+        };
+    }
+    Ok(Measurements {
+        loudness_lufs,
+        peak_dbfs: first.peak_dbfs.max(second.peak_dbfs),
+        true_peak_db: first.true_peak_db.max(second.true_peak_db),
+        crest_db: first.crest_db.max(second.crest_db),
+        width_percent: 0.5 * (first.width_percent + second.width_percent),
+        band_power_dbfs,
+    })
 }
 
 fn strip_ai_master(project: &mut Project) {
@@ -184,7 +230,7 @@ fn build_chain(
     };
     if high_db.abs() >= 0.4 || low_mid_db.abs() >= 0.4 {
         notes.push(format!(
-            "EQ low-mid {:+.1} dB / air {:+.1} dB",
+            "Toonbalans laag-midden {:+.1} dB / lucht {:+.1} dB",
             low_mid_db, high_db
         ));
     }
@@ -267,7 +313,7 @@ fn build_chain(
         ..Device::default()
     };
     notes.push(format!(
-        "Width {:.0}% · mono < {:.0} Hz",
+        "Breedte {:.0}% · bas mono < {:.0} Hz",
         target_width * 100.0,
         mono_below_hz
     ));
@@ -290,7 +336,7 @@ fn build_chain(
         ]),
         ..Device::default()
     };
-    notes.push(format!("{:.1} dBTP ceiling", style.ceiling_db()));
+    notes.push(format!("Piekplafond {:.1} dBTP", style.ceiling_db()));
 
     (vec![eq, glue, color, width, limiter], notes)
 }
@@ -309,7 +355,7 @@ pub fn auto_master(
 
     let before = analyze_project(&base, dir)?;
     if !before.loudness_lufs.is_finite() {
-        return Err("The piece is silent — add notes or audio before running AI Master.".into());
+        return Err("Je stuk is nog stil. Voeg eerst noten of geluid toe voor je eindmix.".into());
     }
 
     let target = style.target_lufs();
@@ -409,7 +455,7 @@ notes = """
     fn silent_project_refuses_mastering_cleanly() {
         let err =
             auto_master(&Project::default(), Path::new("."), MasterStyle::Streaming).unwrap_err();
-        assert!(err.contains("silent"), "{err}");
+        assert!(err.contains("stil") && !err.contains('\u{2014}'), "{err}");
     }
 
     #[test]

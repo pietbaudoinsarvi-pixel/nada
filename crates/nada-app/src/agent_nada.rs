@@ -95,6 +95,7 @@ struct AgentJob {
     phase: AgentPhase,
     provider: AssistantProvider,
     from_sketch: bool,
+    refining_from: Option<String>,
 }
 
 pub(super) struct AgentNada {
@@ -469,21 +470,22 @@ impl Studio {
             ctx.request_repaint();
             return true;
         }
-        let mut studio = self.agent_studio_context();
-        if self.hear_after
-            && let Some(change) = &self.pending_change
-            && let Ok(project) = Project::parse(&change.proposed_text)
-        {
-            studio.tuning = project.tuning;
-            studio.raga = project.raga;
-            studio.ascent = project.ascent;
-            studio.tanpura_active =
-                self.grondtoon_active() || project.tanpura.is_some_and(|ground| ground.enabled);
-        }
-        let project = self.doc.as_ref().map_or_else(
-            || AskProject::Sketch(Box::new(self.obsidian.project())),
-            |doc| AskProject::Open(doc.dir.clone()),
-        );
+        let draft = self.pending_change.as_ref().filter(|_| self.hear_after);
+        let project = match (&self.doc, draft) {
+            (Some(doc), Some(change)) if doc.dir == change.dir => {
+                AskProject::Refine(change.clone())
+            }
+            (Some(doc), _) => AskProject::Open(doc.dir.clone()),
+            (None, _) => AskProject::Sketch(Box::new(self.obsidian.project())),
+        };
+        let (refining_from, proposal) = match &project {
+            AskProject::Refine(change) => (
+                Some(change.proposed_text.clone()),
+                Project::parse(&change.proposed_text).ok(),
+            ),
+            _ => (None, None),
+        };
+        let studio = self.agent_studio_context(proposal.as_ref());
         let cancel = Arc::new(AtomicBool::new(false));
         let request = cloud::Request {
             project,
@@ -512,6 +514,7 @@ impl Studio {
             started_at: Instant::now(),
             phase: AgentPhase::Reading,
             from_sketch: self.doc.is_none(),
+            refining_from,
         });
         ctx.request_repaint();
         true
@@ -527,12 +530,12 @@ impl Studio {
         cloud::ask(ctx.clone(), request)
     }
 
-    fn agent_studio_context(&self) -> StudioContext {
+    fn agent_studio_context(&self, proposal: Option<&Project>) -> StudioContext {
         let mut context = self
             .doc
             .as_ref()
             .map_or_else(StudioContext::default, |doc| {
-                self.studio_project_context(doc)
+                self.studio_project_context(proposal.unwrap_or(&doc.project))
             });
         let surface = if self.stillness {
             "Stillness"
@@ -612,6 +615,11 @@ impl Studio {
                 }
                 cloud::Reply::Done(reply) => {
                     let from_sketch = job.from_sketch;
+                    let stale = job.refining_from.as_ref().is_some_and(|text| {
+                        self.pending_change
+                            .as_ref()
+                            .is_none_or(|change| change.proposed_text != *text)
+                    });
                     self.agent_nada.job = None;
                     match reply {
                         Ok(completed) => {
@@ -654,7 +662,16 @@ impl Studio {
                             if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
                                 self.save_agent_chat(&dir);
                             }
+                            if stale {
+                                if let Some(change) = outcome.pending.take() {
+                                    change.discard();
+                                }
+                                outcome.studio_actions.clear();
+                            }
                             self.finish_agent_outcome(ctx, outcome);
+                            if stale && let Some(turn) = self.agent_nada.messages.last_mut() {
+                                turn.result = "Het voorstel is intussen gewijzigd.".into();
+                            }
                             if let Some(turn) = self.agent_nada.messages.last_mut() {
                                 turn.start_proposal = proposal;
                             }
@@ -666,7 +683,7 @@ impl Studio {
                                 .last()
                                 .map(|turn| turn.prompt.clone())
                             {
-                                let local = (!from_sketch)
+                                let local = (!from_sketch && !stale)
                                     .then(|| {
                                         self.apply_offline_studio_fallback(ctx, &prompt, &error)
                                     })
@@ -801,22 +818,25 @@ impl Studio {
                         &turn.answer
                     });
                 if !parsed.text.is_empty() {
-                    ui.label(RichText::new(parsed.text).color(BONE));
+                    ui.label(RichText::new(display_nl::plain_text(&parsed.text)).color(BONE));
                 }
                 if !streaming && (!parsed.options.is_empty() || !parsed.actions.is_empty()) {
                     let usable = !busy && turn.error.is_none() && !turn.stopped;
                     ui.horizontal_wrapped(|ui| {
                         for option in parsed.options {
                             if ui
-                                .add_enabled(usable, chip(&option.label))
-                                .on_hover_text(&option.prompt)
+                                .add_enabled(usable, chip(&display_nl::plain_text(&option.label)))
+                                .on_hover_text(display_nl::plain_text(&option.prompt))
                                 .clicked()
                             {
                                 prompt = Some(option.prompt);
                             }
                         }
                         for proposal in parsed.actions {
-                            if ui.add_enabled(usable, chip(&proposal.label)).clicked() {
+                            if ui
+                                .add_enabled(usable, chip(&display_nl::plain_text(&proposal.label)))
+                                .clicked()
+                            {
                                 action = Some(proposal.action);
                             }
                         }
@@ -825,14 +845,14 @@ impl Studio {
                 if !streaming && let Some(error) = &turn.error {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(small(error_label(error)).color(GOLD))
-                            .on_hover_text(error);
+                            .on_hover_text(display_nl::plain_text(error));
                         settings |= ui.keycap("Instellingen openen").clicked();
                     });
                 }
                 if !streaming && turn.stopped {
                     ui.label(small("Verzoek gestopt"));
                 } else if !streaming && !turn.result.is_empty() {
-                    ui.label(small(&turn.result).color(GOLD));
+                    ui.label(small(display_nl::plain_text(&turn.result)).color(GOLD));
                 }
             });
             paint_brushed_surface(ui, card.response.rect, 8., 0.65, false);
@@ -983,12 +1003,12 @@ impl Studio {
                     }
                     if !turn.thinking.is_empty() {
                         if streaming {
-                            ui.label(small(turn.thinking.replace('\u{2014}', " · ")));
+                            ui.label(small(display_nl::plain_text(&turn.thinking)));
                         } else {
                             egui::CollapsingHeader::new(small("Gedachten"))
                                 .id_salt(index)
                                 .show(ui, |ui| {
-                                    ui.label(small(turn.thinking.replace('\u{2014}', " · ")));
+                                    ui.label(small(display_nl::plain_text(&turn.thinking)));
                                 });
                         }
                     }
@@ -999,7 +1019,7 @@ impl Studio {
                             &turn.answer
                         });
                     if !parsed.text.is_empty() {
-                        ui.label(RichText::new(parsed.text).color(BONE));
+                        ui.label(RichText::new(display_nl::plain_text(&parsed.text)).color(BONE));
                     }
                     let usable = !busy && turn.error.is_none() && !turn.stopped;
                     if self.doc.is_none()
@@ -1015,15 +1035,15 @@ impl Studio {
                         ui.horizontal_wrapped(|ui| {
                             for option in parsed.options {
                                 if ui
-                                    .add_enabled(usable, chip(&option.label))
-                                    .on_hover_text(&option.prompt)
+                                    .add_enabled(usable, chip(&display_nl::plain_text(&option.label)))
+                                    .on_hover_text(display_nl::plain_text(&option.prompt))
                                     .clicked()
                                 {
                                     send = Some(option.prompt);
                                 }
                             }
                             for proposal in parsed.actions {
-                                if ui.add_enabled(usable, chip(&proposal.label)).clicked() {
+                                if ui.add_enabled(usable, chip(&display_nl::plain_text(&proposal.label))).clicked() {
                                     run = Some(proposal.action);
                                 }
                             }
@@ -1037,14 +1057,14 @@ impl Studio {
                             .inner_margin(8)
                             .show(ui, |ui| {
                                 ui.label(RichText::new(error_label(error)).color(GOLD))
-                                    .on_hover_text(error);
+                                    .on_hover_text(display_nl::plain_text(error));
                                 settings |= ui.link("Instellingen openen").clicked();
                             });
                     }
                     if turn.stopped {
                         ui.label(small("Verzoek gestopt"));
                     } else if !turn.result.is_empty() {
-                        ui.label(small(&turn.result));
+                        ui.label(small(display_nl::plain_text(&turn.result)));
                     }
                     if let Some(cost) = &turn.cost {
                         ui.label(small(cost));
@@ -1127,7 +1147,7 @@ impl Studio {
 
     fn agent_composer(&mut self, ui: &mut Ui, guide: bool, compact: bool) {
         let ctx = ui.ctx().clone();
-        let studio = self.agent_studio_context();
+        let studio = self.agent_studio_context(None);
         let detail = {
             studio
                 .hovered_title

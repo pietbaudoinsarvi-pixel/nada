@@ -379,7 +379,7 @@ pub fn inline_gain_drag(ui: &mut Ui, gain_db: f32) -> DragEdit {
     );
     response
         .on_hover_cursor(CursorIcon::ResizeHorizontal)
-        .on_hover_text("Gain · drag, Shift for fine, double-click for 0 dB");
+        .on_hover_text("Niveau · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB");
     edit
 }
 
@@ -397,7 +397,7 @@ pub fn inline_pan_knob(ui: &mut Ui, pan: f32) -> DragEdit {
     response
         .on_hover_cursor(CursorIcon::ResizeVertical)
         .on_hover_text(format!(
-            "Pan {} · drag, Shift for fine, double-click to centre",
+            "Links/rechts {} · sleep, houd Shift vast voor fijnregeling, dubbelklik voor midden",
             pan_text(shown)
         ));
     edit
@@ -462,7 +462,7 @@ pub(crate) fn draw_mixer_with_info(
                 for name in &returns {
                     console.strip(ui, &Channel::Return((*name).clone()), FAINT, STRIP_WIDTH);
                 }
-                if add_column(ui, "+ Return", height) {
+                if add_column(ui, "+ Retour", height) {
                     console.actions.push(MixerAction::AddReturn);
                 }
                 divider(ui, height);
@@ -573,11 +573,13 @@ impl Console<'_> {
         let name = ui.put(
             name_row,
             egui::Label::new(
-                strong(channel.name(), 13.).color(if *channel == Channel::Master {
-                    GOLD
-                } else {
-                    BONE
-                }),
+                strong(crate::display_nl::human_label(channel.name()), 13.).color(
+                    if *channel == Channel::Master {
+                        GOLD
+                    } else {
+                        BONE
+                    },
+                ),
             )
             .truncate()
             .sense(Sense::click()),
@@ -593,9 +595,8 @@ impl Console<'_> {
         let badge = match channel {
             Channel::Track(_) => channel
                 .track(self.project)
-                .and_then(|t| t.instrument.as_ref())
-                .map_or("Audio", |d| d.kind.as_str()),
-            Channel::Return(_) => "Return",
+                .map_or("Audio", crate::display_nl::instrument_badge),
+            Channel::Return(_) => "Retour",
             Channel::Master => "Uitvoer",
         };
         p.text(
@@ -631,11 +632,13 @@ impl Console<'_> {
         );
         self.info(
             &response,
-            "Pan",
+            "Links/rechts",
             "Geef het spoor meer plek links of rechts in het stereobeeld.",
             Some("Shift voor fijnregeling. Dubbelklik voor midden."),
         );
-        response.on_hover_text("Pan · drag, Shift for fine, double-click to centre");
+        response.on_hover_text(
+            "Links/rechts · sleep, houd Shift vast voor fijnregeling, dubbelklik voor midden",
+        );
         match edit {
             DragEdit::Preview(v) => self
                 .actions
@@ -714,7 +717,9 @@ impl Console<'_> {
             Stroke::new(1.5_f32, if active { GOLD } else { BONE }),
         );
         self.info(&response, "Fader", "Bepaal hoeveel van dit spoor je in de mix hoort. Zet belangrijke gebaren iets naar voren.", Some("Shift voor fijnregeling. Dubbelklik voor 0 dB."));
-        response.on_hover_text("Level · drag, Shift for fine, double-click for 0 dB");
+        response.on_hover_text(
+            "Niveau · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB",
+        );
         match edit {
             DragEdit::Preview(v) => self
                 .actions
@@ -766,12 +771,12 @@ impl Console<'_> {
             p.galley(label_top, galley, color);
             self.info(
                 &response,
-                "Send",
+                "Naar effect",
                 "Stuur een deel van dit spoor naar een gedeeld effect, zoals een ruimte of echo.",
                 Some("Shift voor fijnregeling."),
             );
             response.on_hover_text(format!(
-                "Send to {to} · {} · drag, Shift for fine, double-click for 0 dB",
+                "Stuur naar {to} · {} · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB",
                 gain_text(shown)
             ));
             let (track, to) = (track.to_owned(), (*to).clone());
@@ -786,11 +791,11 @@ impl Console<'_> {
     fn buttons(&mut self, ui: &mut Ui, row: Rect, channel: &Channel, mute: bool, solo: bool) {
         let armed = matches!(channel, Channel::Track(name) if self.armed == Some(name.as_str()));
         let all = [
-            ("M", "Mute", mute, MixerAction::ToggleMute(channel.clone())),
+            ("M", "Demp", mute, MixerAction::ToggleMute(channel.clone())),
             ("S", "Solo", solo, MixerAction::ToggleSolo(channel.clone())),
             (
                 "R",
-                "Arm this track",
+                "Neem op dit spoor op",
                 armed,
                 MixerAction::ToggleArm(channel.name().into()),
             ),
@@ -885,11 +890,11 @@ impl Console<'_> {
         }
         let loudest = |sides: [f32; 2]| level_db(sides[0].max(sides[1]));
         response.on_hover_text(format!(
-            "Peak {:.1} dBFS · RMS {:.1} dBFS{}",
+            "Piek {:.1} dBFS · RMS {:.1} dBFS{}",
             loudest(level.hold),
             loudest(level.rms),
             if level.clipped {
-                " · clipped, click to clear"
+                " · overstuurd · klik om het lampje te wissen"
             } else {
                 ""
             }

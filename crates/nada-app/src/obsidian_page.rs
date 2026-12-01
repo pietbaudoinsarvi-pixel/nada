@@ -16,7 +16,8 @@ pub(crate) struct ObsidianState {
     preview: StartPreview,
     pub(crate) felt_state: Option<AscentLevel>,
     pub(crate) pending_image: Option<PathBuf>,
-    creating: bool,
+    pub(super) creating: bool,
+    pub(super) has_sketch: bool,
 }
 
 impl ObsidianState {
@@ -235,7 +236,9 @@ impl Studio {
                             .color(MUTED),
                     );
                     ui.add_space(if short { 12. } else { 22. });
-                    self.start_felt_states(ui, width);
+                    ui.add_enabled_ui(!self.obsidian.creating, |ui| {
+                        self.start_felt_states(ui, width);
+                    });
                     ui.add_space(if short { 9. } else { 20. });
                     ui.allocate_ui_with_layout(
                         vec2(width, 0.),
@@ -248,6 +251,13 @@ impl Studio {
                                     for ((mode, glyph, title, description, action), text) in
                                         START_MODES.into_iter().zip(&descriptions)
                                     {
+                                        let carry_sound =
+                                            self.obsidian.has_sketch && mode != MainMode::Kweek;
+                                        let action = if carry_sound {
+                                            "Verder met deze klank →"
+                                        } else {
+                                            action
+                                        };
                                         let response = start_mode_card(
                                             ui,
                                             card_width,
@@ -257,7 +267,12 @@ impl Studio {
                                             text,
                                             action,
                                         );
-                                        self.note_hover(&response, title, description, None);
+                                        self.note_hover(
+                                            &response,
+                                            title,
+                                            description,
+                                            carry_sound.then_some("Verder met deze klank"),
+                                        );
                                         if response.clicked() {
                                             self.open_start_mode(mode);
                                         }
@@ -352,7 +367,7 @@ impl Studio {
                                 MUTED,
                             );
                             if response.on_hover_text(level.subtitle_nl()).clicked() {
-                                self.obsidian.felt_state = Some(level);
+                                self.surprise_start(level);
                             }
                         }
                     });
@@ -396,7 +411,12 @@ impl Studio {
                 return;
             }
         };
-        self.launch_story(Box::new(self.start_seed_project()), launch, None);
+        let project = if self.obsidian.has_sketch {
+            self.obsidian.project()
+        } else {
+            self.start_seed_project()
+        };
+        self.launch_story(Box::new(project), launch, None);
     }
 
     pub(super) fn on_start(&self) -> bool {
@@ -436,6 +456,7 @@ impl Studio {
     pub(crate) fn reset_start_audio(&mut self) {
         self.cancel_start_sketch();
         self.obsidian.creating = false;
+        self.obsidian.has_sketch = false;
     }
 
     pub(crate) fn start_create_failed(&mut self) {
@@ -479,20 +500,17 @@ impl Studio {
             let examples = ui.keycap_menu("Voorbeelden", |ui| {
                 ui.spacing_mut().button_padding.x = 12.;
                 for (label, command) in [
-                    ("First Light", Command::Example),
-                    ("Chimera", Command::SeedChimera(None)),
+                    ("First Light (Fluit boven snaren)", Command::Example),
+                    ("Chimera (Vier klanken vloeien samen)", Command::SeedChimera(None)),
                     ("Adem-reis (Reine klank)", Command::Showcase(ShowcaseKind::AdemReis)),
                     ("Discipline (6 tegen 7)", Command::Showcase(ShowcaseKind::Discipline)),
                     ("Avondtrio (Kamerband)", Command::Showcase(ShowcaseKind::Avondtrio)),
                 ] {
                     if ui.add(Keycap::new(label).left().min_size(vec2(176., 24.))).clicked() {
                         if let Command::Showcase(kind) = command {
-                            self.finish_voice_mic();
-                            self.stop_all_auditions();
-                            self.obsidian.creating = true;
                             self.notice(format!("{} laden…", kind.title()));
                         }
-                        self.send(command);
+                        self.replace_document(command);
                         ui.close();
                         break;
                     }
@@ -501,7 +519,7 @@ impl Studio {
             self.note_hover(
                 &examples.response,
                 "Voorbeelden",
-                "Open een speelbaar stuk. Ga mee met bamboefluit en tanpura, hoor twee gitaren verschuiven of luister naar drie spelers in een houtkamer.",
+                "Open een speelbaar stuk. Ga mee met bamboefluit en zacht zoemende snaren, hoor twee gitaren verschuiven of luister naar drie spelers in een houtkamer.",
                 Some("Spatie om te luisteren"),
             );
             if ui
@@ -685,6 +703,30 @@ mod tests {
     }
 
     #[test]
+    fn heard_start_sketch_opens_as_the_same_piece_in_each_workspace() {
+        for (audition, workspace, mode) in [
+            ("Verras me", "Guide", LaunchMode::StoryGuide),
+            ("Zacht ontwaken", "Studio", LaunchMode::StoryStudio),
+        ] {
+            let mut ui = at_start();
+            click_text(&mut ui, audition);
+            let project = ui.studio.obsidian.project();
+            assert!(!project.tracks.is_empty());
+            assert!(ui.studio.obsidian.has_sketch);
+            click_text(&mut ui, workspace);
+            let Command::NewStory(opened, target, None) = ui.commands.try_recv().unwrap() else {
+                panic!("The heard sketch must open as a project");
+            };
+            assert_eq!(target, mode);
+            assert_eq!(*opened, project);
+            let before = ui.studio.obsidian.felt_state;
+            click_text(&mut ui, "Verras me");
+            assert_eq!(ui.studio.obsidian.felt_state, before);
+            assert!(!ui.studio.audition.is(&AuditionOwner::StartSketch));
+        }
+    }
+
+    #[test]
     fn guide_and_studio_open_blank_projects_and_guide_focuses_the_composer() {
         for (label, mode, launch) in [
             ("Guide", MainMode::Guide, LaunchMode::StoryGuide),
@@ -743,17 +785,20 @@ mod tests {
         ui.studio.prefs.recent = vec![newest.clone(), older.clone()];
         click_text(&mut ui, "Hervat Laatste stuk");
         assert!(matches!(ui.commands.try_recv(), Ok(Command::Open(path)) if path == newest));
+        ui.studio.start_create_failed();
         click_text(&mut ui, "Recent");
         click_text(&mut ui, "Ouder stuk");
         assert!(matches!(ui.commands.try_recv(), Ok(Command::Open(path)) if path == older));
+        ui.studio.start_create_failed();
         click_text(&mut ui, "Voorbeelden");
         let frame = ui.draw(vec![]);
-        text_rect(&frame, "First Light");
-        text_rect(&frame, "Chimera");
-        click_text(&mut ui, "First Light");
+        text_rect(&frame, "First Light (Fluit boven snaren)");
+        text_rect(&frame, "Chimera (Vier klanken vloeien samen)");
+        click_text(&mut ui, "First Light (Fluit boven snaren)");
         assert!(matches!(ui.commands.try_recv(), Ok(Command::Example)));
+        ui.studio.start_create_failed();
         click_text(&mut ui, "Voorbeelden");
-        click_text(&mut ui, "Chimera");
+        click_text(&mut ui, "Chimera (Vier klanken vloeien samen)");
         assert!(matches!(
             ui.commands.try_recv(),
             Ok(Command::SeedChimera(None))
@@ -770,8 +815,8 @@ mod tests {
         let (send_engine, receive_engine) = mpsc::channel();
         let mut worker = Worker::with_project_root(send_engine, root_dir.clone());
         let examples = [
-            ("First Light", None),
-            ("Chimera", None),
+            ("First Light (Fluit boven snaren)", None),
+            ("Chimera (Vier klanken vloeien samen)", None),
             ("Adem-reis (Reine klank)", Some(ShowcaseKind::AdemReis)),
             ("Discipline (6 tegen 7)", Some(ShowcaseKind::Discipline)),
             ("Avondtrio (Kamerband)", Some(ShowcaseKind::Avondtrio)),

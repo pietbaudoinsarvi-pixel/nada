@@ -324,7 +324,7 @@ fn tile_clips_for_window(
     let mut out = Vec::new();
     let mut offset = 0.0;
     while offset < win_len - 1e-4 {
-        let remaining = win_len - offset;
+        let remaining = (win_len - offset).min(span);
         for clip in source_clips {
             match clip {
                 Clip::Notes(n) => {
@@ -377,18 +377,20 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
         return Err("Voeg eerst minstens één spoor toe voor Vormgever.".into());
     }
 
-    let unit = sketch_unit_beats(project);
+    let mut candidate = project.clone();
+    let unit = sketch_unit_beats(&candidate);
     let plan = blueprints(shape);
-    let bar = bar_beats(project);
+    let bar = bar_beats(&candidate);
 
-    // Snapshot original track clips & roles.
-    let originals: Vec<(String, TrackMixRole, Vec<Clip>, f64)> = project
+    // Snapshot original track clips & roles. Preserve full source span so long performances
+    // never wrap over themselves when tiled across a multi-unit section.
+    let originals: Vec<(String, TrackMixRole, Vec<Clip>, f64)> = candidate
         .order
         .iter()
         .filter_map(|name| {
-            let t = project.tracks.get(name)?;
+            let t = candidate.tracks.get(name)?;
             let role = classify_track_role(name, t);
-            let span = clip_span(t, unit).min(unit);
+            let span = clip_span(t, unit);
             Some((name.clone(), role, t.clips.clone(), span))
         })
         .collect();
@@ -408,8 +410,8 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
             Section {
                 start_beats: cursor,
                 length_beats: sec_len,
-                key: if idx == 0 && !project.key.trim().is_empty() {
-                    Some(project.key.clone())
+                key: if idx == 0 && !candidate.key.trim().is_empty() {
+                    Some(candidate.key.clone())
                 } else {
                     None
                 },
@@ -462,15 +464,16 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
     }
 
     for (name, clips) in new_clips {
-        if let Some(track) = project.tracks.get_mut(&name)
+        if let Some(track) = candidate.tracks.get_mut(&name)
             && !clips.is_empty()
         {
             track.clips = clips;
         }
     }
-    project.sections = sections;
-    project.tide = tide;
-    project.validate()?;
+    candidate.sections = sections;
+    candidate.tide = tide;
+    candidate.validate()?;
+    *project = candidate;
 
     let section_names: Vec<String> = plan.iter().map(|s| s.name.into()).collect();
     let total_bars = (cursor / bar).round() as usize;
@@ -502,8 +505,9 @@ pub fn finish_for_sharing(
     dir: &Path,
     style: MasterStyle,
 ) -> Result<FinishReport, String> {
-    let balance = apply_mix_breath(project, dir)?;
-    let (mastered, master) = auto_master(project, dir, style)?;
+    let mut candidate = project.clone();
+    let balance = apply_mix_breath(&mut candidate, dir)?;
+    let (mastered, master) = auto_master(&candidate, dir, style)?;
     *project = mastered;
     let summary_nl = format!(
         "Klaar om te delen ({}): {:.1} LUFS · piek {:.1} dBTP · {} sporen in balans.",
@@ -607,11 +611,11 @@ mod tests {
     #[test]
     fn all_three_vorm_shapes_expand_validly_with_breath_threshold_and_zero_em_dashes() {
         for shape in VormBoog::ALL {
-            assert!(!shape.label_nl().contains('—'));
-            assert!(!shape.help_nl().contains('—'));
+            assert!(!shape.label_nl().contains('\u{2014}'));
+            assert!(!shape.help_nl().contains('\u{2014}'));
             let mut p = four_part_sketch();
             let report = arrange_project(&mut p, shape).expect("arrange");
-            assert!(!report.summary_nl.contains('—'));
+            assert!(!report.summary_nl.contains('\u{2014}'));
             assert!(
                 report.total_beats >= 64.0,
                 "{shape:?} total {}",
@@ -662,7 +666,7 @@ mod tests {
         let mut p = four_part_sketch();
         let report = finish_for_sharing(&mut p, Path::new("."), MasterStyle::Streaming)
             .expect("finish_for_sharing");
-        assert!(!report.summary_nl.contains('—'));
+        assert!(!report.summary_nl.contains('\u{2014}'));
         assert!(
             report.master.after.true_peak_db <= -0.9,
             "true peak {}",

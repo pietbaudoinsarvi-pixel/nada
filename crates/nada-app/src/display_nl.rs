@@ -1,0 +1,329 @@
+use std::borrow::Cow;
+
+pub(crate) fn plain_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{2014}') {
+        Cow::Owned(text.replace('\u{2014}', " · "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+pub(crate) fn key_label_nl(key: &str) -> Cow<'_, str> {
+    let Some((tonic, mode)) = key.trim().split_once(char::is_whitespace) else {
+        return Cow::Borrowed(key);
+    };
+    let mode = match mode.trim().to_ascii_lowercase().as_str() {
+        "major" => "majeur",
+        "minor" => "mineur",
+        "dorian" => "dorisch",
+        "phrygian" => "frygisch",
+        "mixolydian" => "mixolydisch",
+        "lydian" => "lydisch",
+        "locrian" => "locrisch",
+        "aeolian" => "eolisch",
+        "ionian" => "ionisch",
+        _ => return Cow::Borrowed(key),
+    };
+    Cow::Owned(format!("{tonic} {mode}"))
+}
+
+pub(crate) fn moment_label_nl(entry: &nada_core::moments::MomentEntry) -> String {
+    entry.summary_nl().replacen(
+        &format!(" · {} · ", entry.key),
+        &format!(" · {} · ", key_label_nl(&entry.key)),
+        1,
+    )
+}
+
+pub(crate) fn human_label(text: &str) -> String {
+    let clean = plain_text(text).replace('_', " ");
+    let mut chars = clean.chars();
+    chars.next().map_or_else(String::new, |first| {
+        format!("{}{}", first.to_uppercase(), chars.as_str())
+    })
+}
+
+pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static str {
+    match track.instrument.as_ref().map(|device| device.kind.as_str()) {
+        Some("bansuri") => "Fluit",
+        Some("guitar") => "Gitaar",
+        Some("tanpura") => "4 snaren",
+        Some("chimera") => "Chimera",
+        Some("kala") => "Kala",
+        Some("kit" | "drums") => "Slagwerk",
+        Some("synth") => "Synth",
+        Some("sampler") => "Sampler",
+        Some("texture") => "Textuur",
+        _ => "Audio",
+    }
+}
+
+pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
+    let known = match (device_kind, knob) {
+        ("guitar", "style") => Some("Gitaar-karakter"),
+        ("guitar", "voicing") => Some("Akkoordligging"),
+        ("guitar", "strum_ms") => Some("Strijksnelheid"),
+        ("guitar", "grit") => Some("Rauwheid"),
+        ("guitar", "twang") => Some("Snijkracht"),
+        ("guitar", "ring") => Some("Meeklinken"),
+        ("guitar", "damping") => Some("Demping"),
+        ("guitar", "body_res") => Some("Klankkast"),
+        ("bansuri", "style") => Some("Fluittype"),
+        ("bansuri", "breath") => Some("Ademlucht"),
+        ("bansuri", "chiff") => Some("Luchtaanzet"),
+        ("bansuri", "overblow") => Some("Overblazen"),
+        ("bansuri", "meend_ms") => Some("Glijtijd"),
+        ("bansuri", "vibrato_depth") => Some("Vibratodiepte"),
+        ("bansuri", "warmth") => Some("Warmte"),
+        ("chimera", "morph_x") => Some("Klankkleur links/rechts"),
+        ("chimera", "morph_y") => Some("Klankkleur hoog/laag"),
+        ("chimera", "body_warp") => Some("Boventonen"),
+        ("chimera", "orbit_depth") => Some("Eigen beweging"),
+        ("chimera", "mutate") => Some("Klankvariatie"),
+        ("chimera", "breath") => Some("Adem"),
+        ("kala", "law") => Some("Tijdswet"),
+        ("kala", "matter") => Some("Materiaal"),
+        ("kala", "cohesion") => Some("Samenhang"),
+        ("kala", "tension") => Some("Ritmespanning"),
+        ("kala", "alive") => Some("Levendigheid"),
+        ("tanpura", "tuning") => Some("Meeklinkende snaar"),
+        ("tanpura", "jawari") => Some("Snaarglans"),
+        ("tanpura", "cycle_s") => Some("Tijd tussen rondes"),
+        ("tanpura", "breath") => Some("Adembeweging"),
+        ("tanpura", "warmth") => Some("Houtwarmte"),
+        ("kit", "style") => Some("Slagwerkstijl"),
+        ("kit", "punch") => Some("Slagkracht"),
+        ("kit", "tone") => Some("Klankkleur"),
+        ("kit", "room") => Some("Ruimte"),
+        ("kit", "taiko_depth") => Some("Lage slagen"),
+        ("synth", "cutoff_hz") => Some("Helderheid"),
+        ("synth", "resonance") => Some("Resonantie"),
+        ("synth", "detune_cents") => Some("Ontstemming"),
+        ("synth", "sub") => Some("Onderbas"),
+        ("synth", "unison") => Some("Dubbelstemmen"),
+        ("neural_amp", "morph") => Some("Meng klank A/B"),
+        ("neural_amp", "input_db") => Some("Ingangsniveau"),
+        ("neural_amp", "mutate") => Some("Vervorming"),
+        ("neural_amp", "cabinet") => Some("Speakerkast"),
+        ("neural_amp", "route") => Some("Signaalpad"),
+        ("neural_amp", "sag") => Some("Buizendruk"),
+        ("memory", "forgetting") => Some("Vervaging"),
+        ("memory", "drift_cents") => Some("Toonverloop"),
+        ("erosion", "material") => Some("Verwering"),
+        ("erosion", "age") => Some("Ouderdom"),
+        ("mirror", "antimatter") => Some("Klankschaduw"),
+        ("mirror", "fold_ms") => Some("Spiegelduur"),
+        ("gravity", "mass") => Some("Zwaarte"),
+        ("symbiosis", "bond") => Some("Wisselwerking"),
+        ("reverb", "shimmer") => Some("Nagalmglans"),
+        ("reverb", "decay_s") => Some("Nagalmduur"),
+        ("filter", "cutoff_hz") => Some("Helderheid"),
+        ("compressor", "threshold_db") => Some("Drempel"),
+        ("saturation", "drive_db") => Some("Verzadiging"),
+        ("modulation", "mode") => Some("Bewegingstype"),
+        ("width", "width") => Some("Stereobreedte"),
+        (_, "mix") => Some("Effectmix"),
+        (_, "output_db") => Some("Uitgangsniveau"),
+        (_, "cutoff_hz") => Some("Helderheid"),
+        (_, "attack_ms") => Some("Aanzet"),
+        (_, "release_ms" | "release_s") => Some("Uitklank"),
+        (_, "decay_ms" | "decay_s") => Some("Vervaltijd"),
+        (_, "sustain") => Some("Aanhoudniveau"),
+        (_, "style") => Some("Klanktype"),
+        (_, "mode") => Some("Werking"),
+        (_, "time_ms" | "time_beats" | "delay_ms") => Some("Wachttijd"),
+        (_, "feedback") => Some("Herhaling"),
+        (_, "sync") => Some("Volg tempo"),
+        (_, "ping_pong") => Some("Echo links/rechts"),
+        (_, "freeze") => Some("Bevries"),
+        (_, "density_hz") => Some("Dichtheid"),
+        (_, "grain_ms") => Some("Korrelgrootte"),
+        (_, "randomness") => Some("Spreiding"),
+        (_, "position") => Some("Beginpunt"),
+        (_, "size") => Some("Ruimtegrootte"),
+        (_, "damping") => Some("Demping"),
+        (_, "pre_ms") => Some("Voorvertraging"),
+        (_, "tune_semitones" | "pitch_semitones") => Some("Toonhoogte"),
+        (_, "loop_on") => Some("Herhaal"),
+        (_, "reverse") => Some("Achteruit"),
+        (_, "wave_a") => Some("Golfvorm A"),
+        (_, "wave_b") => Some("Golfvorm B"),
+        (_, "osc_mix") => Some("Golfmix A/B"),
+        (_, "contact") => Some("Brugdruk"),
+        (_, "felt_release") => Some("Viltdemping"),
+        (_, "wear") => Some("Slijtage"),
+        (_, "saturate_2to1") => Some("Afronding"),
+        (_, "root") => Some("Grondklank"),
+        (_, "morph") => Some("Overvloeiing"),
+        (_, "turing") => Some("Patroonvariatie"),
+        (_, "chimera") => Some("Klankmenging"),
+        (_, "formant_shift") => Some("Klankvorm"),
+        (_, "orbit_rate_hz") => Some("Baansnelheid"),
+        (_, "body") => Some("Klanklichaam"),
+        (_, "snare_wire") => Some("Snaarmat"),
+        (_, "jiva_gap") => Some("Afstand tot snaar"),
+        ("tanpura", "sympathy") => Some("Meetrillen"),
+        (_, "low_db") => Some("Laag"),
+        (_, "high_db") => Some("Hoog"),
+        (_, "mid_db") => Some("Midden A"),
+        (_, "bell2_db") => Some("Midden B"),
+        (_, "low_cut_hz") => Some("Laagfilter"),
+        (_, "high_cut_hz") => Some("Hoogfilter"),
+        (_, "ratio") => Some("Verhouding"),
+        (_, "makeup_db") => Some("Niveauherstel"),
+        (_, "ceiling_db") => Some("Piekgrens"),
+        (_, "gain_db" | "level_db") => Some("Niveau"),
+        (_, "pan") => Some("Links/rechts"),
+        (_, "depth") => Some("Diepte"),
+        (_, "rate_hz") => Some("Snelheid"),
+        (_, "knee_db") => Some("Overgang"),
+        _ => None,
+    };
+    if let Some(lbl) = known {
+        return lbl.to_owned();
+    }
+    let stem = [
+        "_semitones",
+        "_octaves",
+        "_cents",
+        "_beats",
+        "_hz",
+        "_db",
+        "_ms",
+        "_s",
+    ]
+    .into_iter()
+    .find_map(|suffix| knob.strip_suffix(suffix))
+    .unwrap_or(knob);
+    human_label(stem)
+}
+
+pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
+    match (device_kind, knob) {
+        ("bansuri", "chiff") => "Voegt een zacht luchtstootje toe aan het begin van de toon.",
+        ("bansuri", "overblow") => "Laat sterk aangeblazen tonen hoger en helderder meeklinken.",
+        ("guitar", "style") => {
+            "Karakter van de gitaar: open Midwest Emo chime, agressieve Emo Drive bite, Shamisen of warme bas."
+        }
+        ("guitar", "voicing") => {
+            "Laat elke noot uitwaaieren in een open akkoord of dicht op elkaar liggende tonen."
+        }
+        ("guitar", "strum_ms") => {
+            "Snelheid waarmee het plectrum fysiek over de snaren raakt (afwisselend neer- en opslag)."
+        }
+        ("guitar", "grit") => {
+            "Analoge voorversterker-crunch: laat maj7/add9-intervallen rijk schuren vóór de Neural Amp."
+        }
+        ("guitar", "twang") => "Heldere single-coil snijkracht en plectrum-attack.",
+        ("guitar", "ring") => {
+            "Laat open FACGCE-snaren sympathetisch meezingen als een zwevende halo."
+        }
+        ("bansuri", "style") => "Kies een warme open fluit of een donkere fluit met meer ademruis.",
+        ("bansuri", "breath") => "Hoeveel houtige ademlucht door de fluittoon heen ruist.",
+        ("bansuri", "meend_ms") => "Lengte van vloeiende glijtonen bij overlappende noten.",
+        ("bansuri", "vibrato_depth") => "Hoe diep de aangehouden toon organisch wiegt.",
+        ("tanpura", "tuning") => "Kies welke toon naast de grondtoon meeklinkt.",
+        ("tanpura", "jawari") => "Laat de boventonen hoger oplichten na een aanslag.",
+        ("tanpura", "jiva_gap") => "Bepaalt hoe de glans na een pluk groter wordt.",
+        ("tanpura", "sympathy") => "Laat boventonen van de andere snaren mee trillen.",
+        ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
+        ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
+        ("tanpura", "warmth") => "Breng de lage gloed van de klankkast naar voren.",
+        ("chimera", "morph_x") => {
+            "Beweegt het timbre horizontaal tussen de 4 spectrale DNA-hoeken (A/C ↔ B/D)."
+        }
+        ("chimera", "morph_y") => {
+            "Beweegt het timbre verticaal tussen de boven- en onderhoeken (A/B ↔ C/D)."
+        }
+        ("chimera", "body_warp") => {
+            "Buigt boventonen uit de harmonische reeks: negatief = gong, positief = glazen bel."
+        }
+        ("chimera", "orbit_depth") => {
+            "Hoe ver het klankpunt zelfstandig ronddwaalt over de vier hoeken."
+        }
+        ("chimera", "mutate") => {
+            "Laat elke boventoon subtiel eigen leven leiden zodat geen twee noten identiek klinken."
+        }
+        ("chimera", "breath") => "Mengt gefilterde adem en organische ruis door de hybride klank.",
+        ("kala", "law") => {
+            "Kies een ronde of verweven ritme, stuiterende stenen, een zwerm of een vertakkend netwerk."
+        }
+        ("kala", "matter") => "Materiaal: huid, hout, brons, obsidiaan, water of ijs.",
+        ("kala", "cohesion") => {
+            "Hoe strak de zes ritmeknopen samen op één puls blijven (laag = zwevende zwerm)."
+        }
+        ("kala", "tension") => {
+            "Verhoogt de ritmische spanning: drievoudige landingen of fellere ritmes door elkaar."
+        }
+        ("kala", "alive") => {
+            "Laat elke aanslag organisch verschuiven in timing, plek en materiaal."
+        }
+        ("neural_amp", "morph") => {
+            "Vloeit traploos tussen amp-model A en amp-model B in de neurale keten."
+        }
+        ("neural_amp", "input_db") => {
+            "Duwt het signaal harder de amp in voor meer bijt en compressie."
+        }
+        ("neural_amp", "mutate") => {
+            "Buigt het virtuele versterkercircuit voor gebroken, levende randjes."
+        }
+        ("neural_amp", "cabinet") => {
+            "Speakerkast: van Open 1x12 / Vintage 4x12 tot Cathedral Horn en Glass Resonator."
+        }
+        ("memory", "forgetting") => {
+            "Laat herhaalde frasen wegzakken in warme mist, terwijl nieuwe noten helder oplichten."
+        }
+        ("memory", "drift_cents") => "Laat herinneringen langzaam in toonhoogte wegdrijven.",
+        ("erosion", "material") => {
+            "Verwering: rust (knetter), frost (kristal), wind (hol) of moss (zacht organisch)."
+        }
+        ("erosion", "age") => "Hoeveel verwering het geluid standaard meedraagt.",
+        ("mirror", "antimatter") => {
+            "Voegt een frequentieverschoven schaduw toe die voorspelbare grondtonen wegtrekt."
+        }
+        ("mirror", "fold_ms") => {
+            "Lengte van de achteruit-gevouwen palindroom-reflecties bij elke aanslag."
+        }
+        ("gravity", "mass") => {
+            "Hoe sterk diepe bas de zes frequentiebanden in omloopbanen slingeren laat."
+        }
+        ("symbiosis", "bond") => {
+            "Ecologische band met partner-spoor: predator (jaagt), mutual (resoneert) of parasite (voedt zich)."
+        }
+        ("reverb", "shimmer") => "Mengt een octaaf-hoge glinsterende laag in de nagalmstaart.",
+        ("reverb", "decay_s") => "Hoe lang de ruimte doorklinkt.",
+        ("filter", "cutoff_hz") => {
+            "Opent of sluit de helderheid · ideaal voor automatische opbouw-sweeps."
+        }
+        ("compressor", "threshold_db") => {
+            "Vanaf welk niveau pieken worden opgevangen (of weggedrukt door sidechain)."
+        }
+        ("saturation", "drive_db") => "Warme tape/tube verzadiging of agressieve wavefold.",
+        ("modulation", "mode") => "Chorus, flanger, phaser, ring_mod of buitenaardse freq_shift.",
+        ("width", "width") => {
+            "Stereobreedte (0 = mono, >1 = extra wijd) met strakke mono-bas eronder."
+        }
+        ("compressor", "attack_ms") => "Bepaalt hoe snel de compressor een piek opvangt.",
+        ("compressor" | "limiter", "release_ms") => {
+            "Bepaalt hoe snel het niveau na een piek terugkomt."
+        }
+        ("compressor", "ratio") => "Bepaalt hoeveel zachter pieken boven de drempel worden.",
+        (_, "attack_ms") => "Bepaalt hoe snel de klank opkomt na de aanslag.",
+        (_, "release_ms" | "release_s") => "Bepaalt hoe lang de klank wegsterft nadat je loslaat.",
+        ("e8", "root") => "Kies welke boventoon het sterkst oplicht.",
+        ("e8", "morph") => "Schuif naar een naburige boventoonkleur.",
+        ("e8", "turing") => "Laat de volgorde van de boventonen geleidelijk veranderen.",
+        ("e8", "chimera") => "Laat verschillende klankkleuren elkaar in de boventonen raken.",
+        ("delay", "time_ms" | "time_beats") => "Bepaalt hoeveel tijd er tussen de echo’s zit.",
+        ("delay", "feedback") => "Bepaalt hoeveel herhalingen hoorbaar blijven.",
+        ("delay", "ping_pong") => "Laat de echo afwisselend links en rechts klinken.",
+        ("delay", "sync") => "Laat de echo met de tellen van het stuk meelopen.",
+        (_, "freeze") => "Houdt de klank die nu doorklinkt vast.",
+        ("reverb", "size") => "Laat de klank in een kleine kamer of grote ruimte weerkaatsen.",
+        ("reverb", "damping") => "Laat in de nagalm de hoge tonen sneller uitdoven.",
+        (_, "mix") => "Mengt de oorspronkelijke klank met het effect.",
+        (_, "cutoff_hz") => "Bepaalt vanaf welke toonhoogte het filter de klank doffer maakt.",
+        (_, "gain_db" | "output_db") => "Verhoogt of verlaagt het geluidsniveau.",
+        _ => "Stel op gehoor af terwijl je speelt.",
+    }
+}

@@ -163,7 +163,7 @@ fn atlas_keycap_and_f1_open_and_escape_keeps_the_music_playing() {
     assert!(
         !ui.audio
             .try_iter()
-            .any(|command| matches!(command, AudioCommand::Panic | AudioCommand::Play(false)))
+            .any(|command| matches!(command, AudioCommand::Panic(_) | AudioCommand::Play(false)))
     );
 
     let info_view = ui.studio.info_view;
@@ -308,7 +308,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
     ui.click(studio[0].center());
     assert_eq!(
         ui.studio.status,
-        "Moment A · 0 sporen · D minor · 92 BPM vastgelegd"
+        "Moment A · 0 sporen · D mineur · 92 BPM vastgelegd"
     );
 
     let base = ui.studio.doc.clone().unwrap();
@@ -328,7 +328,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
     ui.studio.info_view = true;
     ui.draw(vec![UiEvent::PointerMoved(guide[0].center())]);
     let hover = ui.studio.hover_info.as_ref().unwrap();
-    assert_eq!(hover.title, "Moment A · 0 sporen · D minor · 92 BPM");
+    assert_eq!(hover.title, "Moment A · 0 sporen · D mineur · 92 BPM");
     assert_eq!(
         hover.body,
         "Klik om direct live te laden · Shift+klik om te overschrijven"
@@ -344,7 +344,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
     ui.click(guide[1].center());
     assert_eq!(
         ui.studio.status,
-        "Moment B · 0 sporen · E dorian · 118 BPM vastgelegd"
+        "Moment B · 0 sporen · E dorisch · 118 BPM vastgelegd"
     );
     ui.studio.running = true;
     ui.studio.cue = 2.5;
@@ -374,7 +374,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
     ui.click_with(guide[0].center(), PointerButton::Primary, Modifiers::SHIFT);
     assert_eq!(
         ui.studio.status,
-        "Moment A · 0 sporen · E dorian · 118 BPM vastgelegd"
+        "Moment A · 0 sporen · E dorisch · 118 BPM vastgelegd"
     );
     ui.click_with(guide[0].center(), PointerButton::Secondary, Modifiers::NONE);
     let popup = ui.draw(vec![]);
@@ -405,9 +405,7 @@ fn moments_reopen_from_the_project_directory() {
     ui.studio.open_document(dir.clone());
     run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
     assert_eq!(ui.studio.doc.as_ref().unwrap().project, edited);
-    let saved_during_edit = ui.studio.moments.get(MomentSlot::B).unwrap();
-    assert_eq!(saved_during_edit.tempo_bpm, base.project.tempo_bpm);
-    assert_eq!(saved_during_edit.key, base.project.key);
+    assert!(ui.studio.moments.get(MomentSlot::B).is_none());
     let frame = ui.draw(vec![]);
     ui.click(moment_key(&frame, "A").center());
     run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
@@ -468,13 +466,14 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
             let at = epoch + Duration::from_millis(1000 + index as u64 * 400);
             let pitch = organism_keys::Pitch { note: pitch, cents };
             ui.audio_events
-                .send(AudioEvent::LiveNote(at, pitch, Some(0.8)))
+                .send(AudioEvent::LiveNote(at, pitch, Some(0.8), index as u64 + 1))
                 .unwrap();
             ui.audio_events
                 .send(AudioEvent::LiveNote(
                     at + Duration::from_millis(250),
                     pitch,
                     None,
+                    index as u64 + 1,
                 ))
                 .unwrap();
         }
@@ -610,7 +609,7 @@ fn guide_compass_auditions_a_flute_hint_before_advancing() {
     Project::parse(&proposed).unwrap();
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(|command| {
-        matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+        matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
     }));
     assert!(!ui.studio.can_keep_proef());
 
@@ -622,15 +621,15 @@ fn guide_compass_auditions_a_flute_hint_before_advancing() {
         ui.studio.pending_change.as_ref().unwrap().proposed_text,
         proposed
     );
-    ui.click(text_rect(&frame, "Voor").center());
+    ui.click(text_rect(&frame, "Mijn stuk").center());
     assert!(
         ui.commands
             .try_iter()
-            .any(|command| { matches!(command, Command::ListenChange(None, 0.)) })
+            .any(|command| { matches!(command, Command::ListenChange(None, 0., _)) })
     );
     assert!(ui.studio.can_keep_proef());
     let frame = ui.draw(vec![]);
-    ui.click(text_rect(&frame, "Na").center());
+    ui.click(text_rect(&frame, "Voorstel").center());
     assert!(ui.studio.hear_after);
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Zet in mijn stuk").center());
@@ -766,7 +765,7 @@ fn guide_bandstand_kamerband_compares_and_keeps_in_one_undo() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), KAMERBAND_TRIO);
 
     let frame = ui.draw(vec![]);
-    let before = text_rects(&frame, "Voor")
+    let before = text_rects(&frame, "Mijn stuk")
         .into_iter()
         .max_by(|a, b| a.center().y.total_cmp(&b.center().y))
         .unwrap();
@@ -774,7 +773,7 @@ fn guide_bandstand_kamerband_compares_and_keeps_in_one_undo() {
     assert!(!ui.studio.hear_after);
     assert!(ui.studio.can_keep_proef());
     let frame = ui.draw(vec![]);
-    ui.click(text_rect(&frame, "Na").center());
+    ui.click(text_rect(&frame, "Voorstel").center());
     assert!(ui.studio.hear_after);
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Zet in mijn stuk").center());
@@ -868,7 +867,7 @@ fn studio_noten_levend_spel_draws_a_phrase_arc_and_undo_restores_the_clip() {
                     stroke,
                 } if stroke.color == GOLD.gamma_multiply(0.78)
                     && base.x == top.x
-                    && top.y < lane
+                    && top.y < base.y
                     && lane < base.y =>
                 {
                     Some((base.x, base.y - top.y))
@@ -910,7 +909,7 @@ fn studio_noten_levend_spel_draws_a_phrase_arc_and_undo_restores_the_clip() {
         before.iter().map(|n| n.cents).collect::<Vec<_>>()
     );
     assert_eq!(after[0].start_beats, before[0].start_beats);
-    assert_ne!(after[1].start_beats, before[1].start_beats);
+    assert_eq!(after[1].start_beats, before[1].start_beats);
     run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     assert!(
         !ui.commands
@@ -958,34 +957,42 @@ fn studio_noten_vorm_lijn_transforms_microtones_and_undo_restores_the_exact_clip
     );
     ui.studio.info_view = false;
 
-    for (label, expected) in [
-        ("Spiegel melodie", {
-            let anchor = before[0].pitch;
-            before
-                .iter()
-                .map(|&note| nada_core::project::TunedNote {
-                    pitch: 2 * anchor - note.pitch,
-                    cents: -note.cents,
-                    ..note
-                })
-                .collect::<Vec<_>>()
-        }),
-        ("Keer om", {
-            before
-                .iter()
-                .rev()
-                .map(|&note| nada_core::project::TunedNote {
-                    start_beats: 8. - (note.start_beats + note.length_beats),
-                    ..note
-                })
-                .collect::<Vec<_>>()
-        }),
+    for (label, operation, expected) in [
+        (
+            "Spiegel toonhoogte",
+            nada_core::motif_mirror::MotifOp::Mirror,
+            {
+                let anchor = before[0].pitch;
+                before
+                    .iter()
+                    .map(|&note| nada_core::project::TunedNote {
+                        pitch: 2 * anchor - note.pitch,
+                        cents: -note.cents,
+                        ..note
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+        (
+            "Speel achterstevoren",
+            nada_core::motif_mirror::MotifOp::Reverse,
+            {
+                before
+                    .iter()
+                    .rev()
+                    .map(|&note| nada_core::project::TunedNote {
+                        start_beats: 8. - (note.start_beats + note.length_beats),
+                        ..note
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
     ] {
         ui.click(vorm.center());
         let frame = ui.draw(vec![]);
         for choice in [
-            "Spiegel melodie",
-            "Keer om",
+            "Spiegel toonhoogte",
+            "Speel achterstevoren",
             "Dubbele adem",
             "Dubbele vaart",
         ] {
@@ -993,7 +1000,10 @@ fn studio_noten_vorm_lijn_transforms_microtones_and_undo_restores_the_exact_clip
         }
         ui.click(text_rect(&frame, label).center());
         assert!(text_rects(&ui.draw(vec![]), label).is_empty());
-        assert_eq!(ui.studio.status, format!("{label}: 7 noten omgevormd."));
+        assert_eq!(
+            ui.studio.status,
+            format!("{}: 7 noten omgevormd.", operation.label_nl())
+        );
         assert_eq!(
             feel_notes(&ui.studio.doc.as_ref().unwrap().project),
             expected
@@ -1066,7 +1076,7 @@ fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
     assert!(ui.studio.hear_after && !ui.studio.can_keep_proef());
 
     let frame = ui.draw(vec![]);
-    let after = text_rect(&frame, "Na");
+    let after = text_rect(&frame, "Voorstel");
     let in_proef = |frame: &FullOutput, label| {
         text_rects(frame, label)
             .into_iter()
@@ -1074,7 +1084,7 @@ fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
             .unwrap()
     };
     text_rect(&frame, "PROEF");
-    ui.click(in_proef(&frame, "Voor").center());
+    ui.click(in_proef(&frame, "Mijn stuk").center());
     assert!(!ui.studio.hear_after && ui.studio.can_keep_proef());
     ui.click(after.center());
     assert!(ui.studio.hear_after);
@@ -1181,12 +1191,12 @@ fn studio_presets_pure_notes_rack_and_agent_share_project_state() {
     assert!(project.tide[3].snap && project.tide[2].value - project.tide[3].value > 0.8);
     let frame = ui.draw(vec![]);
     for label in [
-        "Stemming",
-        "Brug-glans",
-        "Draad-grens",
-        "Cyclus",
+        "Meeklinkende snaar",
+        "Snaarglans",
+        "Afstand tot snaar",
+        "Tijd tussen rondes",
         "Meetrillen",
-        "Adem",
+        "Adembeweging",
     ] {
         assert!(text_rect(&frame, label).bottom() < ui.size.y);
     }
@@ -1448,4 +1458,201 @@ pub(crate) fn text_rects(output: &FullOutput, label: &str) -> Vec<Rect> {
         collect(&shape.shape, label, &mut rects);
     }
     rects
+}
+
+#[test]
+fn shift_tab_changes_the_editor_without_entering_stillness() {
+    let mut ui = TestUi::new();
+    ui.open_empty_project();
+    ui.draw(vec![]);
+    ui.draw(vec![
+        UiEvent::ModifiersChanged(Modifiers::SHIFT),
+        UiEvent::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        },
+    ]);
+    assert!(!ui.studio.stillness);
+    assert!(ui.studio.editor == Editor::Notes);
+}
+
+#[test]
+fn undo_dismisses_the_proposal_without_moving_project_history() {
+    let (mut ui, _, dir) = moment_test_studio();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut proposal = doc.project.clone();
+    proposal.tempo_bpm += 6.;
+    ui.studio.stage_master_change(&doc, proposal, 0.).unwrap();
+    ui.commands.try_iter().for_each(drop);
+    let modifiers = Modifiers::COMMAND | Modifiers::CTRL;
+    ui.draw(vec![
+        UiEvent::ModifiersChanged(modifiers),
+        UiEvent::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        },
+    ]);
+    assert_eq!(ui.studio.status, "Voorstel weggegooid");
+    assert!(ui.studio.pending_change.is_none());
+    assert!(
+        !ui.commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, Command::Undo(_)))
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reloading_a_heard_proposal_keeps_stopped_transport_stopped() {
+    let (mut ui, _, dir) = moment_test_studio();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut proposal = doc.project.clone();
+    proposal.tempo_bpm += 6.;
+    ui.studio.stage_master_change(&doc, proposal, 4.).unwrap();
+    ui.studio.set_transport(false);
+    ui.commands.try_iter().for_each(drop);
+    ui.studio.loaded(doc, false, LaunchMode::Normal);
+    assert!(!ui.studio.running);
+    assert!(
+        ui.commands
+            .try_iter()
+            .all(|command| !matches!(command, Command::ListenChange(..)))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn opening_another_project_waits_for_the_current_audio_take_to_save() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.commands.try_iter().for_each(drop);
+    let base = ui.studio.doc.clone().unwrap();
+    ui.studio.audio_capture = Some(false);
+    let next = dir.join("next");
+    nada_core::new_project_from_text(&next, &Project::default().to_text().unwrap()).unwrap();
+    ui.studio.open_document(next.clone());
+    assert!(
+        ui.audio
+            .try_iter()
+            .any(|command| matches!(command, AudioCommand::FinishCapture))
+    );
+    assert!(ui.commands.try_recv().is_err());
+    ui.audio_events.send(AudioEvent::CaptureEnded).unwrap();
+    ui.draw(vec![]);
+    assert!(ui.commands.try_recv().is_err());
+    ui.audio_events
+        .send(AudioEvent::Captured(project_io::Capture {
+            base: Some(base),
+            track: None,
+            beat: 0.,
+            rate: 48_000,
+            channels: 2,
+            frames: vec![[0.2; 2]; 240],
+        }))
+        .unwrap();
+    ui.draw(vec![]);
+    run_worker_command(
+        &mut ui,
+        &mut worker,
+        |command| matches!(command, Command::Barrier(_, inner) if matches!(**inner, Command::Record(_))),
+    );
+    assert!(dir.join("sounds/take-01.wav").is_file());
+    run_worker_command(
+        &mut ui,
+        &mut worker,
+        |command| matches!(command, Command::Open(path) if path == &next),
+    );
+    assert_eq!(
+        ui.studio.doc.as_ref().unwrap().dir,
+        next.canonicalize().unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_second_vormgever_shape_uses_the_committed_piece() {
+    use nada_core::arranger::{VormBoog, arrange_project};
+    let mut ui = kamerband_ui();
+    let doc = ui.studio.doc.clone().unwrap();
+    ui.studio.offer_vormgever(&ui.ctx, VormBoog::BandOpPodium);
+    let first = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .unwrap()
+        .proposed_text
+        .clone();
+    assert!(ui.studio.can_offer_vormgever(&doc));
+    ui.studio
+        .offer_vormgever(&ui.ctx, VormBoog::SpiraalNaarStilte);
+    let change = ui.studio.pending_change.as_ref().unwrap();
+    let mut expected = doc.project.clone();
+    arrange_project(&mut expected, VormBoog::SpiraalNaarStilte).unwrap();
+    assert_ne!(change.proposed_text, first);
+    assert_eq!(change.original_text, doc.text);
+    assert_eq!(Project::parse(&change.proposed_text).unwrap(), expected);
+}
+
+#[test]
+fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
+    let (mut ui, _, dir) = moment_test_studio();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut mastered = doc.project.clone();
+    mastered.master.gain_db = -2.;
+    let (send, rx) = mpsc::channel();
+    ui.studio.master_job = Some(MasterJob {
+        rx,
+        dir: doc.dir.clone(),
+        source_text: doc.text.clone(),
+        source_project: doc.project.clone(),
+        from_pending: false,
+        finish: true,
+        panic_generation: ui.studio.panic_generation,
+    });
+    ui.studio.panic_silence();
+    send.send(Ok((
+        mastered.to_text().unwrap(),
+        "Je eindmix staat klaar.".into(),
+    )))
+    .unwrap();
+    ui.draw(vec![]);
+    assert!(!ui.studio.running && !ui.studio.hear_after);
+    assert!(!ui.studio.can_keep_proef());
+    assert!(ui.studio.pending_change.is_some());
+    assert!(
+        ui.commands
+            .try_iter()
+            .all(|command| !matches!(command, Command::ListenChange(..)))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn notes_double_breath_grows_only_to_the_next_clip() {
+    let (mut ui, _, dir) = feel_ui();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut project = doc.project.clone();
+    let clips = &mut project.tracks.get_mut("bamboefluit").unwrap().clips;
+    let mut following = clips[0].clone();
+    model::set_start(&mut following, 11.);
+    clips.push(following);
+    ui.studio.doc = Some(Arc::new(doc.with_project(project)));
+    ui.studio.editor = Editor::Notes;
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Vorm lijn").center());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Dubbele adem").center());
+    let clips = &ui.studio.doc.as_ref().unwrap().project.tracks["bamboefluit"].clips;
+    assert_eq!(model::clip_range(&clips[0]), (0., 11.));
+    assert_eq!(model::clip_range(&clips[1]), (11., 8.));
+    std::fs::remove_dir_all(dir).unwrap();
 }

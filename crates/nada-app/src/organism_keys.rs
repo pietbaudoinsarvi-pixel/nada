@@ -2,7 +2,7 @@ use crate::model::pitch_scale;
 use nada_core::{
     Project,
     nada_yoga::{AscentLevel, MelodicDir, ShrutiResolver, parse_tonic_pc},
-    project::{Clip, parse_tuned_notes},
+    project::{Clip, Track, parse_tuned_notes},
 };
 
 const WHITE: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -34,6 +34,83 @@ pub(crate) enum KeySound {
     Bridge(Pitch, Pitch),
 }
 
+pub(crate) fn track_follow(track: &Track) -> f64 {
+    track.shruti_follow.unwrap_or_else(|| {
+        if track
+            .instrument
+            .as_ref()
+            .is_some_and(|device| matches!(device.kind.as_str(), "kit" | "drums" | "kala"))
+        {
+            0.
+        } else {
+            1.
+        }
+    })
+}
+
+pub(crate) fn direction(previous: Option<u8>, pitch: u8) -> MelodicDir {
+    match previous {
+        Some(previous) if pitch > previous => MelodicDir::Asc,
+        Some(previous) if pitch < previous => MelodicDir::Desc,
+        _ => MelodicDir::Static,
+    }
+}
+
+/// For each note, take the latest onset and one prior loop onset at most. Only
+/// those can supply a held pitch or the melodic direction at its attack.
+fn onsets(track: &Track, beat: f64) -> Vec<(f64, usize, nada_core::TunedNote)> {
+    let mut onsets = Vec::new();
+    let mut index = 0;
+    for clip in &track.clips {
+        let Clip::Notes(clip) = clip else { continue };
+        let end = clip.start_beats + clip.length_beats;
+        let Ok(notes) = parse_tuned_notes(&clip.notes) else {
+            continue;
+        };
+        for mut note in notes {
+            index += 1;
+            let start = clip.start_beats + note.start_beats;
+            if start > beat {
+                continue;
+            }
+            let at = clip.loop_beats.map_or(start, |period| {
+                let latest = beat.min(end);
+                let lap = ((latest - start) / period).floor();
+                let at = start + lap * period;
+                if at >= end { at - period } else { at }
+            });
+            if at < start || at >= end {
+                continue;
+            }
+            note.length_beats = note.length_beats.min(end - at);
+            onsets.push((at, index, note));
+            if let Some(period) = clip.loop_beats
+                && at - period >= start
+            {
+                onsets.push((at - period, index, note));
+            }
+        }
+    }
+    onsets.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    onsets
+}
+
+/// The preceding attack for a new note appended in a later clip on this track.
+pub(crate) fn onset_before_new_note(
+    track: &Track,
+    beat: f64,
+    previous_new: Option<(f64, u8)>,
+) -> Option<u8> {
+    let existing = onsets(track, beat)
+        .last()
+        .map(|(at, _, note)| (*at, note.pitch));
+    match (existing, previous_new) {
+        (Some(existing), Some(new)) if existing.0 > new.0 => Some(existing.1),
+        (_, Some(new)) => Some(new.1),
+        (existing, None) => existing.map(|(_, pitch)| pitch),
+    }
+}
+
 /// The pitches audible at the playhead, including the active cycle of looped clips.
 pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
     let resolver = ShrutiResolver::from_project(project);
@@ -49,29 +126,15 @@ pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
         {
             continue;
         }
-        for clip in &track.clips {
-            let Clip::Notes(clip) = clip else { continue };
-            let elapsed = beat - clip.start_beats;
-            if !(0. ..clip.length_beats).contains(&elapsed) {
-                continue;
-            }
-            if let Ok(notes) = parse_tuned_notes(&clip.notes) {
-                for note in notes {
-                    let age = elapsed - note.start_beats;
-                    if note.velocity > 0.
-                        && age >= 0.
-                        && clip.loop_beats.map_or(age, |length| age % length) < note.length_beats
-                    {
-                        pitches.push(Pitch {
-                            note: note.pitch,
-                            cents: if resolver.is_active() && note.cents.abs() < 0.05 {
-                                resolver.cents_for(note.pitch, MelodicDir::Static, 1.)
-                            } else {
-                                note.cents
-                            },
-                        });
-                    }
-                }
+        let follow = track_follow(track) as f32;
+        let mut previous = None;
+        for (at, _, note) in onsets(track, beat) {
+            let dir = direction(previous.replace(note.pitch), note.pitch);
+            if note.velocity > 0. && beat < at + note.length_beats {
+                pitches.push(Pitch {
+                    note: note.pitch,
+                    cents: note.cents + resolver.cents_for(note.pitch, dir, follow),
+                });
             }
         }
     }
@@ -227,12 +290,14 @@ mod tests {
     }
 
     #[test]
-    fn sounding_notes_take_pure_cents_only_without_a_manual_bend() {
+    fn sounding_notes_add_the_directional_pure_cents_to_the_manual_bend() {
         let project = Project::parse(
             r#"
 key = "D minor"
 tuning = "22_shruti"
 order = ["fluit"]
+[tracks.fluit]
+shruti_follow = 0.6
 [tracks.fluit.instrument]
 kind = "bansuri"
 [[tracks.fluit.clips]]
@@ -243,16 +308,17 @@ notes = "0 F#4+0.04c 1 0.8\n0 A4-0.05c 1 0.8"
 "#,
         )
         .unwrap();
+        let resolver = ShrutiResolver::from_project(&project);
         assert_eq!(
             piece_pitches(&project, 0.5),
             [
                 Pitch {
                     note: 66,
-                    cents: (1200. * f64::log2(5. / 4.) - 400.) as f32,
+                    cents: 0.04 + resolver.cents_for(66, MelodicDir::Static, 0.6),
                 },
                 Pitch {
                     note: 69,
-                    cents: -0.05,
+                    cents: -0.05 + resolver.cents_for(69, MelodicDir::Asc, 0.6),
                 },
             ]
         );

@@ -615,6 +615,48 @@ impl Conversation {
         generate: impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
         emit: impl FnMut(Update),
     ) -> Result<Outcome> {
+        self.ask_in_draft(
+            Draft::open(dir)?,
+            prompt,
+            options,
+            direction,
+            generate,
+            emit,
+        )
+    }
+
+    /// Continue editing the proposal the musician is hearing, with its original commit base.
+    pub fn ask_refining(
+        &mut self,
+        change: &PendingChange,
+        prompt: &str,
+        options: AskOptions<'_>,
+        direction: &Direction,
+        generate: impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
+        emit: impl FnMut(Update),
+    ) -> Result<Outcome> {
+        if !direction.preview_only {
+            return Err("Beluister een aangepast voorstel voordat je het bewaart.".into());
+        }
+        self.ask_in_draft(
+            Draft::refine(change)?,
+            prompt,
+            options,
+            direction,
+            generate,
+            emit,
+        )
+    }
+
+    fn ask_in_draft(
+        &mut self,
+        draft: Draft<'_>,
+        prompt: &str,
+        options: AskOptions<'_>,
+        direction: &Direction,
+        generate: impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
+        emit: impl FnMut(Update),
+    ) -> Result<Outcome> {
         let mut api = if let Some(url) = options.fake_endpoint {
             let provider = match direction.provider {
                 AssistantProvider::Auto => options
@@ -634,7 +676,15 @@ impl Conversation {
         if let Some(effort) = options.effort {
             api.effort = effort.into();
         }
-        self.run_controlled(dir, prompt, &api, direction, generate, emit, options.cancel)
+        self.run_draft(
+            draft,
+            prompt,
+            &api,
+            direction,
+            generate,
+            emit,
+            options.cancel,
+        )
     }
 
     /// Store the history in `<dir>/chat.json`, without snapshots or thinking.
@@ -692,8 +742,8 @@ impl Conversation {
         mut emit: impl FnMut(Event),
     ) -> Result<Outcome> {
         let direction = Direction::default();
-        self.run_controlled(
-            dir,
+        self.run_draft(
+            Draft::open(dir)?,
             prompt,
             api,
             &direction,
@@ -707,6 +757,7 @@ impl Conversation {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn run_controlled(
         &mut self,
@@ -715,10 +766,32 @@ impl Conversation {
         api: &Messages,
         direction: &Direction,
         generate: impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
+        emit: impl FnMut(Update),
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Outcome> {
+        self.run_draft(
+            Draft::open(dir)?,
+            prompt,
+            api,
+            direction,
+            generate,
+            emit,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_draft(
+        &mut self,
+        mut draft: Draft<'_>,
+        prompt: &str,
+        api: &Messages,
+        direction: &Direction,
+        generate: impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
         mut emit: impl FnMut(Update),
         cancel: Option<&AtomicBool>,
     ) -> Result<Outcome> {
-        let mut draft = Draft::open(dir)?;
+        let dir = draft.dir;
         let label = api.label();
         let mut reference = nada_core::describe();
         if !api.url.starts_with("http://127.0.0.1:")
@@ -822,8 +895,11 @@ impl Conversation {
                                 .or(context_plan)
                         });
                         let answer = messages::redact(&answer, &api.key);
-                        let (committed, pending) = if direction.preview_only && draft.changed() {
+                        let (committed, pending) = if direction.preview_only && draft.turn_changed()
+                        {
                             (false, Some(Box::new(draft.pending())))
+                        } else if draft.refining() {
+                            (false, None)
                         } else {
                             (draft.commit()?, None)
                         };

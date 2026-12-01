@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use nada_core::{
     human_feel::{FeelPreset, humanize_clip},
-    motif_mirror::{MotifOp, transform_clip},
+    motif_mirror::{MotifOp, transform_clip_bounded},
     nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc},
 };
 
@@ -267,7 +267,7 @@ impl Studio {
         else {
             frame(INK, 21, 19).show(ui, |ui| {
                 ui.label(strong("Choose an instrument track", 18.));
-                ui.label(small("Double-click a note clip to edit it."));
+                ui.label(small("Dubbelklik op een notenclip om hem te bewerken."));
             });
             return;
         };
@@ -299,7 +299,27 @@ impl Studio {
         {
             let mut shaped = clip.clone();
             let result = match motif {
-                Some(op) => transform_clip(&mut shaped, op).map(Some),
+                Some(op) => {
+                    let cap = doc.project.tracks[track]
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != index)
+                        .map(|(_, clip)| crate::model::clip_range(clip).0)
+                        .filter(|start| *start >= clip.start_beats)
+                        .map(|start| start - clip.start_beats)
+                        .min_by(f64::total_cmp);
+                    if op == MotifOp::DoubleBreath
+                        && cap.is_some_and(|cap| cap <= clip.length_beats)
+                    {
+                        Err(
+                            "Er is geen ruimte om de lijn te rekken. Schuif de volgende clip op."
+                                .into(),
+                        )
+                    } else {
+                        transform_clip_bounded(&mut shaped, op, cap).map(Some)
+                    }
+                }
                 None => humanize_clip(
                     &mut shaped,
                     doc.project.tempo_bpm,
@@ -498,7 +518,7 @@ impl Studio {
                     CursorIcon::ZoomIn
                 })
                 .on_hover_text(
-                    "Click to seek · drag down/up to zoom, sideways to pan · Shift+drag to select range",
+                    "Klik om te springen · sleep verticaal om te zoomen, zijwaarts om te schuiven · Shift+sleep om noten te kiezen",
                 );
             if r.clicked()
                 && let Some(p) = r.interact_pointer_pos()
@@ -557,7 +577,7 @@ impl Studio {
             ui.painter_at(roll.grid).text(
                 roll.grid.center(),
                 Align2::CENTER_CENTER,
-                "Double-click to create a note clip",
+                "Dubbelklik om een notenclip te maken",
                 FontId::proportional(13.),
                 MUTED,
             );
@@ -670,7 +690,7 @@ impl Studio {
                         .on_hover_text("Houd nieuwe en verplaatste noten binnen de toonsoort van dit deel")
                         .clicked();
                     if !key.is_empty() {
-                        ui.label(small(key));
+                        ui.label(small(crate::display_nl::key_label_nl(key)));
                     }
                 }
                 if clip.loop_beats.is_some() {
@@ -686,11 +706,18 @@ impl Studio {
         const HELP: &str = "Spiegel, keer om of rek je melodie uit met één klik. Behoudt exacte microtonen en is met Ctrl+Z direct omkeerbaar.";
         let menu = ui
             .add_enabled_ui(enabled, |ui| {
-                ui.keycap_menu(LABEL, |ui| {
+                let active = egui::Popup::is_id_open(ui.ctx(), ui.next_auto_id().with("popup"));
+                let response = ui.add(Keycap::selectable(active, LABEL).disclosure());
+                let selected = egui::Popup::menu(&response).gap(4.).show(|ui| {
                     for op in MotifOp::ALL {
-                        let key =
-                            ui.add(Keycap::new(op.label_nl()).left().min_size(vec2(145., 0.)));
-                        self.note_hover(&key, op.label_nl(), op.help_nl(), None);
+                        let label = match op {
+                            MotifOp::Mirror => "Spiegel toonhoogte",
+                            MotifOp::Reverse => "Speel achterstevoren",
+                            MotifOp::DoubleBreath => "Dubbele adem",
+                            MotifOp::DoublePace => "Dubbele vaart",
+                        };
+                        let key = ui.add(Keycap::new(label).left().min_size(vec2(145., 0.)));
+                        self.note_hover(&key, label, op.help_nl(), None);
                         if key.clicked() {
                             ui.close();
                             return Some(op);
@@ -700,14 +727,15 @@ impl Studio {
                         }
                     }
                     None
-                })
+                });
+                egui::InnerResponse::new(selected.and_then(|selected| selected.inner), response)
             })
             .inner;
         self.note_hover(&menu.response, LABEL, HELP, None);
         if !self.info_view {
             menu.response.on_hover_text(HELP);
         }
-        menu.inner.flatten()
+        menu.inner
     }
 
     #[allow(clippy::too_many_arguments)]

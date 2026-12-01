@@ -463,6 +463,7 @@ pub(crate) struct Keycap<'a> {
     keyboard: Option<(bool, bool)>,
     corner_hint: Option<String>,
     corner_light: Option<Color32>,
+    disclosure: bool,
     align: egui::Align2,
     min_size: Vec2,
 }
@@ -483,6 +484,7 @@ impl<'a> Keycap<'a> {
             keyboard: None,
             corner_hint: None,
             corner_light: None,
+            disclosure: false,
             align: egui::Align2::CENTER_CENTER,
             min_size: Vec2::ZERO,
         }
@@ -529,6 +531,11 @@ impl<'a> Keycap<'a> {
 
     pub(crate) fn corner_light(mut self, light: Option<Color32>) -> Self {
         self.corner_light = light;
+        self
+    }
+
+    pub(crate) fn disclosure(mut self) -> Self {
+        self.disclosure = true;
         self
     }
 
@@ -590,7 +597,7 @@ impl<'a> Keycap<'a> {
                 } else {
                     x_pad
                 },
-                right: x_pad,
+                right: if self.disclosure { x_pad + 12 } else { x_pad },
                 top: y_pad,
                 bottom: y_pad,
             }))
@@ -645,6 +652,19 @@ impl<'a> Keycap<'a> {
                 p.circle_filled(lens, 5., self.accent.gamma_multiply(light * 0.24));
             }
             p.circle_filled(lens, 2.5, SOFT_LINE.lerp_to_gamma(self.accent, light));
+        }
+        if self.disclosure {
+            let at = face.right_center() - vec2(f32::from(x_pad) + 4., 0.);
+            let down = if self.selected == Some(true) { -1. } else { 1. };
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    at + vec2(-3.2, -1.7 * down),
+                    at + vec2(3.2, -1.7 * down),
+                    at + vec2(0., 2.3 * down),
+                ],
+                if active || hovered { BONE } else { MUTED },
+                Stroke::NONE,
+            ));
         }
         if let Some(hint) = self.corner_hint {
             ui.painter().text(

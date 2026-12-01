@@ -298,7 +298,10 @@ fn draw_stillness_with_info(
             (Key::Tab, Exit),
             (Key::Escape, Exit),
         ] {
-            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+            if ui.input_mut(|input| {
+                (key != Key::Tab || !input.modifiers.shift)
+                    && input.consume_key(Modifiers::NONE, key)
+            }) {
                 actions.push(action);
             }
         }
@@ -318,7 +321,7 @@ fn draw_stillness_with_info(
             Align2::CENTER_CENTER,
             cue,
             FontId::proportional(14.),
-            GOLD.gamma_multiply(0.35),
+            GOLD,
         );
         extent
     });
@@ -465,8 +468,8 @@ fn draw_stillness_with_info(
                 "Spatie",
             ),
             CaptureRemainder => (
-                "Bewaar naklank",
-                "Bewaar de laatste vier seconden van het geluid als nieuwe opname.",
+                "Bewaar laatste 4 s geluid",
+                "Zet wat je zojuist hoorde als nieuwe klank in je stuk.",
                 "R",
             ),
             ToggleGround => (
@@ -681,14 +684,14 @@ pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
         ui.painter().circle_filled(center, 5.5, GOLD);
         ui.painter()
             .circle_filled(center + vec2(2.6, -1.6), 4.7, shade);
-        response.on_hover_text("Stillness · Tab")
+        response.on_hover_text("Stilte · Tab")
     })
     .inner
 }
 
 impl Studio {
     pub(crate) fn enter_stillness(&mut self) {
-        if self.doc.is_none() {
+        if self.doc.is_none() || self.voice_mic.busy() {
             return;
         }
         self.cancel_gestures();
@@ -775,6 +778,7 @@ impl Studio {
             kala,
         };
         let escaped = ctx.input(|i| i.key_pressed(Key::Escape) && !i.modifiers.any());
+        let keyboard = self.workspace_keys(&ctx) && !self.voice_mic.busy();
         let actions = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(OBSIDIAN))
             .show(ui, |ui| {
@@ -783,7 +787,7 @@ impl Studio {
                     &mut self.stillness_state,
                     &scene,
                     &mut self.hover_info,
-                    !self.shortcuts_open,
+                    keyboard,
                 )
             })
             .inner;

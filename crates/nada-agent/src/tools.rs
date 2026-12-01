@@ -1345,7 +1345,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sample["kind"], "sample");
-        assert!(!draft.changed());
+        assert!(!draft.turn_changed());
 
         let target = temp.join("target");
         let original = "# Persoonlijke notitie\norder = []\n";

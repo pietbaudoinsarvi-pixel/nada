@@ -241,18 +241,6 @@ fn catalog_entry(
     Ok((entry, modified))
 }
 
-pub(super) fn key_nl(key: &str) -> String {
-    key.replace(" major", " majeur")
-        .replace(" minor", " mineur")
-        .replace(" dorian", " dorisch")
-        .replace(" phrygian", " frygisch")
-        .replace(" mixolydian", " mixolydisch")
-        .replace(" lydian", " lydisch")
-        .replace(" locrian", " locrisch")
-        .replace(" aeolian", " eolisch")
-        .replace(" ionian", " ionisch")
-}
-
 pub(super) fn named_entry(
     origin: LibraryOrigin,
     detail: &str,
@@ -266,7 +254,7 @@ pub(super) fn named_entry(
     };
     NewEntry {
         name: match key.filter(|key| !key.is_empty()) {
-            Some(key) => format!("{name} in {}", key_nl(key)),
+            Some(key) => format!("{name} in {}", crate::display_nl::key_label_nl(key)),
             None => name.into(),
         },
         origin,
@@ -298,7 +286,7 @@ fn origin_line(entry: &LibraryEntry) -> String {
         }
         if let Some(key) = &entry.key {
             line.push_str(" · ");
-            line.push_str(&key_nl(key));
+            line.push_str(&crate::display_nl::key_label_nl(key));
         }
     }
     line
@@ -1221,7 +1209,7 @@ pub(super) mod tests {
         let proposed = Project::parse(&draft.proposed_text).unwrap();
         assert_eq!(proposed.tracks.len(), 2);
         assert!(ui.studio.hear_after);
-        click(&mut ui, "Voor", 0. ..500.);
+        click(&mut ui, "Mijn stuk", 0. ..500.);
         assert!(!ui.studio.hear_after);
         click(&mut ui, "Zet in mijn stuk", 0. ..600.);
         assert!(ui.studio.pending_change.is_none());

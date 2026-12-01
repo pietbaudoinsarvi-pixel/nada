@@ -151,7 +151,7 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
         offer: None,
     });
 
-    click_text(&mut ui, "Ademruimte in mix");
+    click_text(&mut ui, "Klankbalans");
     let pending = ui
         .studio
         .pending_change
@@ -173,7 +173,16 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
             .any(|fx| fx.name.as_deref() == Some("mix_breath_eq"))
     );
     assert!(after.tracks["koor"].pan < 0. && after.tracks["orgel"].pan > 0.);
-    assert!(after.tracks["warme_bas"].gain_db < doc.project.tracks["warme_bas"].gain_db);
+    assert_eq!(
+        after.tracks["warme_bas"].gain_db,
+        doc.project.tracks["warme_bas"].gain_db
+    );
+    assert!(
+        after.tracks["warme_bas"]
+            .fx
+            .iter()
+            .any(|fx| fx.name.as_deref() == Some("mix_breath_trim"))
+    );
     let peak = |project: &Project| {
         let mut engine = nada_core::Engine::prepare(project, &doc.dir, None).unwrap();
         let end = engine.duration().min(nada_core::SAMPLE_RATE as u64 * 8);
@@ -183,31 +192,22 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     assert!(!ui.studio.can_keep_proef());
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
     ));
 
-    // The Bandstand also has per-track pocket keys named Voor.
     let frame = ui.draw(vec![]);
-    let after_y = text_rect(&frame, "Na").center().y;
-    let before = text_rects(&frame, "Voor")
-        .into_iter()
-        .min_by(|a, b| {
-            (a.center().y - after_y)
-                .abs()
-                .total_cmp(&(b.center().y - after_y).abs())
-        })
-        .unwrap();
-    ui.click(before.center());
+    text_rect(&frame, "Luister eerst naar je huidige stuk");
+    click_text(&mut ui, "Mijn stuk");
     assert!(!ui.studio.hear_after);
     assert!(
         ui.commands
             .try_iter()
-            .any(|command| matches!(command, Command::ListenChange(None, 0.)))
+            .any(|command| matches!(command, Command::ListenChange(None, 0., _)))
     );
-    click_text(&mut ui, "Na");
+    click_text(&mut ui, "Voorstel");
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     click_text(&mut ui, "Zet in mijn stuk");
@@ -230,7 +230,7 @@ fn opbouw_vormgever_stages_a_piece_with_a_drempel_and_keeps_in_one_undo() {
 
     click_text(&mut ui, "Band op het podium");
     assert!(ui.studio.pending_change.is_none());
-    click_text(&mut ui, "Zet vorm in mijn stuk");
+    click_text(&mut ui, "Beluister deze vorm");
     let pending = ui
         .studio
         .pending_change
@@ -249,8 +249,8 @@ fn opbouw_vormgever_stages_a_piece_with_a_drempel_and_keeps_in_one_undo() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     assert!(!ui.studio.can_keep_proef());
-    click_text(&mut ui, "Voor");
-    click_text(&mut ui, "Na");
+    click_text(&mut ui, "Mijn stuk");
+    click_text(&mut ui, "Voorstel");
     click_text(&mut ui, "Zet in mijn stuk");
     assert_eq!(fs::read_to_string(&path).unwrap(), proposed);
     nada_core::undo(&doc.dir).unwrap();
@@ -271,8 +271,8 @@ fn opbouw_klaar_om_te_delen_stages_balance_and_the_selected_master() {
     ui.studio.switch_main_mode(MainMode::Guide);
     ui.studio.guide_focus_from_name("opbouw", &doc);
 
-    click_text(&mut ui, "Warm Vinyl");
-    click_text(&mut ui, "Klaar om te delen");
+    click_text(&mut ui, MasterStyle::Vinyl.label());
+    click_text(&mut ui, "Beluister de eindmix");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while ui.studio.master_job.is_some() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -968,7 +968,7 @@ fn spoken_ideas_reopen_with_the_chat_and_never_become_project_audio() {
 }
 
 #[test]
-fn a_plan_only_turn_installs_one_revision_while_stilte_keeps_the_audition() {
+fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
     let mut ui = TestUi::new();
     let temp = TempProject::new();
     let doc = temp.write_doc(Project::default());
@@ -1014,7 +1014,7 @@ fn a_plan_only_turn_installs_one_revision_while_stilte_keeps_the_audition() {
     ui.studio.play(true);
     ui.studio.panic_silence();
     assert!(!ui.studio.running);
-    assert!(ui.studio.hear_after);
+    assert!(!ui.studio.hear_after);
     assert_eq!(
         ui.studio.pending_change.as_ref().unwrap().proposed_text,
         proposed.to_text().unwrap()
@@ -1022,7 +1022,7 @@ fn a_plan_only_turn_installs_one_revision_while_stilte_keeps_the_audition() {
     assert!(
         ui.audio
             .try_iter()
-            .any(|command| matches!(command, AudioCommand::Panic))
+            .any(|command| matches!(command, AudioCommand::Panic(_)))
     );
 }
 
@@ -1092,7 +1092,12 @@ fn master_lenses_reach_the_worker_across_rooms_and_actions_clear_them() {
         },
     );
     assert!(ui.studio.agent_nada.active_masters.is_empty());
-    assert!(ui.studio.agent_studio_context().active_masters.is_empty());
+    assert!(
+        ui.studio
+            .agent_studio_context(None)
+            .active_masters
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1220,4 +1225,36 @@ fn klankreis_actions_open_one_preview_without_writing_the_project() {
         ui.commands.try_recv().unwrap(),
         Command::PreviewText(_)
     ));
+}
+
+#[test]
+fn a_follow_up_uses_the_heard_proposal_as_its_working_context() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let mut proposal = doc.project.clone();
+    proposal.tuning = Some("22_shruti".into());
+    proposal.tempo_bpm += 12.;
+    ui.studio
+        .stage_master_change(&doc, proposal.clone(), 0.)
+        .unwrap();
+
+    let (mock, requests) = std::sync::mpsc::channel();
+    ui.studio.agent_nada.mock_worker = Some(mock);
+    assert!(
+        ui.studio
+            .ask_agent_nada(&ui.ctx, "Maak dit voorstel wat ruimtelijker.".into())
+    );
+    let (request, _reply) = requests.try_recv().unwrap();
+    assert_eq!(request.direction.studio.tuning, proposal.tuning);
+    let AskProject::Refine(draft) = request.project else {
+        panic!("A follow-up should start from the proposal that is playing");
+    };
+    assert_eq!(Project::parse(&draft.proposed_text).unwrap(), proposal);
+    assert_eq!(draft.original_text, doc.text);
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
 }

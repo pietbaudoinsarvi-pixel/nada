@@ -219,21 +219,28 @@ pub fn apply_kamerband(
     } else {
         0.7
     };
-    // Shift send levels cleanly from -6 dB (amount=0.15) to +2 dB (amount=1.0).
     let amt_offset_db = round2((amt - 0.7) * 9.0);
+    let mut candidate = project.clone();
 
-    // Strip prior kamerband_adem stages so repeated runs are strictly idempotent.
-    for track in project.tracks.values_mut() {
+    // Strip prior kamerband_adem stages and orphaned automation lanes on candidate.
+    for track in candidate.tracks.values_mut() {
         track
             .fx
             .retain(|d| d.name.as_deref() != Some(KAMERBAND_BREATH_COMP));
+        track.automation.retain(|k, _| {
+            let mut parts = k.split('.');
+            !matches!(
+                (parts.next(), parts.next()),
+                (Some("fx"), Some(KAMERBAND_BREATH_COMP))
+            )
+        });
     }
 
-    let roles: Vec<(String, TrackMixRole)> = project
+    let roles: Vec<(String, TrackMixRole)> = candidate
         .order
         .iter()
         .filter_map(|name| {
-            let t = project.tracks.get(name)?;
+            let t = candidate.tracks.get(name)?;
             if t.mute {
                 return None;
             }
@@ -246,19 +253,37 @@ pub fn apply_kamerband(
         .find(|(_, r)| *r == TrackMixRole::Lead)
         .map(|(n, _)| n.clone());
 
-    let replaced = project.returns.insert(
-        KAMERBAND_RETURN.into(),
-        build_room_bus(feel, lead_track.as_deref()),
-    );
-    if replaced.is_none() && !project.return_order.is_empty() {
-        project.return_order.push(KAMERBAND_RETURN.into());
+    let mut bus = build_room_bus(feel, lead_track.as_deref());
+    // Preserve existing return fader/mute/solo/pan and automation for retained stages.
+    if let Some(prev) = candidate.returns.get(KAMERBAND_RETURN) {
+        bus.gain_db = prev.gain_db;
+        bus.pan = prev.pan;
+        bus.mute = prev.mute;
+        bus.solo = prev.solo;
+        let retained_names: Vec<&str> = bus.fx.iter().filter_map(|d| d.name.as_deref()).collect();
+        for (lane_key, pts) in &prev.automation {
+            let keep = if let Some(rest) = lane_key.strip_prefix("fx.") {
+                rest.split('.')
+                    .next()
+                    .is_some_and(|stage| retained_names.contains(&stage))
+            } else {
+                true
+            };
+            if keep {
+                bus.automation.insert(lane_key.clone(), pts.clone());
+            }
+        }
+    }
+    let replaced = candidate.returns.insert(KAMERBAND_RETURN.into(), bus);
+    if replaced.is_none() && !candidate.return_order.is_empty() {
+        candidate.return_order.push(KAMERBAND_RETURN.into());
     }
 
     let mut connected_tracks = Vec::new();
     let mut breathing_tracks = Vec::new();
 
     for (name, role) in &roles {
-        let Some(track) = project.tracks.get_mut(name) else {
+        let Some(track) = candidate.tracks.get_mut(name) else {
             continue;
         };
         let send_db = match role {
@@ -284,7 +309,8 @@ pub fn apply_kamerband(
         }
     }
 
-    project.validate()?;
+    candidate.validate()?;
+    *project = candidate;
 
     let breath_note = match (&lead_track, breathing_tracks.len()) {
         (Some(lead), 1) => format!(" 1 achtergrondlaag ademt zachtjes terug rond {lead}."),
@@ -381,11 +407,11 @@ mod tests {
     #[test]
     fn all_three_room_feels_validate_render_and_are_idempotent() {
         for feel in RoomFeel::ALL {
-            assert!(!feel.label_nl().contains('—'));
-            assert!(!feel.help_nl().contains('—'));
+            assert!(!feel.label_nl().contains('\u{2014}'));
+            assert!(!feel.help_nl().contains('\u{2014}'));
             let mut p = band_project();
             let report = apply_kamerband(&mut p, feel, 0.72).expect("kamerband");
-            assert!(!report.summary_nl.contains('—'));
+            assert!(!report.summary_nl.contains('\u{2014}'));
             assert!(p.returns.contains_key(KAMERBAND_RETURN));
             assert!(p.tracks["bamboefluit"].sends.contains_key(KAMERBAND_RETURN));
             assert!(p.tracks["koor"].sends.contains_key(KAMERBAND_RETURN));

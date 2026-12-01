@@ -34,7 +34,7 @@ pub(super) fn module_label(workform: PlanWorkform) -> &'static str {
         PlanWorkform::Groove => "Groove",
         PlanWorkform::Voice => "Stem",
         PlanWorkform::Master => "Opbouw",
-        PlanWorkform::Field => "Field",
+        PlanWorkform::Field => "Klankveld",
         PlanWorkform::Paint => "Paint",
         PlanWorkform::Custom => "Stap",
     }
@@ -365,11 +365,15 @@ impl Studio {
                     if ui
                         .add_enabled(
                             available,
-                            Keycap::new(hint.action.button_nl())
-                                .small()
-                                .primary()
-                                .accent(GOLD)
-                                .min_size(vec2(button_width, 25.)),
+                            Keycap::new(if hint.action == CompassAction::BalanceMix {
+                                "Klankbalans"
+                            } else {
+                                hint.action.button_nl()
+                            })
+                            .small()
+                            .primary()
+                            .accent(GOLD)
+                            .min_size(vec2(button_width, 25.)),
                         )
                         .clicked()
                     {
@@ -614,7 +618,7 @@ impl Studio {
                         .as_deref()
                         .filter(|name| doc.project.tracks.contains_key(*name));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(strong(&role.name, 14.));
+                        ui.label(strong(display_nl::human_label(&role.name), 14.));
                         if planned && !role.job.is_empty() {
                             ui.label(small(role.job.replace('\u{2014}', " · ")).color(MUTED));
                         }

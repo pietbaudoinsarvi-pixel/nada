@@ -5,6 +5,7 @@ mod audition;
 mod cloud;
 mod creative_preview;
 pub mod dialogs;
+mod display_nl;
 mod e8_constellation;
 mod ear;
 mod field;
@@ -52,7 +53,7 @@ use nada_core::{
     listening_compass::{CompassAction, apply_compass_action},
     live_memory::LiveMemory,
     moments::{MomentBank, MomentSlot},
-    nada_yoga::{AscentLevel, MelodicDir, ShrutiResolver, TuningSystem},
+    nada_yoga::{AscentLevel, ShrutiResolver, TuningSystem},
     project::{Clip, Note, NoteClip},
     room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
 };
@@ -185,6 +186,7 @@ struct MasterJob {
     source_text: String,
     source_project: Project,
     finish: bool,
+    panic_generation: u64,
 }
 
 struct CompassJob {
@@ -298,6 +300,8 @@ struct Studio {
     field: field::FieldState,
     main_mode: MainMode,
     start_requested: bool,
+    project_replacement: Option<Command>,
+    replacement_capture_save: Option<u64>,
     kweek: kweek::Kweek,
     ear: ear::Ear,
     guide: guide::GuideState,
@@ -315,11 +319,13 @@ struct Studio {
     meter_clock: Instant,
     pending_change: Option<Box<PendingChange>>,
     hear_after: bool,
+    panic_generation: u64,
     keep_conflict: Option<String>,
     capture_started: Option<Instant>,
     /// An edit made while the previous one is still saving; saved as soon as that one lands.
     queued: bool,
     saved: Option<Arc<Document>>,
+    selection_before_rename: Option<(Option<Channel>, Option<usize>)>,
     dialog: Option<Dialog>,
     icon: egui::TextureHandle,
     held_keys: BTreeSet<u8>,
@@ -433,6 +439,8 @@ impl Studio {
             field: field::FieldState::default(),
             main_mode: MainMode::Studio,
             start_requested: false,
+            project_replacement: None,
+            replacement_capture_save: None,
             kweek: kweek::Kweek::default(),
             ear: ear::Ear::default(),
             guide: guide::GuideState::default(),
@@ -450,10 +458,12 @@ impl Studio {
             meter_clock: Instant::now(),
             pending_change: None,
             hear_after: true,
+            panic_generation: 0,
             keep_conflict: None,
             capture_started: None,
             queued: false,
             saved: None,
+            selection_before_rename: None,
             dialog: None,
             icon,
             held_keys: BTreeSet::new(),
@@ -473,6 +483,13 @@ impl Studio {
 
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
         self.saved = Some(doc.clone());
+        if reset
+            || self.track.as_ref().is_some_and(|track| {
+                track.track(&doc.project).is_some() || track.bus(&doc.project).is_some()
+            })
+        {
+            self.selection_before_rename = None;
+        }
         if !reset
             && self
                 .doc
@@ -486,6 +503,8 @@ impl Studio {
             self.moments = MomentBank::load(&doc.dir);
             self.reset_live_memory();
             self.start_requested = false;
+            self.project_replacement = None;
+            self.replacement_capture_save = None;
             self.voice_document_reset();
             self.replace_audition_project();
             self.reset_guide_modules();
@@ -575,7 +594,7 @@ impl Studio {
                     self.snap = false;
                     self.editor = Editor::Devices;
                     self.notice(
-                        "Summoned a Chimera · press Space to listen, drag the XY pad to morph",
+                        "Chimera staat klaar · luister met Spatie en schuif over het klankveld om de klank te vormen",
                     );
                 }
                 LaunchMode::Showcase => {
@@ -617,7 +636,11 @@ impl Studio {
                     self.notice(format!("{} geopend", title(&doc)));
                 }
             }
-        } else if let Some(track) = &self.track {
+        } else if let Some(track) = self
+            .track
+            .as_ref()
+            .filter(|_| self.selection_before_rename.is_none())
+        {
             if track.track(&doc.project).is_none() && track.bus(&doc.project).is_none() {
                 self.track = doc.project.order.first().cloned().map(Channel::Track);
                 self.clip = None;
@@ -674,7 +697,7 @@ impl Studio {
             self.sync_moment_selection();
         }
         if self.pending_change.is_some() && self.hear_after {
-            self.hear_change(true);
+            self.restore_heard_project();
         }
         self.audio(AudioCommand::OrganismProject(Some(doc.clone())));
         self.send_selected_track();
@@ -695,6 +718,14 @@ impl Studio {
                     self.loaded(doc, reset, mode);
                 }
                 Event::Loaded(..) => {}
+                Event::Barrier(tag, res) if self.replacement_capture_save == Some(tag) => {
+                    self.replacement_capture_save = None;
+                    if let Err(error) = res {
+                        self.project_replacement = None;
+                        self.start_create_failed();
+                        self.error(error);
+                    }
+                }
                 Event::Barrier(tag, res) => match res {
                     Ok(()) => {
                         if self
@@ -803,10 +834,37 @@ impl Studio {
                     }
                 }
                 Event::Failed(text) => {
+                    self.project_replacement = None;
                     self.start_create_failed();
                     self.guide.crafter.keep = None;
                     self.error(text);
                     self.doc = self.saved.clone();
+                    if let Some(doc) = self.saved.clone() {
+                        let exists = |track: &Channel| {
+                            track.track(&doc.project).is_some() || track.bus(&doc.project).is_some()
+                        };
+                        let previous = self.selection_before_rename.take();
+                        if self.track.as_ref().is_some_and(|track| !exists(track)) {
+                            let (track, clip) = previous
+                                .filter(|(track, _)| track.as_ref().is_some_and(exists))
+                                .unwrap_or_else(|| {
+                                    (doc.project.order.first().cloned().map(Channel::Track), None)
+                                });
+                            self.clip = None;
+                            self.clips_selected.clear();
+                            self.track = None;
+                            if let Some(track) = track {
+                                let clip = clip.filter(|&index| {
+                                    track
+                                        .track(&doc.project)
+                                        .is_some_and(|part| index < part.clips.len())
+                                });
+                                self.select(track, clip);
+                            } else {
+                                self.send_selected_track();
+                            }
+                        }
+                    }
                     self.sync_moment_selection();
                     self.queued = false;
                     if self.pending_refreshes > 0 {
@@ -861,17 +919,22 @@ impl Studio {
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
                 }
-                AudioEvent::LiveNote(at, pitch, value) => {
+                AudioEvent::LiveNote(at, pitch, value, note_id) => {
                     if self.doc.is_some()
                         && !self.start_requested
                         && let Some(since) = at.checked_duration_since(self.live_memory_epoch)
                     {
                         let time_s = since.as_secs_f64();
                         if let Some(velocity) = value {
-                            self.live_memory
-                                .record_on(time_s, pitch.note, pitch.cents, velocity);
+                            self.live_memory.record_on_id(
+                                time_s,
+                                pitch.note,
+                                pitch.cents,
+                                velocity,
+                                note_id,
+                            );
                         } else {
-                            self.live_memory.record_off(time_s, pitch.note);
+                            self.live_memory.record_off_id(time_s, pitch.note, note_id);
                         }
                     }
                 }
@@ -896,7 +959,10 @@ impl Studio {
                 }
                 AudioEvent::Error(text) => self.error(text),
                 AudioEvent::Capturing => {
-                    if self.audio_capture == Some(false) {
+                    if self.audio_capture == Some(false)
+                        && self.project_replacement.is_none()
+                        && !self.start_requested
+                    {
                         self.running = true;
                     }
                     if !self.voice_mic.busy() {
@@ -920,7 +986,14 @@ impl Studio {
                         self.voice_captured(take, ctx);
                     } else {
                         self.audio_capture = None;
-                        self.send(Command::Record(take));
+                        let command = Command::Record(take);
+                        if self.project_replacement.is_some() {
+                            let tag = next_barrier_tag();
+                            self.replacement_capture_save = Some(tag);
+                            self.send(Command::Barrier(tag, Box::new(command)));
+                        } else {
+                            self.send(command);
+                        }
                     }
                 }
                 AudioEvent::Remainder(frames) => {
@@ -941,7 +1014,7 @@ impl Studio {
                                 self.edit(&doc, project);
                                 self.library_for_project_sounds();
                                 self.notice(format!(
-                                    "Remainder bewaard als {name} voor Paint of Chimera"
+                                    "Naklank bewaard als {name} voor Paint of Chimera"
                                 ));
                             }
                             Err(error) => self.error(error),
@@ -968,6 +1041,7 @@ impl Studio {
             let source_text = job.source_text.clone();
             let source_project = job.source_project.clone();
             let finish = job.finish;
+            let autoplay = job.panic_generation == self.panic_generation;
             self.master_job = None;
             match result {
                 Ok((proposed_text, summary)) => {
@@ -1010,11 +1084,23 @@ impl Studio {
                                 wrote_full_project: false,
                             };
                             self.pending_change = Some(Box::new(change));
-                            if finish {
+                            if finish && !autoplay {
+                                self.prepare_proef(
+                                    0.,
+                                    None,
+                                    Some(guide::ProefSummary {
+                                        title: "Je eindmix",
+                                        text: summary,
+                                    }),
+                                );
+                                self.notice("Je eindmix staat klaar in PROEF.");
+                            } else if finish {
                                 self.announce_proef("Je eindmix", summary);
                             } else {
                                 self.keep_conflict = None;
-                                self.hear_change(true);
+                                if autoplay {
+                                    self.hear_change(true);
+                                }
                                 self.notice(summary);
                             }
                             self.drain_queued_exports(ctx);
@@ -1078,7 +1164,7 @@ impl Studio {
         {
             if !self.hear_after {
                 self.notice(format!(
-                    "Kies Na in PROEF om {name} op je voorstel te gebruiken."
+                    "Kies Voorstel in PROEF om {name} op je voorstel te gebruiken."
                 ));
                 return false;
             }
@@ -1105,6 +1191,7 @@ impl Studio {
             source_text,
             source_project,
             finish,
+            panic_generation: self.panic_generation,
         });
         let analysis = if finish {
             "Je eindmix afstemmen"
@@ -1233,6 +1320,11 @@ impl Studio {
                 }
             } else {
                 if let Some(old) = self.pending_change.take() {
+                    Self::revise_proof(
+                        &mut self.guide.proef,
+                        &old.proposed_text,
+                        &change.proposed_text,
+                    );
                     old.discard_transferring(&mut change);
                 }
                 self.pending_change = Some(change);
@@ -1246,8 +1338,7 @@ impl Studio {
     }
 
     /// What the musician is looking at, in words the assistant can resolve "this" against.
-    fn studio_project_context(&self, doc: &Document) -> nada_agent::StudioContext {
-        let p = &doc.project;
+    fn studio_project_context(&self, p: &Project) -> nada_agent::StudioContext {
         let selected_device = if self.editor == Editor::Devices {
             self.track
                 .as_ref()
@@ -1899,10 +1990,11 @@ impl Studio {
                 let text = self
                     .pending_change
                     .as_ref()
+                    .filter(|_| shape.is_none())
                     .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
                 let before = Project::parse(text)?;
                 let mut project = candidate.unwrap_or_else(|| {
-                    if self.pending_change.is_some() {
+                    if shape.is_none() && self.pending_change.is_some() {
                         before.clone()
                     } else {
                         doc.project.clone()
@@ -2785,8 +2877,7 @@ impl Studio {
     }
 
     fn can_offer_vormgever(&self, doc: &Document) -> bool {
-        self.pending_change.is_none()
-            && self.master_job.is_none()
+        self.master_job.is_none()
             && !self.pending
             && !self.voice_mic.busy()
             && doc
@@ -2988,6 +3079,16 @@ impl Studio {
         module: Option<nada_agent::GuideModule>,
         summary: Option<guide::ProefSummary>,
     ) {
+        self.prepare_proef(beat, module, summary);
+        self.hear_change(true);
+    }
+
+    fn prepare_proef(
+        &mut self,
+        beat: f64,
+        module: Option<nada_agent::GuideModule>,
+        summary: Option<guide::ProefSummary>,
+    ) {
         self.guide.proef = self
             .pending_change
             .as_ref()
@@ -2999,7 +3100,6 @@ impl Studio {
                 summary,
             });
         self.keep_conflict = None;
-        self.hear_change(true);
     }
 
     fn revise_change(
@@ -3038,7 +3138,7 @@ impl Studio {
             self.running = true;
             self.follow_suspended = false;
             self.position.beat = beat;
-            self.send(Command::ListenChange(draft, beat));
+            self.send(Command::ListenChange(draft, beat, self.panic_generation));
         } else if self.audition.guide_card().is_some() {
             self.stop_all_auditions();
         } else {
@@ -3112,7 +3212,7 @@ impl Studio {
 
     pub(crate) fn keep_change(&mut self, force: bool) -> Option<(String, String)> {
         if !self.can_keep_proef() {
-            self.notice("Luister eerst naar Voor om je proef te vergelijken.");
+            self.notice("Luister eerst naar je huidige stuk");
             return None;
         }
         let change = self.pending_change.take()?;
@@ -3278,11 +3378,11 @@ impl Studio {
     }
 
     fn notice(&mut self, text: impl Into<String>) {
-        self.status = text.into();
+        self.status = display_nl::plain_text(&text.into()).into_owned();
         self.fault = false;
     }
     fn error(&mut self, text: impl Into<String>) {
-        self.status = text.into();
+        self.status = display_nl::plain_text(&text.into()).into_owned();
         self.fault = true;
     }
     fn audio(&self, command: AudioCommand) {
@@ -3292,11 +3392,40 @@ impl Studio {
         let _ = self.file.send(command);
     }
     fn open_document(&mut self, path: PathBuf) {
+        self.replace_document(Command::Open(path));
+    }
+
+    fn replace_document(&mut self, command: Command) {
+        if self.start_requested || self.project_replacement.is_some() || self.obsidian.creating {
+            return;
+        }
         self.compass_job = None;
-        self.reset_live_memory();
-        self.finish_voice_mic();
+        self.obsidian.creating = true;
+        self.project_replacement = Some(command);
         self.stop_all_auditions();
-        self.send(Command::Open(path));
+        self.drain_project_capture();
+        self.finish_project_replacement();
+    }
+
+    fn is_recording_any(&self) -> bool {
+        self.audio_capture.is_some() || self.take.is_some() || self.voice_mic.busy()
+    }
+
+    fn drain_project_capture(&mut self) {
+        self.finish_voice_mic();
+        if self.audio_capture.is_some() || self.take.is_some() {
+            self.set_transport(false);
+        }
+    }
+
+    fn finish_project_replacement(&mut self) {
+        if !self.pending
+            && !self.is_recording_any()
+            && self.replacement_capture_save.is_none()
+            && let Some(command) = self.project_replacement.take()
+        {
+            self.send(command);
+        }
     }
 
     fn capture_moment(&mut self, slot: MomentSlot) {
@@ -3313,7 +3442,10 @@ impl Studio {
                 None,
             )
         }) {
-            Ok(entry) => self.notice(format!("{} vastgelegd", entry.summary_nl())),
+            Ok(entry) => self.notice(format!(
+                "{} vastgelegd",
+                display_nl::moment_label_nl(&entry)
+            )),
             Err(error) => self.error(error),
         }
     }
@@ -3339,8 +3471,10 @@ impl Studio {
 
     fn clear_moment(&mut self, slot: MomentSlot) {
         if let Some(doc) = &self.doc {
-            self.moments.clear(slot, Some(&doc.dir));
-            self.notice(format!("Moment {} gewist", slot.label()));
+            match self.moments.clear(slot, Some(&doc.dir)) {
+                Ok(()) => self.notice(format!("Moment {} gewist", slot.label())),
+                Err(error) => self.error(error),
+            }
         }
     }
 
@@ -3356,24 +3490,17 @@ impl Studio {
     }
 
     fn return_to_start(&mut self, ctx: &Context) {
-        if self.start_requested {
+        if self.start_requested || self.obsidian.creating {
             return;
         }
         self.reset_live_memory();
         self.start_requested = true;
-        self.finish_voice_mic();
-        if self.audio_capture.is_some() || self.take.is_some() {
-            self.set_transport(false);
-        }
+        self.drain_project_capture();
         self.finish_return_to_start(ctx);
     }
 
     fn finish_return_to_start(&mut self, ctx: &Context) {
-        if !self.start_requested
-            || self.pending
-            || self.audio_capture.is_some()
-            || self.voice_mic.busy()
-        {
+        if !self.start_requested || self.pending || self.is_recording_any() {
             return;
         }
         self.start_requested = false;
@@ -3396,6 +3523,7 @@ impl Studio {
         self.doc = None;
         self.moments = MomentBank::default();
         self.saved = None;
+        self.selection_before_rename = None;
         self.position = Position::default();
         self.audio(AudioCommand::OrganismProject(None));
         self.main_mode = MainMode::Studio;
@@ -3427,10 +3555,10 @@ impl Studio {
 
     fn reine_klank_switch(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let active = reine_klank(&doc.project);
-        if gold_switch(ui, "Reine klank", active)
-            .on_hover_text("Stem de tonen op de grondtoon, zodat samenklanken rustiger klinken.")
-            .clicked()
-        {
+        let help = "Stem de tonen op de grondtoon, zodat samenklanken rustiger klinken.";
+        let response = gold_switch(ui, "Reine klank", active);
+        self.note_hover(&response, "Reine klank", help, None);
+        if response.on_hover_text(help).clicked() {
             let mut project = doc.project.clone();
             project.tuning = (!active).then(|| TuningSystem::Shruti22.slug().into());
             self.edit(doc, project);
@@ -3499,7 +3627,14 @@ impl Studio {
     }
 
     fn set_transport(&mut self, on: bool) {
+        if on {
+            self.release_audition(&AuditionOwner::VoiceGround);
+        }
         self.running = on;
+        if !on {
+            self.panic_generation += 1;
+            self.audio(AudioCommand::CancelListen(self.panic_generation));
+        }
         self.audio(AudioCommand::Play(on));
         if !on {
             if self.audio_capture.is_some() {
@@ -3512,13 +3647,15 @@ impl Studio {
         }
     }
     fn panic_silence(&mut self) {
+        self.panic_generation += 1;
+        self.hear_after = false;
         self.compass_job = None;
         self.running = false;
         self.cancel_gestures();
         self.cancel_start_sketch();
         self.suspend_paint_bow();
         self.monitoring = false;
-        self.audio(AudioCommand::Panic);
+        self.audio(AudioCommand::Panic(self.panic_generation));
         self.finish_voice_mic();
         if self.audio_capture.is_some() {
             self.audio(AudioCommand::FinishCapture);
@@ -3582,6 +3719,11 @@ impl Studio {
         .unwrap_or_default()
     }
     fn history(&mut self, redo: bool) {
+        if self.pending_change.is_some() {
+            self.discard_change();
+            self.notice("Voorstel weggegooid");
+            return;
+        }
         if self.doc.is_some() && !self.pending {
             self.pending = true;
             self.send(Command::Undo(redo));
@@ -3589,6 +3731,9 @@ impl Studio {
     }
 
     fn record(&mut self, sketch: bool) {
+        if self.obsidian.creating || self.start_requested {
+            return;
+        }
         if self.voice_mic.busy() {
             self.finish_voice_mic();
             return;
@@ -3770,15 +3915,21 @@ impl Studio {
         });
         let resolver = ShrutiResolver::from_project(&project);
         let track = project.tracks.get_mut(&track_name).unwrap();
-        let follow = track.shruti_follow.unwrap_or(1.) as f32;
+        let follow = organism_keys::track_follow(track) as f32;
         if resolver.is_active() && follow > 0. {
             use std::fmt::Write as _;
-            if let Ok(notes) = nada_core::project::parse_tuned_notes(&phrase.clip.notes) {
+            if let Ok(mut notes) = nada_core::project::parse_tuned_notes(&phrase.clip.notes) {
+                notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
                 phrase.clip.notes.clear();
+                let mut last_harvested = None;
                 for note in notes {
-                    let cents = (note.cents
-                        - resolver.cents_for(note.pitch, MelodicDir::Static, follow))
-                    .clamp(-1200., 1200.);
+                    let beat = phrase.clip.start_beats + note.start_beats;
+                    let previous =
+                        organism_keys::onset_before_new_note(track, beat, last_harvested);
+                    let dir = organism_keys::direction(previous, note.pitch);
+                    last_harvested = Some((beat, note.pitch));
+                    let cents = (note.cents - resolver.cents_for(note.pitch, dir, follow))
+                        .clamp(-1200., 1200.);
                     let _ = writeln!(
                         phrase.clip.notes,
                         "{} {}{cents:+}c {} {}",
@@ -4056,6 +4207,7 @@ impl Studio {
 
     fn live_memory_shortcut(&mut self, ctx: &Context) {
         if self.workspace_keys(ctx)
+            && !self.voice_mic.busy()
             && ctx.input_mut(|input| {
                 let mut pressed = false;
                 input.events.retain(|event| {
@@ -4406,6 +4558,7 @@ fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.voice_mic_escape(&ctx);
         self.atlas_shortcuts(&ctx);
         self.studio_ui(ui);
         self.shortcuts_overlay(&ctx);
@@ -4419,6 +4572,7 @@ impl Studio {
         self.poll(&ctx);
         self.voice_mic_tick(&ctx);
         self.finish_return_to_start(&ctx);
+        self.finish_project_replacement();
         self.paint_tick(&ctx);
         if !self.shortcuts_open {
             self.agent_shortcut(&ctx);
@@ -4446,7 +4600,8 @@ impl Studio {
             }
             if !library_keys
                 && self.doc.is_some()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+                && !self.voice_mic.busy()
+                && ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Tab))
             {
                 self.enter_stillness();
             }
@@ -4700,5 +4855,5 @@ impl Studio {
 fn title(doc: &Document) -> String {
     doc.dir
         .file_name()
-        .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy().into_owned())
+        .map_or_else(|| "Naamloos".into(), |s| s.to_string_lossy().into_owned())
 }

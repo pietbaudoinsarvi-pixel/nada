@@ -1281,7 +1281,7 @@ fn motif(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Str
         Project,
         mix_breath::{TrackMixRole, classify_track_role},
         motif_mirror::{MotifOp, transform_clip},
-        project::Clip,
+        project::{Clip, parse_tuned_notes},
     };
 
     let mut track = None;
@@ -1331,7 +1331,7 @@ fn motif(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Str
                 ) && track
                     .clips
                     .iter()
-                    .any(|clip| matches!(clip, Clip::Notes(_)))
+                    .any(|clip| matches!(clip, Clip::Notes(notes) if parse_tuned_notes(&notes.notes).is_ok_and(|notes| !notes.is_empty())))
             })
             .cloned()
             .ok_or("Geen melodisch spoor met notenclips gevonden.")?,
@@ -1341,11 +1341,44 @@ fn motif(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Str
         .get_mut(&name)
         .ok_or_else(|| format!("Spoor {name:?} bestaat niet."))?;
     let mut summaries = Vec::new();
-    for (index, clip) in track.clips.iter_mut().enumerate() {
-        if let Clip::Notes(clip) = clip {
-            let summary = transform_clip(clip, op)
-                .map_err(|error| format!("Spoor {name:?}, clip {}. {error}", index + 1))?;
-            summaries.push(summary);
+    let start = |clip: &Clip| match clip {
+        Clip::Notes(clip) => clip.start_beats,
+        Clip::Audio(clip) => clip.start_beats,
+    };
+    let mut order: Vec<_> = (0..track.clips.len()).collect();
+    if op == MotifOp::DoubleBreath {
+        order.sort_by(|&a, &b| start(&track.clips[a]).total_cmp(&start(&track.clips[b])));
+    }
+    let mut shift = 0.;
+    let mut grown_end: f64 = 0.;
+    for index in order {
+        let clip = &mut track.clips[index];
+        let time = start(clip) + shift;
+        let shifted = if op == MotifOp::DoubleBreath {
+            time.max(grown_end)
+        } else {
+            time
+        };
+        shift += shifted - time;
+        match clip {
+            Clip::Audio(clip) => clip.start_beats = shifted,
+            Clip::Notes(clip) => {
+                clip.start_beats = shifted;
+                if !parse_tuned_notes(&clip.notes)?.is_empty() {
+                    let length = clip.length_beats;
+                    let summary = transform_clip(clip, op)
+                        .map_err(|error| format!("Spoor {name:?}, clip {}. {error}", index + 1))?;
+                    shift += (clip.length_beats - length).max(0.);
+                    summaries.push(summary);
+                }
+            }
+        }
+        if op == MotifOp::DoubleBreath {
+            let length = match clip {
+                Clip::Audio(clip) => clip.length_beats,
+                Clip::Notes(clip) => clip.length_beats,
+            };
+            grown_end = grown_end.max(shifted + length);
         }
     }
     if summaries.is_empty() {
@@ -1577,6 +1610,48 @@ mod tests {
         assert!(project.tide[4].snap);
         nada_core::undo(&dir.0).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn motif_double_shifts_later_clips_in_time_order_and_feel_skips_empty_clips() {
+        use nada_core::project::Clip;
+
+        let dir = TestDir::new("motif-double");
+        let text = r#"
+order = ["fluit"]
+[tracks.fluit.instrument]
+kind = "bansuri"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 4
+length_beats = 2
+notes = "0 D4 1 0.8"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D4 1 0.8"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 6
+length_beats = 2
+notes = ""
+"#;
+        nada_core::new_project_from_text(&dir.0, text).unwrap();
+        run_in_project(&dir, "motif", &["--op", "double"]).unwrap();
+        run_in_project(&dir, "feel", &[]).unwrap();
+        let piece = nada_core::load(&dir.0).unwrap();
+        let clips: Vec<_> = piece.tracks["fluit"]
+            .clips
+            .iter()
+            .map(|clip| {
+                let Clip::Notes(clip) = clip else {
+                    unreachable!()
+                };
+                (clip.start_beats, clip.length_beats, clip.notes.is_empty())
+            })
+            .collect();
+        assert_eq!(clips, [(8., 4., false), (0., 8., false), (12., 2., true)]);
     }
 
     #[test]

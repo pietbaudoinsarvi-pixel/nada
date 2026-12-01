@@ -1,4 +1,5 @@
 use super::*;
+use crate::display_nl::{human_label, knob_help_nl, knob_label_nl};
 use crate::model::{device, pitch_name, unique};
 
 mod cards;
@@ -53,7 +54,7 @@ struct Knob<'a> {
     slot: Slot<'a>,
     path: &'a str,
     param: &'static Param,
-    description: &'static str,
+    kind: &'a str,
 }
 
 impl Knob<'_> {
@@ -255,8 +256,8 @@ fn deep_key(channel: &Channel, path: &str) -> String {
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
-        "chimera" | "kala" | "tanpura" | "sampler" | "texture" | "eq" | "compressor"
-        | "neural_amp" => (6, 444.),
+        "chimera" | "kala" | "bansuri" | "tanpura" | "sampler" | "texture" | "eq"
+        | "compressor" | "neural_amp" => (6, 444.),
         "synth" => {
             if deep {
                 (6, 444.)
@@ -307,11 +308,11 @@ fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
         );
     }
     response.on_hover_text(if open {
-        "Hide deeper technical parameters"
+        "Verberg verdere klankregelingen"
     } else if deep_automated {
-        "Show deeper technical parameters (automated)"
+        "Toon verdere klankregelingen · voorzien van automatisering"
     } else {
-        "Show deeper technical parameters"
+        "Toon verdere klankregelingen"
     })
 }
 
@@ -479,7 +480,7 @@ impl Studio {
                                         can,
                                         Keycap::selectable(s.name == kind, pretty(s.name)),
                                     )
-                                    .on_disabled_hover_text("Make a sound first.")
+                                    .on_disabled_hover_text("Maak eerst een klank.")
                                     .clicked()
                                     && s.name != kind
                                 {
@@ -769,7 +770,7 @@ Click to audition · Drop a sound to replace"
                                         slot: Slot::Pad(&key),
                                         path: &format!("instrument.pads.{key}.{}", param.name),
                                         param,
-                                        description: spec("pad").unwrap().description,
+                                        kind: "pad",
                                     },
                                     value,
                                 );
@@ -816,7 +817,7 @@ Click to audition · Drop a sound to replace"
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .small_keycap("×")
-                        .on_hover_text("Remove effect")
+                        .on_hover_text("Verwijder dit effect")
                         .clicked()
                     {
                         let mut project = doc.project.clone();
@@ -832,9 +833,9 @@ Click to audition · Drop a sound to replace"
                         !effect.bypass,
                     )
                     .on_hover_text(if effect.bypass {
-                        "Bypassed · click to enable"
+                        "Uitgeschakeld · klik om in te schakelen"
                     } else {
-                        "Active · click to bypass"
+                        "Ingeschakeld · klik om uit te schakelen"
                     })
                     .clicked()
                     {
@@ -1353,7 +1354,7 @@ Inner tint · Stereo spread",
                     }
                     "memory" => {
                         ui.separator();
-                        ui.label(small("Experimental"));
+                        ui.label(small("Experimenteel"));
                     }
                     _ => {}
                 }
@@ -1390,14 +1391,14 @@ Inner tint · Stereo spread",
                             slot: Slot::Send(name),
                             path: &format!("sends.{name}.gain_db"),
                             param,
-                            description: spec("send").unwrap().description,
+                            kind: "send",
                         },
                         *value,
                     );
                     ui.label(small(name));
                     if ui
                         .small_keycap("×")
-                        .on_hover_text("Disconnect send")
+                        .on_hover_text("Verbreek de verbinding met dit effect")
                         .clicked()
                     {
                         let mut project = doc.project.clone();
@@ -1461,11 +1462,7 @@ Inner tint · Stereo spread",
                 if !extra.is_empty() {
                     ui.add_space(4.);
                     ui.horizontal(|ui| {
-                        ui.label(label(if device.kind == "tanpura" {
-                            "Meer diepte"
-                        } else {
-                            "DEEP"
-                        }));
+                        ui.label(label("Meer diepte"));
                         let r = ui.available_rect_before_wrap();
                         ui.painter().hline(
                             r.x_range(),
@@ -1512,7 +1509,7 @@ Inner tint · Stereo spread",
                             slot,
                             path: &path,
                             param,
-                            description: spec(&device.kind).map_or("", |spec| spec.description),
+                            kind: &device.kind,
                         },
                         value,
                     );
@@ -1523,20 +1520,8 @@ Inner tint · Stereo spread",
 
     fn knob(&mut self, ui: &mut Ui, doc: &Arc<Document>, knob: Knob<'_>, value: f64) {
         let p = knob.param;
-        let ground = matches!(knob.slot, Slot::Instrument)
-            && knob
-                .channel
-                .track(&doc.project)
-                .and_then(|track| track.instrument.as_ref())
-                .is_some_and(|instrument| instrument.kind == "tanpura");
-        let title_text = match (ground, p.name) {
-            (true, "breath") => "Adem".into(),
-            (true, "warmth") => "Warmte".into(),
-            (true, "cutoff_hz") => "Helderheid".into(),
-            (true, "spread") => "Breedte".into(),
-            (true, "autonomous") => "Doorlopend".into(),
-            _ => param_name(p),
-        };
+        let title_text = knob_label_nl(knob.kind, p.name);
+        let help = knob_help_nl(knob.kind, p.name);
         let id = knob_id(knob.channel, knob.path);
         let mut updated = None;
         let mut select_lane = false;
@@ -1582,11 +1567,10 @@ Inner tint · Stereo spread",
             );
             let info = |this: &mut Self, response: &egui::Response| {
                 if response.hovered() || response.has_focus() {
-                    let body = format!("{} {}", p.description, knob.description);
                     this.note_hover(
                         response,
                         &title_text,
-                        &body,
+                        help,
                         Some("Shift stelt fijner af. Dubbelklik voor de beginwaarde."),
                     );
                 }
@@ -1612,19 +1596,24 @@ Inner tint · Stereo spread",
                         updated = Some(if value == 0. { 1. } else { 0. });
                     }
                     info(self, &r);
-                    knob_menu(r, p, &mut select_lane, &mut updated);
+                    knob_menu(r, p, help, &mut select_lane, &mut updated);
                 }
                 Control::Choice(choices) => {
                     ui.add_space(6.);
                     let current = choices.get(value as usize).copied().unwrap_or(choices[0]);
                     let r = ComboBox::from_id_salt("choice")
                         .width(62.)
-                        .selected_text(egui::RichText::new(pretty(current)).size(10.5))
+                        .selected_text(
+                            egui::RichText::new(knob_choice(knob.kind, current)).size(10.5),
+                        )
                         .truncate()
                         .show_ui(ui, |ui| {
                             for (i, choice) in choices.iter().enumerate() {
                                 if ui
-                                    .select_keycap(i == value as usize, pretty(choice))
+                                    .select_keycap(
+                                        i == value as usize,
+                                        knob_choice(knob.kind, choice),
+                                    )
                                     .clicked()
                                 {
                                     updated = Some(i as f64);
@@ -1632,7 +1621,7 @@ Inner tint · Stereo spread",
                             }
                         });
                     info(self, &r.response);
-                    knob_menu(r.response, p, &mut select_lane, &mut updated);
+                    knob_menu(r.response, p, help, &mut select_lane, &mut updated);
                 }
                 _ => {
                     let (dial, _) = ui.allocate_exact_size(vec2(37., 22.), Sense::hover());
@@ -1710,15 +1699,15 @@ Inner tint · Stereo spread",
                         .map_or(value, |drag| drag.value);
                     paint_rotary(ui, &r, dial.center(), 11.5, unit(p, shown) as f32);
                     info(self, &r);
-                    knob_menu(r, p, &mut select_lane, &mut updated);
+                    knob_menu(r, p, help, &mut select_lane, &mut updated);
                     let shown_value = display_value(p, shown);
                     if let Some(text) = text_field(ui, id.with("value"), &shown_value, 62., "") {
                         let value = text.split_whitespace().next().unwrap_or("").parse::<f64>();
                         match value {
                             Ok(value) if p.accepts(value) => updated = Some(value),
                             _ => self.error(format!(
-                                "{} accepts {} to {} {}.",
-                                p.name, p.min, p.max, p.unit
+                                "{title_text} loopt van {} tot {} {}.",
+                                p.min, p.max, p.unit
                             )),
                         }
                     }
@@ -1942,14 +1931,14 @@ fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
     painter.text(
         pos2(plot.left(), area.bottom() - 4.),
         Align2::LEFT_BOTTOM,
-        "Input →  dB",
+        "In →  dB",
         FontId::proportional(9.),
         FAINT,
     );
     painter.text(
         pos2(plot.left(), area.top() + 2.),
         Align2::LEFT_TOP,
-        "Output",
+        "Uit",
         FontId::proportional(9.),
         FAINT,
     );
@@ -1987,10 +1976,9 @@ fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
     );
 }
 
-fn knob_menu(r: egui::Response, p: &Param, lane: &mut bool, next: &mut Option<f64>) {
+fn knob_menu(r: egui::Response, p: &Param, help: &str, lane: &mut bool, next: &mut Option<f64>) {
     r.on_hover_text(format!(
-        "{}\nDouble-click to reset · right-click for automation",
-        p.description
+        "{help}\nDubbelklik voor de beginwaarde · rechtsklik voor automatisering"
     ))
     .context_menu(|ui| {
         if ui.keycap("Toon automatisering").clicked() {
@@ -2021,20 +2009,39 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+fn knob_choice(kind: &str, choice: &str) -> String {
+    match (kind, choice) {
+        ("bansuri", "bansuri") => "Open".into(),
+        ("bansuri", "shakuhachi") => "Donker".into(),
+        _ => pretty(choice),
+    }
+}
+
 pub(super) fn pretty(text: &str) -> String {
     match text {
         "tanpura" => return "Grondtoon".into(),
+        "bansuri" => return "Bamboefluit".into(),
+        "shakuhachi" => return "Donkere fluit".into(),
+        "neural_amp" => return "Versterker".into(),
+        "enhancer" => return "Klankverrijking".into(),
+        "e8" => return "Boventoonveld".into(),
         "sa_pa" => return "Kwint".into(),
         "sa_ma" => return "Kwart".into(),
         "sa_ni" => return "Septiem".into(),
         "facgce_maj9" => return "Open zwevend akkoord".into(),
+        "None" => return "Geen instrument".into(),
+        "reverb" => return "Nagalm".into(),
+        "delay" => return "Echo".into(),
+        "lowpass" => return "Laagdoorlaat".into(),
+        "highpass" => return "Hoogdoorlaat".into(),
+        "bandpass" => return "Banddoorlaat".into(),
+        "sine" => return "Sinus".into(),
+        "saw" => return "Zaagtand".into(),
+        "square" => return "Blokgolf".into(),
+        "triangle" => return "Driehoek".into(),
         _ => {}
     }
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    first.to_ascii_uppercase().to_string() + &chars.as_str().replace('_', " ")
+    human_label(text)
 }
 fn has_deep_automation(
     doc: &Document,
@@ -2055,37 +2062,6 @@ fn has_deep_automation(
     })
 }
 
-fn param_name(p: &Param) -> String {
-    match p.name {
-        "jawari" => return "Brug-glans".into(),
-        "jiva_gap" => return "Draad-grens".into(),
-        "cycle_s" => return "Cyclus".into(),
-        "sympathy" => return "Meetrillen".into(),
-        "tuning" => return "Stemming".into(),
-        "mid_db" => return "Mid A".into(),
-        "bell2_db" => return "Mid B".into(),
-        "mid_hz" => return "Mid A Hz".into(),
-        "bell2_hz" => return "Mid B Hz".into(),
-        "mid_q" => return "Mid A Q".into(),
-        "bell2_q" => return "Mid B Q".into(),
-        _ => {}
-    }
-    for suffix in [
-        "_hz",
-        "_db",
-        "_ms",
-        "_s",
-        "_semitones",
-        "_cents",
-        "_octaves",
-        "_beats",
-    ] {
-        if let Some(name) = p.name.strip_suffix(suffix) {
-            return pretty(name);
-        }
-    }
-    pretty(p.name)
-}
 fn display_value(param: &Param, value: f64) -> String {
     let decimals = if param.is_discrete() || value.abs() >= 100. {
         0

@@ -6,6 +6,7 @@ mod crafter;
 mod instruments;
 
 use super::*;
+use crate::display_nl::{knob_help_nl, knob_label_nl};
 use crate::model::device;
 use eframe::egui::{
     Align, Color32, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
@@ -112,192 +113,6 @@ pub(crate) struct ProefSummary {
 pub use nada_core::cadence::apply_whole_song_arc;
 
 /// Human-readable Dutch knob labels for Guide tweakers.
-fn knob_label_nl(device_kind: &str, knob: &str) -> String {
-    let known = match (device_kind, knob) {
-        ("guitar", "style") => Some("Gitaar-karakter"),
-        ("guitar", "voicing") => Some("Akkoord-voicing"),
-        ("guitar", "strum_ms") => Some("Strum-snelheid (ms)"),
-        ("guitar", "grit") => Some("Voorversterker Grit"),
-        ("guitar", "twang") => Some("Twang & Snijkracht"),
-        ("guitar", "ring") => Some("Open Snaar-halo"),
-        ("guitar", "damping") => Some("Demping"),
-        ("guitar", "body_res") => Some("Klankkast-resonantie"),
-        ("bansuri", "style") => Some("Fluit-type"),
-        ("bansuri", "breath") => Some("Ademlucht"),
-        ("bansuri", "meend_ms") => Some("Glijtijd (ms)"),
-        ("bansuri", "vibrato_depth") => Some("Vibrato-diepte"),
-        ("bansuri", "warmth") => Some("Warmte"),
-        ("chimera", "morph_x") => Some("Morph Horizontaal (X)"),
-        ("chimera", "morph_y") => Some("Morph Verticaal (Y)"),
-        ("chimera", "body_warp") => Some("Boventoon-vervorming"),
-        ("chimera", "orbit_depth") => Some("Zelfstandige Baan"),
-        ("chimera", "mutate") => Some("Levendigheid (Mutate)"),
-        ("chimera", "breath") => Some("Organische Adem"),
-        ("kala", "law") => Some("Tijdswet"),
-        ("kala", "matter") => Some("Materiaal"),
-        ("kala", "cohesion") => Some("Samenhang"),
-        ("kala", "tension") => Some("Ritmische Spanning"),
-        ("kala", "alive") => Some("Levendigheid (Alive)"),
-        ("tanpura", "tuning") => Some("Meeklinkende snaar"),
-        ("tanpura", "jawari") => Some("Snaarglans"),
-        ("tanpura", "cycle_s") => Some("Tijd tussen rondes"),
-        ("tanpura", "breath") => Some("Adembeweging"),
-        ("tanpura", "warmth") => Some("Houtwarmte"),
-        ("kit", "style") => Some("Kit-karakter"),
-        ("kit", "punch") => Some("Slagkracht (Punch)"),
-        ("kit", "tone") => Some("Klankkleur"),
-        ("kit", "room") => Some("Ruimte"),
-        ("kit", "taiko_depth") => Some("Taiko Diepte"),
-        ("synth", "cutoff_hz") => Some("Helderheid (Cutoff)"),
-        ("synth", "resonance") => Some("Resonantie"),
-        ("synth", "detune_cents") => Some("Ontstemming (Cents)"),
-        ("synth", "sub") => Some("Sub-bas"),
-        ("synth", "unison") => Some("Unison-stemmen"),
-        ("neural_amp", "morph") => Some("Amp Morph (A ↔ B)"),
-        ("neural_amp", "input_db") => Some("Ingangs-drive (dB)"),
-        ("neural_amp", "mutate") => Some("Circuit-vervorming"),
-        ("neural_amp", "cabinet") => Some("Speakerkast"),
-        ("neural_amp", "route") => Some("Keten-routing"),
-        ("neural_amp", "sag") => Some("Buizen-sag"),
-        ("memory", "forgetting") => Some("Vergeten (Mist)"),
-        ("memory", "drift_cents") => Some("Toonhoogte-drift"),
-        ("erosion", "material") => Some("Verwering-type"),
-        ("erosion", "age") => Some("Verwering-leeftijd"),
-        ("mirror", "antimatter") => Some("Antimatter Schaduw"),
-        ("mirror", "fold_ms") => Some("Palindroom-lengte (ms)"),
-        ("gravity", "mass") => Some("Zwaartekracht-massa"),
-        ("symbiosis", "bond") => Some("Ecologische Band"),
-        ("reverb", "shimmer") => Some("Shimmer Glans"),
-        ("reverb", "decay_s") => Some("Nagalmduur (s)"),
-        ("filter", "cutoff_hz") => Some("Helderheid (Cutoff)"),
-        ("compressor", "threshold_db") => Some("Drempel (dB)"),
-        ("saturation", "drive_db") => Some("Verzadiging (Drive)"),
-        ("modulation", "mode") => Some("Modulatie-type"),
-        ("width", "width") => Some("Stereobreedte"),
-        (_, "mix") => Some("Droog / Nat (Mix)"),
-        (_, "output_db") => Some("Uitgangsniveau (dB)"),
-        (_, "cutoff_hz") => Some("Helderheid (Cutoff)"),
-        _ => None,
-    };
-    if let Some(lbl) = known {
-        return lbl.to_owned();
-    }
-    let clean = knob.replace('_', " ");
-    let mut chars = clean.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => clean,
-    }
-}
-
-/// Plain-Dutch explanation of soulful knobs adapted to depth.
-fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
-    match (device_kind, knob) {
-        ("guitar", "style") => {
-            "Karakter van de gitaar: open Midwest Emo chime, agressieve Emo Drive bite, Shamisen of warme bas."
-        }
-        ("guitar", "voicing") => {
-            "Laat elke noot uitwaaieren in een open akkoord of dicht op elkaar liggende tonen."
-        }
-        ("guitar", "strum_ms") => {
-            "Snelheid waarmee het plectrum fysiek over de snaren raakt (afwisselend neer- en opslag)."
-        }
-        ("guitar", "grit") => {
-            "Analoge voorversterker-crunch: laat maj7/add9-intervallen rijk schuren vóór de Neural Amp."
-        }
-        ("guitar", "twang") => "Heldere single-coil snijkracht en plectrum-attack.",
-        ("guitar", "ring") => {
-            "Laat open FACGCE-snaren sympathetisch meezingen als een zwevende halo."
-        }
-        ("bansuri", "style") => {
-            "Warme Indiase bamboe-bansuri of donkere, ademende Japanse shakuhachi."
-        }
-        ("bansuri", "breath") => "Hoeveel houtige ademlucht door de fluittoon heen ruist.",
-        ("bansuri", "meend_ms") => "Lengte van vloeiende glijtonen bij overlappende noten.",
-        ("bansuri", "vibrato_depth") => "Hoe diep de aangehouden toon organisch wiegt.",
-        ("tanpura", "tuning") => "Kies het interval dat meeklinkt boven je grondtoon.",
-        ("tanpura", "jawari") => "Laat de boventonen hoger oplichten na een aanslag.",
-        ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
-        ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
-        ("tanpura", "warmth") => "Breng de lage gloed van de klankkast naar voren.",
-        ("chimera", "morph_x") => {
-            "Beweegt het timbre horizontaal tussen de 4 spectrale DNA-hoeken (A/C ↔ B/D)."
-        }
-        ("chimera", "morph_y") => {
-            "Beweegt het timbre verticaal tussen de boven- en onderhoeken (A/B ↔ C/D)."
-        }
-        ("chimera", "body_warp") => {
-            "Buigt boventonen uit de harmonische reeks: negatief = gong, positief = glazen bel."
-        }
-        ("chimera", "orbit_depth") => {
-            "Hoe ver het klankpunt zelfstandig ronddwaalt over de vier hoeken."
-        }
-        ("chimera", "mutate") => {
-            "Laat elke boventoon subtiel eigen leven leiden zodat geen twee noten identiek klinken."
-        }
-        ("chimera", "breath") => "Mengt gefilterde adem en organische ruis door de hybride klank.",
-        ("kala", "law") => {
-            "Kies een ronde of verweven ritme, stuiterende stenen, een zwerm of een vertakkend netwerk."
-        }
-        ("kala", "matter") => "Materiaal: huid, hout, brons, obsidiaan, water of ijs.",
-        ("kala", "cohesion") => {
-            "Hoe strak de zes ritmeknopen samen op één puls blijven (laag = zwevende zwerm)."
-        }
-        ("kala", "tension") => {
-            "Verhoogt de ritmische spanning: drievoudige landingen of fellere ritmes door elkaar."
-        }
-        ("kala", "alive") => {
-            "Laat elke aanslag organisch verschuiven in timing, plek en materiaal."
-        }
-        ("neural_amp", "morph") => {
-            "Vloeit traploos tussen amp-model A en amp-model B in de neurale keten."
-        }
-        ("neural_amp", "input_db") => {
-            "Duwt het signaal harder de amp in voor meer bijt en compressie."
-        }
-        ("neural_amp", "mutate") => {
-            "Buigt het virtuele versterkercircuit voor gebroken, levende randjes."
-        }
-        ("neural_amp", "cabinet") => {
-            "Speakerkast: van Open 1x12 / Vintage 4x12 tot Cathedral Horn en Glass Resonator."
-        }
-        ("memory", "forgetting") => {
-            "Laat herhaalde frasen wegzakken in warme mist, terwijl nieuwe noten helder oplichten."
-        }
-        ("memory", "drift_cents") => "Laat herinneringen langzaam in toonhoogte wegdrijven.",
-        ("erosion", "material") => {
-            "Verwering: rust (knetter), frost (kristal), wind (hol) of moss (zacht organisch)."
-        }
-        ("erosion", "age") => "Hoeveel verwering het geluid standaard meedraagt.",
-        ("mirror", "antimatter") => {
-            "Voegt een frequentieverschoven schaduw toe die voorspelbare grondtonen wegtrekt."
-        }
-        ("mirror", "fold_ms") => {
-            "Lengte van de achteruit-gevouwen palindroom-reflecties bij elke aanslag."
-        }
-        ("gravity", "mass") => {
-            "Hoe sterk diepe bas de zes frequentiebanden in omloopbanen slingeren laat."
-        }
-        ("symbiosis", "bond") => {
-            "Ecologische band met partner-spoor: predator (jaagt), mutual (resoneert) of parasite (voedt zich)."
-        }
-        ("reverb", "shimmer") => "Mengt een octaaf-hoge glinsterende laag in de nagalmstaart.",
-        ("reverb", "decay_s") => "Hoe lang de ruimte doorklinkt.",
-        ("filter", "cutoff_hz") => {
-            "Opent of sluit de helderheid · ideaal voor automatische opbouw-sweeps."
-        }
-        ("compressor", "threshold_db") => {
-            "Vanaf welk niveau pieken worden opgevangen (of weggedrukt door sidechain)."
-        }
-        ("saturation", "drive_db") => "Warme tape/tube verzadiging of agressieve wavefold.",
-        ("modulation", "mode") => "Chorus, flanger, phaser, ring_mod of buitenaardse freq_shift.",
-        ("width", "width") => {
-            "Stereobreedte (0 = mono, >1 = extra wijd) met strakke mono-bas eronder."
-        }
-        _ => "Vormt het klankkarakter live terwijl je speelt.",
-    }
-}
-
 /// Detect explicit skill-level adjustment commands ("te beginner / te basic" vs "simpeler").
 pub fn detect_level_command(text: &str) -> Option<(MentorLevel, &'static str)> {
     let q = text.to_ascii_lowercase();
@@ -378,9 +193,9 @@ pub fn route_tweak_request(
     ]) {
         return Some((
             format!("Zielen · {} Artiesten & Stijlen Mengen", nada_core::songkits::SongKitId::ALL.len()),
-            "Kies 1 tot 3 Zielen, vink per artiest de gewenste lagen aan en meng ze direct met live Field Cross-Warp en Arya/Lyria sample-recepten.".into(),
+            "Kies één tot drie Zielen en meng hun partijen. Hoor hoe het ritme of de klankkleur van de ene partij de andere mee vormt.".into(),
             FocusKind::SongKits,
-            "Kies links tot 3 Zielen of laad rechts met één klik een Curated Multi-Kit Combo, pas de 6 laag-knoppen aan en klik 'Meng in Project →'.".into(),
+            "Kies links tot drie Zielen of probeer rechts een combinatie. Stel per laag in hoeveel je ervan hoort en voeg de mix toe aan je stuk.".into(),
         ));
     }
 
@@ -400,10 +215,10 @@ pub fn route_tweak_request(
         "inspreken",
     ]) {
         return Some((
-            "Voice Sketch → AI Instrument / Drone".into(),
-            "Neem je geneurie of spraak op en laat Lyria/Stability/Fal er een instrumentpartij of solo van maken, of distilleer hem naar een Neural Drone.".into(),
+            "Van stem naar instrument".into(),
+            "Neurie een melodie of spreek een ritme in. Laat het als instrumentpartij terugkomen of maak er een lang aangehouden klank van.".into(),
             FocusKind::VoiceSketch,
-            "Klik op 'Start microfoon-opname', neurie of spreek je idee in, en kies daarna of je er met AI een instrument/solo van laat maken (Sketch), een Neural Voice-Drone van bouwt of diepe stiltes uit haalt.".into(),
+            "Neem je stem op en beluister de opname. Gebruik de melodie als instrument of geef de pauzes meer ruimte in je stuk.".into(),
         ));
     }
 
@@ -652,9 +467,9 @@ pub fn route_tweak_request(
     if has(&["field", "link", "kruis", "versmelt", "elkaar", "orbit"]) {
         return Some((
             "Focus: Field Cross-Warp".into(),
-            "Smelt sporen live in elkaars STFT-spectrum en kadans/pauzes samen.".into(),
+            "Laat de klankkleur en het ritme van twee sporen in elkaar grijpen.".into(),
             FocusKind::FieldMini,
-            "Met Auto-Weave verbind je sporen direct met STFT Sound-warp, Cadence-gravity en rustige orbits. Of open het volledige 2D Field.".into(),
+            "Verbind sporen zodat ze elkaars klankkleur en ritme meekrijgen. Open het Klankveld om de beweging zelf te sturen.".into(),
         ));
     }
     if has(&[
@@ -1247,7 +1062,7 @@ impl Studio {
                                     strong(knob_label_nl(inst_kind, param.name), 12.2).color(BONE),
                                 );
                                 ui.label(
-                                    RichText::new(explain_knob(inst_kind, param.name))
+                                    RichText::new(knob_help_nl(inst_kind, param.name))
                                         .size(10.8)
                                         .color(MUTED),
                                 );
@@ -1519,7 +1334,7 @@ impl Studio {
                                     strong(knob_label_nl(&fx_kind, param.name), 12.0).color(BONE),
                                 );
                                 ui.label(
-                                    RichText::new(explain_knob(&fx_kind, param.name))
+                                    RichText::new(knob_help_nl(&fx_kind, param.name))
                                         .size(10.8)
                                         .color(MUTED),
                                 );
@@ -1625,11 +1440,8 @@ impl Studio {
                     if doc.project.order.len() >= 2
                         && ui
                             .add(
-                                Keycap::new(
-                                    strong("Auto-Weave (STFT Sound + Kadans + Orbits)", 12.5)
-                                        .color(GOLD),
-                                )
-                                .accent(GOLD),
+                                Keycap::new(strong("Verweef klank en ritme", 12.5).color(GOLD))
+                                    .accent(GOLD),
                             )
                             .clicked()
                     {
@@ -1656,7 +1468,7 @@ impl Studio {
                         self.reward_mentor_xp(2);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.keycap("Open 2D Field →").clicked() {
+                        if ui.keycap("Open het Klankveld →").clicked() {
                             self.switch_main_mode(crate::MainMode::Studio);
                             self.view = View::Field;
                         }
@@ -2034,10 +1846,10 @@ impl Studio {
                 if ui
                     .add_enabled(
                         self.can_offer_vormgever(doc),
-                        Keycap::new(strong("Zet vorm in mijn stuk", 12.).color(GOLD)).accent(GOLD),
+                        Keycap::new(strong("Beluister deze vorm", 12.).color(GOLD)).accent(GOLD),
                     )
                     .on_disabled_hover_text(
-                        "Voeg een hoorbare partij toe of rond je huidige proef af.",
+                        "Voeg een hoorbare partij toe of wacht tot je stuk is opgeslagen.",
                     )
                     .clicked()
                 {
@@ -2055,7 +1867,7 @@ impl Studio {
                 if ui
                     .add_enabled(
                         !mastering && !self.voice_mic.busy(),
-                        Keycap::new(strong("Klaar om te delen", 12.5).color(GOLD))
+                        Keycap::new(strong("Beluister de eindmix", 12.5).color(GOLD))
                             .primary()
                             .led(GOLD),
                     )

@@ -304,7 +304,9 @@ impl Studio {
             .filter(|active| active.target == target)
             .map(|active| active.started_at.elapsed().as_secs_f32());
         let enabled = elapsed.is_some()
-            || (!self.voice_mic.busy()
+            || (!self.obsidian.creating
+                && !self.start_requested
+                && !self.voice_mic.busy()
                 && self.audio_capture.is_none()
                 && self.take.is_none()
                 && (target != VoiceTarget::GuideStem
@@ -365,7 +367,12 @@ impl Studio {
     }
 
     fn start_voice_mic(&mut self, target: VoiceTarget) {
-        if self.voice_mic.busy() || self.audio_capture.is_some() || self.take.is_some() {
+        if self.voice_mic.busy()
+            || self.audio_capture.is_some()
+            || self.take.is_some()
+            || self.obsidian.creating
+            || self.start_requested
+        {
             return;
         }
         let beat = if self.running {
@@ -406,7 +413,7 @@ impl Studio {
     }
 
     pub(crate) fn grondtoon_active(&self) -> bool {
-        self.audition.is(&AuditionOwner::VoiceGround)
+        !self.running && self.audition.is(&AuditionOwner::VoiceGround)
     }
 
     pub(crate) fn grondtoon_level(&self) -> f32 {
@@ -448,11 +455,10 @@ impl Studio {
     }
 
     fn start_grondtoon(&mut self) {
-        let beat = if self.running {
-            self.position.beat
-        } else {
-            self.cue
-        };
+        if self.running {
+            return;
+        }
+        let beat = self.cue;
         let voice = GroundVoice::for_project(self.doc.as_ref().map(|doc| &doc.project), beat);
         let cached = &mut self.voice_mic.ground_loop;
         if cached
@@ -467,11 +473,7 @@ impl Studio {
 
     pub(crate) fn refresh_grondtoon(&mut self) {
         if self.grondtoon_active() {
-            let beat = if self.running {
-                self.position.beat
-            } else {
-                self.cue
-            };
+            let beat = self.cue;
             let voice = GroundVoice::for_project(self.doc.as_ref().map(|doc| &doc.project), beat);
             if self
                 .voice_mic
@@ -524,12 +526,17 @@ impl Studio {
         }
     }
 
+    pub(crate) fn voice_mic_escape(&mut self, ctx: &eframe::egui::Context) {
+        if self.voice_mic.active.is_some()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.panic_silence();
+        }
+    }
+
     pub(crate) fn voice_mic_tick(&mut self, ctx: &eframe::egui::Context) {
         if self.voice_mic.active.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
-            if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.panic_silence();
-            }
         }
         let result = self
             .voice_mic
@@ -572,12 +579,21 @@ impl Studio {
     pub(crate) fn voice_captured(&mut self, capture: Capture, ctx: &eframe::egui::Context) {
         self.voice_mic.active = None;
         self.release_audition(&AuditionOwner::VoiceGround);
-        if let Some(request) = self
+        if let Some(mut request) = self
             .voice_mic
             .pending_target
             .take()
             .filter(|request| !request.discarded)
         {
+            if (self.start_requested || self.project_replacement.is_some())
+                && request.project.is_some()
+                && matches!(
+                    request.target,
+                    VoiceTarget::GuideCrafterRhythm | VoiceTarget::GuideCrafterMelody
+                )
+            {
+                request.target = VoiceTarget::Sounds;
+            }
             let (send, result) = mpsc::channel();
             let ctx = ctx.clone();
             let job_request = request.clone();
@@ -656,7 +672,14 @@ impl Studio {
             }
             PreparedVoice::Asset(take) => {
                 let doc = doc.ok_or("Open een stuk om deze opname te gebruiken.")?;
-                self.save_voice_edit(doc, request.target, take, request.beat)?;
+                let target = if request.target == VoiceTarget::GuideStem
+                    && (self.start_requested || self.project_replacement.is_some())
+                {
+                    VoiceTarget::Sounds
+                } else {
+                    request.target
+                };
+                self.save_voice_edit(doc, target, take, request.beat)?;
             }
         }
         Ok(())

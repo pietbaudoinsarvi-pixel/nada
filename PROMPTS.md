@@ -1586,3 +1586,121 @@ Ok doe de diepste studie van nada yoga die je je kan voorstellen en pas het toe 
 
 ### 209
 ok laat sol en astra nu over het totaal heen gaan om te kijken of er wat beter kan
+
+
+### 210
+Did you use the samaveda for musical inspiration?
+
+
+### 211
+Ok blijf astra opus fable en sol erop zetten parallel totdat ze niet meer met fouten komen ga daarna aan de samaveda werken en doe dan hetzelfde als de fouten nergens meer op slaan of te niche worden kan je stoppen
+
+
+### 212
+doe nog iets dieper onderzoek naar samaveda je kwam te snel met conclusies
+
+
+### 213
+Laat astra dingen oneshotten voortaan. En Sol simpele dingen bouwen en astra nakijken technisch jij nakijken semantisch (of het echt opleeft aan de verwactingen en het niet beter kan) En jij de laatste hand en het ontwerp en de architectuur
+
+
+
+## 1 December 2026
+
+### 213
+
+# Wave 1B · Consolidated Round 1 Fix Pass (`nada-app`, `nada-agent`, `nada-cli`)
+
+Neon has ALREADY fixed and tested ALL Round 1 `nada-core` DSP/math bugs cleanly (`tanpura.rs`, `kit.rs`, `engine.rs`, `arranger.rs`, `motif_mirror.rs`, `human_feel.rs`, `live_memory.rs`, `listening_compass.rs`, `mix_breath.rs`, `room_band.rs`, `master.rs`, `moments.rs`, `devices.rs`, and `PROMPTS.md`).
+
+Your mission as **Sol 6.2** is to implement ALL remaining verified **P0 & P1** fixes across `crates/nada-app`, `crates/nada-agent`, and `crates/nada-cli` cleanly, concisely, and completely — with zero regressions!
+
+## Non-Negotiable Rules
+- Zero em-dashes (`—`, `U+2014`) in ANY Dutch UI string, tooltip, error, or displayed Agent Nada reply.
+- Zero Sanskrit/specialist jargon on default visible controls or Rack Info View.
+- Do NOT touch `songs/` (`git diff --quiet -- songs`).
+- Do NOT mention any painter's personal name anywhere (`(! rg -il "lars" crates)`).
+- Keep all existing public project.toml compatibility intact.
+- Note: `MomentBank::clear(...)` in `nada-core/src/moments.rs` now returns `Result<(), String>` and `motif_mirror::transform_clip_bounded(clip, op, max_len)` is now available!
+
+---
+
+## P0 Fixes (Must Be 100% Airtight)
+
+### 1. Start Page `Verras me` Handoff + `!creating` Guard (`obsidian_page.rs`, `start_sculptor.rs`)
+- When the musician previews a crafted sketch via `Verras me` (or auditions a mood pad) and then clicks `Guide` or `Studio`, carry `self.obsidian.project()` directly into the opened workspace instead of discarding it and constructing an empty `D minor` project! Keep empty start when no sound was previewed.
+- Give the entry action a concrete promise when a sound is loaded (e.g. `"Verder met deze klank"` in tooltip/button subtitle).
+- Move the feeling/mood cards and `Verras me` inside the `!creating` guard (`obsidian_page.rs:238` vs `:246`) so clicking while opening a project cannot race and play over it.
+- Give `First Light` and `Chimera` short concrete Dutch musical descriptions in `Voorbeelden` (like `Discipline (6 tegen 7)`), and remove `"tanpura"` from the Voorbeelden tooltip (`obsidian_page.rs:504`).
+
+### 2. `PROEF` Clarity & State Machine Hardening (`panels.rs`, `lib.rs`, `guide.rs`)
+- **Visible next-action guidance in `PROEF` (`panels.rs:1137`, `lib.rs:2985`, `guide.rs:2031`)**:
+  - Label comparison choices **`Mijn stuk`** and **`Voorstel`** (keep any existing tests updated cleanly!).
+  - When `heard_before` is still required before saving, show a clear visible inline cue beside the controls: **`Luister eerst naar je huidige stuk`** and softly highlight `Mijn stuk`; once compared, highlight **`Zet in mijn stuk`**.
+  - Name the Guide initiating buttons **`Beluister deze vorm`** and **`Beluister de eindmix`**, and rename Guide's separate transport preview button (`"Proef"` -> `"Luister"`) so `"Proef"` never means two different things!
+- **`Ctrl+Z` under open `PROEF` (`lib.rs:3584`)**:
+  - In `history()` (undo/redo), if `self.pending_change.is_some()`, call `self.discard_change()` and show status `"Voorstel weggegooid"` and return immediately instead of undoing underneath the pending draft!
+- **`Momenten` during `PROEF` & Recording + Save As + Delete Error (`panels.rs:226-273`, `lib.rs:3302-3350`, `project_io.rs:949`)**:
+  - Disable the `Momenten` strip (`add_enabled(self.can_start_local_proef() && !self.is_recording_any(), ...)`) with clear hover (`"Rond eerst je proef af"` / `"Stop eerst de opname"`), and show a crisp scope tooltip **`Versies van je stuk`**.
+  - Check `self.moments.clear(slot, dir)` `Result` and only show success / update status on `Ok`; on `Err(e)` show the error cleanly.
+  - On `Opslaan als` (`project_io.rs:949`), copy validated `.nada/moments/*.toml` files (and any sound assets referenced by them) into the destination folder so Momenten survive Save As!
+- **`Na` Reload & `Stilte` Panic Generation (`lib.rs:676, 1012, 3514`, `project_io.rs:573`)**:
+  - In `loaded()` (`lib.rs:676`), when `hear_after` is active, call `self.restore_heard_project()` instead of `self.hear_change(true)` so reloading a project never restarts transport after pressing Stop or `Esc`!
+  - Track a monotonic `panic_generation: u64` incremented in `panic_silence` (`Esc`) and clear `hear_after` / ignore stale auto-play triggers from in-flight workers (`ListenChange`, AI Master completion) whose generation predates the panic!
+- **Active Recording Drain on Project Switch (`panels.rs:728`, `lib.rs:3294, 3358`)**:
+  - Route project replacement (`open_document` / opening a recent project or example) through the existing capture-drain path so active audio, MIDI, or mic recordings finish and save cleanly before loading the new project instead of silently discarding the take!
+- **Guide Vormgever Base (`lib.rs:1905`)**:
+  - Always arrange from `self.doc.project` (never from an already-pending arrangement draft!) when clicking a second Vormgever shape while `PROEF` is open.
+
+### 3. Track Rename / Delete Field-Link Integrity (`model.rs:137, 186`, `timeline.rs:2301`)
+- On track rename: rewrite BOTH `from` and `to` endpoints in `project.field_links` (and Guide part bindings if any) alongside order & sidechains.
+- On track delete: remove any `project.field_links` referencing the deleted track.
+- If the edit/save fails validation, restore selection from the acknowledged revision instead of pointing at a nonexistent track name!
+
+### 4. Sustain Pedal Ownership Across Track Switch (`audio.rs:328, 373`)
+- Track active CC64 sustain pedal ownership per MIDI channel/destination; when CC64-up arrives after the user switched selected tracks, deliver CC64-up to every track that received the corresponding CC64-down so notes never stick!
+
+### 5. Keyboard Shortcuts, `Shift+Tab` & Stillness Gate (`lib.rs:3924, 4057, 4447`, `stillness.rs:690, 781`, `panels.rs:374, 387`, `voice_mic.rs:527`)
+- Fix **`Shift+Tab` eaten by Stillness `Tab` (`lib.rs:4449`)**: require `!i.modifiers.shift` before consuming `Key::Tab` for Stillness, so `Shift+Tab` reliably reaches the Device/Piano toggle!
+- Block `Tab` (Stillness) and `Shift+R` (harvest live memory) while active mic capture is running; give active mic capture `Esc` priority; route Stillness `D` and `B` through the same modal/popup/dialog keyboard gate as workspace shortcuts.
+- Fix **Grondtoon indicator while silent (`stillness.rs:790`, `live.rs:466`)**: if transport is running and `Live` suppresses repeating audition, do NOT light the Grondtoon indicator as active unless audio is actually sounding (or allow `Grondtoon` drone audition cleanly while playing/stopped consistently!).
+- Update **Sneltoetsen Atlas (`panels.rs:387`)**: subtitle `"Veelgebruikte sneltoetsen"`, include `R` (`Bewaar laatste 4 s geluid` in Stilte) and `?/F1` (`Open of sluit sneltoetsen`), and clarify `Esc` closes the card first before silencing audio.
+
+### 6. Agent Nada Follow-Up on `Na` + Em-Dash Filter + Conflict Error (`agent_nada.rs:472, 799, 997`, `cloud.rs:100`, `nada-agent/src/project.rs:43, 561`)
+- When the musician asks a follow-up while listening to `Na` (`pending_change.is_some()`), seed the agent's working context/draft from the active heard `Na` proposal (preserving the original commit base) so a follow-up request refines the proposal instead of erasing it!
+- Strip/replace any literal em-dash (`—` -> `, ` or ` · `) in displayed Agent Nada answers at `agent_nada.rs:799, 997` (matching `thinking`), and fix the English conflict message at `nada-agent/src/project.rs:561` to plain Dutch referencing `"Bewaar AI-versie"`!
+
+---
+
+## P1 Fixes (Display-Boundary Dutch, Contrast, Info View, Organism Keys & CLI)
+
+### 7. Shared Display-Boundary Dutch Translator (`knob_label_nl` & `key_label_nl`)
+- Move `knob_label_nl` (`guide.rs:115`) and a single `key_label_nl` (`"D minor"` -> `"D mineur"`, etc.) into a shared helper used across `rack.rs:2058`, `guide.rs`, `piano.rs:673`, `sound_lab.rs:798`, `library_ui.rs:246`, and `info_view.rs`!
+- Ensure the flute/bansuri rack displays **`Fluittype, Ademlucht, Luchtaanzet, Glijtijd, Vibratodiepte, Overblazen`** and general rack knobs display clean Dutch labels (never raw `Attack`, `Cutoff`, `Style`, `Breath`, `Chiff`, `Meend`, `Vibrato depth`, `Overblow`)!
+- Localize remaining reachable English UI strings cleanly:
+  - `timeline.rs:2047`: `SECTIONS` -> `SECTIES`, tooltip -> Dutch, `Kala (Living Rhythm)` (`timeline.rs:402`) -> `Kala (Levend ritme)`.
+  - `piano.rs:500, 556`: empty-state creation instruction & ruler hints -> Dutch; `Vorm lijn` button gets a clear disclosure mark (`"Vorm lijn ▾"`) and crisp menu labels (`Spiegel toonhoogte`, `Speel achterstevoren`, `Dubbele adem`, `Dubbele vaart`), and uses `transform_clip_bounded` capped before the next clip so `Dubbele adem` never overlaps!
+  - `guide/bandstand.rs:92, 174` & `guide/conversation.rs:617`: replace `Pocket` / `El Fuelle` with `Achter de tel / Op de tel / Voor de tel`, `Laat echo antwoorden`, `Voeg tegenstem toe`; align `Ademruimte in mix` -> `Klankbalans`; humanize internal track names (`warme_bas` -> `Warme bas`) on display!
+  - `lib.rs:578`: Chimera example status message -> clean Dutch!
+  - `panels.rs:1002, 2556`: localize `Snap`, `Click`, `AUDIO AND MIDI`, `MIDI input`, `Light · Day/Night`, `Info View` tooltips cleanly; clarify `Bewaar spel` (`Bewaar gespeelde noten`) and `Bewaar naklank` (`Bewaar laatste 4 s geluid`).
+  - `mixer.rs:382`: localize hover tooltips (`Gain · drag`, `Arm this track`, `Send to`, `clipped, click to clear`) cleanly in Dutch.
+  - `field.rs:377, 385` & `guide.rs:381`: replace raw engine names (`STFT Field-links`, `neural_morph`, `Arya/Lyria`) on default surfaces with clear Dutch musical descriptions!
+
+### 8. Info View `note_hover` + `Stillness` Contrast (`stillness.rs:309`, `guide/instruments.rs:89`, `lib.rs:3428`)
+- Register `Reine klank` and `Resonantie-boog` controls with `note_hover(...)` so Info View updates accurately instead of showing the previous hovered control.
+- Raise `stillness.rs:309` `adem in` / `laat los` cue alpha/luminance so its contrast against the obsidian field is cleanly **>= 4.5:1**!
+
+### 9. Organism Keys Pitch Parity & Live Memory Note IDs (`organism_keys.rs:58`, `audio.rs:594, 602`, `lib.rs:3771`)
+- Match Organism Keys effective pitch calculation to `Engine`'s `ShrutiResolver` (and pass unique `note_id` to `LiveMemory::record_on_id` / `record_off_id`) so Organism Keys never plays a different cent offset from a held sequenced note or double-detunes when harvested!
+
+### 10. `nada-cli` `motif` & `feel` Polish (`crates/nada-cli/src/main.rs:1320-1360`)
+- When running `nada motif --op double`, shift subsequent clips (`start_beats`) so clips never overlap; skip empty note clips cleanly on track-wide `motif`/`feel` runs instead of aborting after a populated clip!
+
+---
+
+## Verification Checklist
+1. Run `cargo fmt --all`
+2. Run `cargo clippy --workspace --all-targets -- -D warnings`
+3. Run `cargo test -p nada-core -p nada-app -p nada-cli` (Neon will run `nada-agent` directly outside sandbox too!)
+4. Verify `(! rg "—" crates/nada-app/src crates/nada-core/src/master.rs crates/nada-core/src/mix_breath.rs crates/nada-core/src/arranger.rs crates/nada-core/src/room_band.rs crates/nada-core/src/listening_compass.rs crates/nada-core/src/motif_mirror.rs crates/nada-core/src/human_feel.rs)` and `(! rg -il "lars" crates)` and `git diff --quiet -- songs`!
+5. Capture fresh `1280×760` EGL headless screenshots of the updated key screens into `/tmp/nada-audit-pass1/` (Start, Guide Kompas, Guide Opbouw, Guide Bandstand, Studio Mixer+Fluit rack, Studio Noten `Vorm lijn`, Stillness `Ademritme`, Sneltoetsen Atlas) so Neon and Astra 6.2 can inspect every single pixel!

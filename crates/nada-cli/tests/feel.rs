@@ -43,9 +43,9 @@ fn feel_shapes_flat_velocities_and_commits_one_valid_revision() {
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
     for (options, preset, apex) in [
-        (&[][..], "Natuurlijke hand", 0.860),
-        (&["--preset", "adem"][..], "Zachte adem", 0.830),
-        (&["--preset", "zang"][..], "Vrije zang", 0.905),
+        (&[][..], "Natuurlijke hand", 0.880),
+        (&["--preset", "adem"][..], "Zachte adem", 0.840),
+        (&["--preset", "zang"][..], "Vrije zang", 0.940),
     ] {
         let output = run(options);
         assert!(

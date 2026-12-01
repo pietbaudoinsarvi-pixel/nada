@@ -1848,7 +1848,10 @@ fn a_preview_commits_merges_a_parallel_edit_and_can_be_forced_over_a_conflict() 
     let outside = "tempo_bpm=90\nkey='D Dorian'\n";
     nada_core::commit(&dir.0, outside).unwrap();
     let error = pending.commit().unwrap_err();
-    assert!(error.contains("same place"), "{error}");
+    assert!(
+        error.contains("dezelfde plek") && error.contains("Bewaar AI-versie"),
+        "{error}"
+    );
     assert_eq!(dir.text(), outside);
     assert!(pending.force_commit().unwrap());
     assert_eq!(dir.text(), pending.proposed_text);
@@ -2326,7 +2329,8 @@ fn concurrently_revised_plans_do_not_merge_into_a_third_plan() {
     action.plan.as_mut().unwrap().focus = Some("stemligging".into());
     assert!(action.apply_plan(&dir.0).unwrap());
     let concurrent = dir.text();
-    assert!(pending.commit().unwrap_err().contains("same place"));
+    let conflict = pending.commit().unwrap_err();
+    assert!(conflict.contains("dezelfde plek"), "{conflict}");
     assert_eq!(dir.text(), concurrent);
 }
 

@@ -21,6 +21,8 @@ pub struct LiveNoteEvent {
     pub cents: f32,
     pub velocity: f32,
     pub is_on: bool,
+    /// Optional unique note identity so two keys sharing a sounding pitch pair cleanly on release.
+    pub note_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +63,17 @@ impl LiveMemory {
     }
 
     pub fn record_on(&mut self, time_s: f64, pitch: u8, cents: f32, velocity: f32) {
+        self.record_on_id(time_s, pitch, cents, velocity, 0);
+    }
+
+    pub fn record_on_id(
+        &mut self,
+        time_s: f64,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        note_id: u64,
+    ) {
         if !time_s.is_finite() {
             return;
         }
@@ -82,10 +95,15 @@ impl LiveMemory {
                 0.78
             },
             is_on: true,
+            note_id,
         });
     }
 
     pub fn record_off(&mut self, time_s: f64, pitch: u8) {
+        self.record_off_id(time_s, pitch, 0);
+    }
+
+    pub fn record_off_id(&mut self, time_s: f64, pitch: u8, note_id: u64) {
         if !time_s.is_finite() {
             return;
         }
@@ -99,7 +117,60 @@ impl LiveMemory {
             cents: 0.0,
             velocity: 0.0,
             is_on: false,
+            note_id,
         });
+    }
+
+    /// Locate the first `note_on` index of the latest continuous phrase within `WINDOW_SECS`,
+    /// splitting on actual silence between a previous note's release and the next onset so
+    /// slow sustained notes remain in one continuous phrase.
+    fn latest_phrase_start(&self, now_s: f64) -> Option<usize> {
+        let cutoff = now_s - WINDOW_SECS;
+        // Collect indices of valid events inside window.
+        let valid: Vec<usize> = self
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.time_s >= cutoff && e.time_s <= now_s + 1.0)
+            .map(|(idx, _)| idx)
+            .collect();
+        // Pair each note_on with its release time so we measure actual inter-note silence.
+        let mut on_spans: Vec<(usize, f64, f64)> = Vec::new();
+        for (pos, &idx) in valid.iter().enumerate() {
+            let ev = self.events[idx];
+            if !ev.is_on {
+                continue;
+            }
+            let off_t = valid[pos + 1..]
+                .iter()
+                .map(|&j| self.events[j])
+                .find(|next| {
+                    if ev.note_id != 0 && next.note_id != 0 {
+                        !next.is_on && next.note_id == ev.note_id
+                    } else {
+                        next.pitch == ev.pitch && (!next.is_on || next.time_s > ev.time_s)
+                    }
+                })
+                .map(|next| next.time_s)
+                .unwrap_or_else(|| now_s.max(ev.time_s));
+            on_spans.push((idx, ev.time_s, off_t.max(ev.time_s)));
+        }
+        if on_spans.is_empty() {
+            return None;
+        }
+        let mut start_pos = on_spans.len() - 1;
+        while start_pos > 0 {
+            let next_on_t = on_spans[start_pos].1;
+            let prev_end_t = on_spans[..start_pos]
+                .iter()
+                .map(|&(_, _, off)| off)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if next_on_t - prev_end_t > PHRASE_GAP_SECS {
+                break;
+            }
+            start_pos -= 1;
+        }
+        Some(on_spans[start_pos].0)
     }
 
     /// Number of recent note-on events in the latest continuous phrase within `WINDOW_SECS`.
@@ -107,25 +178,15 @@ impl LiveMemory {
         if !now_s.is_finite() {
             return 0;
         }
+        let Some(start_idx) = self.latest_phrase_start(now_s) else {
+            return 0;
+        };
         let cutoff = now_s - WINDOW_SECS;
-        let mut count = 0usize;
-        let mut prev_on_t: Option<f64> = None;
-        for ev in self.events.iter().rev() {
-            if ev.time_s < cutoff || ev.time_s > now_s + 1.0 {
-                break;
-            }
-            if !ev.is_on {
-                continue;
-            }
-            if let Some(later_t) = prev_on_t
-                && later_t - ev.time_s > PHRASE_GAP_SECS
-            {
-                break;
-            }
-            prev_on_t = Some(ev.time_s);
-            count += 1;
-        }
-        count
+        self.events
+            .iter()
+            .skip(start_idx)
+            .filter(|e| e.is_on && e.time_s >= cutoff && e.time_s <= now_s + 1.0)
+            .count()
     }
 
     /// Harvest the latest continuous musical phrase into a strictly validated `NoteClip`.
@@ -150,27 +211,7 @@ impl LiveMemory {
             4.0
         };
         let cutoff = now_s - WINDOW_SECS;
-
-        // Walk backward to locate the first note_on of the latest continuous phrase.
-        let mut phrase_start_idx: Option<usize> = None;
-        let mut prev_on_t: Option<f64> = None;
-        for (idx, ev) in self.events.iter().enumerate().rev() {
-            if ev.time_s < cutoff || ev.time_s > now_s + 1.0 {
-                break;
-            }
-            if !ev.is_on {
-                continue;
-            }
-            if let Some(later_t) = prev_on_t
-                && later_t - ev.time_s > PHRASE_GAP_SECS
-            {
-                break;
-            }
-            prev_on_t = Some(ev.time_s);
-            phrase_start_idx = Some(idx);
-        }
-
-        let start_idx = phrase_start_idx?;
+        let start_idx = self.latest_phrase_start(now_s)?;
         let slice: Vec<LiveNoteEvent> = self
             .events
             .iter()
@@ -187,10 +228,15 @@ impl LiveMemory {
             if !ev.is_on {
                 continue;
             }
-            // Find matching note_off or next note_on on the same pitch.
             let off_t = slice[i + 1..]
                 .iter()
-                .find(|next| next.pitch == ev.pitch && (!next.is_on || next.time_s > ev.time_s))
+                .find(|next| {
+                    if ev.note_id != 0 && next.note_id != 0 {
+                        !next.is_on && next.note_id == ev.note_id
+                    } else {
+                        next.pitch == ev.pitch && (!next.is_on || next.time_s > ev.time_s)
+                    }
+                })
                 .map(|next| next.time_s)
                 .unwrap_or_else(|| (ev.time_s + 0.45).min(now_s.max(ev.time_s + 0.25)));
             let dur_s = (off_t - ev.time_s).clamp(0.08, 6.0);

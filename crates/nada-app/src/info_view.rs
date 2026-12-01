@@ -40,9 +40,9 @@ fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Op
             CardSide::Left
         };
         HoverInfo {
-            title: title.into(),
-            body: body.into(),
-            tip: tip.map(str::to_owned),
+            title: display_nl::plain_text(title).into_owned(),
+            body: display_nl::plain_text(body).into_owned(),
+            tip: tip.map(|tip| display_nl::plain_text(tip).into_owned()),
             side,
         }
     })
@@ -282,7 +282,7 @@ mod tests {
                 } else {
                     "Weggooien"
                 };
-                for control in ["Voor", "Na", "Zet in mijn stuk", discard] {
+                for control in ["Mijn stuk", "Voorstel", "Zet in mijn stuk", discard] {
                     assert!(
                         !card.intersects(text_rect(&frame, control)),
                         "{mode:?}, {control}"
@@ -342,8 +342,8 @@ mod tests {
                 let frame = ui.draw(vec![]);
                 let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
                 for label in [
-                    "First Light",
-                    "Chimera",
+                    "First Light (Fluit boven snaren)",
+                    "Chimera (Vier klanken vloeien samen)",
                     "Adem-reis (Reine klank)",
                     "Discipline (6 tegen 7)",
                     "Avondtrio (Kamerband)",

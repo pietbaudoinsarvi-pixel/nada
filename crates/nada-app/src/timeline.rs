@@ -290,11 +290,11 @@ impl Studio {
                     ui.add(egui::Label::new(strong(title(doc), 20.)).truncate());
                     ui.add_space(9.);
                     let field_label = if !doc.project.links.is_empty() {
-                        format!("Field · {}", doc.project.links.len())
+                        format!("Klankveld · {}", doc.project.links.len())
                     } else if doc.project.field_gravity > 0.0 {
-                        "Field ●".into()
+                        "Klankveld ●".into()
                     } else {
-                        "Field".into()
+                        "Klankveld".into()
                     };
                     for (text, view) in [
                         ("Tijdlijn", View::Arrangement),
@@ -304,7 +304,7 @@ impl Studio {
                         let response = tab(ui, text, self.view == view);
                         let (title, body) = match view {
                             View::Arrangement => ("Tijdlijn", "Plaats en verplaats noten- en audioclips in de tijd."),
-                            View::Field => ("Field", "Laat sporen elkaars klank en ritme beïnvloeden door ze te verbinden of dichter bij elkaar te brengen."),
+                            View::Field => ("Klankveld", "Laat sporen elkaars klank en ritme beïnvloeden door ze te verbinden of dichter bij elkaar te brengen."),
                             View::Mixer => ("Mixer", "Geef elk spoor zijn plek met niveau, plaats in stereo en de hoeveelheid gedeeld effect."),
                         };
                         self.note_hover(&response, title, body, Some("M wisselt van weergave."));
@@ -399,7 +399,7 @@ impl Studio {
                                     Some(device("chimera", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Kala (Living Rhythm)",
+                                    "Kala (Levend ritme)",
                                     "kala",
                                     Some(device("kala", &doc.project.sounds)),
                                 ),
@@ -2044,10 +2044,10 @@ impl Studio {
             UiBuilder::new().max_rect(label_rect.shrink2(vec2(12., 4.))),
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(label("SECTIONS"));
+                    ui.label(label("SECTIES"));
                     if ui
                         .small_keycap("+")
-                        .on_hover_text("Add a named section at the playhead")
+                        .on_hover_text("Voeg op deze plek een benoemd deel toe")
                         .clicked()
                     {
                         self.add_section(doc, self.position.beat);
@@ -2227,15 +2227,7 @@ impl Studio {
         );
         p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, LINE));
         let channel_type = match channel {
-            Channel::Track(name) => {
-                doc.project.tracks[name]
-                    .instrument
-                    .as_ref()
-                    .map_or("audio", |d| match d.kind.as_str() {
-                        "tanpura" => "4 snaren",
-                        kind => kind,
-                    })
-            }
+            Channel::Track(name) => display_nl::instrument_badge(&doc.project.tracks[name]),
             Channel::Return(_) => "Retour",
             Channel::Master => "Uitvoer",
         };
@@ -2292,20 +2284,27 @@ impl Studio {
                             ui.data_mut(|d| d.insert_temp(focus_key, true));
                         }
                         if let Some(name) =
-                            text_field(ui, name_id, channel.name(), 90., "Track name")
+                            text_field(ui, name_id, channel.name(), 90., "Spoornaam")
                         {
                             let trimmed = name.trim();
                             if trimmed.is_empty() {
-                                self.error("Track name cannot be empty.");
+                                self.error("Geef het spoor een naam.");
                             } else {
                                 let mut project = doc.project.clone();
                                 if let Some(renamed) =
                                     rename_channel(&mut project, channel, trimmed)
                                 {
-                                    self.select(renamed, self.clip);
-                                    self.edit(doc, project);
+                                    match project.validate() {
+                                        Ok(()) => {
+                                            self.selection_before_rename.get_or_insert((self.track.clone(), self.clip));
+                                            let clip = (self.track.as_ref() == Some(channel)).then_some(self.clip).flatten();
+                                            self.edit(doc, project);
+                                            self.select(renamed, clip);
+                                        }
+                                        Err(error) => self.error(error),
+                                    }
                                 } else {
-                                    self.error("A track already has that name.");
+                                    self.error("Er is al een spoor met die naam.");
                                 }
                             }
                             self.rename = None;
@@ -2318,7 +2317,7 @@ impl Studio {
                         }
                     } else {
                         let response = ui.add(
-                            egui::Label::new(strong(channel.name(), 14.)).truncate().sense(Sense::click()),
+                            egui::Label::new(strong(display_nl::human_label(channel.name()), 14.)).truncate().sense(Sense::click()),
                         );
                         if response.clicked() {
                             self.select(channel.clone(), None);
@@ -2561,7 +2560,7 @@ impl Studio {
                     }
                 }
             });
-            if *channel != Channel::Master && ui.keycap("Remove track").clicked() {
+            if *channel != Channel::Master && ui.keycap("Verwijder spoor").clicked() {
                 let mut project = doc.project.clone();
                 remove_channel(&mut project, channel);
                 self.edit(doc, project);

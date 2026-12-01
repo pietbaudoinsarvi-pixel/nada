@@ -22,6 +22,7 @@ pub(crate) struct Draft<'a> {
     pub dir: &'a Path,
     pub text: String,
     original: String,
+    refining_from: Option<&'a str>,
     session: Option<Session>,
     pub generated: Vec<PathBuf>,
     pub wrote_full_project: bool,
@@ -46,11 +47,33 @@ impl<'a> Draft<'a> {
         Ok(Self {
             dir,
             original: text.clone(),
+            refining_from: None,
             text,
             session: None,
             generated: Vec::new(),
             wrote_full_project: false,
         })
+    }
+
+    pub fn refine(change: &'a PendingChange) -> Result<Self> {
+        let session = Session::from_text(&change.dir, &change.proposed_text)?;
+        Ok(Self {
+            dir: &change.dir,
+            original: change.original_text.clone(),
+            refining_from: Some(&change.proposed_text),
+            text: change.proposed_text.clone(),
+            session: Some(session),
+            generated: Vec::new(),
+            wrote_full_project: change.wrote_full_project,
+        })
+    }
+
+    pub fn turn_changed(&self) -> bool {
+        self.text != self.refining_from.unwrap_or(&self.original)
+    }
+
+    pub fn refining(&self) -> bool {
+        self.refining_from.is_some()
     }
 
     fn set_text(&mut self, text: String) -> Result<()> {
@@ -155,10 +178,6 @@ impl<'a> Draft<'a> {
         }
         commit_if_current(self.dir, &self.original, &self.text)?;
         Ok(true)
-    }
-
-    pub fn changed(&self) -> bool {
-        self.text != self.original
     }
 
     pub fn pending(&self) -> PendingChange {
@@ -558,7 +577,7 @@ impl PendingChange {
             return Ok((true, current, self.proposed_text.clone()));
         }
         let merged = crate::diff::merge(&self.original_text, &self.proposed_text, &current)
-            .ok_or("project.toml changed during the preview in the same place as the assistant's draft. Keep the draft anyway or discard it.")?;
+            .ok_or("Je stuk en het voorstel zijn op dezelfde plek gewijzigd. Kies ‘Bewaar AI-versie’ om het voorstel te bewaren of gooi het weg.")?;
         if merged == current {
             return Ok((false, current.clone(), current));
         }

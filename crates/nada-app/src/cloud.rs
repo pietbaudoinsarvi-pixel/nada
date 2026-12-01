@@ -45,6 +45,7 @@ impl Drop for Completed {
 
 pub(crate) enum AskProject {
     Open(PathBuf),
+    Refine(Box<nada_agent::PendingChange>),
     Sketch(Box<nada_core::Project>),
 }
 
@@ -72,35 +73,33 @@ pub(crate) fn ask(ctx: Context, request: Request) -> Receiver<Reply> {
             direction,
             cancel,
         } = request;
-        let ask = |conversation: &mut Conversation, dir: &std::path::Path, temporary| {
-            conversation.ask_directed(
-                dir,
-                &prompt,
-                AskOptions {
-                    model: (!model.is_empty()).then_some(model.as_str()),
-                    effort: (!effort.is_empty()).then_some(effort.as_str()),
-                    cancel: Some(&cancel),
-                    fake_endpoint: fake_endpoint.as_deref(),
-                },
-                &direction,
-                |request| {
-                    if temporary {
-                        Err("Open eerst een project om geluid te maken.".into())
-                    } else {
-                        generate(request)
-                    }
-                },
-                |update| {
-                    let _ = send.send(Reply::Stream(update));
-                    ctx.request_repaint();
-                },
-            )
+        let options = AskOptions {
+            model: (!model.is_empty()).then_some(model.as_str()),
+            effort: (!effort.is_empty()).then_some(effort.as_str()),
+            cancel: Some(&cancel),
+            fake_endpoint: fake_endpoint.as_deref(),
+        };
+        let emit = |update| {
+            let _ = send.send(Reply::Stream(update));
+            ctx.request_repaint();
         };
         let result = match project {
-            AskProject::Open(dir) => ask(&mut conversation, &dir, false),
-            AskProject::Sketch(project) => {
-                ask_sketch(&project, |dir| ask(&mut conversation, dir, true))
+            AskProject::Open(dir) => {
+                conversation.ask_directed(&dir, &prompt, options, &direction, generate, emit)
             }
+            AskProject::Refine(draft) => {
+                conversation.ask_refining(&draft, &prompt, options, &direction, generate, emit)
+            }
+            AskProject::Sketch(project) => ask_sketch(&project, |dir| {
+                conversation.ask_directed(
+                    dir,
+                    &prompt,
+                    options,
+                    &direction,
+                    |_| Err("Open eerst een project om geluid te maken.".into()),
+                    emit,
+                )
+            }),
         };
         let _ = send.send(Reply::Done(
             result.map(|outcome| Completed::new(conversation, outcome)),

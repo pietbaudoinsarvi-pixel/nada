@@ -11,7 +11,7 @@ use nada_core::{
     live::{self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, Live, VisualTelemetry},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::{
         Arc,
@@ -29,7 +29,9 @@ pub(crate) const NO_SOUND: &str =
 pub enum AudioCommand {
     Engine(Box<Engine>, bool),
     Play(bool),
-    Panic,
+    Panic(u64),
+    ListenChange(f64, u64),
+    CancelListen(u64),
     Seek(f64),
     Loop(Option<Range<f64>>),
     Select(Option<String>),
@@ -52,7 +54,7 @@ pub enum AudioCommand {
     /// Pitch bend in semitones on the selected track: MIDI wheel or a note bent by hand.
     Bend(f64),
     MidiBend(f64),
-    Sustain(bool),
+    Sustain(u16, bool),
     /// Hear the input live through the output.
     Monitor(bool),
     /// Click on each beat while playing; the number is the beats in a bar, for the accent.
@@ -93,7 +95,7 @@ pub enum Event {
     Position(Position),
     Visual(Box<VisualTelemetry>),
     Note(String, Pitch, Option<f64>, f64),
-    LiveNote(Instant, Pitch, Option<f32>),
+    LiveNote(Instant, Pitch, Option<f32>, u64),
     Light(std::path::PathBuf, f64),
     Devices(live::Devices, Vec<String>),
     InputChannels(Option<String>, Result<u16, String>),
@@ -178,6 +180,7 @@ struct HeldNote {
     pitch: Pitch,
     clip_pitch: Pitch,
     started: Instant,
+    note_id: u64,
     velocity: f64,
     overlap: bool,
     organism: bool,
@@ -190,8 +193,11 @@ struct Audio {
     returns: Arc<[String]>,
     tempo: f64,
     playing: bool,
+    panic_generation: u64,
     selected: Option<String>,
     held: BTreeMap<(u16, u8), HeldNote>,
+    next_note_id: u64,
+    sustain: BTreeMap<u16, BTreeSet<String>>,
     organism: bool,
     organism_project: Option<Arc<Document>>,
     light_override: Option<f64>,
@@ -221,12 +227,8 @@ impl Audio {
     ) -> Result<(), String> {
         match command {
             AudioCommand::Engine(engine, reset) => {
-                if reset && let Some(live) = &mut self.live {
-                    for note in self.held.values() {
-                        if let Some(track) = &note.track {
-                            let _ = live.note_off(track, note.pitch.note);
-                        }
-                    }
+                if reset {
+                    self.release_keys(|_| true, emit);
                 }
                 let tempo = engine.tempo_bpm();
                 let tracks = Arc::from(engine.track_names());
@@ -325,9 +327,16 @@ impl Audio {
                     let _ = live.pitch_bend(track, semitones.clamp(-24., 24.));
                 }
             }
-            AudioCommand::Sustain(down) => {
-                if let (Some(live), Some(track)) = (&mut self.live, &self.selected) {
-                    let _ = live.sustain(track, down);
+            AudioCommand::Sustain(source, down) => {
+                if down {
+                    let destinations = self.sustain.entry(source).or_default();
+                    if let (Some(live), Some(track)) = (&mut self.live, &self.selected)
+                        && live.sustain(track, true).is_ok()
+                    {
+                        destinations.insert(track.clone());
+                    }
+                } else {
+                    self.release_sustain(source);
                 }
             }
             AudioCommand::Monitor(on) => {
@@ -386,7 +395,9 @@ impl Audio {
             AudioCommand::Midi(source, pitch, value) => self.key(source, pitch, value, emit),
             // Pad hits share the event clock with live keys and MIDI. The pad is a one-shot.
             AudioCommand::RememberPad(pitch) => {
-                emit(Event::LiveNote(Instant::now(), pitch, Some(0.8)))
+                self.next_note_id += 1;
+                let at = Instant::now();
+                emit(Event::LiveNote(at, pitch, Some(0.8), self.next_note_id));
             }
             AudioCommand::OrganismKeys(enabled) => {
                 if self.organism != enabled {
@@ -446,16 +457,30 @@ impl Audio {
                     self.playing = play;
                 }
             }
-            AudioCommand::Panic => {
+            AudioCommand::ListenChange(beat, generation) => {
+                if generation >= self.panic_generation
+                    && let Some(live) = &mut self.live
+                {
+                    live.seek(frame_at(beat, self.tempo))?;
+                    live.play()?;
+                    self.playing = true;
+                }
+            }
+            AudioCommand::CancelListen(generation) => {
+                self.panic_generation = self.panic_generation.max(generation);
+            }
+            AudioCommand::Panic(generation) => {
+                self.panic_generation = self.panic_generation.max(generation);
                 if let Some(live) = &mut self.live {
                     live.panic()?;
                 }
                 let at = Instant::now();
                 for note in self.held.values() {
-                    emit(Event::LiveNote(at, note.pitch, None));
+                    emit(Event::LiveNote(at, note.pitch, None, note.note_id));
                 }
                 self.playing = false;
                 self.held.clear();
+                self.sustain.clear();
                 self.monitor = false;
                 self.monitor_input = None;
             }
@@ -601,11 +626,17 @@ impl Audio {
             });
             let mut clip_pitch = pitch;
             if let Some(track) = played {
+                if let Some(destinations) = self.sustain.get_mut(&source)
+                    && !destinations.contains(track)
+                    && live.sustain(track, true).is_ok()
+                {
+                    destinations.insert(track.clone());
+                }
                 if let Some(doc) = project
                     && let Some(part) = doc.project.tracks.get(track)
                 {
                     let cents =
-                        pitch.static_shruti_cents(&doc.project, part.shruti_follow.unwrap_or(1.0));
+                        pitch.static_shruti_cents(&doc.project, organism_keys::track_follow(part));
                     if resolved.is_some() {
                         clip_pitch.cents = (clip_pitch.cents - cents).clamp(-1200., 1200.);
                     } else {
@@ -621,7 +652,14 @@ impl Audio {
                 return;
             }
             let started = Instant::now();
-            emit(Event::LiveNote(started, pitch, Some(velocity as f32)));
+            self.next_note_id += 1;
+            let note_id = self.next_note_id;
+            emit(Event::LiveNote(
+                started,
+                pitch,
+                Some(velocity as f32),
+                note_id,
+            ));
             let organism = organism && !bridge && (played.is_some() || track.is_none());
             let mut overlap = false;
             if organism {
@@ -639,13 +677,19 @@ impl Audio {
                     pitch,
                     clip_pitch,
                     started,
+                    note_id,
                     velocity,
                     overlap,
                     organism,
                 },
             );
         } else if let Some(note) = self.held.remove(&physical) {
-            emit(Event::LiveNote(Instant::now(), note.pitch, None));
+            emit(Event::LiveNote(
+                Instant::now(),
+                note.pitch,
+                None,
+                note.note_id,
+            ));
             if let Some(track) = note.track {
                 let held_for_pitch = || {
                     self.held.values().filter(|other| {
@@ -692,7 +736,28 @@ impl Audio {
         let _ = live.contact(Some(frames.into()));
     }
 
+    fn release_sustain(&mut self, source: u16) {
+        if let Some(destinations) = self.sustain.remove(&source)
+            && let Some(live) = &mut self.live
+        {
+            for track in destinations {
+                if !self.sustain.values().any(|other| other.contains(&track)) {
+                    let _ = live.sustain(&track, false);
+                }
+            }
+        }
+    }
+
     fn release_keys(&mut self, matches: impl Fn(u16) -> bool, emit: &impl Fn(Event)) {
+        let pedals: Vec<_> = self
+            .sustain
+            .keys()
+            .copied()
+            .filter(|source| matches(*source))
+            .collect();
+        for source in pedals {
+            self.release_sustain(source);
+        }
         let keys: Vec<_> = self
             .held
             .keys()
@@ -702,9 +767,6 @@ impl Audio {
         for (source, pitch) in keys {
             if let Some(note) = self.held.get_mut(&(source, pitch)) {
                 note.organism = false;
-                if let (Some(live), Some(track)) = (&mut self.live, &note.track) {
-                    let _ = live.sustain(track, false);
-                }
             }
             self.key(source, pitch, None, emit);
         }
@@ -741,7 +803,7 @@ impl Audio {
                             }
                             (0x80 | 0x90, pitch, _) => AudioCommand::Midi(source, pitch, None),
                             (0xB0, 1, v) => AudioCommand::ModWheel(v),
-                            (0xB0, 64, v) => AudioCommand::Sustain(v >= 64),
+                            (0xB0, 64, v) => AudioCommand::Sustain(source, v >= 64),
                             (0xE0, lsb, msb) => {
                                 let bend = (i32::from(msb) << 7 | i32::from(lsb)) - 8192;
                                 AudioCommand::MidiBend(f64::from(bend) / 8192. * 2.)
@@ -1156,6 +1218,82 @@ params = { wave_a = "sine", wave_b = "sine", osc_mix = 0, attack_ms = 0 }
     }
 
     #[test]
+    fn sustain_release_reaches_each_track_used_before_selection_changed() {
+        let project = nada_core::Project::parse(
+            r#"
+order = ["one", "two"]
+[tracks.one.instrument]
+kind = "synth"
+params = { release_ms = 10 }
+[tracks.two.instrument]
+kind = "synth"
+params = { release_ms = 10 }
+"#,
+        )
+        .unwrap();
+        let engine = Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+        let (live, mut output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            ..Audio::default()
+        };
+        let (commands, _) = mpsc::channel();
+        for command in [
+            AudioCommand::Select(Some("one".into())),
+            AudioCommand::Sustain(2, true),
+            AudioCommand::Midi(2, 60, Some(0.8)),
+            AudioCommand::Select(Some("two".into())),
+            AudioCommand::Midi(2, 60, None),
+            AudioCommand::Midi(2, 64, Some(0.8)),
+            AudioCommand::Midi(2, 64, None),
+        ] {
+            audio.command(command, &commands, &|_| {}).unwrap();
+        }
+        let mut frames = vec![[0.; 2]; 12_000];
+        output.render(&mut frames);
+        assert!(
+            frames[10_000..]
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.01)
+        );
+        audio
+            .command(AudioCommand::Sustain(2, false), &commands, &|_| {})
+            .unwrap();
+        output.render(&mut frames);
+        assert!(
+            frames[10_000..]
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.001)
+        );
+    }
+
+    #[test]
+    fn a_listen_command_already_in_flight_cannot_restart_after_panic() {
+        let engine = Engine::prepare(
+            &nada_core::Project::default(),
+            std::path::Path::new("."),
+            None,
+        )
+        .unwrap();
+        let (live, _output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            ..Audio::default()
+        };
+        let (commands, _) = mpsc::channel();
+        for command in [AudioCommand::Panic(1), AudioCommand::ListenChange(0., 0)] {
+            audio.command(command, &commands, &|_| {}).unwrap();
+        }
+        assert!(!audio.playing);
+        audio
+            .command(AudioCommand::ListenChange(0., 1), &commands, &|_| {})
+            .unwrap();
+        assert!(audio.playing);
+    }
+
+    #[test]
     fn live_memory_events_follow_computer_keys_midi_and_pads_without_a_take() {
         let mut ui = crate::test_ui::TestUi::new();
         let base = ui.open_empty_project();
@@ -1201,7 +1339,7 @@ notes = "0 66-13.686286c 1 0.8"
         let events: Vec<_> = events
             .try_iter()
             .filter_map(|event| match event {
-                Event::LiveNote(at, pitch, velocity) => Some((at, pitch, velocity)),
+                Event::LiveNote(at, pitch, velocity, id) => Some((at, pitch, velocity, id)),
                 _ => None,
             })
             .collect();
@@ -1217,7 +1355,7 @@ notes = "0 66-13.686286c 1 0.8"
         assert_eq!(
             events
                 .iter()
-                .map(|&(_, pitch, velocity)| (pitch, velocity))
+                .map(|&(_, pitch, velocity, _)| (pitch, velocity))
                 .collect::<Vec<_>>(),
             [
                 (plain, Some(0.8)),
@@ -1227,6 +1365,10 @@ notes = "0 66-13.686286c 1 0.8"
                 (pad, Some(0.8))
             ]
         );
+        assert_eq!(events[0].3, events[1].3);
+        assert_eq!(events[2].3, events[3].3);
+        assert_ne!(events[0].3, events[2].3);
+        assert!(events[4].3 > events[3].3);
     }
 
     #[test]

@@ -236,6 +236,10 @@ mod tests {
             assert_eq!(ui.studio.pending_change.is_some(), pending);
             assert_eq!(ui.studio.doc.as_ref().unwrap().text, doc.text);
             if !was_running {
+                assert!(matches!(
+                    ui.audio.try_recv(),
+                    Ok(AudioCommand::CancelListen(_))
+                ));
                 assert!(matches!(ui.audio.try_recv(), Ok(AudioCommand::Play(false))));
             } else {
                 assert!(ui.audio.try_recv().is_err());
@@ -403,6 +407,7 @@ mod tests {
         ));
         assert!(matches!(ui.commands.try_recv(), Ok(Command::Open(opened)) if opened == path));
 
+        ui.studio.start_create_failed();
         ui.open_empty_project();
         ui.studio
             .audition_loop(AuditionOwner::GuideCrafter, frames());

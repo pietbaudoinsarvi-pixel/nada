@@ -4,11 +4,12 @@ use crate::{
     voice_mic::{START_SOUND, VoicePhrase, VoiceTake, VoiceTarget, voice_sound},
 };
 use eframe::egui::Context;
+use nada_core::moments::{MomentBank, MomentSlot};
 use nada_core::nada_yoga::{ShowcaseKind, build_showcase_project};
 use nada_core::project::{Clip, Note, Sound};
 use nada_core::{Assets, Frame, PROJECT_FILE, Project, Session};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufWriter, Cursor, Seek, Write},
     path::{Path, PathBuf},
@@ -213,7 +214,7 @@ pub enum Command {
     Edit(Arc<Document>, Box<Project>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
-    ListenChange(Option<String>, f64),
+    ListenChange(Option<String>, f64, u64),
     /// Move a staged take into sounds/ and add it to the project as one step.
     Keep(Staged),
     /// Copy WAV files into the project, optionally as clips on a track from a beat.
@@ -461,7 +462,7 @@ impl Worker {
             .as_ref()
             .filter(|(doc, _)| doc.dir == base.dir && doc.text == base.text)
             .map(|(_, session)| session)
-            .ok_or_else(|| "The project changed during this edit. Try again.".into())
+            .ok_or_else(|| "Je stuk is tijdens het bewerken gewijzigd. Probeer opnieuw.".into())
     }
 
     pub(super) fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
@@ -570,13 +571,10 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::ListenChange(draft, beat) => {
+            Command::ListenChange(draft, beat, generation) => {
                 self.run(draft.map_or(Command::Restore, Command::PreviewText), emit)?;
                 self.audio
-                    .send(AudioCommand::Seek(beat))
-                    .map_err(|e| e.to_string())?;
-                self.audio
-                    .send(AudioCommand::Play(true))
+                    .send(AudioCommand::ListenChange(beat, generation))
                     .map_err(|e| e.to_string())
             }
             Command::Keep(take) => self.keep(take, emit),
@@ -772,16 +770,16 @@ impl Worker {
             frames,
         } = capture;
         if frames.is_empty() {
-            return Err("There was no input to save.".into());
+            return Err("Er is geen geluid opgenomen.".into());
         }
-        let base = base.ok_or("The recording has no project.")?;
+        let base = base.ok_or("Er hoort geen stuk bij deze opname.")?;
         // A generation or edit may have completed during a take. Add to the current file.
         self.reload(emit)?;
         let (current, _) = self
             .current
             .as_ref()
             .filter(|(doc, _)| doc.dir == base.dir)
-            .ok_or("The recording belongs to the previously open project.")?;
+            .ok_or("De opname hoort bij het vorige stuk.")?;
         let current = current.clone();
         let mut project = current.project.clone();
         let folder = base.dir.join("sounds");
@@ -824,7 +822,7 @@ impl Worker {
                 project
                     .tracks
                     .get_mut(track)
-                    .ok_or("The recording track was removed.")?
+                    .ok_or("Het opnamespoor is verwijderd.")?
                     .clips
                     .push(Clip::Audio(nada_core::project::AudioClip {
                         start_beats: beat,
@@ -947,11 +945,53 @@ fn io_error(e: std::io::Error) -> String {
 }
 
 fn copy_project(doc: &Document, path: &Path) -> Result<(), String> {
+    let bank = MomentBank::load(&doc.dir);
+    let moments: Vec<_> = MomentSlot::ALL
+        .into_iter()
+        .filter_map(|slot| bank.get(slot))
+        .collect();
+    let mut files: BTreeSet<_> = doc
+        .project
+        .sounds
+        .values()
+        .map(|sound| sound.file.clone())
+        .collect();
+    for moment in &moments {
+        files.extend(
+            Project::parse(&moment.toml)?
+                .sounds
+                .into_values()
+                .map(|sound| sound.file),
+        );
+    }
+    let root = doc.dir.canonicalize().map_err(io_error)?;
+    let sources = files
+        .into_iter()
+        .map(|file| {
+            let source = root.join(&file).canonicalize().map_err(|error| {
+                format!("Klankbestand {file} kan niet worden gekopieerd. {error}")
+            })?;
+            if !source.starts_with(&root) || !source.is_file() {
+                return Err(format!(
+                    "Kies voor {file} een klankbestand binnen je projectmap."
+                ));
+            }
+            Ok((source, file))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
     fresh_folder(path)?;
-    for sound in doc.project.sounds.values() {
-        let dest = path.join(&sound.file);
-        fs::create_dir_all(dest.parent().ok_or("Missing sound directory")?).map_err(io_error)?;
-        fs::copy(doc.dir.join(&sound.file), dest).map_err(io_error)?;
+    for (source, file) in sources {
+        let dest = path.join(file);
+        fs::create_dir_all(dest.parent().ok_or("Klankenmap ontbreekt.")?).map_err(io_error)?;
+        fs::copy(source, dest).map_err(io_error)?;
+    }
+    if !moments.is_empty() {
+        let folder = path.join(".nada").join("moments");
+        fs::create_dir_all(&folder).map_err(io_error)?;
+        for moment in moments {
+            fs::write(folder.join(moment.slot.filename()), &moment.toml).map_err(io_error)?;
+        }
     }
     nada_core::new_project_from_text(path, &doc.text)
 }
@@ -960,7 +1000,7 @@ fn fresh_folder(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(io_error)?;
     if fs::read_dir(path).map_err(io_error)?.next().is_some() {
         return Err(format!(
-            "{} is not empty. Choose a new folder.",
+            "{} is niet leeg. Kies een nieuwe map.",
             path.display()
         ));
     }
@@ -1112,6 +1152,51 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    #[test]
+    fn save_as_preserves_valid_moments_and_their_unlisted_audio() {
+        let root =
+            nada_core::export::create_exclusive_staging_dir(&std::env::temp_dir(), "nada-save-as")
+                .unwrap();
+        let source = root.join("source");
+        fs::create_dir_all(source.join("sounds")).unwrap();
+        let text = Project::default().to_text().unwrap();
+        nada_core::new_project_from_text(&source, &text).unwrap();
+        let mut moment = Project::default();
+        moment.sounds.insert(
+            "old".into(),
+            Sound {
+                file: "sounds/old.wav".into(),
+                ..Default::default()
+            },
+        );
+        let wave = source.join("sounds/old.wav");
+        write_wave(
+            BufWriter::new(fs::File::create(wave).unwrap()),
+            48_000,
+            2,
+            [[0.1; 2]; 32].into_iter(),
+        )
+        .unwrap();
+        let mut bank = MomentBank::default();
+        let entry = bank
+            .capture(MomentSlot::A, &moment, Some(&source), None)
+            .unwrap();
+        fs::write(source.join(".nada/moments/moment_b.toml"), "invalid moment").unwrap();
+        let doc = Document::new(
+            source.clone(),
+            text.clone(),
+            &Session::for_studio(&source, &text).unwrap(),
+        );
+        let target = root.join("copy");
+        copy_project(&doc, &target).unwrap();
+        let mut copied = MomentBank::load(&target);
+        assert_eq!(copied.get(MomentSlot::A), Some(&entry));
+        assert!(!target.join(".nada/moments/moment_b.toml").exists());
+        assert_eq!(copied.recall(MomentSlot::A).unwrap(), moment);
+        assert!(Assets::load(&moment, &target).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn fresh_studio_folders_skip_a_dangling_link() {
         let root = nada_core::export::create_exclusive_staging_dir(

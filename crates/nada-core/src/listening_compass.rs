@@ -12,7 +12,7 @@ use crate::{
     mix_breath::{TrackMixRole, apply_mix_breath, classify_track_role},
     nada_yoga::{AscentLevel, TuningSystem, parse_tonic_pc},
     project::{Clip, Device, NoteClip, Setting, Track},
-    room_band::{KAMERBAND_RETURN, RoomFeel, apply_kamerband},
+    room_band::{RoomFeel, apply_kamerband},
 };
 use std::path::Path;
 
@@ -101,7 +101,10 @@ pub fn inspect_compass(project: &Project) -> CompassReport {
             .is_some_and(|d| matches!(d.kind.as_str(), "tanpura" | "bansuri" | "kala"))
     });
     let span = project_span_beats(project);
-    let has_room = project.returns.contains_key(KAMERBAND_RETURN) || !project.returns.is_empty();
+    let has_room = project
+        .tracks
+        .values()
+        .any(|t| !t.mute && t.sends.keys().any(|r| project.returns.contains_key(r)));
     let has_mix_breath = active_tracks.iter().any(|(_, t, _)| {
         t.fx.iter()
             .any(|d| d.name.as_deref() == Some("mix_breath_eq"))
@@ -201,6 +204,8 @@ pub fn apply_compass_action(
             let sa_pc = parse_tonic_pc(&project.key);
             let sa_midi = 48 + sa_pc;
             let span = project_span_beats(project).max(16.0);
+            // Floor to 2 decimals so formatted note duration NEVER rounds up above clip.length_beats.
+            let note_len = ((span * 100.0).floor() / 100.0).clamp(0.125, span);
             let level = AscentLevel::from_unit(project.ascent.unwrap_or(0.35));
             let prof = level.profile();
 
@@ -208,12 +213,20 @@ pub fn apply_compass_action(
                 kind: "tanpura".into(),
                 ..Device::default()
             };
+            let tuning_slug = project
+                .tanpura
+                .as_ref()
+                .and_then(|t| t.string.as_deref())
+                .unwrap_or_else(|| prof.tanpura.slug());
+            let jawari = project
+                .tanpura
+                .as_ref()
+                .and_then(|t| t.jawari)
+                .unwrap_or_else(|| f64::from(prof.jawari_openness));
             dev.params
-                .insert("tuning".into(), Setting::Choice(prof.tanpura.slug().into()));
-            dev.params.insert(
-                "jawari".into(),
-                Setting::Number(f64::from(prof.jawari_openness)),
-            );
+                .insert("tuning".into(), Setting::Choice(tuning_slug.into()));
+            dev.params
+                .insert("jawari".into(), Setting::Number(jawari.clamp(0.0, 1.0)));
             dev.params.insert("breath".into(), Setting::Number(0.42));
             dev.params.insert("autonomous".into(), Setting::Number(1.0));
 
@@ -230,7 +243,7 @@ pub fn apply_compass_action(
                     clips: vec![Clip::Notes(NoteClip {
                         start_beats: 0.0,
                         length_beats: span,
-                        notes: format!("0 {sa_midi} {span:.2} 0.72"),
+                        notes: format!("0 {sa_midi} {note_len:.2} 0.72"),
                         loop_beats: None,
                     })],
                     gain_db: -15.5,
@@ -303,17 +316,17 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..6 {
             let report = inspect_compass(&p);
-            assert!(!report.headline_nl.contains('—'));
+            assert!(!report.headline_nl.contains('\u{2014}'));
             assert!(report.hints.len() <= 3);
             let Some(first) = report.hints.first() else {
                 break;
             };
-            assert!(!first.title_nl.contains('—'));
-            assert!(!first.reason_nl.contains('—'));
-            assert!(!first.action.button_nl().contains('—'));
+            assert!(!first.title_nl.contains('\u{2014}'));
+            assert!(!first.reason_nl.contains('\u{2014}'));
+            assert!(!first.action.button_nl().contains('\u{2014}'));
             let msg = apply_compass_action(&mut p, Path::new("."), first.action)
                 .expect("apply compass action");
-            assert!(!msg.contains('—'));
+            assert!(!msg.contains('\u{2014}'));
             p.validate().expect("valid project after compass action");
             seen.push(first.action);
         }

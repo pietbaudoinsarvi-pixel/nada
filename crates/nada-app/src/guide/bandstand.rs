@@ -89,8 +89,11 @@ impl Studio {
                         "Demping klaar om te beluisteren",
                     );
                 }
-                ui.label(small("Pocket"));
-                for (label, milliseconds) in [("Achter", 24.), ("Recht", 0.), ("Voor", -18.)] {
+                for (label, milliseconds) in [
+                    ("Achter de tel", 24.),
+                    ("Op de tel", 0.),
+                    ("Voor de tel", -18.),
+                ] {
                     if ui
                         .add(Keycap::selectable(choice == milliseconds, label).small())
                         .clicked()
@@ -115,7 +118,7 @@ impl Studio {
                                     doc,
                                     candidate,
                                     first(),
-                                    "Pocket klaar om te beluisteren",
+                                    "Plaatsing rond de tel klaar om te beluisteren",
                                 );
                                 if self.pending_change.is_some() && milliseconds != 0. {
                                     pocket.variants.retain(|(value, _)| *value != milliseconds);
@@ -129,7 +132,7 @@ impl Studio {
                         }
                     }
                 }
-                if ui.small_keycap("Worp").clicked() {
+                if ui.small_keycap("Laat echo antwoorden").clicked() {
                     let mut candidate = doc.project.clone();
                     match apply_bandstand_dub_throw(&mut candidate, name) {
                         Ok(message) => self.stage_bandstand(doc, candidate, first(), &message),
@@ -156,7 +159,7 @@ impl Studio {
                     {
                         *adding_role = !*adding_role;
                     }
-                    if ui.small_keycap("+ Antwoord-stoel").clicked() {
+                    if ui.small_keycap("Voeg tegenstem toe").clicked() {
                         let mut candidate = doc.project.clone();
                         match build_antwoord_track(&mut candidate, None) {
                             Ok(track) => {
@@ -165,14 +168,13 @@ impl Studio {
                                     doc,
                                     candidate,
                                     (beat - 0.75).max(0.),
-                                    "Je antwoord-stoel staat klaar in PROEF.",
+                                    "Je tegenstem staat klaar in PROEF.",
                                 );
                             }
                             Err(error) => self.error(error),
                         }
                     }
-                    ui.label(strong("El Fuelle", 13.));
-                    ui.label(small("Spanningsbalg"));
+                    ui.label(small("Spanningsboog"));
                     let id = ui.scope_id().with(("bandstand_fuelle", &doc.dir));
                     let mut value = ui
                         .data(|data| data.get_temp(id))
@@ -182,11 +184,9 @@ impl Studio {
                         "bandstand_fuelle",
                         &mut value,
                         150.,
-                        "Spanningsbalg",
+                        "Spanningsboog",
                     )
-                    .on_hover_text(
-                        "Open de balg voor een aanzwellende boog met een scherpe terugval",
-                    );
+                    .on_hover_text("Laat de band aanzwellen en daarna scherp terugvallen");
                     if response.dragged() {
                         ui.data_mut(|data| data.insert_temp(id, value));
                     } else {
@@ -204,7 +204,7 @@ impl Studio {
                             Err(error) => self.error(error),
                         }
                     }
-                    self.mix_breath_keycap(ui, "Ademruimte in mix");
+                    self.mix_breath_keycap(ui, "Klankbalans");
                 })
             });
         });
@@ -292,19 +292,17 @@ mod tests {
         let frame = ui.draw(vec![]);
         for label in [
             "Aanwezigheid",
-            "Pocket",
-            "Achter",
-            "Recht",
-            "Voor",
-            "Worp",
-            "+ Antwoord-stoel",
-            "El Fuelle",
-            "Spanningsbalg",
+            "Achter de tel",
+            "Op de tel",
+            "Voor de tel",
+            "Laat echo antwoorden",
+            "Voeg tegenstem toe",
+            "Spanningsboog",
             "+ Voeg partij toe",
         ] {
             assert!(!text_rects(&frame, label).is_empty(), "missing {label}");
         }
-        ui.click(text_rect(&frame, "Worp").center());
+        ui.click(text_rect(&frame, "Laat echo antwoorden").center());
         let pending = ui.studio.pending_change.as_ref().expect("worp staged");
         assert_eq!(pending.original_text, doc.text);
         assert_ne!(pending.original_text, pending.proposed_text);
@@ -312,21 +310,21 @@ mod tests {
         assert!(pending.proposed_text.contains(&name));
         let before = pending.proposed_text.clone();
         let frame = ui.draw(vec![]);
-        ui.click(text_rect(&frame, "+ Antwoord-stoel").center());
+        ui.click(text_rect(&frame, "Voeg tegenstem toe").center());
         assert_eq!(
             ui.studio.pending_change.as_ref().unwrap().proposed_text,
             before
         );
         ui.studio.discard_change();
         let frame = ui.draw(vec![]);
-        ui.click(text_rect(&frame, "+ Antwoord-stoel").center());
+        ui.click(text_rect(&frame, "Voeg tegenstem toe").center());
         let answer = ui.studio.pending_change.as_ref().expect("answer staged");
         let proposed = Project::parse(&answer.proposed_text).unwrap();
         assert_eq!(proposed.tracks.len(), doc.project.tracks.len() + 1);
         assert_eq!(ui.studio.doc.as_ref().unwrap().text, doc.text);
         ui.studio.discard_change();
         let frame = ui.draw(vec![]);
-        let balg = text_rect(&frame, "Spanningsbalg").right_center();
+        let balg = text_rect(&frame, "Spanningsboog").right_center();
         ui.click(balg + vec2(108., 0.));
         let change = ui.studio.pending_change.as_ref().expect("fuelle staged");
         let proposed = Project::parse(&change.proposed_text).unwrap();

@@ -79,7 +79,7 @@ fn finish_writes_balancing_and_the_selected_master_in_one_revision() {
     assert!(
         sketch
             .run("finish", &["--style", "vinyl"])
-            .contains("Warm Vinyl")
+            .contains("Warme plaat")
     );
     let finished = Project::parse(&sketch.text()).unwrap();
     assert!(finished.tracks["koor"].pan < 0.);

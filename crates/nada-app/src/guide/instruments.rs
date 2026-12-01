@@ -53,7 +53,13 @@ impl Studio {
         let mut selected = None;
         theme::titanium_panel(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(strong("Resonantie-boog", 13.));
+                let title = ui.label(strong("Resonantie-boog", 13.));
+                self.note_hover(
+                    &title,
+                    "Resonantie-boog",
+                    "Kies waar het stuk heen ademt, van lage rust tot helder openklank.",
+                    None,
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::gold_switch(ui, "Grondtoon", self.grondtoon_active())
                         .on_hover_text("Hoor de levende snaren onder je stuk.")
@@ -93,6 +99,7 @@ impl Studio {
                         Sense::click_and_drag(),
                     )
                     .on_hover_text(level.subtitle_nl());
+                self.note_hover(&response, "Resonantie-boog", level.subtitle_nl(), None);
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::Role::Button,
@@ -582,8 +589,8 @@ mod tests {
         }));
         assert_eq!(ui.studio.doc.as_ref().unwrap().text, base.text);
         assert!(!ui.studio.can_keep_proef());
-        click(&mut ui, "Voor", 0. ..1280.);
-        click(&mut ui, "Na", 0. ..1280.);
+        click(&mut ui, "Mijn stuk", 0. ..1280.);
+        click(&mut ui, "Voorstel", 0. ..1280.);
         click(&mut ui, "Zet in mijn stuk", 0. ..1280.);
         assert_eq!(ui.studio.doc.as_ref().unwrap().project, proposed);
         assert!(ui.studio.pending_change.is_none());
@@ -648,10 +655,10 @@ mod tests {
         click(&mut ui, "Zet in mijn stuk");
         assert!(ui.studio.pending_change.is_some());
         assert!(!ui.studio.can_keep_proef());
-        click(&mut ui, "Voor");
+        click(&mut ui, "Mijn stuk");
         assert!(ui.studio.can_keep_proef());
         assert!(!ui.studio.hear_after);
-        click(&mut ui, "Na");
+        click(&mut ui, "Voorstel");
         assert!(ui.studio.hear_after);
     }
 

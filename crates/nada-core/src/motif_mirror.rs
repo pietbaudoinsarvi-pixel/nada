@@ -81,12 +81,26 @@ fn format_notes(notes: &[TunedNote]) -> String {
 
 /// Apply a contrapuntal `MotifOp` in place on `clip`. Returns a plain-Dutch summary string.
 pub fn transform_clip(clip: &mut NoteClip, op: MotifOp) -> Result<String, String> {
+    transform_clip_bounded(clip, op, None)
+}
+
+/// Apply `MotifOp` in place on `clip`, optionally capping `DoubleBreath` growth to `max_len`
+/// (for example the distance to the next clip on the same track) so clips never overlap.
+pub fn transform_clip_bounded(
+    clip: &mut NoteClip,
+    op: MotifOp,
+    max_len: Option<f64>,
+) -> Result<String, String> {
     let mut notes = parse_tuned_notes(&clip.notes)?;
     if notes.is_empty() {
         return Err("Deze clip bevat nog geen noten om te vormen.".into());
     }
 
-    let pattern_len = clip.loop_beats.unwrap_or(clip.length_beats).max(0.25);
+    let pattern_len = clip.loop_beats.unwrap_or(clip.length_beats);
+    if !pattern_len.is_finite() || pattern_len <= 0.0 {
+        return Err("Deze clip heeft geen geldige lengte.".into());
+    }
+    let min_dur = (pattern_len * 0.1).clamp(1e-4, 0.05);
 
     match op {
         MotifOp::Mirror => {
@@ -94,42 +108,64 @@ pub fn transform_clip(clip: &mut NoteClip, op: MotifOp) -> Result<String, String
             let anchor_cents = notes[0].cents;
             for n in &mut notes {
                 let delta = i32::from(n.pitch) - anchor;
-                let reflected = (anchor - delta).clamp(36, 96) as u8;
-                n.pitch = reflected;
+                let mut reflected = anchor - delta;
+                // Fold by octaves only when out of valid MIDI range, preserving basslines intact.
+                while reflected < 0 {
+                    reflected += 12;
+                }
+                while reflected > 127 {
+                    reflected -= 12;
+                }
+                n.pitch = reflected as u8;
                 n.cents = (2.0 * anchor_cents - n.cents).clamp(-1200.0, 1200.0);
             }
         }
         MotifOp::Reverse => {
             for n in &mut notes {
                 let end = (n.start_beats + n.length_beats).min(pattern_len);
-                let new_start = (pattern_len - end).max(0.0);
-                let new_len = n.length_beats.min((pattern_len - new_start).max(0.05));
+                let new_start = (pattern_len - end).clamp(0.0, (pattern_len - min_dur).max(0.0));
+                let avail = (pattern_len - new_start).max(min_dur);
+                let new_len = n.length_beats.min(avail).max(min_dur.min(avail));
                 n.start_beats = new_start;
                 n.length_beats = new_len;
             }
             notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
         }
         MotifOp::DoubleBreath => {
-            let new_len = (clip.length_beats * 2.0).min(256.0);
+            let desired = clip.length_beats * 2.0;
+            let new_len = match max_len {
+                Some(cap) if cap.is_finite() && cap > clip.length_beats => desired.min(cap),
+                Some(cap) if cap.is_finite() && cap > 0.0 => clip.length_beats.min(cap),
+                _ => desired,
+            };
+            let scale = (new_len / clip.length_beats).max(1.0);
             clip.length_beats = new_len;
             if let Some(lb) = clip.loop_beats {
-                clip.loop_beats = Some((lb * 2.0).min(new_len));
+                clip.loop_beats = Some((lb * scale).min(new_len));
             }
             let bound = clip.loop_beats.unwrap_or(clip.length_beats);
+            let eff_min = (bound * 0.1).clamp(1e-4, 0.05);
             for n in &mut notes {
-                let s = (n.start_beats * 2.0).min((bound - 0.05).max(0.0));
-                let l = (n.length_beats * 2.0).min((bound - s).max(0.05));
+                let s = (n.start_beats * scale).clamp(0.0, (bound - eff_min).max(0.0));
+                let avail = (bound - s).max(eff_min);
+                let l = (n.length_beats * scale).min(avail).max(eff_min.min(avail));
                 n.start_beats = s;
                 n.length_beats = l;
             }
         }
         MotifOp::DoublePace => {
-            let bound = pattern_len;
+            if let Some(lb) = clip.loop_beats {
+                let half_lb = (lb * 0.5).max(min_dur);
+                clip.loop_beats = Some(half_lb);
+            }
+            let bound = clip.loop_beats.unwrap_or(clip.length_beats);
+            let eff_min = (bound * 0.1).clamp(1e-4, 0.05);
             for n in &mut notes {
-                n.start_beats = (n.start_beats * 0.5).max(0.0);
-                n.length_beats = (n.length_beats * 0.5)
-                    .max(0.05)
-                    .min((bound - n.start_beats).max(0.05));
+                let s = (n.start_beats * 0.5).clamp(0.0, (bound - eff_min).max(0.0));
+                let avail = (bound - s).max(eff_min);
+                let l = (n.length_beats * 0.5).clamp(eff_min.min(avail), avail);
+                n.start_beats = s;
+                n.length_beats = l;
             }
         }
     }
@@ -158,11 +194,11 @@ mod tests {
     #[test]
     fn all_four_motif_ops_preserve_bounds_and_musical_invariants() {
         for op in MotifOp::ALL {
-            assert!(!op.label_nl().contains('—'));
-            assert!(!op.help_nl().contains('—'));
+            assert!(!op.label_nl().contains('\u{2014}'));
+            assert!(!op.help_nl().contains('\u{2014}'));
             let mut clip = sample_clip();
             let msg = transform_clip(&mut clip, op).expect("transform");
-            assert!(!msg.contains('—'));
+            assert!(!msg.contains('\u{2014}'));
             let parsed = parse_tuned_notes(&clip.notes).expect("valid");
             assert_eq!(parsed.len(), 3);
             for n in &parsed {

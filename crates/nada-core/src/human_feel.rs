@@ -107,38 +107,60 @@ pub fn humanize_clip(
     } else {
         96.0
     };
-    let pattern_len = clip.loop_beats.unwrap_or(clip.length_beats).max(0.25);
+    let pattern_len = clip.loop_beats.unwrap_or(clip.length_beats);
+    if !pattern_len.is_finite() || pattern_len <= 0.0 {
+        return Ok(0);
+    }
+    let min_dur = (pattern_len * 0.1).clamp(1e-4, 0.05);
     let (v_floor, v_peak, max_ms) = preset.params();
     let max_shift_beats = (max_ms / 1000.0) * (bpm / 60.0);
     let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
 
-    // Group notes into natural phrases split by gaps > 0.75 beats.
-    let mut phrases: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0usize;
+    // Group simultaneous notes into onset clusters (chords) so chord tones never flam or smear.
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut g_start = 0usize;
     for i in 1..notes.len() {
-        let prev_end = notes[i - 1].start_beats + notes[i - 1].length_beats;
-        if notes[i].start_beats - prev_end > 0.75 {
-            phrases.push((start, i));
-            start = i;
+        if (notes[i].start_beats - notes[g_start].start_beats).abs() > 0.025 {
+            groups.push((g_start, i));
+            g_start = i;
         }
     }
-    phrases.push((start, notes.len()));
+    groups.push((g_start, notes.len()));
 
-    for (p_start, p_end) in phrases {
-        let len = p_end - p_start;
-        // Locate the melodic apex (highest pitch, tie-broken by longest duration) in the phrase.
+    // Group onset clusters into natural phrases split by silence gaps > 0.75 beats.
+    let mut phrases: Vec<(usize, usize)> = Vec::new();
+    let mut p_g_start = 0usize;
+    for gi in 1..groups.len() {
+        let (prev_s, prev_e) = groups[gi - 1];
+        let prev_end = notes[prev_s..prev_e]
+            .iter()
+            .map(|n| n.start_beats + n.length_beats)
+            .fold(0.0_f64, f64::max);
+        let cur_start = notes[groups[gi].0].start_beats;
+        if cur_start - prev_end > 0.75 {
+            phrases.push((p_g_start, gi));
+            p_g_start = gi;
+        }
+    }
+    phrases.push((p_g_start, groups.len()));
+
+    for (pg_start, pg_end) in phrases {
+        let len = pg_end - pg_start;
+        // Locate the melodic apex onset group (highest pitch, tie-broken by longest duration).
         let mut apex_rel = len / 2;
         let mut best_score = f64::NEG_INFINITY;
-        for (rel, n) in notes[p_start..p_end].iter().enumerate() {
-            let score = f64::from(n.pitch) + n.length_beats * 1.5;
-            if score > best_score {
-                best_score = score;
+        for (rel, &(ns, ne)) in groups[pg_start..pg_end].iter().enumerate() {
+            let group_score = notes[ns..ne]
+                .iter()
+                .map(|n| f64::from(n.pitch) + n.length_beats * 1.5)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if group_score > best_score {
+                best_score = group_score;
                 apex_rel = rel;
             }
         }
 
-        for (rel, n) in notes[p_start..p_end].iter_mut().enumerate() {
-            // Smooth arch peaking at apex_rel, softening both entry and phrase release.
+        for (rel, &(ns, ne)) in groups[pg_start..pg_end].iter().enumerate() {
             let shape = if len <= 1 {
                 0.78
             } else {
@@ -149,7 +171,6 @@ pub fn humanize_clip(
                     let denom = (len - 1 - apex_rel).max(1) as f64;
                     1.0 - (rel - apex_rel) as f64 / denom
                 };
-                // Gentle raised cosine curve with slightly softer release tail.
                 let tail_soften = if rel == len - 1 && len >= 3 {
                     0.82
                 } else {
@@ -158,25 +179,31 @@ pub fn humanize_clip(
                 (0.5 - 0.5 * (std::f64::consts::PI * dist.clamp(0.0, 1.0)).cos()) * tail_soften
             };
 
-            let beat_mod = n.start_beats.rem_euclid(4.0);
+            let group_onset = notes[ns].start_beats;
+            // Grid-anchored idempotence: snap reference to nearest 16th so repeated runs
+            // land on the exact same human microtiming instead of accumulating drift.
+            let grid_base = (group_onset * 4.0).round() / 4.0;
+            let beat_mod = grid_base.rem_euclid(4.0);
             let is_downbeat = beat_mod < 0.04 || (4.0 - beat_mod) < 0.04;
             let beat_accent = if is_downbeat { 0.08 } else { 0.0 };
-
             let target_vel = (v_floor + (v_peak - v_floor) * shape + beat_accent).clamp(0.18, 0.96);
-            // Blend 75% phrase arc with 25% original velocity so author intent still shines.
-            n.velocity = ((0.75 * target_vel + 0.25 * n.velocity).clamp(0.18, 0.96) * 1000.0)
-                .round()
-                / 1000.0;
 
-            // Keep beat 1 (*Sam*) rock-solid; add subtle human breath to interior notes only.
-            if !is_downbeat && n.start_beats > 0.05 {
-                let phase = (rel as f64 * phi).fract() * 2.0 - 1.0;
-                let shift = phase * max_shift_beats;
-                let max_start = (pattern_len - 0.08).max(0.0);
-                let new_start = (n.start_beats + shift).clamp(0.0, max_start);
-                let new_len = n.length_beats.min((pattern_len - new_start).max(0.05));
-                n.start_beats = new_start;
-                n.length_beats = new_len;
+            let near_grid = (group_onset - grid_base).abs() <= max_shift_beats * 1.25 + 0.002;
+            let phase = ((grid_base * 4.0).round() * phi).fract() * 2.0 - 1.0;
+            let shifted_onset = if !is_downbeat && grid_base > 0.05 && near_grid {
+                let max_start = (pattern_len - min_dur).max(0.0);
+                Some((grid_base + phase * max_shift_beats).clamp(0.0, max_start))
+            } else {
+                None
+            };
+
+            for n in &mut notes[ns..ne] {
+                n.velocity = (target_vel * 1000.0).round() / 1000.0;
+                if let Some(new_start) = shifted_onset {
+                    let avail = (pattern_len - new_start).max(min_dur);
+                    n.start_beats = new_start;
+                    n.length_beats = n.length_beats.min(avail).max(min_dur.min(avail));
+                }
             }
         }
     }
@@ -275,8 +302,8 @@ mod tests {
     #[test]
     fn humanize_project_melodies_validates_and_has_zero_em_dashes() {
         for preset in FeelPreset::ALL {
-            assert!(!preset.label_nl().contains('—'));
-            assert!(!preset.help_nl().contains('—'));
+            assert!(!preset.label_nl().contains('\u{2014}'));
+            assert!(!preset.help_nl().contains('\u{2014}'));
             let mut p = Project {
                 tempo_bpm: 92.0,
                 key: "D minor".into(),
@@ -300,7 +327,7 @@ mod tests {
             );
             p.order = vec!["bamboefluit".into()];
             let report = humanize_project_melodies(&mut p, preset).expect("humanize");
-            assert!(!report.summary_nl.contains('—'));
+            assert!(!report.summary_nl.contains('\u{2014}'));
             assert_eq!(report.touched_tracks, 1);
             assert_eq!(report.touched_notes, 4);
         }

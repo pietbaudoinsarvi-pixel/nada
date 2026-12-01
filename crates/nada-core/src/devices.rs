@@ -235,10 +235,10 @@ devices! {
         faces("bands", 0., 64., 0., "Splits envelope from fine structure across N bands (0 off; 2=wood/rhythm wins, 8+=voice/envelope surfaces).", integer),
     }
     Instrument kala "Strike a pool of resonant bodies whose rhythm evolves." {
-        law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a tala that resolves on sam, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
-        matter("matter", 0., 7., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle, tabla rings with Syahi harmonic lock and Bayan vocal bend, clay resonates like an Indian Ghatam/Udu pot.", ["skin", "wood", "bronze", "obsidian", "water", "ice", "tabla", "clay"]),
+        law("law", 0., 4., 0., "Chooses how time is organized: cycle counts a returning pulse that lands home on beat one, weave interlocks cross-rhythms, drop lets stones bounce until rhythm blurs into pitch, swarm lets the nodes flock, mycelium sends signals that slow time where they arrive.", ["cycle", "weave", "drop", "swarm", "mycelium"]),
+        matter("matter", 0., 7., 0., "Chooses what is struck: skin thumps, wood knocks, bronze rings inharmonic, obsidian clicks dark and glassy, water drips with a rising pitch, ice glitters bright and brittle, tabla rings with clear pitched harmonics and bass bend, clay resonates like a warm clay pot.", ["skin", "wood", "bronze", "obsidian", "water", "ice", "tabla", "clay"]),
         cohesion("fraction", 0., 1., 0.6, "Pulls the six swarm nodes toward one shared pulse; low values let each drift in its own time."),
-        tension("fraction", 0., 1., 0.45, "Raises the stakes: more tihai cadences in cycle, denser cross-ratios in weave, stiffer bounces in drop, livelier signals in mycelium."),
+        tension("fraction", 0., 1., 0.45, "Raises the stakes: more closing turns in cycle, denser cross-ratios in weave, stiffer bounces in drop, livelier signals in mycelium."),
         body("fraction", 0., 1., 0.55, "Sets the size of the struck body: larger rings longer, darker and with a heavier sub."),
         alive("fraction", 0., 1., 0.65, "Lets every strike differ in place, timing and tone so no two hits match; above half it also morphs the matter."),
         speed_hz("Hz", 0.25, 16., 2., "Sets the base pulse of the autonomous rhythm in strikes per second.", log),
@@ -276,9 +276,9 @@ devices! {
         attack_ms("ms", 5., 800., 55., "Sets how softly each breath enters.", log),
         release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
     }
-    Instrument tanpura "Physical-model four-string Adhara Shadja living drone with jawari bridge bloom." {
-        tuning("choice", 0., 2., 0., "Sets the companion string to a pure fifth, fourth or major seventh above the tonic.", ["sa_pa", "sa_ma", "sa_ni"]),
-        jawari("", 0., 1., 0.62, "Opens the bridge buzz into a brighter bloom of upper harmonics."),
+    Instrument tanpura "Physical-model four-string living ground tone with warm bridge shimmer." {
+        tuning("choice", 0., 2., 0., "Tunes the first string to the low fifth, fourth or leading tone just below the two middle ground-tone strings.", ["sa_pa", "sa_ma", "sa_ni"]),
+        jawari("", 0., 1., 0.62, "Opens the curved bridge shimmer into a brighter bloom of upper harmonics."),
         jiva_gap("", 0.06, 0.34, 0.16, "Sets how far the thread sits from the strings, shaping how the bloom evolves."),
         cycle_s("s", 2.8, 10.0, 5.6, "Sets the duration of a four-string plucking cycle."),
         sympathy("", 0., 1., 0.45, "Lets a plucked string excite matching overtones on the other strings."),
@@ -322,7 +322,7 @@ devices! {
         ratio("ratio", 1., 20., 4., "Controls how strongly loud passages are reduced."),
         attack_ms("ms", 0.1, 200., 10., "Lets a short attack through before gain reduction.", log),
         release_ms("ms", 5., 3000., 130., "Sets how quickly the level returns after a peak.", log),
-        makeup_db("dB", -12., 24., 0., "Changes the level after compression."),
+        makeup_db("dB", -24., 24., 0., "Changes the level after compression."),
         knee_db("dB", 0., 24., 0., "Softens the transition into gain reduction."),
         mix("fraction", 0., 1., 1., "Blends the compressed signal with the original."),
         sc_hp_hz("Hz", 0., 400., 80., "Sidechain high-pass to stop sub-bass pumping.", log),
