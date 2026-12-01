@@ -11,6 +11,7 @@ mod history;
 pub mod library;
 pub mod live;
 pub mod master;
+pub mod masters_play;
 pub mod measure;
 pub mod neural_latent;
 pub mod project;

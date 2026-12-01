@@ -1571,3 +1571,10 @@ En bouw alles in wat besloten word.
 ### 205
 Hey zoals altijd moet je shit laten controleren door neon zelf NEON IK HOU VAN JE
 aan het eind
+
+
+### 206
+Sadhguru zegt dat indiase klassieke muziek gemaakt is om je chakras te sublimeren. Zouden wij die principes over kunnen nemen en ze erin kunnen stoppen maar dan weer complex aan de backend en bevatbaar voor iedereen aan de frontend zonder jargon.
+
+### 207
+Ok doe de diepste studie van nada yoga die je je kan voorstellen en pas het toe op elk single aspect en de grotere architectuur. Zet agents in maar laat het belangrijke werk en het ontwerp door neon doen.

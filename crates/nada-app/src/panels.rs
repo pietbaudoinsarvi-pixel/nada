@@ -748,6 +748,7 @@ impl Studio {
         let Some(change) = &self.pending_change else {
             return;
         };
+        let can_keep = self.can_keep_proef();
         let chips = diff_chips(&change.diff);
         let summary = chips.join("\n");
         let mut hear = None;
@@ -770,8 +771,9 @@ impl Studio {
                             hear = Some(after);
                         }
                     }
-                    if ui.add(Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(true))
+                    if ui.add_enabled(can_keep, Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(true))
                         .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
+                        .on_disabled_hover_text("Luister eerst naar Voor om te vergelijken")
                         .clicked()
                     {
                         keep = Some(false);

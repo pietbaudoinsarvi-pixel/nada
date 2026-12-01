@@ -776,6 +776,16 @@ impl Studio {
                 Event::VoiceSaved(target, dir, name, phrase) => {
                     self.voice_saved(target, &dir, name, phrase)
                 }
+                Event::VoiceProposed(change, name, beat) => {
+                    self.pending = false;
+                    match self.install_master_change(change, beat) {
+                        Ok(()) => {
+                            self.guide.voice_sound = Some(name);
+                            self.notice("Je stemopname staat klaar in PROEF.");
+                        }
+                        Err(error) => self.error(error),
+                    }
+                }
                 Event::CraftSound(name) => self.guide.crafter.attach(name),
                 Event::Preferences(prefs) => {
                     self.audio(AudioCommand::Setup(prefs.clone()));
@@ -2538,7 +2548,21 @@ impl Studio {
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
     fn hear_change(&mut self, after: bool) {
         self.hear_after = after;
-        if self.audition.guide_card().is_some() {
+        if let Some((change, proof)) = self
+            .pending_change
+            .as_ref()
+            .zip(self.guide.proef.as_mut())
+            .filter(|(change, proof)| change.proposed_text == proof.text)
+        {
+            proof.heard_before |= !after;
+            let beat = proof.beat;
+            let draft = after.then(|| change.proposed_text.clone());
+            self.stop_all_auditions();
+            self.running = true;
+            self.follow_suspended = false;
+            self.position.beat = beat;
+            self.send(Command::ListenChange(draft, beat));
+        } else if self.audition.guide_card().is_some() {
             self.stop_all_auditions();
         } else {
             self.restore_heard_project();
@@ -2602,7 +2626,18 @@ impl Studio {
         }
     }
 
+    pub(crate) fn can_keep_proef(&self) -> bool {
+        self.pending_change
+            .as_ref()
+            .zip(self.guide.proef.as_ref())
+            .is_none_or(|(change, proof)| proof.text != change.proposed_text || proof.heard_before)
+    }
+
     pub(crate) fn keep_change(&mut self, force: bool) -> Option<(String, String)> {
+        if !self.can_keep_proef() {
+            self.notice("Luister eerst naar Voor om je proef te vergelijken.");
+            return None;
+        }
         let change = self.pending_change.take()?;
         let result = if force {
             change.force_commit().map(|changed| {
@@ -2619,13 +2654,29 @@ impl Studio {
         };
         match result {
             Ok((pre_disk, post_disk, _)) => {
+                let guide_proef = self
+                    .guide
+                    .proef
+                    .take()
+                    .filter(|proof| proof.text == change.proposed_text);
+                if let Some(module) = guide_proef.as_ref().and_then(|proof| proof.module.as_ref()) {
+                    if self.guide.active_module.as_ref() == Some(module) {
+                        self.complete_guide_module();
+                    } else if !self.guide.completed_modules.contains(module) {
+                        self.guide.completed_modules.push(module.clone());
+                    }
+                }
                 self.keep_conflict = None;
                 if let (Some(doc), Ok(proj)) = (&self.doc, Project::parse(&post_disk)) {
                     self.doc = Some(Arc::new(doc.with_committed(post_disk.clone(), proj)));
                 }
                 self.send(Command::Restore);
                 self.send_refresh_if_worker_stale();
-                self.notice("Voorstel van Agent Nada bewaard (één stap voor Ongedaan maken)");
+                self.notice(if guide_proef.is_some() {
+                    "Proef bewaard · één stap voor Ongedaan maken"
+                } else {
+                    "Voorstel van Agent Nada bewaard (één stap voor Ongedaan maken)"
+                });
                 Some((pre_disk, post_disk))
             }
             Err(error) => {
@@ -2643,6 +2694,7 @@ impl Studio {
             self.pending_exports_after_master.clear();
         }
         if let Some(change) = self.pending_change.take() {
+            self.guide.proef = None;
             change.discard();
             self.hear_change(false);
         }
@@ -3592,6 +3644,9 @@ impl Studio {
             (Key::J, 71),
             (Key::K, 72),
         ];
+        let kweek_ear = self.main_mode == MainMode::Kweek && self.ear.armed;
+        let kweek_gesture = self.main_mode == MainMode::Kweek && self.kweek.has_gesture_pad();
+        let kweek_shortcut = |key| (key == Key::T && kweek_ear) || (key == Key::H && kweek_gesture);
         if self.organism_keys
             && enabled
             && self.doc.is_some()
@@ -3609,11 +3664,7 @@ impl Studio {
                             modifiers: Modifiers::NONE,
                             ..
                         } => keyboard.iter().find_map(|(mapped, pitch)| {
-                            (*mapped == *key
-                                && !(*pressed
-                                    && *key == Key::T
-                                    && self.main_mode == MainMode::Kweek
-                                    && self.ear.armed))
+                            (*mapped == *key && !(*pressed && kweek_shortcut(*key)))
                                 .then_some((*pitch, *pressed))
                         }),
                         _ => None,
@@ -3640,7 +3691,7 @@ impl Studio {
                         && !self.stillness
                         && i.focused
                         && !i.modifiers.any()
-                        && !(*key == Key::T && self.main_mode == MainMode::Kweek && self.ear.armed)
+                        && !kweek_shortcut(*key)
                         && i.key_down(*key)
                 })
                 .map(|(_, note)| *note)

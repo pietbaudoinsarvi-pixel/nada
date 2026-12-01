@@ -14,6 +14,7 @@ pub(crate) enum AuditionOwner {
     Paint,
     Staging(String),
     SoundLibrary,
+    VoiceGround,
     CountIn,
     PianoNote(u8),
 }

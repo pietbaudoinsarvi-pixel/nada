@@ -65,14 +65,12 @@ pub(super) fn surface<R>(
     fill: Color32,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let response = Frame::new()
+    let frame = Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1., LINE))
         .corner_radius(7)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, body);
-    theme::paint_brushed_surface(ui, response.response.rect, 7., 0.42, false);
-    response
+        .inner_margin(egui::Margin::symmetric(12, 8));
+    theme::brushed_frame(ui, frame, 0.42, false, body)
 }
 
 fn module(workform: PlanWorkform, role: Option<String>) -> GuideModule {
@@ -120,6 +118,10 @@ impl Studio {
     pub(crate) fn reset_guide_modules(&mut self) {
         self.close_guide_module();
         self.guide.completed_modules.clear();
+        self.guide.voice_sound = None;
+        self.guide.proef = None;
+        self.guide.herkleur = Default::default();
+        self.guide.duet = Default::default();
         self.guide.last_applied = None;
         self.guide.selected_step = None;
         self.guide.detour = None;
@@ -464,7 +466,11 @@ impl Studio {
             return;
         }
         surface(ui, DARK, |ui| {
-            let title = module_title(&active, &doc.project);
+            let title = if active.workform == PlanWorkform::Arrangement {
+                "De Bandstand".to_owned()
+            } else {
+                module_title(&active, &doc.project)
+            };
             if self.guide_module_heading(ui, &title, active.offer.as_deref()) {
                 self.close_guide_module();
                 self.guide.selected_step = None;
@@ -514,54 +520,50 @@ impl Studio {
             .plan
             .as_ref()
             .is_some_and(|p| !p.roles.is_empty());
-        for role in &plan.roles {
-            surface(ui, PANEL, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(strong(&role.name, 14.));
+        let unlinked = track_roles(&doc.project)
+            .into_iter()
+            .filter(|track| !plan.roles.iter().any(|role| role.track == track.track));
+        for (role, planned) in plan
+            .roles
+            .iter()
+            .cloned()
+            .map(|role| (role, has_roles))
+            .chain(unlinked.map(|role| (role, false)))
+        {
+            ui.push_id((&role.id, &role.track), |ui| {
+                theme::titanium_panel(ui, |ui| {
                     let linked = role
                         .track
-                        .as_ref()
+                        .as_deref()
                         .filter(|name| doc.project.tracks.contains_key(*name));
-                    let status = linked
-                        .map_or_else(|| "Wacht op klank".into(), |name| format!("Spoor · {name}"));
-                    Frame::new()
-                        .fill(INK)
-                        .stroke(Stroke::new(1., SOFT_LINE))
-                        .corner_radius(6)
-                        .inner_margin(egui::Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(small(status).color(if linked.is_some() {
-                                BONE
-                            } else {
-                                MUTED
-                            }));
-                        });
-                    let button = if linked.is_some() {
-                        "Bewerk klank →"
-                    } else {
-                        "Kies klank →"
-                    };
-                    if ui.small_keycap(button).clicked() {
-                        let id = if has_roles {
-                            role.id.clone()
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(strong(&role.name, 14.));
+                        if planned && !role.job.is_empty() {
+                            ui.label(small(role.job.replace('\u{2014}', " · ")).color(MUTED));
+                        }
+                        let button = if linked.is_some() {
+                            "Bewerk klank →"
                         } else {
-                            role.track.clone().unwrap_or_else(|| role.id.clone())
+                            "Kies klank →"
                         };
-                        self.open_guide_module(module(PlanWorkform::Sound, Some(id)));
+                        if ui.small_keycap(button).clicked() {
+                            let id = if planned {
+                                role.id.clone()
+                            } else {
+                                role.track.clone().unwrap_or_else(|| role.id.clone())
+                            };
+                            self.open_guide_module(module(PlanWorkform::Sound, Some(id)));
+                        }
+                    });
+                    if let Some(name) = linked {
+                        self.bandstand_role_controls(ui, doc, name);
                     }
                 });
-                ui.label(small(&role.job).color(BONE));
             });
         }
-        if ui
-            .add(
-                Keycap::selectable(self.guide.module_editor.adding_role, "+ Voeg partij toe")
-                    .small(),
-            )
-            .clicked()
-        {
-            self.guide.module_editor.adding_role = !self.guide.module_editor.adding_role;
-        }
+        let mut adding_role = self.guide.module_editor.adding_role;
+        self.bandstand_footer(ui, doc, &mut adding_role);
+        self.guide.module_editor.adding_role = adding_role;
         let state = &mut self.guide.module_editor;
         if !state.adding_role {
             return;
@@ -598,11 +600,15 @@ impl Studio {
             let mut project = doc.project.clone();
             project.plan = Some(plan);
             self.mark_guide_step(&mut project, "Partij toegevoegd");
-            self.edit(doc, project);
-            self.guide.module_editor.name.clear();
-            self.guide.module_editor.job.clear();
-            self.guide.module_editor.adding_role = false;
-            self.complete_guide_module();
+            match self.stage_master_change(doc, project, 0.) {
+                Ok(()) => {
+                    self.guide.module_editor.name.clear();
+                    self.guide.module_editor.job.clear();
+                    self.guide.module_editor.adding_role = false;
+                    self.notice("Je partij staat klaar in PROEF.");
+                }
+                Err(error) => self.error(error),
+            }
         }
     }
 
@@ -621,6 +627,7 @@ impl Studio {
         }
         let key = state.key.clone();
         let harmony = state.harmony;
+        self.guide_herkleur(ui, doc, &key);
         let build = |project: &mut Project| {
             project.key.clone_from(&key);
             if let Some(plan) = &mut project.plan {
@@ -802,14 +809,10 @@ impl Studio {
                         .add(Keycap::new("Zet in mijn stuk").accent(GOLD))
                         .clicked()
                     {
-                        self.replace_audition_project();
                         let mut candidate = doc.project.clone();
                         let result = build(&mut candidate);
                         self.mark_guide_step(&mut candidate, title);
-                        self.edit(doc, candidate);
-                        self.guide.last_applied = Some(result.clone());
-                        self.complete_guide_module();
-                        self.notice(result);
+                        self.offer_master_change(doc, candidate, 0., &result);
                     }
                     if cockpit_led_button(
                         ui,

@@ -2015,6 +2015,13 @@ impl Engine {
         frame_at(beat, self.tempo)
     }
 
+    /// Reposition a freshly prepared offline transport before calling [Self::render].
+    /// Clips, held notes and automation are positioned at the new frame. Earlier effect
+    /// history is not reconstructed, so render a short lead-in when it matters.
+    pub fn seek_offline(&mut self, frame: u64) {
+        self.seek(frame, true, 0);
+    }
+
     /// Fill a stereo 48 kHz block and advance by exactly its length.
     /// Offline rendering automatically trims initial master PDC latency preroll frames
     /// so frame 0 of the output stays sample-aligned to beat 0.

@@ -1,7 +1,9 @@
 //! Guide keeps the Agent Nada conversation and one musical workform in focus.
 
+mod bandstand;
 mod conversation;
 mod crafter;
+mod instruments;
 
 use super::*;
 use crate::model::device;
@@ -80,9 +82,20 @@ pub struct GuideState {
     lab_needs_open: bool,
     module_completed: bool,
     module_editor: conversation::ModuleEditor,
+    pub(crate) voice_sound: Option<String>,
+    pub(crate) proef: Option<GuideProef>,
+    herkleur: instruments::Herkleur,
+    duet: instruments::Duet,
     pub detour: Option<(String, String, FocusKind)>,
     pub last_applied: Option<String>,
     pub(crate) crafter: crafter::Crafter,
+}
+
+pub(crate) struct GuideProef {
+    pub(crate) text: String,
+    pub(crate) beat: f64,
+    pub(crate) heard_before: bool,
+    pub(crate) module: Option<nada_agent::GuideModule>,
 }
 
 pub use nada_core::cadence::apply_whole_song_arc;
@@ -1801,15 +1814,23 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             self.voice_mic_button(
                 ui,
-                VoiceTarget::Sounds,
+                VoiceTarget::GuideStem,
                 "Neem stem op",
                 "Stemopname",
-                "Neurie een melodie of spreek een ritme in. Je opname komt hieronder te staan.",
+                "Neurie een melodie of spreek een ritme in. Beluister je opname in PROEF.",
             );
+            if ui
+                .add(Keycap::selectable(self.voice_mic.ground_tone(), "Houd grondtoon aan").small())
+                .on_hover_text("Zacht houvast in je koptelefoon tijdens het opnemen")
+                .clicked()
+            {
+                self.toggle_voice_ground();
+            }
             if self.voice_mic.busy() {
                 meter(ui, self.position.input.unwrap_or_default(), vec2(88., 10.));
             }
         });
+        self.guide_duet(ui, doc);
         let mut heard = false;
         for name in doc.project.sounds.keys() {
             let Some(frames) = doc.assets.sound_frames(name) else {
@@ -1835,6 +1856,7 @@ impl Studio {
                         if playing {
                             self.stop_all_auditions();
                         } else {
+                            self.guide.voice_sound = Some(name.clone());
                             self.audition_library(name, frames.clone());
                         }
                     }
@@ -1842,11 +1864,13 @@ impl Studio {
                         let mut candidate = doc.project.clone();
                         match nada_core::cadence::add_voice_neural_drone(&mut candidate, name) {
                             Ok(track) => {
-                                self.stop_all_auditions();
                                 self.mark_guide_step(&mut candidate, "Stemdrone gemaakt");
-                                self.edit(doc, candidate);
-                                self.select(Channel::Track(track), None);
-                                self.complete_guide_module();
+                                self.offer_master_change(
+                                    doc,
+                                    candidate,
+                                    0.,
+                                    &format!("{track} staat klaar in PROEF."),
+                                );
                             }
                             Err(error) => self.error(error),
                         }
@@ -1863,11 +1887,13 @@ impl Studio {
                                 &analysis,
                                 true,
                             );
-                            self.stop_all_auditions();
                             self.mark_guide_step(&mut candidate, "Stempauzes in Tide gezet");
-                            self.edit(doc, candidate);
-                            self.show_tide = true;
-                            self.complete_guide_module();
+                            self.offer_master_change(
+                                doc,
+                                candidate,
+                                0.,
+                                "Je stempauzes staan klaar in PROEF.",
+                            );
                         }
                     }
                     if ui.keycap("Vorm met AI").clicked() {

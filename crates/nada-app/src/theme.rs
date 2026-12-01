@@ -229,23 +229,38 @@ pub fn paint_brushed_surface(
     strength: f32,
     top_neon_accent: bool,
 ) {
-    if rect.width() < 2. || rect.height() < 2. {
-        return;
+    if rect.width() >= 2. && rect.height() >= 2. {
+        ui.painter_at(rect)
+            .add(brushed_surface(ui, rect, radius, strength, top_neon_accent));
     }
+}
+
+fn brushed_surface(
+    ui: &Ui,
+    rect: egui::Rect,
+    radius: f32,
+    strength: f32,
+    top_neon_accent: bool,
+) -> egui::Shape {
     let tex = brushed_metal_texture(ui.ctx());
     let uv = egui::Rect::from_min_max(
         pos2(rect.left() / 256., rect.top() / 256.),
         pos2(rect.right() / 256., rect.bottom() / 256.),
     );
     let tint = Color32::from_white_alpha((strength.clamp(0., 1.) * 255.) as u8);
-    let p = ui.painter_at(rect);
-    p.add(egui::epaint::RectShape::filled(rect, radius, tint).with_texture(tex.id(), uv));
+    let mut shapes = vec![
+        egui::epaint::RectShape::filled(rect, radius, tint)
+            .with_texture(tex.id(), uv)
+            .into(),
+    ];
     let inset = (radius + 1.).min(rect.width() * 0.4);
-    p.line_segment(
-        [
-            pos2(rect.left() + inset, rect.top() + 0.8),
-            pos2(rect.right() - inset, rect.top() + 0.8),
-        ],
+    let top = rect.top() + 1.;
+    let rule = |left, right, stroke| {
+        egui::Shape::line_segment([pos2(left, top), pos2(right, top)], stroke)
+    };
+    shapes.push(rule(
+        rect.left() + inset,
+        rect.right() - inset,
         Stroke::new(
             1.0,
             if top_neon_accent {
@@ -254,25 +269,41 @@ pub fn paint_brushed_surface(
                 STEEL_SPECULAR.gamma_multiply(0.14)
             },
         ),
-    );
+    ));
     if top_neon_accent {
-        let mid_w = (rect.width() * 0.28).clamp(36., 180.);
+        let span = (rect.width() * 0.28).clamp(36., 180.);
         let cx = rect.center().x;
-        p.line_segment(
-            [
-                pos2(cx - mid_w * 0.5, rect.top() + 1.0),
-                pos2(cx + mid_w * 0.5, rect.top() + 1.0),
-            ],
+        shapes.push(rule(
+            cx - span * 0.50,
+            cx + span * 0.50,
             Stroke::new(2.2, NEON_GLOW),
-        );
-        p.line_segment(
-            [
-                pos2(cx - mid_w * 0.45, rect.top() + 1.0),
-                pos2(cx + mid_w * 0.45, rect.top() + 1.0),
-            ],
+        ));
+        shapes.push(rule(
+            cx - span * 0.45,
+            cx + span * 0.45,
             Stroke::new(1.0, NEON_BRIGHT.gamma_multiply(0.85)),
-        );
+        ));
     }
+    egui::Shape::Vec(shapes)
+}
+
+pub(crate) fn brushed_frame<R>(
+    ui: &mut Ui,
+    frame: Frame,
+    strength: f32,
+    accent: bool,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let radius = f32::from(frame.corner_radius.nw);
+    let result = frame.show(ui, |ui| {
+        let metal = ui.painter().add(egui::Shape::Noop);
+        (metal, contents(ui))
+    });
+    let (metal, inner) = result.inner;
+    let rect = result.response.rect;
+    ui.painter()
+        .set(metal, brushed_surface(ui, rect, radius, strength, accent));
+    egui::InnerResponse::new(inner, result.response)
 }
 
 pub fn paint_neon_halo(
@@ -741,6 +772,271 @@ impl CockpitUi for Ui {
         }
         response
     }
+}
+
+/// A low-profile instrument tray, shared by Guide and Kweek.
+pub(crate) fn titanium_panel<R>(
+    ui: &mut Ui,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let frame = Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1., LINE))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 8));
+    brushed_frame(ui, frame, 0.52, true, |ui| {
+        ui.set_min_width(ui.available_width());
+        contents(ui)
+    })
+}
+
+pub(crate) fn gesture_pressure_bar(ui: &mut Ui, fill: f32, released: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4., OBSIDIAN);
+    p.rect_stroke(rect, 4., Stroke::new(1., LINE), egui::StrokeKind::Inside);
+    let well = rect.shrink(2.);
+    let segments = (well.width() / 9.).max(1.).floor() as usize;
+    for index in 0..segments {
+        let start = index as f32 / segments as f32;
+        let end = (index + 1) as f32 / segments as f32;
+        let cell = egui::Rect::from_min_max(
+            pos2(egui::lerp(well.x_range(), start), well.top()),
+            pos2(egui::lerp(well.x_range(), end) - 2., well.bottom()),
+        );
+        let lit = (fill * segments as f32 - index as f32).clamp(0., 1.);
+        let accent = if released && end >= fill { GOLD } else { NEON };
+        if lit > 0. {
+            p.rect_filled(cell.expand(1.), 2., accent.gamma_multiply(lit * 0.26));
+        }
+        p.rect_filled(cell, 1., INK.lerp_to_gamma(accent, lit));
+    }
+}
+
+fn arrow_step(ui: &Ui, axis: [egui::Key; 2]) -> f32 {
+    let (direction, fine) = ui.input_mut(|input| {
+        let modifiers = if input.modifiers.shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        let direction = input.count_and_consume_key(modifiers, axis[1]) as f32
+            - input.count_and_consume_key(modifiers, axis[0]) as f32;
+        (direction, modifiers.shift)
+    });
+    direction * if fine { 0.01 } else { 0.05 }
+}
+
+pub(crate) fn titanium_fader(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    value: &mut f32,
+    width: f32,
+    label: &str,
+) -> egui::Response {
+    let width = width.min(ui.available_width()).max(24.);
+    let (_, rect) = ui.allocate_space(vec2(width, 24.));
+    let mut response = ui.interact(rect, ui.make_persistent_id(id), Sense::click_and_drag());
+    let rail = rect.shrink2(vec2(9., 9.));
+    let previous = *value;
+    if response.double_clicked() {
+        *value = 0.5;
+    } else if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if ui.input(|input| input.modifiers.shift) && response.dragged() {
+            *value += response.drag_delta().x / (rail.width() * 5.);
+        } else {
+            *value = (pos.x - rail.left()) / rail.width();
+        }
+    }
+    if response.has_focus() {
+        *value += arrow_step(ui, [egui::Key::ArrowLeft, egui::Key::ArrowRight]);
+    }
+    *value = value.clamp(0., 1.);
+    if *value != previous {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
+
+    let p = ui.painter();
+    p.rect_filled(rail.expand(2.), 4., OBSIDIAN);
+    p.rect_stroke(
+        rail.expand(2.),
+        4.,
+        Stroke::new(1., LINE),
+        egui::StrokeKind::Inside,
+    );
+    for step in 0..=10 {
+        let x = egui::lerp(rail.x_range(), step as f32 / 10.);
+        p.vline(
+            x,
+            rail.top() - 3. ..=rail.top() - 1.,
+            Stroke::new(1., FAINT),
+        );
+    }
+    let x = egui::lerp(rail.x_range(), *value);
+    let lit = egui::Rect::from_min_max(rail.min, pos2(x, rail.bottom()));
+    p.rect_filled(lit.expand2(vec2(0., 1.)), 3., NEON_SOFT);
+    p.rect_filled(lit, 2., NEON);
+    let thumb = egui::Rect::from_center_size(pos2(x, rect.center().y + 0.5), vec2(14., 18.));
+    let travel = paint_tactile_keycap(
+        ui,
+        thumb,
+        response.id,
+        3.,
+        response.dragged(),
+        response.hovered() || response.has_focus(),
+        response.is_pointer_button_down_on(),
+        response.clicked(),
+        NEON,
+    );
+    p.vline(
+        x,
+        (thumb.top() + 4. + travel)..=(thumb.bottom() - 4. + travel),
+        Stroke::new(
+            1.,
+            if response.dragged() {
+                GOLD
+            } else {
+                NEON_BRIGHT
+            },
+        ),
+    );
+    response
+}
+
+pub(crate) fn titanium_dial(
+    ui: &mut Ui,
+    value: &mut f32,
+    default: f32,
+    label: &str,
+) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(62., 49.), Sense::click_and_drag());
+    let previous = *value;
+    if response.double_clicked() {
+        *value = default;
+    } else if response.dragged() {
+        let delta = response.drag_delta();
+        let fine = ui.input(|input| input.modifiers.shift);
+        *value += (delta.x - delta.y) * if fine { 0.0015 } else { 0.008 };
+    }
+    if response.has_focus() {
+        *value += arrow_step(ui, [egui::Key::ArrowDown, egui::Key::ArrowUp]);
+    }
+    *value = value.clamp(0., 1.);
+    if *value != previous {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
+    paint_rotary(ui, &response, rect.center(), 23., *value);
+    response
+}
+
+pub(crate) fn harmony_compass(ui: &mut Ui, xy: &mut [f64; 2], hearing: bool) -> egui::Response {
+    use egui::{Align2, StrokeKind};
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 119.), Sense::click_and_drag());
+    let field = rect.shrink2(vec2((rect.width() * 0.18).min(106.), 16.));
+    let previous = *xy;
+    if (response.clicked() || response.dragged() || response.is_pointer_button_down_on())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        *xy = [
+            f64::from(((pos.x - field.left()) / field.width()).clamp(0., 1.)),
+            f64::from(((field.bottom() - pos.y) / field.height()).clamp(0., 1.)),
+        ];
+    }
+    if response.has_focus() {
+        for (coordinate, axis) in xy.iter_mut().zip([
+            [egui::Key::ArrowLeft, egui::Key::ArrowRight],
+            [egui::Key::ArrowDown, egui::Key::ArrowUp],
+        ]) {
+            *coordinate = (*coordinate + f64::from(arrow_step(ui, axis))).clamp(0., 1.);
+        }
+    }
+    if *xy != previous {
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), "Harmoniekompas")
+    });
+
+    let p = ui.painter();
+    p.rect_filled(rect.translate(vec2(0., 2.)), 7., OBSIDIAN);
+    p.rect_filled(rect, 7., Color32::from_rgb(17, 15, 25));
+    let glass = rect.shrink(3.);
+    let mut mesh = egui::Mesh::default();
+    for (pos, color) in [
+        (glass.left_top(), Color32::from_rgb(32, 24, 48)),
+        (glass.right_top(), Color32::from_rgb(42, 30, 65)),
+        (glass.right_bottom(), Color32::from_rgb(23, 20, 38)),
+        (glass.left_bottom(), Color32::from_rgb(20, 17, 29)),
+    ] {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+    p.rect_stroke(
+        rect.shrink(2.),
+        6.,
+        Stroke::new(1., SOFT_LINE),
+        StrokeKind::Inside,
+    );
+    paint_neon_halo(
+        p,
+        rect.shrink(1.),
+        7.,
+        hearing,
+        response.hovered() || response.has_focus(),
+    );
+    let grid = Stroke::new(1., NEON_BRIGHT.gamma_multiply(0.10));
+    for n in 0..=12 {
+        let x = egui::lerp(field.x_range(), n as f32 / 12.);
+        p.vline(x, field.y_range(), grid);
+    }
+    for n in 0..=5 {
+        let y = egui::lerp(field.y_range(), n as f32 / 5.);
+        p.hline(field.x_range(), y, grid);
+    }
+    for (pos, align, label) in [
+        (
+            rect.left_center() + vec2(12., 0.),
+            Align2::LEFT_CENTER,
+            "Donker / Spiegel",
+        ),
+        (
+            rect.right_center() + vec2(-12., 0.),
+            Align2::RIGHT_CENTER,
+            "Lydisch / Licht",
+        ),
+        (
+            rect.center_bottom() + vec2(0., -5.),
+            Align2::CENTER_BOTTOM,
+            "Open (3)",
+        ),
+        (
+            rect.center_top() + vec2(0., 4.),
+            Align2::CENTER_TOP,
+            "Dicht (8)",
+        ),
+    ] {
+        p.text(pos, align, label, FontId::proportional(11.), BONE);
+    }
+    let point = pos2(
+        egui::lerp(field.x_range(), xy[0] as f32),
+        egui::lerp(field.y_range(), 1. - xy[1] as f32),
+    );
+    let beam = Stroke::new(1., NEON_SOFT);
+    p.hline(field.x_range(), point.y, beam);
+    p.vline(point.x, field.y_range(), beam);
+    for radius in [17., 12., 8.] {
+        p.circle_filled(point, radius, NEON_GLOW.gamma_multiply(0.50));
+    }
+    p.circle_stroke(point, 8., Stroke::new(1.3, NEON_BRIGHT));
+    p.circle_filled(point, 3.5, if hearing { GOLD } else { NEON_BRIGHT });
+    response
 }
 
 pub fn paint_rotary(

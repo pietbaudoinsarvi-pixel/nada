@@ -32,6 +32,21 @@ pub(crate) fn preview_project(source: &Project, spec: &SoundCraftSpec) -> Projec
 }
 
 pub(crate) fn render_sketch(engine: Engine) -> Arc<[Frame]> {
+    render_sketch_from(engine, 0.)
+}
+
+pub(crate) fn render_sketch_from(mut engine: Engine, start_beat: f64) -> Arc<[Frame]> {
+    let start_frame = engine.frames_at(start_beat);
+    // Warm up delay and reverb for one second without rendering a long silent lead-in.
+    let warmup = u64::from(SAMPLE_RATE);
+    if start_frame > warmup {
+        engine.seek_offline(start_frame - warmup);
+    }
+    let mut scratch = [[0.; 2]; 512];
+    while engine.position() < start_frame {
+        let count = (start_frame - engine.position()).min(scratch.len() as u64) as usize;
+        engine.render(&mut scratch[..count]);
+    }
     render_preview(engine, (SKETCH_SECONDS * SAMPLE_RATE) as usize)
 }
 
@@ -51,7 +66,22 @@ fn render_preview(mut engine: Engine, len: usize) -> Arc<[Frame]> {
 }
 
 pub(crate) fn sketch(ctx: &Context, base: Option<Arc<Document>>, project: Project) -> SketchJob {
-    audition_render(ctx, base.map(|doc| doc.assets.clone()), project, false)
+    sketch_from(ctx, base, project, 0.)
+}
+
+pub(crate) fn sketch_from(
+    ctx: &Context,
+    base: Option<Arc<Document>>,
+    project: Project,
+    start_beat: f64,
+) -> SketchJob {
+    audition_render_from(
+        ctx,
+        base.map(|doc| doc.assets.clone()),
+        project,
+        false,
+        start_beat,
+    )
 }
 
 pub(crate) fn audition_render(
@@ -59,6 +89,16 @@ pub(crate) fn audition_render(
     media: Option<Assets>,
     project: Project,
     single_note: bool,
+) -> SketchJob {
+    audition_render_from(ctx, media, project, single_note, 0.)
+}
+
+fn audition_render_from(
+    ctx: &Context,
+    media: Option<Assets>,
+    project: Project,
+    single_note: bool,
+    start_beat: f64,
 ) -> SketchJob {
     let (send, recv) = mpsc::channel();
     let ctx = ctx.clone();
@@ -71,7 +111,7 @@ pub(crate) fn audition_render(
             if single_note {
                 render_preview(engine, (SAMPLE_RATE * 5 / 4) as usize)
             } else {
-                render_sketch(engine)
+                render_sketch_from(engine, start_beat)
             }
         });
         let _ = send.send(result);

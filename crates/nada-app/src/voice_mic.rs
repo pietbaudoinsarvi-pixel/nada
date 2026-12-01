@@ -2,6 +2,7 @@
 use crate::{
     AudioCommand, Channel, Command, Document, Studio,
     audio::{NO_MIC, NO_SOUND},
+    audition::AuditionOwner,
     glyphs::{self, Glyph},
     kweek::Ground,
     model,
@@ -26,6 +27,7 @@ pub(crate) const START_SOUND: &str = "stem-begin";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VoiceTarget {
     Composer,
+    GuideStem,
     GuideCrafterRhythm,
     GuideCrafterMelody,
     GuideCrafterLayer,
@@ -56,9 +58,14 @@ pub(crate) struct VoiceMicState {
     active: Option<ActiveVoiceCapture>,
     pending_target: Option<PendingVoice>,
     processing: Option<VoiceJob>,
+    ground_tone_off: bool,
 }
 
 impl VoiceMicState {
+    pub(crate) fn ground_tone(&self) -> bool {
+        !self.ground_tone_off
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.pending_target.is_some() || self.processing.is_some()
     }
@@ -269,7 +276,11 @@ impl Studio {
             .filter(|active| active.target == target)
             .map(|active| active.started_at.elapsed().as_secs_f32());
         let enabled = elapsed.is_some()
-            || (!self.voice_mic.busy() && self.audio_capture.is_none() && self.take.is_none());
+            || (!self.voice_mic.busy()
+                && self.audio_capture.is_none()
+                && self.take.is_none()
+                && (target != VoiceTarget::GuideStem
+                    || (!self.pending && self.pending_change.is_none())));
         let input = elapsed.map(|seconds| {
             let pulse = (1. + (seconds * std::f32::consts::TAU).sin()) * 0.5;
             let peak = self
@@ -357,11 +368,39 @@ impl Studio {
             beat,
             discarded: false,
         });
+        self.update_voice_ground();
         self.notice("Microfoon neemt op · klik opnieuw of druk op Esc");
+    }
+
+    pub(crate) fn toggle_voice_ground(&mut self) {
+        self.voice_mic.ground_tone_off = !self.voice_mic.ground_tone_off;
+        self.update_voice_ground();
+    }
+
+    fn update_voice_ground(&mut self) {
+        if self.voice_mic.ground_tone()
+            && self
+                .voice_mic
+                .active
+                .as_ref()
+                .is_some_and(|active| active.target == VoiceTarget::GuideStem)
+        {
+            let tonic = self
+                .doc
+                .as_ref()
+                .and_then(|doc| {
+                    model::pitch_scale(doc.project.key_at(self.cue)).map(|(tonic, _)| tonic)
+                })
+                .unwrap_or(0);
+            self.audition_loop(AuditionOwner::VoiceGround, breathing_ground(tonic));
+        } else {
+            self.release_audition(&AuditionOwner::VoiceGround);
+        }
     }
 
     pub(crate) fn finish_voice_mic(&mut self) {
         if self.voice_mic.active.take().is_some() {
+            self.release_audition(&AuditionOwner::VoiceGround);
             if self.audio.send(AudioCommand::FinishCapture).is_ok() {
                 self.notice("Opname wordt verwerkt…");
             } else {
@@ -428,6 +467,7 @@ impl Studio {
     pub(crate) fn voice_capture_failed(&mut self, message: String) {
         let voice = self.voice_mic.pending_target.take();
         self.voice_mic.active = None;
+        self.release_audition(&AuditionOwner::VoiceGround);
         if voice.is_none_or(|pending| !pending.discarded) {
             self.error(message);
         }
@@ -435,6 +475,7 @@ impl Studio {
 
     pub(crate) fn voice_captured(&mut self, capture: Capture, ctx: &eframe::egui::Context) {
         self.voice_mic.active = None;
+        self.release_audition(&AuditionOwner::VoiceGround);
         if let Some(request) = self
             .voice_mic
             .pending_target
@@ -538,6 +579,17 @@ impl Studio {
         });
         project.sounds.insert(name.clone(), voice_sound(&name));
         match &target {
+            VoiceTarget::GuideStem => {
+                let track = model::unique("Stemopname", |track| project.tracks.contains_key(track));
+                project.order.push(track.clone());
+                project.tracks.insert(
+                    track,
+                    nada_core::project::Track {
+                        clips: vec![Clip::Audio(take.clip(&name, beat, project.tempo_bpm))],
+                        ..Default::default()
+                    },
+                );
+            }
             VoiceTarget::StudioTrack(track) => {
                 bind_track(&mut project, track, None, &name, &take, beat)?
             }
@@ -550,7 +602,8 @@ impl Studio {
             _ => {}
         }
         project.validate()?;
-        let next = Arc::new(doc.with_project(project.clone()));
+        let guide_stem = target == VoiceTarget::GuideStem;
+        let next = (!guide_stem).then(|| Arc::new(doc.with_project(project.clone())));
         self.file
             .send(Command::RecordVoice(
                 doc,
@@ -560,7 +613,9 @@ impl Studio {
                 take,
             ))
             .map_err(|e| e.to_string())?;
-        self.doc = Some(next);
+        if let Some(next) = next {
+            self.doc = Some(next);
+        }
         self.pending = true;
         self.preview_at = None;
         Ok(())
@@ -606,6 +661,25 @@ impl Studio {
         };
         self.notice(message);
     }
+}
+
+fn breathing_ground(tonic: u8) -> Arc<[Frame]> {
+    use std::f64::consts::TAU;
+
+    let pitch = 48. + f64::from(tonic);
+    let frequency = 440. * 2_f64.powf((pitch - 69.) / 12.);
+    let cycles = (frequency * 3.2).round();
+    let length = (cycles / frequency * f64::from(SAMPLE_RATE)).round() as usize;
+    (0..length)
+        .map(|index| {
+            let turn = TAU * index as f64 / length as f64;
+            let phase = turn * cycles;
+            let breath = 0.015 - 0.004 * turn.cos();
+            let signal = breath * (phase.sin() + 0.18 * (phase * 2.).sin());
+            [signal as f32; 2]
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn bind_track(
@@ -661,7 +735,6 @@ mod tests {
     use crate::glyphs::EMBER;
     use crate::{
         AudioEvent, MainMode,
-        audition::AuditionOwner,
         project_io::{self, LaunchMode, Worker},
         test_ui::{TestUi, text_rect},
     };
@@ -1049,6 +1122,57 @@ mod tests {
             [(prompt.into(), answer.into())]
         );
         assert!(ui.studio.doc.as_ref().unwrap().project.sounds.is_empty());
+    }
+
+    #[test]
+    fn guide_ground_tone_stops_with_capture_and_the_take_stays_in_proef() {
+        let mut ui = TestUi::new();
+        ui.size = egui::vec2(1280., 760.);
+        let dir = TestProject::new();
+        let (mut worker, _audio) = dir.open(&mut ui, &Project::default());
+        let before = ui.studio.doc.clone().unwrap();
+        ui.studio.switch_main_mode(MainMode::Guide);
+        ui.studio.open_guide_module(nada_agent::GuideModule {
+            workform: nada_core::PlanWorkform::Voice,
+            role: None,
+            offer: None,
+        });
+        assert!(ui.studio.voice_mic.ground_tone());
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "Neem stem op").center());
+        assert_eq!(
+            ui.studio.voice_mic.active.as_ref().unwrap().target,
+            VoiceTarget::GuideStem
+        );
+        assert!(ui.studio.audition.is(&AuditionOwner::VoiceGround));
+        assert!(ui.audio.try_iter().any(|cmd| {
+            matches!(cmd, AudioCommand::AuditionLoop(frames)
+                if frames.iter().flatten().any(|sample| sample.abs() > 0.01))
+        }));
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "Houd grondtoon aan").center());
+        assert!(ui.studio.audition.owner().is_none());
+        let out = ui.draw(vec![]);
+        ui.click(text_rect(&out, "Houd grondtoon aan").center());
+        assert!(ui.studio.audition.is(&AuditionOwner::VoiceGround));
+        ui.studio.finish_voice_mic();
+        assert!(ui.studio.audition.owner().is_none());
+        send_take(&mut ui, hum());
+        let command = ui
+            .commands
+            .try_iter()
+            .find(|command| matches!(command, Command::RecordVoice(..)))
+            .unwrap();
+        dir.run(&mut ui, &mut worker, command);
+        let change = ui.studio.pending_change.as_ref().unwrap();
+        let proposed = Project::parse(&change.proposed_text).unwrap();
+        assert_eq!(proposed.sounds.len(), 1);
+        assert_eq!(proposed.tracks.len(), 1);
+        play_some(&proposed, &dir.0, 0.);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().text, before.text);
+        let wave = change.generated_files[0].clone();
+        ui.studio.discard_change();
+        assert!(!wave.exists());
     }
 
     #[test]

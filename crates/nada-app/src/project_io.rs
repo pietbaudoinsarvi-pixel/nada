@@ -210,6 +210,7 @@ pub enum Command {
     Edit(Arc<Document>, Box<Project>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
+    ListenChange(Option<String>, f64),
     /// Move a staged take into sounds/ and add it to the project as one step.
     Keep(Staged),
     /// Copy WAV files into the project, optionally as clips on a track from a beat.
@@ -243,6 +244,7 @@ pub enum Event {
     Sketch(String),
     CraftSound(String),
     VoiceSaved(VoiceTarget, PathBuf, String, Option<VoicePhrase>),
+    VoiceProposed(Box<nada_agent::PendingChange>, String, f64),
     Preferences(crate::preferences::Preferences),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
@@ -535,6 +537,15 @@ impl Worker {
                 }
                 Ok(())
             }
+            Command::ListenChange(draft, beat) => {
+                self.run(draft.map_or(Command::Restore, Command::PreviewText), emit)?;
+                self.audio
+                    .send(AudioCommand::Seek(beat))
+                    .map_err(|e| e.to_string())?;
+                self.audio
+                    .send(AudioCommand::Play(true))
+                    .map_err(|e| e.to_string())
+            }
             Command::Keep(take) => self.keep(take, emit),
             Command::Import(files, place) => self.import(files, place, emit).map(|_| ()),
             Command::ImportCraft(file) => {
@@ -586,6 +597,24 @@ impl Worker {
                 self.active(&base)?;
                 let text = edited_text(&base, &project)?;
                 let path = write_voice(&base.dir, &name, &take)?;
+                if target == VoiceTarget::GuideStem {
+                    let beat = project
+                        .order
+                        .last()
+                        .and_then(|track| project.tracks.get(track))
+                        .and_then(|track| track.clips.first())
+                        .map_or(0., |clip| crate::model::clip_range(clip).0);
+                    let change = nada_agent::PendingChange {
+                        dir: base.dir.clone(),
+                        original_text: base.text.clone(),
+                        diff: nada_agent::ProjectDiff::between(&base.text, &text),
+                        proposed_text: text,
+                        generated_files: vec![path],
+                        wrote_full_project: false,
+                    };
+                    emit(Event::VoiceProposed(Box::new(change), name, beat));
+                    return Ok(());
+                }
                 if let Err(error) = nada_core::commit_if_current(&base.dir, &base.text, &text) {
                     let _ = fs::remove_file(path);
                     return Err(error);
@@ -791,7 +820,7 @@ fn read(dir: &Path) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn edited_text(base: &Document, project: &Project) -> Result<String, String> {
+pub(crate) fn edited_text(base: &Document, project: &Project) -> Result<String, String> {
     let mut text: DocumentMut = base
         .text
         .parse()

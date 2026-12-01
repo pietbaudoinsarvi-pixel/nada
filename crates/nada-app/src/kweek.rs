@@ -1,3 +1,5 @@
+mod gesture;
+
 use crate::{
     Studio,
     audition::AuditionOwner,
@@ -640,6 +642,7 @@ enum SeedAction {
     MissedAppointment,
 }
 
+#[derive(Clone)]
 struct Offspring {
     label: &'static str,
     project: Project,
@@ -783,6 +786,7 @@ fn offspring_preview(
     project: &Project,
     tracks: &[String],
     base: Option<&Document>,
+    preview_beat: f64,
 ) -> Result<Arc<[Frame]>, String> {
     let mut sketch = project.clone();
     sketch.master = Default::default();
@@ -806,19 +810,22 @@ fn offspring_preview(
         Some(doc) => nada_core::Engine::prepare(&sketch, &doc.dir, None),
         None => nada_core::Engine::prepare(&sketch, std::path::Path::new("."), None),
     }?;
-    Ok(creative_preview::render_sketch(engine))
+    Ok(creative_preview::render_sketch_from(engine, preview_beat))
 }
 
 struct Tray {
     token: u64,
+    preview_beat: f64,
     ground: Ground,
     recent_ids: Vec<Option<LibraryId>>,
+    archived: Vec<bool>,
     source: Project,
     dir: Option<PathBuf>,
     offspring: Vec<Offspring>,
     choice: usize,
     painting: bool,
     keeping: bool,
+    gesture_comparison: Option<gesture::GestureComparison>,
 }
 
 impl Tray {
@@ -838,13 +845,15 @@ impl Tray {
 #[derive(Default)]
 pub(crate) struct Kweek {
     ground: Ground,
+    gesture: gesture::GesturePad,
     tone: Tone,
     pub painting: Option<PaintingWalk>,
     pub image_chooser: Option<FileDialogJob>,
     tray: Option<Tray>,
     library_seed: Option<Arc<LibrarySeed>>,
     recent_captures: Vec<RecentCapture>,
-    request: Option<Project>,
+    request: Option<(Project, f64)>,
+    preview_beat: f64,
     hearing_original: bool,
     job: Option<SketchJob>,
     voices: BTreeMap<Ground, VoiceSpecimen>,
@@ -872,11 +881,18 @@ impl Kweek {
         self.ground.label()
     }
 
+    pub(crate) fn has_gesture_pad(&self) -> bool {
+        matches!(self.ground, Ground::Rhythm | Ground::Melody)
+    }
+
     pub(crate) fn has_painting_draft(&self) -> bool {
         self.tray.as_ref().is_some_and(|tray| tray.painting)
     }
 
     fn select(&mut self, ground: Ground) {
+        if self.ground != ground {
+            self.gesture.cancel();
+        }
         self.ground = ground;
     }
 }
@@ -887,7 +903,7 @@ impl Studio {
             .is(&AuditionOwner::Kweek)
             .then(|| self.audition.started())
             .flatten()
-            .map(|start| start.elapsed().as_secs_f64() * tempo / 60.)
+            .map(|start| self.kweek.preview_beat + start.elapsed().as_secs_f64() * tempo / 60.)
     }
 
     pub(crate) fn clear_kweek_request(&mut self) {
@@ -897,12 +913,17 @@ impl Studio {
     }
 
     fn kweek_audition(&mut self, project: Project) {
+        self.kweek_audition_from(project, 0.);
+    }
+
+    fn kweek_audition_from(&mut self, project: Project, preview_beat: f64) {
         self.release_audition(&AuditionOwner::Kweek);
         self.claim_audition(AuditionOwner::Kweek);
         if self.running {
             self.play(false);
         }
-        self.kweek.request = Some(project);
+        self.kweek.preview_beat = preview_beat;
+        self.kweek.request = Some((project, preview_beat));
     }
 
     fn kweek_audition_tick(&mut self, ctx: &Context) {
@@ -925,12 +946,13 @@ impl Studio {
             }
         }
         if self.kweek.job.is_none()
-            && let Some(project) = self.kweek.request.take()
+            && let Some((project, preview_beat)) = self.kweek.request.take()
         {
-            self.kweek.job = Some(creative_preview::sketch(
+            self.kweek.job = Some(creative_preview::sketch_from(
                 ctx,
                 self.kweek_document(),
                 project,
+                preview_beat,
             ));
         }
     }
@@ -969,19 +991,23 @@ impl Studio {
     }
 
     fn stage_kweek(&mut self, source: Project, offspring: Vec<Offspring>, painting: bool) {
+        self.stage_kweek_from(source, offspring, painting, 0.);
+    }
+
+    fn stage_kweek_from(
+        &mut self,
+        source: Project,
+        offspring: Vec<Offspring>,
+        painting: bool,
+        preview_beat: f64,
+    ) {
         let token = crate::vibes::fresh_salt();
         let dir = self.kweek_document().map(|doc| doc.dir.clone());
         let ground = self.kweek.ground;
         if let Ok(library) = self.library.open() {
             let children: Vec<_> = offspring
                 .iter()
-                .map(|child| {
-                    (
-                        child.label,
-                        offspring_tracks(&source, &child.project),
-                        child.project.clone(),
-                    )
-                })
+                .map(|child| (child.clone(), offspring_tracks(&source, &child.project)))
                 .collect();
             let base = self.kweek_document();
             let seed = self.kweek.library_seed.clone();
@@ -995,14 +1021,14 @@ impl Studio {
                 let _seed = seed;
                 let ids = children
                     .into_iter()
-                    .map(|(label, tracks, project)| {
+                    .map(|(child, tracks)| {
                         capture_offspring(
                             &library,
                             ground,
-                            label,
-                            &project,
+                            &child,
                             &tracks,
                             base.as_deref(),
+                            preview_beat,
                             true,
                         )
                         .ok()
@@ -1014,14 +1040,17 @@ impl Studio {
         }
         self.kweek.tray = Some(Tray {
             token,
+            preview_beat,
             ground,
             recent_ids: vec![None; offspring.len()],
+            archived: vec![false; offspring.len()],
             source,
             dir,
             offspring,
             choice: 0,
             painting,
             keeping: false,
+            gesture_comparison: None,
         });
     }
 
@@ -1035,6 +1064,9 @@ impl Studio {
                         .as_mut()
                         .filter(|tray| tray.token == capture.tray)
                     {
+                        for (archived, id) in tray.archived.iter_mut().zip(&ids) {
+                            *archived |= id.is_some();
+                        }
                         tray.recent_ids = ids;
                     }
                     self.library.dirty = true;
@@ -1071,13 +1103,18 @@ impl Studio {
             capture_offspring(
                 &library,
                 tray.ground,
-                child.label,
-                &child.project,
+                child,
                 &tracks,
                 doc.as_deref(),
+                tray.preview_beat,
                 false,
             )
         });
+        if result.is_ok()
+            && let Some(tray) = &mut self.kweek.tray
+        {
+            tray.archived[index] = true;
+        }
         self.library_saved(result);
     }
 
@@ -1120,6 +1157,7 @@ impl Studio {
         })();
         match result {
             Ok(seed) => {
+                self.kweek.gesture.cancel();
                 self.kweek.tray = None;
                 self.release_audition(&AuditionOwner::Kweek);
                 self.kweek.library_seed = Some(Arc::new(seed));
@@ -1141,6 +1179,7 @@ impl Studio {
                     .on_hover_text("Laat deze kweekbron los")
                     .clicked()
                 {
+                    self.kweek.gesture.cancel();
                     self.kweek.library_seed = None;
                     self.kweek.tray = None;
                     self.release_audition(&AuditionOwner::Kweek);
@@ -1336,6 +1375,9 @@ impl Studio {
                 })
                 .map_or_else(|| "nieuwe schets".into(), Clone::clone)
         };
+        if self.kweek.has_gesture_pad() {
+            self.kweek_gesture(ui);
+        }
         if ground != Ground::Form {
             self.voice_mic_button(
                 ui, VoiceTarget::KweekSpecimen(ground), "Neem je lijn op", "Jouw lijn",
@@ -1802,6 +1844,7 @@ impl Studio {
         let Some(tray) = &mut self.kweek.tray else {
             return;
         };
+        let preview_beat = tray.preview_beat;
         let mut audition = None;
         let mut keep = false;
         let mut discard = false;
@@ -1827,12 +1870,24 @@ impl Studio {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if cockpit_button(ui, "Voor", false).clicked() {
+            let playing = self.audition.is(&AuditionOwner::Kweek);
+            let comparison = &mut tray.gesture_comparison;
+            let before = comparison.as_ref().is_some_and(|state| !state.after);
+            let after = comparison.as_ref().is_some_and(|state| state.after);
+            if cockpit_led_button(ui, "Voor", playing && before, GOLD).clicked() {
                 audition = Some(tray.source.clone());
+                if let Some(state) = comparison {
+                    state.heard_before = true;
+                    state.after = false;
+                }
             }
-            if cockpit_button(ui, "Na", false).clicked() {
+            if cockpit_led_button(ui, "Na", playing && after, GOLD).clicked() {
                 audition = Some(tray.offspring[tray.choice].project.clone());
+                if let Some(state) = comparison {
+                    state.after = true;
+                }
             }
+            let compared = comparison.as_ref().is_none_or(|state| state.heard_before);
             let label = if self.kweek.library_seed.is_some() {
                 "Behoud als nieuw stuk"
             } else if tray.painting {
@@ -1841,7 +1896,14 @@ impl Studio {
                 "Behoud"
             };
             keep = ui
-                .add_enabled(!self.pending, egui::Link::new(label))
+                .add_enabled(
+                    compared
+                        && !self.pending
+                        && self.pending_change.is_none()
+                        && !self.voice_mic.busy(),
+                    egui::Link::new(label),
+                )
+                .on_disabled_hover_text("Luister eerst naar Voor om te vergelijken")
                 .clicked();
             if glyphs::library_star(ui, true, "Bewaar gekozen kweek in Bibliotheek").clicked() {
                 star = Some(tray.choice);
@@ -1878,7 +1940,7 @@ impl Studio {
             self.release_audition(&AuditionOwner::Kweek);
             self.kweek.tray = None;
         } else if let Some(project) = audition {
-            self.kweek_audition(project);
+            self.kweek_audition_from(project, preview_beat);
         }
         ui.add_space(10.);
     }
@@ -1894,6 +1956,7 @@ impl Studio {
     }
 
     pub(crate) fn reset_kweek_document(&mut self, keep_painting: bool) {
+        self.kweek.gesture.cancel();
         self.kweek.tray = None;
         self.kweek.library_seed = None;
         self.kweek.voices.retain(|_, voice| voice.sound.is_none());
@@ -1909,22 +1972,23 @@ impl Studio {
 fn capture_offspring(
     library: &Library,
     ground: Ground,
-    label: &str,
-    project: &Project,
+    child: &Offspring,
     tracks: &[String],
     base: Option<&Document>,
+    preview_beat: f64,
     recent: bool,
 ) -> Result<LibraryEntry, nada_core::library::LibraryError> {
+    let project = &child.project;
     let mut new = named_entry(
         LibraryOrigin::Kweek,
         ground.label(),
-        label,
+        child.label,
         Some(&project.key),
     );
     let assets = base.map_or_else(AssetSource::default, |doc| {
         AssetSource::from_project(&doc.dir)
     });
-    let frames = offspring_preview(project, tracks, base).ok();
+    let frames = offspring_preview(project, tracks, base, preview_beat).ok();
     if recent {
         new.favorite = false;
         library.save_recent_creation(new, project, tracks, None, None, assets, frames.as_deref())
@@ -2184,14 +2248,17 @@ mod tests {
         let offspring = sprout(habitat(&source), SeedAction::MissedAppointment).unwrap();
         let tray = Tray {
             token: 0,
+            preview_beat: 0.,
             ground: Ground::Form,
             recent_ids: vec![None; offspring.len()],
+            archived: vec![false; offspring.len()],
             source: source.clone(),
             dir: None,
             offspring,
             choice: 0,
             painting: false,
             keeping: false,
+            gesture_comparison: None,
         };
         let project = tray.candidate(&source).unwrap();
         assert_eq!(tray.offspring[0].label, "Later invallen");
