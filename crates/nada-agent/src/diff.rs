@@ -1,5 +1,6 @@
 //! What a draft changes, in a musician's words, and a section-safe three-way merge.
 use nada_core::nada_yoga::{AscentLevel, TuningSystem};
+use nada_core::room_band::KAMERBAND_RETURN;
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value as TomlValue};
 
@@ -135,7 +136,10 @@ fn fx_map(track: Option<&Item>) -> BTreeMap<String, &dyn toml_edit::TableLike> {
     map
 }
 
-fn track_details(before: Option<&Item>, after: Option<&Item>) -> (Vec<String>, bool) {
+fn channel_details(
+    before: Option<&Item>,
+    after: Option<&Item>,
+) -> (Vec<String>, bool, Option<String>) {
     let mut details = Vec::new();
     let corners_of = |track: Option<&Item>| {
         string_list(
@@ -158,16 +162,25 @@ fn track_details(before: Option<&Item>, after: Option<&Item>) -> (Vec<String>, b
     let old_fx = fx_map(before);
     let new_fx = fx_map(after);
     let mut mix_breath = false;
+    let mut room_breath = None;
     for (fx_name, fx_after) in &new_fx {
         let fx_before = old_fx.get(fx_name).copied();
         let kind = fx_after.get("kind").and_then(Item::as_str).unwrap_or("fx");
-        if fx_name == "mix_breath_eq" && kind == "eq" {
-            mix_breath = fx_before.is_none_or(|old| {
+        if matches!(fx_name.as_str(), "mix_breath_eq" | "kamerband_adem") {
+            let changed = fx_before.is_none_or(|old| {
                 old.len() != fx_after.len()
                     || old
                         .iter()
                         .any(|(key, prev)| !same_item(Some(prev), fx_after.get(key)))
             });
+            if fx_name == "mix_breath_eq" && kind == "eq" {
+                mix_breath = changed;
+            } else if fx_name == "kamerband_adem" && kind == "compressor" {
+                if changed && let Some(partner) = fx_after.get("sidechain").and_then(Item::as_str) {
+                    room_breath = Some(format!("Ademt rond hoofdpartij {partner}"));
+                }
+                continue;
+            }
         }
 
         let mut model_changes = Vec::new();
@@ -196,7 +209,7 @@ fn track_details(before: Option<&Item>, after: Option<&Item>) -> (Vec<String>, b
             }
         }
     }
-    (details, mix_breath)
+    (details, mix_breath, room_breath)
 }
 
 impl ProjectDiff {
@@ -230,8 +243,28 @@ impl ProjectDiff {
         let alive_change = Some((number(&before, "alive", 0.0), number(&after, "alive", 0.0)))
             .filter(|(a, b)| a != b);
         let mut lines = Vec::new();
+        let returns_before = before.get("returns");
+        let returns_after = after.get("returns");
+        let room_before = table_entry(returns_before, KAMERBAND_RETURN);
+        let room_after = table_entry(returns_after, KAMERBAND_RETURN);
+        let mut room_only = false;
+        if !same_item(room_before, room_after) {
+            let room_change = match (room_before, room_after) {
+                (None, Some(_)) => "toegevoegd",
+                (Some(_), None) => "verwijderd",
+                _ => "aangepast",
+            };
+            let (_, _, room_breath) = channel_details(room_before, room_after);
+            let detail = room_breath.map_or_else(String::new, |breath| format!(" · {breath}"));
+            lines.push(format!("Kamerband-ruimte {room_change}{detail}"));
+            room_only = changes(returns_before, returns_after)
+                .iter()
+                .flatten()
+                .all(|name| name == KAMERBAND_RETURN);
+        }
         for name in &tracks_added {
-            let (details, mix_breath) = track_details(None, table_entry(after.get("tracks"), name));
+            let (details, mix_breath, room_breath) =
+                channel_details(None, table_entry(after.get("tracks"), name));
             if details.is_empty() {
                 lines.push(format!("Added track {name}"));
             } else {
@@ -240,6 +273,9 @@ impl ProjectDiff {
             if mix_breath {
                 lines.push(format!("Klankbalans op {name}"));
             }
+            if let Some(breath) = room_breath {
+                lines.push(format!("{name} · {breath}"));
+            }
         }
         lines.extend(
             tracks_removed
@@ -247,16 +283,19 @@ impl ProjectDiff {
                 .map(|name| format!("Removed track {name}")),
         );
         for name in &tracks_modified {
-            let (details, mix_breath) = track_details(
+            let (details, mix_breath, room_breath) = channel_details(
                 table_entry(before.get("tracks"), name),
                 table_entry(after.get("tracks"), name),
             );
             if mix_breath {
                 lines.push(format!("Klankbalans op {name}"));
             }
+            if let Some(breath) = &room_breath {
+                lines.push(format!("{name} · {breath}"));
+            }
             if !details.is_empty() {
                 lines.push(format!("Changed track {name} ({})", details.join("; ")));
-            } else if !mix_breath {
+            } else if !mix_breath && room_breath.is_none() {
                 lines.push(format!("Changed track {name}"));
             }
         }
@@ -341,17 +380,18 @@ impl ProjectDiff {
                 .chain(removed)
                 .chain(modified)
                 .filter(|key| {
-                    ![
-                        "tracks",
-                        "sounds",
-                        "tempo_bpm",
-                        "alive",
-                        "tuning",
-                        "raga",
-                        "ascent",
-                        "tanpura",
-                    ]
-                    .contains(&key.as_str())
+                    !(room_only && key == "returns")
+                        && ![
+                            "tracks",
+                            "sounds",
+                            "tempo_bpm",
+                            "alive",
+                            "tuning",
+                            "raga",
+                            "ascent",
+                            "tanpura",
+                        ]
+                        .contains(&key.as_str())
                 })
                 .map(|key| format!("Changed {key}")),
         );
@@ -1620,7 +1660,7 @@ fn merge_table(
 }
 
 #[cfg(test)]
-mod yoga_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -1656,6 +1696,33 @@ level_db = -16
             ProjectDiff::between(proposed, proposed)
                 .summary_lines
                 .is_empty()
+        );
+    }
+    #[test]
+    fn kamerband_diff_names_the_room_and_changed_breathing() {
+        let first = r#"
+        [returns.kamerband]
+        gain_db = -3.5
+        [[tracks.koor.fx]]
+        kind = "compressor"
+        name = "kamerband_adem"
+        sidechain = "fluit"
+    "#;
+        let added = ProjectDiff::between("", first).summary_lines;
+        assert_eq!(added[0], "Kamerband-ruimte toegevoegd");
+        assert!(
+            added
+                .iter()
+                .any(|line| line == "koor · Ademt rond hoofdpartij fluit")
+        );
+        assert!(!added.iter().any(|line| line == "Changed returns"));
+        let second = first.replace("-3.5", "-4.0").replace("fluit", "stem");
+        assert_eq!(
+            ProjectDiff::between(first, &second).summary_lines,
+            [
+                "Kamerband-ruimte aangepast",
+                "koor · Ademt rond hoofdpartij stem"
+            ]
         );
     }
 }

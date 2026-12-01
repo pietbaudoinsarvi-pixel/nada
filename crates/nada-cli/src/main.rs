@@ -37,6 +37,7 @@ nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
 nada balance <dir>
+nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]
 nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
 nada finish <dir> [--style <streaming|club|vinyl|cinema>]
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
@@ -503,10 +504,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
             }
         }
-        "new" | "check" | "render" | "play" | "measure" | "balance" | "arrange" | "finish"
-        | "master" | "distill" | "cadence" | "warp" | "link" | "field" | "rig" | "perc"
-        | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action" | "shruti"
-        | "tanpura" | "sadhana" => {}
+        "new" | "check" | "render" | "play" | "measure" | "balance" | "room" | "arrange"
+        | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field" | "rig"
+        | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
+        | "shruti" | "tanpura" | "sadhana" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -1119,6 +1120,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if matches!(command, "arrange" | "finish") {
         return arrange_or_finish(command, &dir, args);
     }
+    if command == "room" {
+        return room(&dir, args);
+    }
     if command == "master" {
         let style = match args.next() {
             None => nada_core::master::MasterStyle::Streaming,
@@ -1218,6 +1222,61 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "redo" => nada_core::redo(&dir),
         _ => unreachable!(),
     }
+}
+
+fn room(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    use nada_core::{
+        Project,
+        room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
+    };
+
+    let mut feel = None;
+    let mut amount = None;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--feel") if feel.is_none() => {
+                feel = Some(
+                    args.next()
+                        .and_then(|value| {
+                            RoomFeel::ALL.into_iter().find(|room| value == room.slug())
+                        })
+                        .ok_or("--feel: kies hout, zaal of mist.")?,
+                );
+            }
+            Some("--amount") if amount.is_none() => {
+                amount = Some(
+                    args.next()
+                        .and_then(|value| value.to_str()?.parse::<f64>().ok())
+                        .filter(|value| (0.15..=1.0).contains(value))
+                        .ok_or("--amount: geef een getal tussen 0.15 en 1.0.")?,
+                );
+            }
+            Some("--help" | "-h") => {
+                println!("nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]");
+                return Ok(());
+            }
+            _ => {
+                return Err(format!(
+                    "Onbekende of dubbele optie voor nada room: {flag:?}"
+                ));
+            }
+        }
+    }
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original =
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let before = Project::parse(&original)?;
+    let mut project = before.clone();
+    let report = apply_kamerband(
+        &mut project,
+        feel.unwrap_or_default(),
+        amount.unwrap_or(DEFAULT_AMOUNT),
+    )?;
+    if project != before {
+        nada_core::commit_if_current(dir, &original, &project.to_text()?)?;
+    }
+    println!("{}", report.summary_nl);
+    Ok(())
 }
 
 fn arrange_or_finish(

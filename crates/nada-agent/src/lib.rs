@@ -178,6 +178,9 @@ pub struct StudioAction {
     /// Analyze the piece and propose a psychoacoustic mix balance.
     #[serde(default)]
     pub mix_breath: Option<bool>,
+    /// Place the band in one shared room: `"hout"`, `"zaal"`, or `"mist"`.
+    #[serde(default)]
+    pub room_band: Option<String>,
     /// Turn the sketch into a whole piece: `"rustige_reis"`, `"band"`, or `"spiraal"`.
     #[serde(default)]
     pub arrange_shape: Option<String>,

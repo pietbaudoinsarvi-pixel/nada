@@ -77,6 +77,7 @@ fn apply_cli_project_actions(
     use nada_core::{
         arranger::{VormBoog, arrange_project, finish_for_sharing},
         master::MasterStyle,
+        room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
     };
 
     let mut mutated = false;
@@ -153,6 +154,17 @@ fn apply_cli_project_actions(
     if let Some(raw) = actions
         .iter()
         .rev()
+        .find_map(|action| action.room_band.as_deref())
+    {
+        let before = project.clone();
+        let feel = RoomFeel::from_slug(raw).ok_or("Onbekende ruimte voor Kamerband.")?;
+        let report = apply_kamerband(project, feel, DEFAULT_AMOUNT)?;
+        eprintln!("{}", report.summary_nl);
+        mutated |= *project != before;
+    }
+    if let Some(raw) = actions
+        .iter()
+        .rev()
         .find_map(|action| action.finish_mix.as_deref())
     {
         let report = finish_for_sharing(project, dir, MasterStyle::parse(raw)?)?;
@@ -215,6 +227,7 @@ fn finalize_cli_ask_inner(
                 || a.field_auto_weave == Some(true)
                 || a.changes_klankreis()
                 || a.mix_breath == Some(true)
+                || a.room_band.is_some()
                 || a.arrange_shape.is_some()
                 || a.finish_mix.is_some()
                 || a.ai_master.is_some()
@@ -678,5 +691,33 @@ mod tests {
     fn ask_accepts_the_local_agy_provider() {
         let args = AskArgs::try_parse_from(["nada ask", "Listen", "--provider", "agy"]).unwrap();
         assert_eq!(args.provider, AssistantProvider::Agy);
+    }
+
+    #[test]
+    fn ask_previews_a_room_action_before_committing_it() {
+        let dir = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-ask-kamerband",
+        )
+        .unwrap();
+        let text = r#"
+            order = ["fluit"]
+            [tracks.fluit]
+            instrument = { kind = "bansuri" }
+        "#;
+        nada_core::new_project_from_text(&dir, text).unwrap();
+        let path = dir.join(nada_core::PROJECT_FILE);
+        let action = nada_agent::StudioAction::parse_json(r#"{"room_band":"mist"}"#).unwrap();
+        let actions = &[action];
+        finalize_cli_ask(&dir, None, actions, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        finalize_cli_ask(&dir, None, actions, false).unwrap();
+        let project = nada_core::load(&dir).unwrap();
+        let room = &project.returns[nada_core::room_band::KAMERBAND_RETURN];
+        assert!(room.fx.iter().any(|fx| fx.kind == "memory"));
+        assert_eq!(room.fx.last().unwrap().sidechain.as_deref(), Some("fluit"));
+        nada_core::undo(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -229,9 +229,12 @@ impl Studio {
             && !self.pending
             && !self.queued
             && !self.voice_mic.busy();
+        let auditioning_balance = self
+            .proef_summary()
+            .is_some_and(|summary| summary.title == "Klankbalans");
         let key = ui.add_enabled(
             enabled,
-            Keycap::selectable(self.proef_explanation().is_some(), label).small(),
+            Keycap::selectable(auditioning_balance, label).small(),
         );
         self.note_hover(&key, label, EXPLANATION, None);
         let clicked = key.clicked();
@@ -800,18 +803,18 @@ impl Studio {
         }
     }
 
-    fn proef_explanation(&self) -> Option<&str> {
+    fn proef_summary(&self) -> Option<&crate::guide::ProefSummary> {
         let (change, proof) = self
             .pending_change
             .as_ref()
             .zip(self.guide.proef.as_ref())?;
         (proof.text == change.proposed_text)
-            .then_some(proof.summary.as_deref())
+            .then_some(proof.summary.as_ref())
             .flatten()
     }
 
     pub(crate) fn preview_bar_height(&self) -> f32 {
-        if self.proef_explanation().is_some() {
+        if self.proef_summary().is_some() {
             76.
         } else {
             58.
@@ -825,7 +828,7 @@ impl Studio {
         };
         let can_keep = self.can_keep_proef();
         let chips = diff_chips(&change.diff);
-        let explanation = self.proef_explanation();
+        let explanation = self.proef_summary().map(|summary| summary.text.as_str());
         let mut hear = None;
         let mut keep = None;
         let mut discard = false;

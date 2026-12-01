@@ -211,6 +211,208 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
     }
 }
 
+const KAMERBAND_TRIO: &str = r#"
+tempo_bpm = 94
+key = "D minor"
+order = ["bamboefluit", "koor", "warme_bas"]
+[tracks.bamboefluit]
+gain_db = -6
+instrument = { kind = "bansuri" }
+[[tracks.bamboefluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 16
+loop_beats = 8
+notes = "0 D4 1.8 0.78\n4 A4 2.0 0.80"
+[tracks.koor]
+gain_db = -10
+instrument = { kind = "synth" }
+[[tracks.koor.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 16
+loop_beats = 8
+notes = "0 D3 7.5 0.75"
+[tracks.warme_bas]
+gain_db = -8
+instrument = { kind = "synth" }
+[[tracks.warme_bas.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 16
+loop_beats = 8
+notes = "0 D2 3.8 0.82\n4 A1 3.8 0.80"
+"#;
+
+fn kamerband_ui() -> TestUi {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.studio.info_view = false;
+    let base = ui.open_empty_project();
+    let project = Project::parse(KAMERBAND_TRIO).unwrap();
+    ui.studio.doc = Some(Arc::new(
+        base.with_committed(KAMERBAND_TRIO.into(), project),
+    ));
+    ui
+}
+
+fn open_bandstand(ui: &mut TestUi) {
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.open_guide_module(nada_agent::GuideModule {
+        workform: nada_core::PlanWorkform::Arrangement,
+        role: None,
+        offer: None,
+    });
+}
+
+fn assert_kamerband_proef(ui: &TestUi, feel: nada_core::room_band::RoomFeel) -> String {
+    use nada_core::room_band::{DEFAULT_AMOUNT, KAMERBAND_RETURN, apply_kamerband};
+    let change = ui.studio.pending_change.as_ref().expect("Kamerband staged");
+    let proef = ui
+        .studio
+        .guide
+        .proef
+        .as_ref()
+        .expect("Kamerband is a PROEF");
+    assert_eq!(change.original_text, KAMERBAND_TRIO);
+    assert_eq!(ui.studio.doc.as_ref().unwrap().text, KAMERBAND_TRIO);
+    assert!(!ui.studio.can_keep_proef());
+    assert_eq!(proef.text, change.proposed_text);
+    let project = Project::parse(&change.proposed_text).unwrap();
+    let mut expected = Project::parse(KAMERBAND_TRIO).unwrap();
+    let report = apply_kamerband(&mut expected, feel, DEFAULT_AMOUNT).unwrap();
+    let summary = proef.summary.as_ref().unwrap();
+    assert_eq!(summary.title, "Kamerband");
+    assert_eq!(summary.text, report.summary_nl);
+    assert_eq!(project, expected);
+    let room = &project.returns[KAMERBAND_RETURN];
+    assert_eq!(
+        room.fx.last().unwrap().sidechain.as_deref(),
+        Some("bamboefluit")
+    );
+    let choir = &project.tracks["koor"];
+    assert_eq!(choir.fx[0].name.as_deref(), Some("kamerband_adem"));
+    assert_eq!(choir.fx[0].sidechain.as_deref(), Some("bamboefluit"));
+    assert!(choir.sends[KAMERBAND_RETURN] > project.tracks["bamboefluit"].sends[KAMERBAND_RETURN]);
+    assert!(
+        !project.tracks["warme_bas"]
+            .sends
+            .contains_key(KAMERBAND_RETURN)
+    );
+    change.proposed_text.clone()
+}
+
+#[test]
+fn guide_bandstand_kamerband_compares_and_keeps_in_one_undo() {
+    use nada_core::room_band::RoomFeel;
+    let mut ui = kamerband_ui();
+    let dir = nada_core::export::create_exclusive_staging_dir(
+        &std::env::temp_dir(),
+        "nada-bandstand-kamerband",
+    )
+    .unwrap();
+    nada_core::new_project_from_text(&dir, KAMERBAND_TRIO).unwrap();
+    Arc::get_mut(ui.studio.doc.as_mut().unwrap())
+        .unwrap()
+        .dir
+        .clone_from(&dir);
+    ui.studio.agent_nada.open = true;
+    open_bandstand(&mut ui);
+
+    let frame = ui.draw(vec![]);
+    let pick = text_rect(&frame, "Open kapel");
+    ui.click(pick.center());
+    assert!(ui.studio.pending_change.is_none());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Zet samen in ruimte").center());
+    let proposed = assert_kamerband_proef(&ui, RoomFeel::OpenKapel);
+    let path = dir.join(nada_core::PROJECT_FILE);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), KAMERBAND_TRIO);
+
+    let frame = ui.draw(vec![]);
+    let before = text_rects(&frame, "Voor")
+        .into_iter()
+        .max_by(|a, b| a.center().y.total_cmp(&b.center().y))
+        .unwrap();
+    ui.click(before.center());
+    assert!(!ui.studio.hear_after);
+    assert!(ui.studio.can_keep_proef());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Na").center());
+    assert!(ui.studio.hear_after);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Zet in mijn stuk").center());
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposed);
+    nada_core::undo(&dir).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), KAMERBAND_TRIO);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn studio_mixer_kamerband_stages_the_same_proef() {
+    use nada_core::room_band::RoomFeel;
+    let mut ui = kamerband_ui();
+    ui.studio.view = View::Mixer;
+    ui.studio.cue = 4.;
+    let frame = ui.draw(vec![]);
+    let menu = text_rect(&frame, "Kamerband");
+    let balance = text_rect(&frame, "Klankbalans");
+    assert!(menu.left() > balance.right() && (menu.center().y - balance.center().y).abs() < 5.);
+    ui.click(menu.center());
+    let frame = ui.draw(vec![]);
+    for feel in RoomFeel::ALL {
+        text_rect(&frame, feel.label_nl());
+    }
+    ui.click(text_rect(&frame, "Nachtmist").center());
+    assert_kamerband_proef(&ui, RoomFeel::Nachtmist);
+    assert_eq!(ui.studio.guide.proef.as_ref().unwrap().beat, 4.);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Weggooien").center());
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(ui.studio.doc.as_ref().unwrap().text, KAMERBAND_TRIO);
+}
+
+#[test]
+fn agent_kamerband_and_plan_preserve_the_existing_draft() {
+    use nada_core::room_band::KAMERBAND_RETURN;
+
+    let mut ui = kamerband_ui();
+    let proposed = KAMERBAND_TRIO.replace("D minor", "F major");
+    ui.studio.pending_change = Some(Box::new(PendingChange {
+        dir: PathBuf::from("."),
+        original_text: KAMERBAND_TRIO.into(),
+        diff: nada_agent::ProjectDiff::between(KAMERBAND_TRIO, &proposed),
+        proposed_text: proposed,
+        generated_files: vec![],
+        wrote_full_project: false,
+    }));
+    let action = nada_agent::StudioAction::parse_json(
+        r#"{"room_band":"mist","plan":{
+            "understood":"De fluit blijft vooraan.",
+            "summary":"Laat het koor uitademen rond de fluit.",
+            "tempo_bpm":100,
+            "steps":[{"id":"ruimte","title":"Ruimte","task":"Luister naar de staart van het koor.","workform":"arrangement"}]
+        }}"#,
+    )
+    .unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    let draft = ui.studio.pending_change.as_ref().unwrap();
+    let project = Project::parse(&draft.proposed_text).unwrap();
+    assert_eq!(project.key, "F major");
+    assert_eq!(project.tempo_bpm, 100.);
+    assert!(project.plan.is_some());
+    assert!(
+        project.returns[KAMERBAND_RETURN]
+            .fx
+            .iter()
+            .any(|fx| fx.kind == "memory")
+    );
+    assert!(!ui.studio.can_keep_proef());
+    assert_eq!(ui.studio.doc.as_ref().unwrap().text, KAMERBAND_TRIO);
+}
+
 #[test]
 fn mixer_readout_and_three_send_labels_fit_with_the_rack_open_at_1280() {
     let mut ui = TestUi::new();

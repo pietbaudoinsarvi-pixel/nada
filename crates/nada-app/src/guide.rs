@@ -99,7 +99,12 @@ pub(crate) struct GuideProef {
     pub(crate) beat: f64,
     pub(crate) heard_before: bool,
     pub(crate) module: Option<nada_agent::GuideModule>,
-    pub(crate) summary: Option<String>,
+    pub(crate) summary: Option<ProefSummary>,
+}
+
+pub(crate) struct ProefSummary {
+    pub(crate) title: &'static str,
+    pub(crate) text: String,
 }
 
 pub use nada_core::cadence::apply_whole_song_arc;

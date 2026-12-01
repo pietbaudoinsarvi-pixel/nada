@@ -147,7 +147,7 @@ impl Studio {
         adding_role: &mut bool,
     ) {
         let enabled = self.pending_change.is_none() && !self.pending && !self.voice_mic.busy();
-        theme::titanium_panel(ui, |ui| {
+        theme::titanium_strip(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -206,6 +206,47 @@ impl Studio {
                     }
                     self.mix_breath_keycap(ui, "Ademruimte in mix");
                 })
+            });
+        });
+        self.bandstand_kamerband(ui, doc);
+    }
+
+    fn bandstand_kamerband(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let id = ui.scope_id().with(("bandstand_kamerband", &doc.dir));
+        let mut selected = ui.data(|data| data.get_temp::<RoomFeel>(id).unwrap_or_default());
+        let enabled = self.can_offer_kamerband();
+        theme::titanium_strip(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(strong("Kamerband", 13.));
+                for feel in RoomFeel::ALL {
+                    let response = ui.add_enabled(
+                        enabled,
+                        Keycap::selectable(selected == feel, feel.label_nl())
+                            .small()
+                            .led(NEON_BRIGHT),
+                    );
+                    self.note_hover(&response, feel.label_nl(), feel.help_nl(), None);
+                    if response.clicked() {
+                        selected = feel;
+                        ui.data_mut(|data| data.insert_temp(id, feel));
+                    }
+                    if !self.info_view {
+                        response.on_hover_text(feel.help_nl());
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        enabled,
+                        Keycap::new("Zet samen in ruimte")
+                            .small()
+                            .primary()
+                            .accent(GOLD),
+                    )
+                    .on_hover_text("Luister in PROEF hoe de band samen klinkt.")
+                    .clicked()
+                {
+                    self.offer_kamerband(ui.ctx(), selected);
+                }
             });
         });
     }

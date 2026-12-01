@@ -52,6 +52,7 @@ use nada_core::{
     live_memory::LiveMemory,
     nada_yoga::{AscentLevel, TuningSystem},
     project::{Clip, Note, NoteClip},
+    room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
 };
 
 fn project_ascent(project: &Project) -> AscentLevel {
@@ -1388,6 +1389,11 @@ impl Studio {
         let mut working_doc: Option<Arc<Document>> = None;
         let mut working_notices: Vec<String> = Vec::new();
         let mut working_select: Option<String> = None;
+        let room_band = actions
+            .iter()
+            .rev()
+            .find_map(|action| action.room_band.as_deref());
+        let mut room_plan = None;
         let mut deferred_post_ops: Vec<DeferredPostOp> = Vec::new();
         let mut deferred_module = None;
         let mut deferred_master: Option<nada_core::master::MasterStyle> = None;
@@ -1400,9 +1406,14 @@ impl Studio {
             if let Some(plan) = &action.plan {
                 if let Some(doc) = self.doc.clone() {
                     if !turn_created_pending {
-                        let project = working_project.get_or_insert_with(|| doc.project.clone());
-                        install_guide_plan(project, plan);
-                        working_doc.get_or_insert(doc);
+                        if room_band.is_some() && self.pending_change.is_some() {
+                            room_plan = Some(plan);
+                        } else {
+                            let project =
+                                working_project.get_or_insert_with(|| doc.project.clone());
+                            install_guide_plan(project, plan);
+                            working_doc.get_or_insert(doc);
+                        }
                     }
                     self.guide.selected_step = None;
                     self.guide.detour = None;
@@ -1849,6 +1860,7 @@ impl Studio {
         if (shape.is_some()
             || finish.is_some()
             || mix_breath
+            || room_band.is_some()
             || actions
                 .iter()
                 .any(nada_agent::StudioAction::changes_klankreis))
@@ -1868,6 +1880,9 @@ impl Studio {
                         doc.project.clone()
                     }
                 });
+                if let Some(plan) = room_plan {
+                    install_guide_plan(&mut project, plan);
+                }
                 for action in actions {
                     action.apply_klankreis(&mut project);
                 }
@@ -1876,6 +1891,11 @@ impl Studio {
                     use nada_core::arranger::{VormBoog, arrange_project};
                     let shape = VormBoog::from_slug(raw).ok_or("Onbekende vorm voor Vormgever.")?;
                     summaries.push(arrange_project(&mut project, shape)?.summary_nl);
+                }
+                if let Some(raw) = room_band {
+                    let feel =
+                        RoomFeel::from_slug(raw).ok_or("Onbekende ruimte voor Kamerband.")?;
+                    summaries.push(apply_kamerband(&mut project, feel, DEFAULT_AMOUNT)?.summary_nl);
                 }
                 if let Some(raw) = finish {
                     let style = nada_core::master::MasterStyle::parse(raw)?;
@@ -1907,12 +1927,21 @@ impl Studio {
                         }));
                     }
                     if let Some(summary) = summary {
-                        let name = if shape.is_some() {
-                            "Vormgever"
+                        if room_band.is_some() {
+                            let beat = if self.running {
+                                self.position.beat
+                            } else {
+                                self.cue
+                            };
+                            self.announce_proef_at("Kamerband", summary, beat);
                         } else {
-                            "Klankbalans"
-                        };
-                        self.announce_proef(name, summary);
+                            let name = if shape.is_some() {
+                                "Vormgever"
+                            } else {
+                                "Klankbalans"
+                            };
+                            self.announce_proef(name, summary);
+                        }
                     } else {
                         self.keep_conflict = None;
                         self.hear_change(true);
@@ -1928,6 +1957,8 @@ impl Studio {
             }
         } else if shape.is_some() || finish.is_some() {
             self.notice("Open eerst een stuk.");
+        } else if room_band.is_some() {
+            self.notice("Open een stuk om de band samen in één ruimte te zetten.");
         } else if mix_breath {
             self.notice("Open een stuk om de mix te beluisteren.");
         }
@@ -2748,25 +2779,52 @@ impl Studio {
         );
     }
 
-    fn announce_proef(&mut self, name: &str, summary: String) {
+    fn announce_proef(&mut self, name: &'static str, summary: String) {
+        self.announce_proef_at(name, summary, 0.);
+    }
+
+    fn announce_proef_at(&mut self, name: &'static str, summary: String, beat: f64) {
         let previous = self.guide.proef.as_ref().filter(|proof| {
             self.pending_change
                 .as_ref()
                 .is_some_and(|change| change.proposed_text == proof.text)
         });
         self.start_proef(
-            previous.map_or(0., |proof| proof.beat),
+            previous.map_or(beat, |proof| proof.beat),
             previous.and_then(|proof| proof.module.clone()),
-            Some(summary),
+            Some(guide::ProefSummary {
+                title: name,
+                text: summary,
+            }),
         );
         self.notice(format!("{name} staat klaar in PROEF."));
+    }
+
+    fn can_offer_kamerband(&self) -> bool {
+        self.pending_change.is_none()
+            && !self.pending
+            && !self.queued
+            && self.master_job.is_none()
+            && self.take.is_none()
+            && self.audio_capture.is_none()
+            && !self.voice_mic.busy()
+    }
+
+    fn offer_kamerband(&mut self, ctx: &Context, feel: RoomFeel) {
+        if self.can_offer_kamerband() {
+            let action = nada_agent::StudioAction {
+                room_band: Some(feel.slug().into()),
+                ..Default::default()
+            };
+            self.apply_studio_actions_inner(ctx, &[action], None);
+        }
     }
 
     fn start_proef(
         &mut self,
         beat: f64,
         module: Option<nada_agent::GuideModule>,
-        summary: Option<String>,
+        summary: Option<guide::ProefSummary>,
     ) {
         self.guide.proef = self
             .pending_change

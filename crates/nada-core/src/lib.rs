@@ -20,6 +20,7 @@ pub mod nada_yoga;
 pub mod neural_latent;
 pub mod project;
 pub mod rigs;
+pub mod room_band;
 pub mod songkits;
 pub mod spectral;
 

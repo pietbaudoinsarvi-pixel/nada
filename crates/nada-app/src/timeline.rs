@@ -252,6 +252,32 @@ impl Studio {
         }
     }
 
+    fn kamerband_menu(&mut self, ui: &mut Ui) {
+        const HELP: &str = "Zet de band samen in één ruimte en luister in PROEF hoe de ruimte meebeweegt met de hoofdpartij.";
+        let menu = ui
+            .add_enabled_ui(self.can_offer_kamerband(), |ui| {
+                ui.keycap_menu(small("Kamerband"), |ui| {
+                    for feel in RoomFeel::ALL {
+                        let key =
+                            ui.add(Keycap::new(feel.label_nl()).left().min_size(vec2(145., 0.)));
+                        self.note_hover(&key, feel.label_nl(), feel.help_nl(), None);
+                        if key.clicked() {
+                            self.offer_kamerband(ui.ctx(), feel);
+                            ui.close();
+                        }
+                        if !self.info_view {
+                            key.on_hover_text(feel.help_nl());
+                        }
+                    }
+                })
+            })
+            .inner;
+        self.note_hover(&menu.response, "Kamerband", HELP, None);
+        if !self.info_view {
+            menu.response.on_hover_text(HELP);
+        }
+    }
+
     /// The studio header: the piece's name, the Arrangement and Mixer switch, and the
     /// arrangement's own few controls.
     fn view_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, zoom_slider: Option<&mut f32>) {
@@ -325,6 +351,7 @@ impl Studio {
                     });
                     if self.view == View::Mixer {
                         self.mix_breath_keycap(ui, "Klankbalans");
+                        self.kamerband_menu(ui);
                     }
                 });
                 if let Some(zoom_slider) = zoom_slider {

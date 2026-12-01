@@ -786,11 +786,26 @@ pub(crate) fn titanium_panel<R>(
     ui: &mut Ui,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    titanium_surface(ui, 8, contents)
+}
+
+pub(crate) fn titanium_strip<R>(
+    ui: &mut Ui,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    titanium_surface(ui, 2, contents)
+}
+
+fn titanium_surface<R>(
+    ui: &mut Ui,
+    vertical_padding: i8,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
     let frame = Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1., LINE))
         .corner_radius(8)
-        .inner_margin(Margin::symmetric(12, 8));
+        .inner_margin(Margin::symmetric(12, vertical_padding));
     brushed_frame(ui, frame, 0.52, true, |ui| {
         ui.set_min_width(ui.available_width());
         contents(ui)

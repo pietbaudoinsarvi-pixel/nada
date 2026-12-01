@@ -193,6 +193,7 @@ pub(crate) fn definitions() -> Value {
                 "set_tanpura": {"type":"boolean","description":"Enable or disable the project's ground-tone setting."},
                 "apply_sadhana_arc": {"type":"boolean","description":"Build the four-phase Adem-reis and its audible ground-tone track."},
                 "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
+                "room_band": {"type":"string","enum":ROOM_BAND_FEELS,"description":"Place the band in a shared acoustic space that breathes around the lead and offer a Before/After audition in the app."},
                 "arrange_shape": {"type":"string","enum":ARRANGE_SHAPES,"description":"Turn the sketch into a multi-section piece with Vormgever and offer a Before/After audition in the app."},
                 "finish_mix": {"type":"string","enum":FINISH_STYLES,"description":"Run Klankbalans plus AI Master together in one Before/After audition in the app."},
                 "whole_song_arc": {"type":"boolean","description":"Apply a complete 48-bar 5-section arc with living gain_db and filter automation."},
@@ -601,6 +602,7 @@ fn load_from_library(draft: &mut Draft<'_>, input: &Value) -> Result<(String, St
 }
 
 const ARRANGE_SHAPES: [&str; 3] = ["rustige_reis", "band", "spiraal"];
+const ROOM_BAND_FEELS: [&str; 3] = ["hout", "zaal", "mist"];
 const FINISH_STYLES: [&str; 4] = ["streaming", "club", "vinyl", "cinema"];
 
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
@@ -632,6 +634,7 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
         ("set_tanpura", "boolean"),
         ("apply_sadhana_arc", "boolean"),
         ("mix_breath", "boolean"),
+        ("room_band", "string"),
         ("arrange_shape", "string"),
         ("finish_mix", "string"),
     ] {
@@ -790,6 +793,11 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
             "arrange_shape",
             action.arrange_shape.as_deref(),
             ARRANGE_SHAPES.as_slice(),
+        ),
+        (
+            "room_band",
+            action.room_band.as_deref(),
+            ROOM_BAND_FEELS.as_slice(),
         ),
         (
             "finish_mix",
@@ -1144,6 +1152,36 @@ mod tests {
                 let input = json!({ (field): invalid });
                 assert!(studio_action(&input).unwrap_err().starts_with(field));
             }
+        }
+    }
+
+    #[test]
+    fn control_studio_accepts_only_the_three_kamerband_rooms() {
+        let schemas = definitions();
+        let schema = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "control_studio")
+            .unwrap();
+        let rooms = &schema["input_schema"]["properties"]["room_band"];
+        assert_eq!(rooms["enum"], json!(["hout", "zaal", "mist"]));
+        for feel in ["hout", "zaal", "mist"] {
+            let input = json!({"room_band": feel});
+            let (action, summary) = studio_action(&input).unwrap();
+            assert_eq!(action.room_band.as_deref(), Some(feel));
+            assert_eq!(
+                StudioAction::parse_json(&input.to_string()).unwrap(),
+                action
+            );
+            assert_eq!(summary, format!("room_band={feel}"));
+        }
+        for invalid in [json!("kapel"), json!(""), json!(null), json!(42)] {
+            assert!(
+                studio_action(&json!({"room_band": invalid}))
+                    .unwrap_err()
+                    .starts_with("room_band")
+            );
         }
     }
 
