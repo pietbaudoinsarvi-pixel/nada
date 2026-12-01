@@ -427,7 +427,7 @@ pub(crate) fn draw_mixer_with_info(
     let mut actions = Vec::new();
     let returns: Vec<&String> = project.ordered_returns().collect();
     let send_rows = returns.len().div_ceil(SENDS_PER_ROW);
-    // Keep room for the dB readout when PROEF takes height from the mixer viewport.
+    // Keep the dB readout visible as the space for the console changes.
     let fader_height = (ui.available_height() - strip_height(send_rows, 0.) - CONSOLE_BOTTOM_ROOM)
         .clamp(MIN_FADER_HEIGHT, FADER_HEIGHT);
     let height = strip_height(send_rows, fader_height);
@@ -455,7 +455,7 @@ pub(crate) fn draw_mixer_with_info(
                         console.strip(ui, &Channel::Track(name.clone()), color, STRIP_WIDTH);
                     }
                 }
-                if add_column(ui, "+ Track", height) {
+                if add_column(ui, "+ Spoor", height) {
                     console.actions.push(MixerAction::AddTrack);
                 }
                 divider(ui, height);
@@ -596,7 +596,7 @@ impl Console<'_> {
                 .and_then(|t| t.instrument.as_ref())
                 .map_or("Audio", |d| d.kind.as_str()),
             Channel::Return(_) => "Return",
-            Channel::Master => "Output",
+            Channel::Master => "Uitvoer",
         };
         p.text(
             row(BADGE).center_top(),
@@ -739,13 +739,12 @@ impl Console<'_> {
         let Some(sends) = self.project.tracks.get(track).map(|t| &t.sends) else {
             return;
         };
-        let cell = area.width() / SENDS_PER_ROW as f32;
+        let area = area.expand2(vec2(8., 0.));
+        let columns = self.returns.len().clamp(1, SENDS_PER_ROW);
+        let cell = area.width() / columns as f32;
         for (i, to) in self.returns.iter().enumerate() {
-            let corner = area.min
-                + vec2(
-                    (i % SENDS_PER_ROW) as f32 * cell,
-                    (i / SENDS_PER_ROW) as f32 * SEND_ROW,
-                );
+            let corner =
+                area.min + vec2((i % columns) as f32 * cell, (i / columns) as f32 * SEND_ROW);
             let knob = Rect::from_center_size(corner + vec2(cell / 2., 11.), vec2(22., 22.));
             let response = ui
                 .interact(knob, id.with(("send", to)), Sense::click_and_drag())
@@ -754,13 +753,17 @@ impl Console<'_> {
             let (shown, edit) = drag(ui, &response, sent, &GAIN, false);
             let active = response.hovered() || response.dragged();
             dial(ui, knob, gain_db_to_norm(shown), 0., active);
-            ui.painter().text(
-                pos2(knob.center().x, knob.bottom()),
-                Align2::CENTER_TOP,
-                to.chars().take(5).collect::<String>(),
+            let color = if active { BONE } else { FAINT };
+            let mut label = egui::text::LayoutJob::simple_singleline(
+                (*to).clone(),
                 FontId::proportional(9.5),
-                if active { BONE } else { FAINT },
+                color,
             );
+            label.wrap = egui::text::TextWrapping::truncate_at_width(cell);
+            let p = ui.painter();
+            let galley = p.layout_job(label);
+            let label_top = pos2(knob.center().x - galley.size().x * 0.5, knob.bottom());
+            p.galley(label_top, galley, color);
             self.info(
                 &response,
                 "Send",

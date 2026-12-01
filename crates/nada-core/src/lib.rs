@@ -11,6 +11,7 @@ pub mod field_warp;
 mod history;
 pub mod library;
 pub mod live;
+pub mod live_memory;
 pub mod master;
 pub mod masters_play;
 pub mod measure;

@@ -491,6 +491,7 @@ impl Studio {
                         if ui.add(Keycap::selectable(self.sounds_open, "Klanken").accent(NEON)).clicked() {
                             self.toggle_sounds_drawer();
                         }
+                        self.bewaar_spel(ui);
                     });
                     return;
                 }
@@ -662,6 +663,7 @@ impl Studio {
                             {
                                 self.audio(AudioCommand::CaptureRemainder(4.0));
                             }
+                            self.bewaar_spel(ui);
                             let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
                             self.note_hover(&stillness, "Stillness", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
                             if stillness.clicked() {
@@ -672,6 +674,28 @@ impl Studio {
                 );
             },
         );
+    }
+
+    fn bewaar_spel(&mut self, ui: &mut Ui) {
+        let now_s = self.live_memory_now();
+        if !self.can_harvest_live_memory(now_s) {
+            return;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        let button = ui.add(
+            Keycap::new(strong("Bewaar spel", 12.).color(GOLD))
+                .primary()
+                .led(GOLD),
+        );
+        self.note_hover(
+            &button,
+            "Bewaar laatste spel (Shift+R)",
+            "Zet je laatst gespeelde vrije noten direct als clip op je spoor, ook zonder dat Opnemen aan stond.",
+            None,
+        );
+        if button.clicked() {
+            self.harvest_live_memory(now_s);
+        }
     }
 
     fn light_controls(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
@@ -2517,7 +2541,7 @@ fn record_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_ui::{TestUi, text_rect};
+    use crate::test_ui::{TestUi, text_rect, text_rects};
 
     #[test]
     fn arrangement_toolbar_fits_when_klanken_replaces_the_agent_drawer() {
@@ -2572,9 +2596,19 @@ mod tests {
         ui.open_empty_project();
         ui.studio.monitoring = true;
         ui.studio.position.dropouts = 3;
-        for pulse in [false, true] {
+        for (capture_ready, pulse) in [(false, false), (false, true), (true, false), (true, true)] {
+            if capture_ready && !pulse {
+                let now = ui.studio.live_memory_now();
+                ui.studio.live_memory.record_on(now - 0.4, 62, 0., 0.8);
+                ui.studio.live_memory.record_off(now - 0.2, 62);
+                ui.studio.live_memory.record_on(now - 0.15, 66, -13.7, 0.8);
+            }
             ui.studio.pulse = pulse;
             let frame = ui.draw(vec![]);
+            assert_eq!(
+                text_rects(&frame, "Bewaar spel").len(),
+                usize::from(capture_ready)
+            );
             let navigation = text_rect(&frame, "Klankbeeld");
             for name in ["Organism Keys", "Dag"] {
                 let rect = text_rect(&frame, name);
@@ -2604,6 +2638,7 @@ mod tests {
             ]
             .into_iter()
             .chain(pulse.then_some("BPM"))
+            .chain(capture_ready.then_some("Bewaar spel"))
             {
                 let rect = text_rect(&frame, name);
                 assert!(

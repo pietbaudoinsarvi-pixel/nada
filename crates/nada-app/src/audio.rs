@@ -36,6 +36,7 @@ pub enum AudioCommand {
     Key(u8, Option<f64>),
     Midi(u16, u8, Option<f64>),
     ComputerKey(u8, Option<f64>),
+    RememberPad(Pitch),
     OrganismKeys(bool),
     OrganismProject(Option<Arc<Document>>),
     ModWheel(u8),
@@ -92,6 +93,7 @@ pub enum Event {
     Position(Position),
     Visual(Box<VisualTelemetry>),
     Note(String, Pitch, Option<f64>, f64),
+    LiveNote(Instant, Pitch, Option<f32>),
     Light(std::path::PathBuf, f64),
     Devices(live::Devices, Vec<String>),
     InputChannels(Option<String>, Result<u16, String>),
@@ -381,6 +383,10 @@ impl Audio {
             AudioCommand::Key(pitch, value) => self.key(0, pitch, value, emit),
             AudioCommand::ComputerKey(pitch, value) => self.key(1, pitch, value, emit),
             AudioCommand::Midi(source, pitch, value) => self.key(source, pitch, value, emit),
+            // Pad hits share the event clock with live keys and MIDI. The pad is a one-shot.
+            AudioCommand::RememberPad(pitch) => {
+                emit(Event::LiveNote(Instant::now(), pitch, Some(0.8)))
+            }
             AudioCommand::OrganismKeys(enabled) => {
                 if self.organism != enabled {
                     self.release_keys(|source| source != 0, emit);
@@ -442,6 +448,10 @@ impl Audio {
             AudioCommand::Panic => {
                 if let Some(live) = &mut self.live {
                     live.panic()?;
+                }
+                let at = Instant::now();
+                for note in self.held.values() {
+                    emit(Event::LiveNote(at, note.pitch, None));
                 }
                 self.playing = false;
                 self.held.clear();
@@ -545,15 +555,16 @@ impl Audio {
                     cents: 0.,
                 })
             };
-            let pitch = match sound {
-                KeySound::Note(pitch) => pitch,
+            let (pitch, bridge) = match sound {
+                KeySound::Note(pitch) => (pitch, false),
                 KeySound::Bridge(left, right) => {
                     let pitch = if velocity < 0.5 { left } else { right };
-                    Self::contact(live, pitch, velocity, 0.035, true, false);
-                    return;
+                    (pitch, true)
                 }
             };
-            let track = if organism {
+            let track = if bridge {
+                None
+            } else if organism {
                 let playable = |name: &str| {
                     self.organism_project.as_ref().is_some_and(|doc| {
                         doc.project
@@ -577,19 +588,22 @@ impl Audio {
             } else {
                 self.selected.as_ref()
             };
-            if let Some(track) = track {
-                if live
-                    .note_on_tuned(track, pitch.note, pitch.cents, velocity)
-                    .is_err()
-                {
-                    return;
-                }
+            let played = track.filter(|track| {
+                live.note_on_tuned(track, pitch.note, pitch.cents, velocity)
+                    .is_ok()
+            });
+            if let Some(track) = played {
                 emit(Event::Note(track.clone(), pitch, value, beat));
-            } else if organism {
+            } else if bridge {
+                Self::contact(live, pitch, velocity, 0.035, true, false);
+            } else if organism && track.is_none() {
                 Self::contact(live, pitch, velocity, 0.09, false, false);
-            } else {
+            } else if source == 0 {
                 return;
             }
+            let started = Instant::now();
+            emit(Event::LiveNote(started, pitch, Some(velocity as f32)));
+            let organism = organism && !bridge && (played.is_some() || track.is_none());
             let mut overlap = false;
             if organism {
                 for (&(_, previous), held) in &mut self.held {
@@ -602,15 +616,16 @@ impl Audio {
             self.held.insert(
                 physical,
                 HeldNote {
-                    track: track.cloned(),
+                    track: played.cloned(),
                     pitch,
-                    started: Instant::now(),
+                    started,
                     velocity,
                     overlap,
                     organism,
                 },
             );
         } else if let Some(note) = self.held.remove(&physical) {
+            emit(Event::LiveNote(Instant::now(), note.pitch, None));
             if let Some(track) = note.track {
                 let held_for_pitch = || {
                     self.held.values().filter(|other| {
@@ -1064,6 +1079,80 @@ fn click(hz: f64, level: f64) -> Arc<[Frame]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_memory_events_follow_computer_keys_midi_and_pads_without_a_take() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let base = ui.open_empty_project();
+        let project = nada_core::Project::parse(
+            r#"
+order = ["fluit"]
+[tracks.fluit.instrument]
+kind = "bansuri"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 66-13.686286c 1 0.8"
+"#,
+        )
+        .unwrap();
+        let engine = Engine::prepare(&project, &base.dir, None).unwrap();
+        let (live, _output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            selected: Some("fluit".into()),
+            organism_project: Some(Arc::new(base.with_project(project))),
+            ..Audio::default()
+        };
+        let (commands, _) = mpsc::channel();
+        let (send, events) = mpsc::channel();
+        let emit = |event| send.send(event).unwrap();
+        let pad = Pitch {
+            note: 69,
+            cents: 1.955_000_9,
+        };
+        for command in [
+            AudioCommand::ComputerKey(60, Some(0.8)),
+            AudioCommand::ComputerKey(60, None),
+            AudioCommand::OrganismKeys(true),
+            AudioCommand::Midi(2, 60, Some(0.6)),
+            AudioCommand::Midi(2, 60, None),
+            AudioCommand::RememberPad(pad),
+        ] {
+            audio.command(command, &commands, &emit).unwrap();
+        }
+        assert!(audio.take.is_none());
+        let events: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::LiveNote(at, pitch, velocity) => Some((at, pitch, velocity)),
+                _ => None,
+            })
+            .collect();
+        assert!(events.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        let plain = Pitch {
+            note: 60,
+            cents: 0.,
+        };
+        let organism = Pitch {
+            note: 66,
+            cents: -13.686_286,
+        };
+        assert_eq!(
+            events
+                .iter()
+                .map(|&(_, pitch, velocity)| (pitch, velocity))
+                .collect::<Vec<_>>(),
+            [
+                (plain, Some(0.8)),
+                (plain, None),
+                (organism, Some(0.6)),
+                (organism, None),
+                (pad, Some(0.8))
+            ]
+        );
+    }
 
     #[test]
     fn a_loop_audition_opens_audio_before_any_project_is_loaded() {

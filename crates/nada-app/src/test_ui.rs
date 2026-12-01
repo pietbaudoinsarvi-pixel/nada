@@ -98,6 +98,151 @@ impl TestUi {
 }
 
 #[test]
+fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
+    let key_event = |key, modifiers, pressed| UiEvent::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    for (with_track, by_click) in [(true, true), (false, false)] {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        let dir = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-live-memory-test",
+        )
+        .unwrap();
+        let mut original = Project::default();
+        let track = if with_track {
+            let instrument = model::device("bansuri", &original.sounds);
+            model::add_track(&mut original, "fluit", Some(instrument))
+        } else {
+            "bamboefluit".into()
+        };
+        nada_core::new_project_from_text(&dir, &original.to_text().unwrap()).unwrap();
+        let (send, _audio) = mpsc::channel();
+        let mut worker = project_io::Worker::for_test(send);
+        let run = |worker: &mut project_io::Worker, ui: &mut TestUi, command| {
+            worker
+                .run(command, &|event| ui.replies.send(event).unwrap())
+                .unwrap();
+            ui.studio.poll(&ui.ctx);
+        };
+        run(&mut worker, &mut ui, Command::Open(dir.clone()));
+        ui.studio.cue = 2.75;
+        assert!(text_rects(&ui.draw(vec![]), "Bewaar spel").is_empty());
+
+        let epoch = Instant::now() - Duration::from_secs(2);
+        ui.studio.live_memory_epoch = epoch;
+        let cents = [-13.686_286, 1.955_000_9];
+        for (index, (pitch, cents)) in [66, 69].into_iter().zip(cents).enumerate() {
+            let at = epoch + Duration::from_millis(1000 + index as u64 * 400);
+            let pitch = organism_keys::Pitch { note: pitch, cents };
+            ui.audio_events
+                .send(AudioEvent::LiveNote(at, pitch, Some(0.8)))
+                .unwrap();
+            ui.audio_events
+                .send(AudioEvent::LiveNote(
+                    at + Duration::from_millis(250),
+                    pitch,
+                    None,
+                ))
+                .unwrap();
+        }
+        let frame = ui.draw(vec![]);
+        let button = text_rect(&frame, "Bewaar spel");
+        if by_click {
+            ui.click(button.center());
+        } else {
+            ui.studio.agent_nada.open = true;
+            ui.draw(vec![]);
+            let composer = egui::Id::unique("agent_nada_input");
+            ui.ctx.memory_mut(|memory| memory.request_focus(composer));
+            ui.draw(vec![]);
+            assert!(ui.ctx.text_edit_focused());
+            ui.draw(vec![key_event(Key::R, Modifiers::SHIFT, true)]);
+            assert_eq!(
+                ui.studio
+                    .live_memory
+                    .recent_note_count(ui.studio.live_memory_now()),
+                2
+            );
+            ui.draw(vec![key_event(Key::R, Modifiers::SHIFT, false)]);
+            ui.ctx.memory_mut(|memory| memory.surrender_focus(composer));
+            ui.draw(vec![key_event(Key::R, Modifiers::SHIFT, true)]);
+        }
+        assert_eq!(
+            ui.studio.status,
+            format!("Laatste spel (2 noten) bewaard op {track}")
+        );
+        assert!(ui.studio.take.is_none());
+        assert!(text_rects(&ui.draw(vec![]), "Bewaar spel").is_empty());
+        let mut edits = ui
+            .commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, Command::Edit(..)));
+        let edit = edits.next().expect("expected an edit");
+        assert!(edits.next().is_none());
+        run(&mut worker, &mut ui, edit);
+        let project = &ui.studio.doc.as_ref().unwrap().project;
+        let [Clip::Notes(clip)] = &project.tracks[&track].clips[..] else {
+            panic!("expected one saved note clip");
+        };
+        assert_eq!(clip.start_beats, 2.75);
+        let notes = nada_core::project::parse_tuned_notes(&clip.notes).unwrap();
+        assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [66, 69]);
+        assert_eq!(notes.iter().map(|n| n.cents).collect::<Vec<_>>(), cents);
+        assert_eq!(
+            project.tracks[&track].instrument.as_ref().unwrap().kind,
+            "bansuri"
+        );
+
+        ui.draw(vec![key_event(Key::Z, Modifiers::COMMAND, true)]);
+        let undo = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::Undo(false)))
+            .unwrap();
+        run(&mut worker, &mut ui, undo);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn mixer_readout_and_three_send_labels_fit_with_the_rack_open_at_1280() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let base = ui.open_empty_project();
+    let mut project = base.project.clone();
+    let instrument = model::device("bansuri", &project.sounds);
+    let track = model::add_track(&mut project, "bamboefluit", Some(instrument));
+    project.tracks.get_mut(&track).unwrap().gain_db = -11.;
+    for name in ["Echo", "Ruimte", "Glans"] {
+        project.returns.insert(name.into(), Default::default());
+        project.return_order.push(name.into());
+    }
+    ui.studio.doc = Some(Arc::new(base.with_project(project)));
+    ui.studio.select(Channel::Track(track), None);
+    ui.studio.view = View::Mixer;
+    ui.studio.editor = Editor::Devices;
+    ui.draw(vec![]);
+    let frame = ui.draw(vec![]);
+    for label in ["−11.0 dB", "Ruimte"] {
+        let visible = frame.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(text)
+                if text.galley.text() == label && !text.galley.elided
+                && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+                // Check the send label inside the first track, not the return strip's name.
+                && text.visual_bounding_rect().center().x < mixer::STRIP_WIDTH)
+        });
+        assert!(visible, "{label} is clipped");
+    }
+}
+
+#[test]
 fn studio_presets_pure_notes_rack_and_agent_share_project_state() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);

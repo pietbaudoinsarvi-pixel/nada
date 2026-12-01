@@ -512,6 +512,15 @@ impl Studio {
             self.notice("Stop de opname om de klank te beluisteren.");
             return;
         }
+        if let Preview::Note(pitch, cents) = preview
+            && self.doc.is_some()
+            && !self.start_requested
+        {
+            self.audio(AudioCommand::RememberPad(organism_keys::Pitch {
+                note: pitch,
+                cents,
+            }));
+        }
         if matches!(self.sound_lab.playing, Some(Preview::Note(..))) {
             self.release_audition(&AuditionOwner::SoundLab);
         }
@@ -2443,6 +2452,43 @@ mod tests {
         ui.studio.studio_sound_lab = true;
         ui.draw(vec![]);
         ui
+    }
+
+    #[test]
+    fn klanklab_keys_send_the_exact_pure_pad_pitches_to_live_memory() {
+        let mut ui = studio_lab();
+        let doc = ui.studio.doc.clone().unwrap();
+        let project = Project {
+            key: "D major".into(),
+            tuning: Some("22_shruti".into()),
+            ..doc.project.clone()
+        };
+        ui.studio.sound_lab.key.clone_from(&project.key);
+        let pads = lab_tone_pads(&project.key, &project);
+        ui.studio.doc = Some(Arc::new(doc.with_project(project)));
+        for (index, key) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ui.draw(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            let (note, cents) = pads[index];
+            assert!(ui.audio.try_iter().any(|command| {
+                matches!(command, AudioCommand::RememberPad(pitch) if (pitch.note, pitch.cents) == (note, cents))
+            }));
+        }
     }
 
     #[test]

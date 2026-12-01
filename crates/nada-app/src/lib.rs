@@ -49,6 +49,7 @@ use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuild
 use nada_agent::PendingChange;
 use nada_core::{
     Project,
+    live_memory::LiveMemory,
     nada_yoga::{AscentLevel, TuningSystem},
     project::{Clip, Note, NoteClip},
 };
@@ -264,6 +265,8 @@ struct Studio {
     last_hover_info: Option<info_view::HoverInfo>,
     pub organism_keys: bool,
     wheel_light: Option<(f64, Instant)>,
+    live_memory: LiveMemory,
+    live_memory_epoch: Instant,
     obsidian: obsidian_page::ObsidianState,
     voice_mic: voice_mic::VoiceMicState,
     agent_nada: agent_nada::AgentNada,
@@ -394,6 +397,8 @@ impl Studio {
             last_hover_info: None,
             organism_keys: false,
             wheel_light: None,
+            live_memory: LiveMemory::new(),
+            live_memory_epoch: Instant::now(),
             obsidian: obsidian_page::ObsidianState::default(),
             voice_mic: voice_mic::VoiceMicState::default(),
             agent_nada: agent_nada::AgentNada::default(),
@@ -462,6 +467,7 @@ impl Studio {
             self.guide.detour = None;
         }
         if reset {
+            self.reset_live_memory();
             self.start_requested = false;
             self.voice_document_reset();
             self.replace_audition_project();
@@ -826,6 +832,20 @@ impl Studio {
                 AudioEvent::Visual(visual) => self.visuals.ingest(*visual),
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
+                }
+                AudioEvent::LiveNote(at, pitch, value) => {
+                    if self.doc.is_some()
+                        && !self.start_requested
+                        && let Some(since) = at.checked_duration_since(self.live_memory_epoch)
+                    {
+                        let time_s = since.as_secs_f64();
+                        if let Some(velocity) = value {
+                            self.live_memory
+                                .record_on(time_s, pitch.note, pitch.cents, velocity);
+                        } else {
+                            self.live_memory.record_off(time_s, pitch.note);
+                        }
+                    }
                 }
                 AudioEvent::Light(dir, light) => {
                     if self.doc.as_ref().is_some_and(|doc| doc.dir == dir) {
@@ -3052,6 +3072,7 @@ impl Studio {
         let _ = self.file.send(command);
     }
     fn open_document(&mut self, path: PathBuf) {
+        self.reset_live_memory();
         self.finish_voice_mic();
         self.stop_all_auditions();
         self.send(Command::Open(path));
@@ -3061,6 +3082,7 @@ impl Studio {
         if self.start_requested {
             return;
         }
+        self.reset_live_memory();
         self.start_requested = true;
         self.finish_voice_mic();
         if self.audio_capture.is_some() || self.take.is_some() {
@@ -3409,6 +3431,78 @@ impl Studio {
         }
     }
 
+    fn reset_live_memory(&mut self) {
+        self.live_memory.clear();
+        self.live_memory_epoch = Instant::now();
+    }
+
+    fn live_memory_now(&self) -> f64 {
+        self.live_memory_epoch.elapsed().as_secs_f64()
+    }
+
+    fn can_harvest_live_memory(&self, now_s: f64) -> bool {
+        self.doc.is_some()
+            && !self.start_requested
+            && self.live_memory.recent_note_count(now_s) >= 2
+    }
+
+    fn harvest_live_memory(&mut self, now_s: f64) {
+        if !self.can_harvest_live_memory(now_s) {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        let mut project = doc.project.clone();
+        let start = if self.running {
+            self.position.beat
+        } else {
+            self.cue
+        };
+        let Some(phrase) = self.live_memory.harvest_last_phrase(
+            project.tempo_bpm,
+            bar_beats(&project),
+            start,
+            now_s,
+        ) else {
+            return;
+        };
+        let selected = match &self.track {
+            Some(Channel::Track(name)) => project
+                .tracks
+                .get(name)
+                .and_then(|track| track.instrument.as_ref())
+                .filter(|device| {
+                    device.kind != "drums"
+                        || nada_core::project::parse_tuned_notes(&phrase.clip.notes).is_ok_and(
+                            |notes| {
+                                notes
+                                    .iter()
+                                    .all(|note| device.pads.contains_key(&note.pitch.to_string()))
+                            },
+                        )
+                })
+                .map(|_| name.clone()),
+            _ => None,
+        };
+        let track_name = selected.unwrap_or_else(|| {
+            let instrument = model::device("bansuri", &project.sounds);
+            let name = model::add_track(&mut project, "bamboefluit", Some(instrument));
+            project.tracks.get_mut(&name).unwrap().shruti_follow = Some(0.);
+            name
+        });
+        let clips = &mut project.tracks.get_mut(&track_name).unwrap().clips;
+        let clip_index = clips.len();
+        clips.push(Clip::Notes(phrase.clip));
+        if let Err(error) = project.validate() {
+            self.error(format!("Spel bewaren lukt niet. {error}"));
+            return;
+        }
+        self.edit(&doc, project);
+        self.select(Channel::Track(track_name.clone()), Some(clip_index));
+        self.editor = Editor::Notes;
+        self.reset_live_memory();
+        self.notice(format!("{} bewaard op {}", phrase.summary_nl, track_name));
+    }
+
     fn finish_notes(&mut self) {
         let Some(mut take) = self.take.take() else {
             return;
@@ -3526,6 +3620,10 @@ impl Studio {
     }
 
     fn editor_keys(&self, ctx: &Context) -> bool {
+        self.workspace_keys(ctx) && !(self.main_mode == MainMode::Studio && self.studio_sound_lab)
+    }
+
+    fn workspace_keys(&self, ctx: &Context) -> bool {
         !self.text_owned_keys
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
@@ -3533,7 +3631,6 @@ impl Studio {
             && !self.agent_nada.focus
             && !self.agent_nada.masters_open
             && !self.songkits_open
-            && !(self.main_mode == MainMode::Studio && self.studio_sound_lab)
             && self.dialog.is_none()
             && self.export.is_none()
     }
@@ -3655,6 +3752,32 @@ impl Studio {
                 project.light = light;
                 self.edit(&doc, project);
             }
+        }
+    }
+
+    fn live_memory_shortcut(&mut self, ctx: &Context) {
+        if self.workspace_keys(ctx)
+            && ctx.input_mut(|input| {
+                let mut pressed = false;
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: Key::R,
+                        pressed: true,
+                        repeat,
+                        modifiers: Modifiers::SHIFT,
+                        ..
+                    } = event
+                    {
+                        pressed |= !repeat;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                pressed
+            })
+        {
+            self.harvest_live_memory(self.live_memory_now());
         }
     }
 
@@ -3994,6 +4117,7 @@ impl eframe::App for Studio {
         self.settle_light(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
+        self.live_memory_shortcut(&ctx);
         if self.agent_nada.busy() {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.agent_nada.open && nada_agent::agy_is_warming() {
@@ -4114,8 +4238,8 @@ impl eframe::App for Studio {
                 return;
             }
             let rack = self.editor == Editor::Devices;
-            let mixer_proof = self.view == View::Mixer && self.pending_change.is_some();
-            let (min_editor, max_editor) = if mixer_proof {
+            let mixer = self.view == View::Mixer;
+            let (min_editor, max_editor) = if mixer {
                 let min_editor = 148.;
                 let console = timeline::STUDIO_VIEW_HEADER_HEIGHT
                     + mixer::compact_console_height(&doc.project);
@@ -4142,8 +4266,13 @@ impl eframe::App for Studio {
             } else {
                 "editor"
             };
-            let editor = if mixer_proof {
-                Panel::bottom((editor_id, "mixer_proef"))
+            let editor = if mixer {
+                let context = if self.pending_change.is_some() {
+                    "mixer_proef"
+                } else {
+                    "mixer"
+                };
+                Panel::bottom((editor_id, context))
             } else {
                 Panel::bottom(editor_id)
             }

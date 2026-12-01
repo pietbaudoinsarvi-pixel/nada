@@ -23,7 +23,7 @@ enum Grid {
 
 impl Grid {
     const CHOICES: [(Self, &'static str); 6] = [
-        (Self::Free, "Free"),
+        (Self::Free, "Vrij"),
         (Self::Quarter, "1/4"),
         (Self::Eighth, "1/8"),
         (Self::Sixteenth, "1/16"),
@@ -559,15 +559,15 @@ impl Studio {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
-                if action(ui, "Select", !self.draw_tool)
-                    .on_hover_text("Select · 1")
+                if action(ui, "Kies", !self.draw_tool)
+                    .on_hover_text("Kies noten · 1")
                     .clicked()
                 {
                     self.draw_tool = false;
                     self.piano_focus = true;
                 }
-                if action(ui, "Draw", self.draw_tool)
-                    .on_hover_text("Draw · 2")
+                if action(ui, "Teken", self.draw_tool)
+                    .on_hover_text("Teken noten · 2")
                     .clicked()
                 {
                     self.draw_tool = true;
@@ -575,8 +575,8 @@ impl Studio {
                 }
                 if !drums
                     && ui
-                        .add(Keycap::selectable(self.piano.guide, "Guide"))
-                        .on_hover_text("Show the keyboard and pitch guide")
+                        .add(Keycap::selectable(self.piano.guide, "Toetsen"))
+                        .on_hover_text("Toon het klavier en de toonhoogtelijnen")
                         .clicked()
                 {
                     self.piano.guide = !self.piano.guide;
@@ -601,7 +601,7 @@ impl Studio {
                         }
                     })
                     .response
-                    .on_hover_text("Timing grid · Alt bypasses snap · Alt-drag a note up or down to bend it in cents");
+                    .on_hover_text("Tijdraster · Houd Alt vast om los van het raster te slepen. Sleep een noot met Alt omhoog of omlaag om haar fijn te stemmen.");
                 quantise = ui
                     .add_enabled(
                         editable
@@ -609,23 +609,23 @@ impl Studio {
                             && self.piano.grid.step().is_some(),
                         Keycap::new("Zet op de tel"),
                     )
-                    .on_hover_text("Snap selected starts to the chosen grid")
-                    .on_disabled_hover_text("Select notes and a timing grid to quantise")
+                    .on_hover_text("Schuif het begin van de gekozen noten naar de dichtstbijzijnde rasterlijn")
+                    .on_disabled_hover_text("Kies noten en een tijdraster om ze op de tel te zetten")
                     .clicked();
                 if !drums {
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
                         self.reine_klank_switch(ui, doc);
                     });
                     let key = doc.project.key_at(clip.start_beats);
-                    constrain = action(ui, "In key", self.pitch_constraint)
-                        .on_hover_text("Keep new or moved notes in the section key")
+                    constrain = action(ui, "In toon", self.pitch_constraint)
+                        .on_hover_text("Houd nieuwe en verplaatste noten binnen de toonsoort van dit deel")
                         .clicked();
                     if !key.is_empty() {
                         ui.label(small(key));
                     }
                 }
                 if clip.loop_beats.is_some() {
-                    ui.label(small("Loop pattern"));
+                    ui.label(small("Looppatroon"));
                 }
             });
         });
@@ -821,7 +821,7 @@ impl Studio {
         p.text(
             pos2(roll.keys.left() + 10., roll.velocity.center().y),
             Align2::LEFT_CENTER,
-            "Velocity",
+            "Aanslag",
             FontId::proportional(11.),
             MUTED,
         );
