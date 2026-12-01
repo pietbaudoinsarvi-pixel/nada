@@ -36,6 +36,7 @@ nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
 nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
+nada compass <dir>
 nada balance <dir>
 nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]
 nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
@@ -504,9 +505,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
             }
         }
-        "new" | "check" | "render" | "play" | "measure" | "balance" | "room" | "arrange"
-        | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field" | "rig"
-        | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
+        "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
+        | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field"
+        | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
         | "shruti" | "tanpura" | "sadhana" => {}
         _ => return Err(USAGE.into()),
     }
@@ -1177,6 +1178,20 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             Ok(())
         }
         "measure" => measure::report(&Session::open(&dir)?),
+        "compass" => {
+            let project = nada_core::load(&dir)?;
+            let report = nada_core::listening_compass::inspect_compass(&project);
+            println!("{}", report.headline_nl);
+            for hint in report.hints {
+                println!(
+                    "\n{}\n  {}\n  Probeer: {}",
+                    hint.title_nl,
+                    hint.reason_nl,
+                    hint.action.button_nl()
+                );
+            }
+            Ok(())
+        }
         "balance" => {
             use nada_core::{
                 Project,

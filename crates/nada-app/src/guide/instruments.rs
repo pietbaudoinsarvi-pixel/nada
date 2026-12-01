@@ -43,7 +43,12 @@ impl Default for Duet {
 }
 
 impl Studio {
-    pub(super) fn guide_resonantieboog(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+    pub(super) fn guide_resonantieboog(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        compass_has_hints: bool,
+    ) {
         let active = crate::project_ascent(&doc.project);
         let mut selected = None;
         theme::titanium_panel(ui, |ui| {
@@ -59,6 +64,7 @@ impl Studio {
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
                         self.reine_klank_switch(ui, doc);
                     });
+                    self.guide_compass_key(ui, compass_has_hints);
                 });
             });
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::hover());
@@ -235,21 +241,7 @@ impl Studio {
         candidate: Project,
         beat: f64,
     ) -> Result<(), String> {
-        if candidate == doc.project {
-            return Ok(());
-        }
-        let proposed_text = crate::project_io::edited_text(doc, &candidate)?;
-        self.install_master_change(
-            Box::new(PendingChange {
-                dir: doc.dir.clone(),
-                original_text: doc.text.clone(),
-                diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
-                proposed_text,
-                generated_files: vec![],
-                wrote_full_project: false,
-            }),
-            beat,
-        )
+        self.stage_project_proef(doc, candidate, beat, self.guide.active_module.clone(), None)
     }
 
     pub(crate) fn install_master_change(
@@ -257,21 +249,7 @@ impl Studio {
         change: Box<PendingChange>,
         beat: f64,
     ) -> Result<(), String> {
-        if self.pending_change.is_some() || self.pending || self.voice_mic.busy() {
-            change.discard();
-            return Err("Rond je huidige opname of proef af en probeer opnieuw.".into());
-        }
-        if self
-            .doc
-            .as_ref()
-            .is_none_or(|doc| doc.dir != change.dir || doc.text != change.original_text)
-        {
-            change.discard();
-            return Err("Je stuk is intussen gewijzigd. Probeer opnieuw.".into());
-        }
-        self.pending_change = Some(change);
-        self.start_proef(beat, self.guide.active_module.clone(), None);
-        Ok(())
+        self.install_project_proef(change, beat, self.guide.active_module.clone(), None)
     }
 
     pub(super) fn guide_herkleur(&mut self, ui: &mut Ui, doc: &Arc<Document>, key: &str) {

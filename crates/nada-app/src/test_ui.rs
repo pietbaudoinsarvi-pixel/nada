@@ -399,6 +399,114 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
     }
 }
 
+const COMPASS_FLUTE: &str = r#"
+tempo_bpm = 92
+key = "D minor"
+order = ["bamboefluit"]
+[tracks.bamboefluit]
+gain_db = -6
+instrument = { kind = "bansuri" }
+[[tracks.bamboefluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 8
+notes = "0 D4 1.8 0.76\n2 F4 1.8 0.78\n4 A4 2.0 0.80\n6 G4 1.8 0.74"
+"#;
+
+#[test]
+fn guide_compass_auditions_a_flute_hint_before_advancing() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let dir = nada_core::export::create_exclusive_staging_dir(
+        &std::env::temp_dir(),
+        "nada-guide-compass-test",
+    )
+    .unwrap();
+    nada_core::new_project_from_text(&dir, COMPASS_FLUTE).unwrap();
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let base = ui.open_empty_project();
+    let project = Project::parse(COMPASS_FLUTE).unwrap();
+    let mut flute = base.with_committed(COMPASS_FLUTE.into(), project);
+    flute.dir.clone_from(&dir);
+    ui.studio.doc = Some(Arc::new(flute));
+    ui.studio.switch_main_mode(MainMode::Guide);
+
+    let heading = "Luisterkompas · Wat helpt je stuk nu het meest?";
+    let frame = ui.draw(vec![]);
+    let key = text_rect(&frame, "Kompas");
+    for neighbor in ["Reine klank", "Grondtoon"] {
+        assert!(
+            key.y_range()
+                .intersects(text_rect(&frame, neighbor).y_range())
+        );
+    }
+    assert!(text_rects(&frame, heading).is_empty());
+    ui.studio.info_view = true;
+    ui.draw(vec![UiEvent::PointerMoved(key.center())]);
+    let hover = ui.studio.hover_info.as_ref().unwrap();
+    assert_eq!(hover.title, "Luisterkompas");
+    assert_eq!(
+        hover.body,
+        "Luistert zonder cloud naar je stuk en geeft hoogstens drie directe vervolgstappen via PROEF."
+    );
+    ui.studio.info_view = false;
+    ui.click(key.center());
+    let frame = ui.draw(vec![]);
+    assert!(text_rect(&frame, heading).top() > text_rect(&frame, "Resonantie-boog").bottom());
+    for title in [
+        "Warme grond onder je stuk",
+        "Laat intervallen stil inklappen",
+        "Van lus naar heel stuk",
+    ] {
+        text_rect(&frame, title);
+    }
+
+    ui.click(text_rect(&frame, "Leg grondtoon onder").center());
+    let pending = ui.studio.pending_change.as_ref().expect("compass PROEF");
+    assert_eq!(pending.original_text, COMPASS_FLUTE);
+    assert_eq!(pending.diff.tracks_added, ["grondtoon"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), COMPASS_FLUTE);
+    let proposed = pending.proposed_text.clone();
+    Project::parse(&proposed).unwrap();
+    assert!(ui.studio.hear_after);
+    assert!(ui.commands.try_iter().any(|command| {
+        matches!(command, Command::ListenChange(Some(text), 0.) if text == proposed)
+    }));
+    assert!(!ui.studio.can_keep_proef());
+
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "PROEF");
+    text_rect(&frame, "Warme grondtoon (grondtoon) onder je stuk gelegd.");
+    ui.click(text_rect(&frame, "Zet Reine klank aan").center());
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        proposed
+    );
+    ui.click(text_rect(&frame, "Voor").center());
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|command| { matches!(command, Command::ListenChange(None, 0.)) })
+    );
+    assert!(ui.studio.can_keep_proef());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Na").center());
+    assert!(ui.studio.hear_after);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Zet in mijn stuk").center());
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposed);
+
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "Leg grondtoon onder").is_empty());
+    text_rect(&frame, "Zet Reine klank aan");
+    text_rect(&frame, "Zet in één ruimte");
+    ui.click(text_rect(&frame, "Kompas").center());
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, heading).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const KAMERBAND_TRIO: &str = r#"
 tempo_bpm = 94
 key = "D minor"

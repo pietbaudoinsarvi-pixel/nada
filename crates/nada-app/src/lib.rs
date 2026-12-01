@@ -49,6 +49,7 @@ use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuild
 use nada_agent::PendingChange;
 use nada_core::{
     Project,
+    listening_compass::{CompassAction, apply_compass_action},
     live_memory::LiveMemory,
     moments::{MomentBank, MomentSlot},
     nada_yoga::{AscentLevel, TuningSystem},
@@ -186,6 +187,11 @@ struct MasterJob {
     finish: bool,
 }
 
+struct CompassJob {
+    base: Arc<Document>,
+    reply: Receiver<Result<(Project, String), String>>,
+}
+
 struct PostLoadActions {
     tag: u64,
     carried_draft: Option<Box<PendingChange>>,
@@ -283,6 +289,7 @@ struct Studio {
     pending_exports_after_master:
         VecDeque<(dialogs::ExportSettings, Option<std::ops::Range<f64>>, bool)>,
     master_job: Option<MasterJob>,
+    compass_job: Option<CompassJob>,
     pulse: bool,
     metronome: bool,
     sent_metronome: Option<Option<f64>>,
@@ -415,6 +422,7 @@ impl Studio {
             export_job: None,
             pending_exports_after_master: VecDeque::new(),
             master_job: None,
+            compass_job: None,
             pulse: false,
             metronome: false,
             sent_metronome: None,
@@ -542,6 +550,7 @@ impl Studio {
             self.field = field::FieldState::default();
             self.pending_exports_after_master.clear();
             self.master_job = None;
+            self.compass_job = None;
             self.show_tide = false;
             self.guide = guide::GuideState::default();
             self.songkits_open = false;
@@ -934,6 +943,7 @@ impl Studio {
         self.poll_stage();
         self.poll_export(ctx);
         self.poll_agent_nada(ctx);
+        self.poll_compass();
         let master_wait_for_io = self
             .master_job
             .as_ref()
@@ -2808,7 +2818,7 @@ impl Studio {
         self.notice(format!("{name} staat klaar in PROEF."));
     }
 
-    fn can_offer_kamerband(&self) -> bool {
+    fn can_start_local_proef(&self) -> bool {
         self.pending_change.is_none()
             && !self.pending
             && !self.queued
@@ -2816,6 +2826,10 @@ impl Studio {
             && self.take.is_none()
             && self.audio_capture.is_none()
             && !self.voice_mic.busy()
+    }
+
+    fn can_offer_kamerband(&self) -> bool {
+        self.can_start_local_proef()
     }
 
     fn offer_kamerband(&mut self, ctx: &Context, feel: RoomFeel) {
@@ -2826,6 +2840,136 @@ impl Studio {
             };
             self.apply_studio_actions_inner(ctx, &[action], None);
         }
+    }
+
+    fn can_offer_compass(&self) -> bool {
+        self.compass_job.is_none() && self.can_start_local_proef()
+    }
+
+    fn offer_compass(&mut self, ctx: &Context, doc: &Arc<Document>, action: CompassAction) {
+        if !self.can_offer_compass() {
+            return;
+        }
+        let mut next = doc.project.clone();
+        let dir = doc.dir.clone();
+        let apply = move || {
+            let summary = apply_compass_action(&mut next, &dir, action)?;
+            Ok((next, summary))
+        };
+        if matches!(
+            action,
+            CompassAction::BalanceMix | CompassAction::FinishForSharing
+        ) {
+            // These actions render audio for measurement. Keep the controls responsive.
+            let (send, reply) = std::sync::mpsc::channel();
+            self.compass_job = Some(CompassJob {
+                base: doc.clone(),
+                reply,
+            });
+            self.notice("Luisterkompas beluistert je mix…");
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(apply());
+                ctx.request_repaint();
+            });
+        } else {
+            self.finish_compass(doc, apply());
+        }
+    }
+
+    fn poll_compass(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(job) = &self.compass_job else {
+            return;
+        };
+        let result = match job.reply.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err("Luisterkompas kon je mix niet beluisteren.".into())
+            }
+        };
+        let base = job.base.clone();
+        self.compass_job = None;
+        self.finish_compass(&base, result);
+    }
+
+    fn finish_compass(&mut self, base: &Arc<Document>, result: Result<(Project, String), String>) {
+        let staged = result.and_then(|(next, text)| {
+            if !self.can_start_local_proef() {
+                return Err("Rond je huidige opname of proef af en probeer opnieuw.".into());
+            }
+            if next == base.project {
+                self.notice(text);
+                return Ok(());
+            }
+            self.stage_project_proef(
+                base,
+                next,
+                0.,
+                None,
+                Some(guide::ProefSummary {
+                    title: "Luisterkompas",
+                    text,
+                }),
+            )?;
+            self.notice("Luisterkompas staat klaar in PROEF.");
+            Ok(())
+        });
+        if let Err(error) = staged {
+            self.error(error);
+        }
+    }
+
+    fn stage_project_proef(
+        &mut self,
+        doc: &Document,
+        candidate: Project,
+        beat: f64,
+        module: Option<nada_agent::GuideModule>,
+        summary: Option<guide::ProefSummary>,
+    ) -> Result<(), String> {
+        if candidate == doc.project {
+            return Ok(());
+        }
+        let proposed_text = project_io::edited_text(doc, &candidate)?;
+        self.install_project_proef(
+            Box::new(PendingChange {
+                dir: doc.dir.clone(),
+                original_text: doc.text.clone(),
+                diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+                proposed_text,
+                generated_files: vec![],
+                wrote_full_project: false,
+            }),
+            beat,
+            module,
+            summary,
+        )
+    }
+
+    fn install_project_proef(
+        &mut self,
+        change: Box<PendingChange>,
+        beat: f64,
+        module: Option<nada_agent::GuideModule>,
+        summary: Option<guide::ProefSummary>,
+    ) -> Result<(), String> {
+        if self.pending_change.is_some() || self.pending || self.voice_mic.busy() {
+            change.discard();
+            return Err("Rond je huidige opname of proef af en probeer opnieuw.".into());
+        }
+        if self
+            .doc
+            .as_ref()
+            .is_none_or(|doc| doc.dir != change.dir || doc.text != change.original_text)
+        {
+            change.discard();
+            return Err("Je stuk is intussen gewijzigd. Probeer opnieuw.".into());
+        }
+        self.pending_change = Some(change);
+        self.start_proef(beat, module, summary);
+        Ok(())
     }
 
     fn start_proef(
@@ -3138,6 +3282,7 @@ impl Studio {
         let _ = self.file.send(command);
     }
     fn open_document(&mut self, path: PathBuf) {
+        self.compass_job = None;
         self.reset_live_memory();
         self.finish_voice_mic();
         self.stop_all_auditions();
@@ -3357,6 +3502,7 @@ impl Studio {
         }
     }
     fn panic_silence(&mut self) {
+        self.compass_job = None;
         self.running = false;
         self.cancel_gestures();
         self.cancel_start_sketch();

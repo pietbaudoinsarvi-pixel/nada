@@ -4,6 +4,7 @@ use egui::pos2;
 use nada_agent::GuideModule;
 use nada_core::{
     GuidePlan, PartRole, PlanStep, PlanWorkform,
+    listening_compass::{CompassReport, inspect_compass},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, SoundCraftSpec,
         build_crafted_track,
@@ -198,7 +199,11 @@ impl Studio {
 
     pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
         self.guide_header(ui, doc);
-        self.guide_resonantieboog(ui, doc);
+        let compass = inspect_compass(&doc.project);
+        self.guide_resonantieboog(ui, doc, !compass.hints.is_empty());
+        if self.guide.compass_open {
+            self.guide_compass_card(ui, doc, &compass);
+        }
         let preview = self.pending_change.is_some();
         let compact = (self.guide.active_module.is_some() || self.guide.detour.is_some())
             && self.guide_composer_compact(ui);
@@ -308,6 +313,71 @@ impl Studio {
             }
         });
         dock.response.rect.top()
+    }
+
+    pub(super) fn guide_compass_key(&mut self, ui: &mut Ui, has_hints: bool) {
+        const HELP: &str = "Luistert zonder cloud naar je stuk en geeft hoogstens drie directe vervolgstappen via PROEF.";
+        let key = ui.add(
+            Keycap::selectable(self.guide.compass_open, "Kompas")
+                .small()
+                .accent(GOLD)
+                .corner_light(has_hints.then_some(GOLD)),
+        );
+        self.note_hover(&key, "Luisterkompas", HELP, None);
+        if key.clicked() {
+            self.guide.compass_open = !self.guide.compass_open;
+        }
+        if !self.info_view {
+            key.on_hover_text(HELP);
+        }
+    }
+
+    fn guide_compass_card(&mut self, ui: &mut Ui, doc: &Arc<Document>, report: &CompassReport) {
+        let available = self.can_offer_compass();
+        theme::titanium_panel(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.label(strong(
+                "Luisterkompas · Wat helpt je stuk nu het meest?",
+                14.,
+            ));
+            if report.hints.is_empty() {
+                ui.label(small(&report.headline_nl));
+            }
+            let width = ui.available_width();
+            let title_width = (width * 0.21).min(240.);
+            let button_width = 154.;
+            let reason_width =
+                (width - title_width - button_width - 2. * ui.spacing().item_spacing.x).max(0.);
+            let text_cell = |ui: &mut Ui, width, text| {
+                ui.allocate_ui_with_layout(
+                    vec2(width, 25.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(width);
+                        ui.add(egui::Label::new(text).wrap());
+                    },
+                );
+            };
+            for hint in &report.hints {
+                ui.horizontal(|ui| {
+                    text_cell(ui, title_width, strong(&hint.title_nl, 13.).color(BONE));
+                    text_cell(ui, reason_width, small(&hint.reason_nl));
+                    if ui
+                        .add_enabled(
+                            available,
+                            Keycap::new(hint.action.button_nl())
+                                .small()
+                                .primary()
+                                .accent(GOLD)
+                                .min_size(vec2(button_width, 25.)),
+                        )
+                        .clicked()
+                    {
+                        self.offer_compass(ui.ctx(), doc, hint.action);
+                    }
+                });
+            }
+        });
     }
 
     fn guide_header(&mut self, ui: &mut Ui, doc: &Arc<Document>) {

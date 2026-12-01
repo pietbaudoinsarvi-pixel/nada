@@ -83,6 +83,7 @@ pub struct GuideState {
     lab_needs_open: bool,
     module_completed: bool,
     module_editor: conversation::ModuleEditor,
+    compass_open: bool,
     pub(crate) voice_sound: Option<String>,
     pub(crate) proef: Option<GuideProef>,
     vormboog: VormBoog,
@@ -687,6 +688,7 @@ impl Studio {
         if mode == self.main_mode {
             return;
         }
+        self.compass_job = None;
         self.finish_voice_mic();
         self.stop_all_auditions();
         if self.doc.is_none() {
