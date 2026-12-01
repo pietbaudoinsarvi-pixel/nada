@@ -314,7 +314,7 @@ impl Studio {
         let mut controls = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing = vec2(5., 0.);
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 26.),
+                vec2(ui.available_width(), 31.),
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     for workform in MODULES.into_iter().rev() {

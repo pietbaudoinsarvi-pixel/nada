@@ -50,6 +50,7 @@ use nada_agent::PendingChange;
 use nada_core::{
     Project,
     live_memory::LiveMemory,
+    moments::{MomentBank, MomentSlot},
     nada_yoga::{AscentLevel, TuningSystem},
     project::{Clip, Note, NoteClip},
     room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
@@ -209,6 +210,7 @@ enum MainMode {
 
 struct Studio {
     doc: Option<Arc<Document>>,
+    moments: MomentBank,
     file: Sender<Command>,
     incoming: Receiver<Event>,
     audio: Sender<AudioCommand>,
@@ -341,6 +343,7 @@ impl Studio {
     ) -> Self {
         Self {
             doc: None,
+            moments: MomentBank::default(),
             file,
             incoming,
             audio,
@@ -468,6 +471,7 @@ impl Studio {
             self.guide.detour = None;
         }
         if reset {
+            self.moments = MomentBank::load(&doc.dir);
             self.reset_live_memory();
             self.start_requested = false;
             self.voice_document_reset();
@@ -647,6 +651,9 @@ impl Studio {
         if let Some(project) = queued {
             self.edit(&doc, project);
         }
+        if !self.pending {
+            self.sync_moment_selection();
+        }
         if self.pending_change.is_some() && self.hear_after {
             self.hear_change(true);
         }
@@ -781,6 +788,7 @@ impl Studio {
                     self.guide.crafter.keep = None;
                     self.error(text);
                     self.doc = self.saved.clone();
+                    self.sync_moment_selection();
                     self.queued = false;
                     if self.pending_refreshes > 0 {
                         self.pending_refreshes -= 1;
@@ -3136,6 +3144,62 @@ impl Studio {
         self.send(Command::Open(path));
     }
 
+    fn capture_moment(&mut self, slot: MomentSlot) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        // While an edit is saving, the on-screen project can be ahead of its committed text.
+        let committed = self.pending.then(|| Project::parse(&doc.text)).transpose();
+        match committed.and_then(|project| {
+            self.moments.capture(
+                slot,
+                project.as_ref().unwrap_or(&doc.project),
+                Some(&doc.dir),
+                None,
+            )
+        }) {
+            Ok(entry) => self.notice(format!("{} vastgelegd", entry.summary_nl())),
+            Err(error) => self.error(error),
+        }
+    }
+
+    fn recall_moment(&mut self, slot: MomentSlot) {
+        let Some(doc) = self.doc.clone() else {
+            return;
+        };
+        match self.moments.recall(slot) {
+            Ok(project) => {
+                self.replace_audition_project();
+                self.hear_after = false;
+                if project.plan != doc.project.plan {
+                    self.guide.selected_step = None;
+                    self.guide.detour = None;
+                }
+                self.edit(&doc, project);
+                self.notice(format!("Moment {} geladen", slot.label()));
+            }
+            Err(error) => self.error(error),
+        }
+    }
+
+    fn clear_moment(&mut self, slot: MomentSlot) {
+        if let Some(doc) = &self.doc {
+            self.moments.clear(slot, Some(&doc.dir));
+            self.notice(format!("Moment {} gewist", slot.label()));
+        }
+    }
+
+    fn sync_moment_selection(&mut self) {
+        if let Some(entry) = self.moments.active.and_then(|slot| self.moments.get(slot))
+            && self
+                .doc
+                .as_ref()
+                .is_none_or(|doc| doc.project.to_text().is_ok_and(|text| text != entry.toml))
+        {
+            self.moments.active = None;
+        }
+    }
+
     fn return_to_start(&mut self, ctx: &Context) {
         if self.start_requested {
             return;
@@ -3175,6 +3239,7 @@ impl Studio {
         self.clip = None;
         self.send_selected_track();
         self.doc = None;
+        self.moments = MomentBank::default();
         self.saved = None;
         self.position = Position::default();
         self.audio(AudioCommand::OrganismProject(None));

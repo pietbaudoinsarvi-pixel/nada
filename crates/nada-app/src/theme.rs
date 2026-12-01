@@ -452,6 +452,7 @@ pub(crate) struct Keycap<'a> {
     compact: bool,
     keyboard: Option<(bool, bool)>,
     corner_hint: Option<String>,
+    corner_light: Option<Color32>,
     align: egui::Align2,
     min_size: Vec2,
 }
@@ -471,6 +472,7 @@ impl<'a> Keycap<'a> {
             compact: false,
             keyboard: None,
             corner_hint: None,
+            corner_light: None,
             align: egui::Align2::CENTER_CENTER,
             min_size: Vec2::ZERO,
         }
@@ -512,6 +514,11 @@ impl<'a> Keycap<'a> {
 
     pub(crate) fn corner_hint(mut self, text: String) -> Self {
         self.corner_hint = Some(text);
+        self
+    }
+
+    pub(crate) fn corner_light(mut self, light: Option<Color32>) -> Self {
+        self.corner_light = light;
         self
     }
 
@@ -637,6 +644,13 @@ impl<'a> Keycap<'a> {
                 egui::FontId::monospace(10.),
                 MUTED,
             );
+        }
+        if let Some(light) = self.corner_light {
+            let lens = face.right_top() + vec2(-4.7, 5.);
+            let p = ui.painter();
+            p.circle_filled(lens, 2.45, OBSIDIAN);
+            p.circle_filled(lens, 2.9, light.gamma_multiply(0.18));
+            p.circle_filled(lens, 1.45, light);
         }
         if let Some(level) = self.mic_level {
             let lower = face.left_bottom() + vec2(4., -4.);
@@ -794,6 +808,27 @@ pub(crate) fn titanium_strip<R>(
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     titanium_surface(ui, 2, contents)
+}
+
+pub(crate) fn titanium_key_strip(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let size = vec2(186., 30.);
+    let frame = Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1., SOFT_LINE))
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(7, 3));
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(size);
+            brushed_frame(ui, frame, 0.66, false, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 5.;
+                contents(ui);
+            });
+        },
+    );
 }
 
 fn titanium_surface<R>(

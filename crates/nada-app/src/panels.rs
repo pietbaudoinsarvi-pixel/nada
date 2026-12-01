@@ -223,6 +223,61 @@ fn provider_text(provider: SoundProvider) -> &'static str {
 }
 
 impl Studio {
+    pub(crate) fn moments_strip(&mut self, ui: &mut Ui) {
+        titanium_key_strip(ui, |ui| {
+            ui.label(strong("Momenten", 11.).color(MUTED));
+            ui.add_space(3.);
+            for slot in MomentSlot::ALL {
+                let entry = self.moments.get(slot);
+                let filled = entry.is_some();
+                let (title, help) = match entry {
+                    Some(entry) => (
+                        entry.summary_nl(),
+                        "Klik om direct live te laden · Shift+klik om te overschrijven",
+                    ),
+                    None => (
+                        format!("Moment {} (leeg)", slot.label()),
+                        "Klik om je hele stuk zoals het nu is vast te leggen.",
+                    ),
+                };
+                let key = ui.add(
+                    Keycap::selectable(
+                        self.moments.active == Some(slot),
+                        strong(slot.label(), 11.),
+                    )
+                    .small()
+                    .min_size(vec2(24., 22.))
+                    .corner_radius(3)
+                    .accent(NEON)
+                    .corner_light(filled.then_some(GOLD)),
+                );
+                self.note_hover(&key, &title, help, None);
+                if filled {
+                    key.context_menu(|ui| {
+                        if ui.add(Keycap::new("Overschrijf moment").left()).clicked() {
+                            self.capture_moment(slot);
+                            ui.close();
+                        }
+                        if ui.add(Keycap::new("Wis moment").left()).clicked() {
+                            self.clear_moment(slot);
+                            ui.close();
+                        }
+                    });
+                }
+                if key.clicked() {
+                    if filled && !ui.input(|i| i.modifiers.shift) {
+                        self.recall_moment(slot);
+                    } else {
+                        self.capture_moment(slot);
+                    }
+                }
+                if !self.info_view {
+                    key.on_hover_text(format!("{title} · {help}"));
+                }
+            }
+        });
+    }
+
     pub(crate) fn mix_breath_keycap(&mut self, ui: &mut Ui, label: &str) {
         const EXPLANATION: &str = "Maakt subtiel ruimte in het warme laag en zet dubbele begeleiding licht uit elkaar, met veilige piekruimte. Je hoort eerst Voor en Na in PROEF.";
         let enabled = self.pending_change.is_none()
@@ -304,6 +359,14 @@ impl Studio {
                     self.send(Command::SavePreferences(self.prefs.clone()));
                 }
                 self.light_controls(ui, &doc);
+                if matches!(
+                    self.main_mode,
+                    MainMode::Studio | MainMode::Guide | MainMode::Kweek
+                ) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.moments_strip(ui);
+                    });
+                }
             }
         });
     }

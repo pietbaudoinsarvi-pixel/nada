@@ -85,16 +85,204 @@ impl TestUi {
     }
 
     pub fn click(&mut self, pos: Pos2) -> FullOutput {
-        let button = |pressed| UiEvent::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        self.draw(vec![UiEvent::PointerMoved(pos)]);
-        self.draw(vec![button(true)]);
-        self.draw(vec![button(false)])
+        self.click_with(pos, PointerButton::Primary, Modifiers::NONE)
     }
+
+    fn click_with(&mut self, pos: Pos2, button: PointerButton, modifiers: Modifiers) -> FullOutput {
+        let event = |pressed| UiEvent::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        self.draw(vec![
+            UiEvent::ModifiersChanged(modifiers),
+            UiEvent::PointerMoved(pos),
+        ]);
+        self.draw(vec![event(true)]);
+        let frame = self.draw(vec![event(false)]);
+        if modifiers.any() {
+            self.draw(vec![UiEvent::ModifiersChanged(Modifiers::NONE)]);
+        }
+        frame
+    }
+}
+
+fn moment_test_studio() -> (TestUi, project_io::Worker, PathBuf) {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let dir = nada_core::export::create_exclusive_staging_dir(
+        &std::env::temp_dir(),
+        "nada-app-moments-test",
+    )
+    .unwrap();
+    let project = Project {
+        tempo_bpm: 92.,
+        key: "D minor".into(),
+        ..Project::default()
+    };
+    nada_core::new_project_from_text(&dir, &project.to_text().unwrap()).unwrap();
+    let mut worker = project_io::Worker::for_test(ui.studio.audio.clone());
+    ui.studio.open_document(dir.clone());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
+    (ui, worker, dir)
+}
+
+fn apply_moment_test_command(
+    ui: &mut TestUi,
+    worker: &mut project_io::Worker,
+    predicate: impl FnMut(&Command) -> bool,
+) {
+    let command = ui
+        .commands
+        .try_iter()
+        .find(predicate)
+        .expect("worker command");
+    worker
+        .run(command, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    ui.draw(vec![]);
+}
+
+fn moment_key(frame: &FullOutput, label: &str) -> Rect {
+    let strip = text_rect(frame, "Momenten");
+    frame
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            let rect = text.visual_bounding_rect();
+            (text.galley.text() == label
+                && rect.left() > strip.right()
+                && (rect.center().y - strip.center().y).abs() < 7.
+                && shape.clip_rect.contains_rect(rect))
+            .then_some(rect)
+        })
+        .unwrap_or_else(|| panic!("Moment {label} is missing or clipped"))
+}
+
+#[test]
+fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.studio.agent_nada.open = true;
+    let frame = ui.draw(vec![]);
+    let studio = ["A", "B", "C", "D"].map(|slot| moment_key(&frame, slot));
+    assert!((1230. ..1280.).contains(&studio[3].right()));
+    assert!(
+        text_rect(&frame, "Studio")
+            .y_range()
+            .intersects(studio[0].y_range())
+    );
+    ui.click(studio[0].center());
+    assert_eq!(
+        ui.studio.status,
+        "Moment A · 0 sporen · D minor · 92 BPM vastgelegd"
+    );
+
+    let base = ui.studio.doc.clone().unwrap();
+    let mut version_b = base.project.clone();
+    version_b.tempo_bpm = 118.;
+    version_b.key = "E dorian".into();
+    ui.studio.edit(&base, version_b.clone());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    ui.studio.switch_main_mode(MainMode::Guide);
+    let frame = ui.draw(vec![]);
+    let guide = ["A", "B", "C", "D"].map(|slot| moment_key(&frame, slot));
+    let module = text_rect(&frame, "Opbouw");
+    let strip = text_rect(&frame, "Momenten");
+    assert!(guide[0].y_range().intersects(studio[0].y_range()));
+    assert!(module.top() > strip.bottom());
+    assert!((1230. ..1280.).contains(&guide[3].right()));
+    ui.studio.info_view = true;
+    ui.draw(vec![UiEvent::PointerMoved(guide[0].center())]);
+    let hover = ui.studio.hover_info.as_ref().unwrap();
+    assert_eq!(hover.title, "Moment A · 0 sporen · D minor · 92 BPM");
+    assert_eq!(
+        hover.body,
+        "Klik om direct live te laden · Shift+klik om te overschrijven"
+    );
+    ui.draw(vec![UiEvent::PointerMoved(guide[1].center())]);
+    let hover = ui.studio.hover_info.as_ref().unwrap();
+    assert_eq!(hover.title, "Moment B (leeg)");
+    assert_eq!(
+        hover.body,
+        "Klik om je hele stuk zoals het nu is vast te leggen."
+    );
+    ui.studio.info_view = false;
+    ui.click(guide[1].center());
+    assert_eq!(
+        ui.studio.status,
+        "Moment B · 0 sporen · E dorian · 118 BPM vastgelegd"
+    );
+    ui.studio.running = true;
+    ui.studio.cue = 2.5;
+    for _ in ui.audio.try_iter() {}
+
+    ui.click(guide[0].center());
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, base.project);
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    assert_eq!(ui.studio.status, "Moment A geladen");
+    assert!(ui.studio.running);
+    assert_eq!(ui.studio.cue, 2.5);
+    assert!(
+        ui.audio
+            .try_iter()
+            .any(|c| matches!(c, AudioCommand::Engine(_, false)))
+    );
+    ui.draw(vec![UiEvent::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    }]);
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, version_b);
+
+    ui.click_with(guide[0].center(), PointerButton::Primary, Modifiers::SHIFT);
+    assert_eq!(
+        ui.studio.status,
+        "Moment A · 0 sporen · E dorian · 118 BPM vastgelegd"
+    );
+    ui.click_with(guide[0].center(), PointerButton::Secondary, Modifiers::NONE);
+    let popup = ui.draw(vec![]);
+    text_rect(&popup, "Overschrijf moment");
+    ui.click(text_rect(&popup, "Wis moment").center());
+    assert_eq!(ui.studio.status, "Moment A gewist");
+    assert!(!dir.join(".nada/moments/moment_a.toml").exists());
+    assert!(dir.join(".nada/moments/moment_b.toml").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn moments_reopen_from_the_project_directory() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    let frame = ui.draw(vec![]);
+    ui.click(moment_key(&frame, "A").center());
+    let base = ui.studio.doc.clone().unwrap();
+    let mut edited = base.project.clone();
+    edited.tempo_bpm = 110.;
+    edited.key = "F major".into();
+    ui.studio.edit(&base, edited.clone());
+    ui.click(moment_key(&frame, "B").center());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    ui.studio.return_to_start(&ui.ctx.clone());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Close));
+    assert!(ui.studio.on_start());
+    assert_eq!(ui.studio.moments.filled_count(), 0);
+    ui.studio.open_document(dir.clone());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, edited);
+    let saved_during_edit = ui.studio.moments.get(MomentSlot::B).unwrap();
+    assert_eq!(saved_during_edit.tempo_bpm, base.project.tempo_bpm);
+    assert_eq!(saved_during_edit.key, base.project.key);
+    let frame = ui.draw(vec![]);
+    ui.click(moment_key(&frame, "A").center());
+    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, base.project);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

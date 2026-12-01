@@ -2637,12 +2637,23 @@ mod tests {
     #[test]
     fn slots_restore_the_crafted_spec_and_history_branches_cleanly() {
         let mut ui = studio_lab();
+        let click_slot = |ui: &mut TestUi, name| {
+            let frame = ui.draw(vec![]);
+            let compare = text_rect(&frame, "Vergelijk:");
+            let slot = text_rects(&frame, name)
+                .into_iter()
+                .find(|rect| {
+                    rect.left() > compare.right() && rect.y_range().intersects(compare.y_range())
+                })
+                .expect("slot in the Klanklab comparison row");
+            ui.click(slot.center());
+        };
         let first = ui.studio.sound_lab.spec.clone();
-        click(&mut ui, "A");
+        click_slot(&mut ui, "A");
         ui.studio.sound_lab.spec.engine = CraftEngine::Chimera;
         let second = ui.studio.sound_lab.spec.clone();
-        click(&mut ui, "B");
-        click(&mut ui, "A");
+        click_slot(&mut ui, "B");
+        click_slot(&mut ui, "A");
         assert_eq!(ui.studio.sound_lab.spec, first);
         assert!(ui.studio.audition.is(&AuditionOwner::SoundLab));
         click(&mut ui, "← Terug");
