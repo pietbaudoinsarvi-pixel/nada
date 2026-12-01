@@ -17,6 +17,7 @@ use nada_core::{
 };
 
 const HEADER: f32 = 211.;
+pub(crate) const STUDIO_VIEW_HEADER_HEIGHT: f32 = 49.;
 const LANE: f32 = 60.;
 const SECTION: f32 = 27.;
 const RULER: f32 = 27.;
@@ -257,7 +258,7 @@ impl Studio {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 5))
             .show(ui, |ui| {
-                ui.set_min_height(39.);
+                ui.set_min_height(STUDIO_VIEW_HEADER_HEIGHT - 10.);
                 ui.spacing_mut().item_spacing = vec2(7., 4.);
                 ui.horizontal_wrapped(|ui| {
                     ui.add(egui::Label::new(strong(title(doc), 20.)).truncate());
@@ -618,6 +619,19 @@ impl Studio {
                         }
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
+                        ui.add_enabled_ui(self.can_offer_vormgever(doc), |ui| {
+                            ui.keycap_menu(strong("Vormgever", 12.).color(GOLD), |ui| {
+                                for shape in nada_core::arranger::VormBoog::ALL {
+                                    if ui.keycap(shape.label_nl()).on_hover_text(shape.help_nl()).clicked() {
+                                        self.offer_vormgever(ui.ctx(), shape);
+                                        self.show_tide = true;
+                                        ui.close();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Maak van je partijen een heel stuk en beluister de vorm in PROEF.");
+                        });
                     });
                 }
             });

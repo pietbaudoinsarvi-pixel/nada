@@ -37,6 +37,8 @@ nada play <dir> [--device <name>]
 nada devices
 nada measure <dir>
 nada balance <dir>
+nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
+nada finish <dir> [--style <streaming|club|vinyl|cinema>]
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
 nada cadence <dir> (<sound>|osho|sadhguru|maharishi) [--mode <pauses-to-tide|kala|bansuri|guitar|drone|bed|ghost-kala>]
@@ -501,9 +503,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
             }
         }
-        "new" | "check" | "render" | "play" | "measure" | "balance" | "master" | "distill"
-        | "cadence" | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo"
-        | "ask" | "sound" | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" => {}
+        "new" | "check" | "render" | "play" | "measure" | "balance" | "arrange" | "finish"
+        | "master" | "distill" | "cadence" | "warp" | "link" | "field" | "rig" | "perc"
+        | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action" | "shruti"
+        | "tanpura" | "sadhana" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -1113,6 +1116,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         println!("Distilled sound {sound_name:?} into playable Chimera track {final_name:?}.");
         return Ok(());
     }
+    if matches!(command, "arrange" | "finish") {
+        return arrange_or_finish(command, &dir, args);
+    }
     if command == "master" {
         let style = match args.next() {
             None => nada_core::master::MasterStyle::Streaming,
@@ -1212,6 +1218,60 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "redo" => nada_core::redo(&dir),
         _ => unreachable!(),
     }
+}
+
+fn arrange_or_finish(
+    command: &str,
+    dir: &Path,
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<(), String> {
+    use nada_core::{
+        Project,
+        arranger::{VormBoog, arrange_project, finish_for_sharing},
+        master::MasterStyle,
+    };
+
+    let (flag, choices, default) = if command == "arrange" {
+        ("--shape", "rustige_reis|band|spiraal", "rustige_reis")
+    } else {
+        ("--style", "streaming|club|vinyl|cinema", "streaming")
+    };
+    let invalid = || format!("Usage: nada {command} <dir> [{flag} <{choices}>]");
+    let value = match args.next() {
+        None => default.to_owned(),
+        Some(arg) if arg == "--help" || arg == "-h" => {
+            println!("{}", invalid());
+            return Ok(());
+        }
+        Some(arg) if arg == flag => {
+            let value = args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .filter(|value| choices.split('|').any(|choice| choice == value))
+                .ok_or_else(invalid)?;
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            value
+        }
+        Some(_) => return Err(invalid()),
+    };
+
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let before = Project::parse(&original)?;
+    let mut project = before.clone();
+    let summary = if command == "arrange" {
+        let shape = VormBoog::from_slug(&value).ok_or_else(invalid)?;
+        arrange_project(&mut project, shape)?.summary_nl
+    } else {
+        finish_for_sharing(&mut project, dir, MasterStyle::parse(&value)?)?.summary_nl
+    };
+    if project != before {
+        nada_core::commit_if_current(dir, &original, &project.to_text()?)?;
+    }
+    println!("{summary}");
+    Ok(())
 }
 
 fn main() -> ExitCode {

@@ -444,6 +444,7 @@ pub fn paint_tactile_keycap(
 pub(crate) struct Keycap<'a> {
     layout: egui::WidgetAtom<'a>,
     selected: Option<bool>,
+    primary: bool,
     led: bool,
     mic_level: Option<f32>,
     accent: Color32,
@@ -462,6 +463,7 @@ impl<'a> Keycap<'a> {
                 .sense(Sense::click())
                 .fallback_font(TextStyle::Button),
             selected: None,
+            primary: false,
             led: false,
             mic_level: None,
             accent: NEON_BRIGHT,
@@ -480,6 +482,11 @@ impl<'a> Keycap<'a> {
 
     pub(crate) fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
+        self
+    }
+
+    pub(crate) fn primary(mut self) -> Self {
+        self.primary = true;
         self
     }
 
@@ -585,7 +592,7 @@ impl<'a> Keycap<'a> {
         if !ui.is_rect_visible(response.rect) {
             return egui::WidgetAtomResponse::empty(response);
         }
-        let active = self.selected.unwrap_or(false);
+        let active = self.primary || self.selected.unwrap_or(false);
         let hovered = ui.is_enabled() && (response.hovered() || response.has_focus());
         let (key_down, key_hit) = self.keyboard.unwrap_or_default();
         let pressed = ui.is_enabled() && (response.is_pointer_button_down_on() || key_down);

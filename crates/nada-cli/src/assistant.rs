@@ -74,6 +74,11 @@ fn apply_cli_project_actions(
     dir: &Path,
     actions: &[nada_agent::StudioAction],
 ) -> Result<bool, String> {
+    use nada_core::{
+        arranger::{VormBoog, arrange_project, finish_for_sharing},
+        master::MasterStyle,
+    };
+
     let mut mutated = false;
     for action in actions {
         if let Some(raw_kits) = &action.blend_songkits {
@@ -135,7 +140,25 @@ fn apply_cli_project_actions(
         action.apply_klankreis(project);
         mutated = true;
     }
-    if actions.iter().any(|action| action.mix_breath == Some(true)) {
+    if let Some(raw) = actions
+        .iter()
+        .rev()
+        .find_map(|action| action.arrange_shape.as_deref())
+    {
+        let shape = VormBoog::from_slug(raw).ok_or("Onbekende vorm voor Vormgever.")?;
+        let report = arrange_project(project, shape)?;
+        eprintln!("{}", report.summary_nl);
+        mutated = true;
+    }
+    if let Some(raw) = actions
+        .iter()
+        .rev()
+        .find_map(|action| action.finish_mix.as_deref())
+    {
+        let report = finish_for_sharing(project, dir, MasterStyle::parse(raw)?)?;
+        eprintln!("{}", report.summary_nl);
+        mutated = true;
+    } else if actions.iter().any(|action| action.mix_breath == Some(true)) {
         let before = project.clone();
         let report = nada_core::mix_breath::apply_mix_breath(project, dir)?;
         eprintln!("{}", report.summary_nl());
@@ -191,6 +214,9 @@ fn finalize_cli_ask_inner(
                 || a.whole_song_arc == Some(true)
                 || a.field_auto_weave == Some(true)
                 || a.changes_klankreis()
+                || a.mix_breath == Some(true)
+                || a.arrange_shape.is_some()
+                || a.finish_mix.is_some()
                 || a.ai_master.is_some()
                 || a.export.as_deref().is_some_and(|e| e != "dialog")
         });
@@ -284,7 +310,9 @@ fn finalize_cli_ask_inner(
         return Ok(());
     }
 
-    if let Some(style) = deferred_master {
+    if let Some(style) = deferred_master
+        && !actions.iter().any(|action| action.finish_mix.is_some())
+    {
         let (mastered, report) = nada_core::master::auto_master(&project, dir, style)?;
         working_text = mastered.to_text()?;
         project = mastered;

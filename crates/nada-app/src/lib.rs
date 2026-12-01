@@ -180,6 +180,7 @@ struct MasterJob {
     from_pending: bool,
     source_text: String,
     source_project: Project,
+    finish: bool,
 }
 
 struct PostLoadActions {
@@ -917,6 +918,7 @@ impl Studio {
             let from_pending = job.from_pending;
             let source_text = job.source_text.clone();
             let source_project = job.source_project.clone();
+            let finish = job.finish;
             self.master_job = None;
             match result {
                 Ok((proposed_text, summary)) => {
@@ -959,15 +961,24 @@ impl Studio {
                                 wrote_full_project: false,
                             };
                             self.pending_change = Some(Box::new(change));
-                            self.keep_conflict = None;
-                            self.hear_change(true);
-                            self.notice(summary);
+                            if finish {
+                                self.announce_proef("Je eindmix", summary);
+                            } else {
+                                self.keep_conflict = None;
+                                self.hear_change(true);
+                                self.notice(summary);
+                            }
                             self.drain_queued_exports(ctx);
                         } else {
                             self.pending_exports_after_master.clear();
-                            self.notice(
-                                "Het project is gewijzigd terwijl AI Master rekende · start AI Master opnieuw voor de nieuwste versie.",
-                            );
+                            let name = if finish {
+                                "Klaar om te delen"
+                            } else {
+                                "AI Master"
+                            };
+                            self.notice(format!(
+                                "Je stuk is intussen gewijzigd. Start {name} opnieuw."
+                            ));
                         }
                     } else {
                         self.pending_exports_after_master.clear();
@@ -998,11 +1009,28 @@ impl Studio {
         doc: &Arc<Document>,
         style: nada_core::master::MasterStyle,
     ) -> bool {
-        let (project, from_pending, source_text) = if let Some(change) = &self.pending_change {
+        self.run_mastering(ctx, doc, style, None)
+    }
+
+    fn run_mastering(
+        &mut self,
+        ctx: &Context,
+        doc: &Arc<Document>,
+        style: nada_core::master::MasterStyle,
+        finish_candidate: Option<Project>,
+    ) -> bool {
+        let finish = finish_candidate.is_some();
+        let name = if finish {
+            "Klaar om te delen"
+        } else {
+            "AI Master"
+        };
+        let (source_project, from_pending, source_text) = if let Some(change) = &self.pending_change
+        {
             if !self.hear_after {
-                self.notice(
-                    "Behoud of verwerp eerst het openstaande voorstel (of zet Voorbeeld op Na) voordat AI Master draait",
-                );
+                self.notice(format!(
+                    "Kies Na in PROEF om {name} op je voorstel te gebruiken."
+                ));
                 return false;
             }
             match Project::parse(&change.proposed_text) {
@@ -1015,11 +1043,8 @@ impl Studio {
         } else {
             (doc.project.clone(), false, doc.text.clone())
         };
-        // Only supersede an in-flight AI Master job AFTER the new request validates, so a
-        // refused request never cancels a running valid master or drops its queued exports!
-        self.master_job = None;
-        let prior_queued_exports = std::mem::take(&mut self.pending_exports_after_master);
-        let source_project = project.clone();
+        let finish_base = finish.then(|| source_text.clone());
+        let mut project = finish_candidate.unwrap_or_else(|| source_project.clone());
         let dir = doc.dir.clone();
         let job_dir = dir.clone();
         let repaint = ctx.clone();
@@ -1030,12 +1055,27 @@ impl Studio {
             from_pending,
             source_text,
             source_project,
+            finish,
         });
-        self.pending_exports_after_master = prior_queued_exports;
-        self.notice(format!("Analyzing mix for AI Master ({})…", style.label()));
+        let analysis = if finish {
+            "Je eindmix afstemmen"
+        } else {
+            "AI Master beluistert je mix"
+        };
+        self.notice(format!("{analysis} ({})…", style.label()));
         std::thread::spawn(move || {
-            let outcome = nada_core::master::auto_master(&project, &dir, style)
-                .and_then(|(mastered, report)| Ok((mastered.to_text()?, report.summary())));
+            let outcome = if let Some(text) = finish_base {
+                nada_core::arranger::finish_for_sharing(&mut project, &dir, style).and_then(
+                    |report| {
+                        let before = Project::parse(&text)?;
+                        let proposed = project_io::edited_project_text(&text, &before, &project)?;
+                        Ok((proposed, report.summary_nl))
+                    },
+                )
+            } else {
+                nada_core::master::auto_master(&project, &dir, style)
+                    .and_then(|(mastered, report)| Ok((mastered.to_text()?, report.summary())))
+            };
             let _ = send.send(outcome);
             repaint.request_repaint();
         });
@@ -1775,21 +1815,33 @@ impl Studio {
             }
         }
 
-        // Balance the complete draft after the other project actions have run.
+        // Shape and balance the complete draft after the other project actions have run.
+        let shape = actions
+            .iter()
+            .rev()
+            .find_map(|action| action.arrange_shape.as_deref());
+        let finish = actions
+            .iter()
+            .rev()
+            .find_map(|action| action.finish_mix.as_deref());
         let mix_breath = actions.iter().any(|action| action.mix_breath == Some(true));
-        if (mix_breath
+        let mut master_blocked = false;
+        if (shape.is_some()
+            || finish.is_some()
+            || mix_breath
             || actions
                 .iter()
                 .any(nada_agent::StudioAction::changes_klankreis))
             && let Some(doc) = self.doc.clone()
         {
-            let text = self
-                .pending_change
-                .as_ref()
-                .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
+            let candidate = working_project.take();
             let staged = (|| -> Result<_, String> {
+                let text = self
+                    .pending_change
+                    .as_ref()
+                    .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
                 let before = Project::parse(text)?;
-                let mut project = working_project.take().unwrap_or_else(|| {
+                let mut project = candidate.unwrap_or_else(|| {
                     if self.pending_change.is_some() {
                         before.clone()
                     } else {
@@ -1799,10 +1851,22 @@ impl Studio {
                 for action in actions {
                     action.apply_klankreis(&mut project);
                 }
-                let summary = mix_breath
-                    .then(|| nada_core::mix_breath::apply_mix_breath(&mut project, &doc.dir))
-                    .transpose()?
-                    .map(|report| report.summary_nl());
+                let mut summaries = Vec::new();
+                if let Some(raw) = shape {
+                    use nada_core::arranger::{VormBoog, arrange_project};
+                    let shape = VormBoog::from_slug(raw).ok_or("Onbekende vorm voor Vormgever.")?;
+                    summaries.push(arrange_project(&mut project, shape)?.summary_nl);
+                }
+                if let Some(raw) = finish {
+                    let style = nada_core::master::MasterStyle::parse(raw)?;
+                    master_blocked = !self.run_mastering(ctx, &doc, style, Some(project));
+                    return Ok((None, None));
+                }
+                if mix_breath {
+                    let report = nada_core::mix_breath::apply_mix_breath(&mut project, &doc.dir)?;
+                    summaries.push(report.summary_nl());
+                }
+                let summary = (!summaries.is_empty()).then(|| summaries.join(" "));
                 let text = (project != before)
                     .then(|| project_io::edited_project_text(text, &before, &project))
                     .transpose()?;
@@ -1823,17 +1887,12 @@ impl Studio {
                         }));
                     }
                     if let Some(summary) = summary {
-                        let previous = self.guide.proef.as_ref().filter(|proof| {
-                            self.pending_change
-                                .as_ref()
-                                .is_some_and(|change| change.proposed_text == proof.text)
-                        });
-                        self.start_proef(
-                            previous.map_or(0., |proof| proof.beat),
-                            previous.and_then(|proof| proof.module.clone()),
-                            Some(summary),
-                        );
-                        self.notice("Klankbalans staat klaar in PROEF.");
+                        let name = if shape.is_some() {
+                            "Vormgever"
+                        } else {
+                            "Klankbalans"
+                        };
+                        self.announce_proef(name, summary);
                     } else {
                         self.keep_conflict = None;
                         self.hear_change(true);
@@ -1842,8 +1901,13 @@ impl Studio {
                 }
                 Ok((None, Some(summary))) => self.notice(summary),
                 Ok((None, None)) => {}
-                Err(error) => self.error(error),
+                Err(error) => {
+                    master_blocked = true;
+                    self.error(error);
+                }
             }
+        } else if shape.is_some() || finish.is_some() {
+            self.notice("Open eerst een stuk.");
         } else if mix_breath {
             self.notice("Open een stuk om de mix te beluisteren.");
         }
@@ -2002,8 +2066,9 @@ impl Studio {
             self.open_guide_module(module);
         }
 
-        let mut master_blocked = false;
-        if let Some(style) = deferred_master
+        if !master_blocked
+            && finish.is_none()
+            && let Some(style) = deferred_master
             && let Some(doc) = self.doc.clone()
         {
             master_blocked = !self.run_ai_master(ctx, &doc, style);
@@ -2638,6 +2703,43 @@ impl Studio {
         }
         tips.push("Tip (AI-sleutel): Voeg via Settings een Anthropic/OpenAI/Gemini API-sleutel toe om ook vrije muzikale bewerkingen (zoals afwisselende reverb op de helft van je sporen) direct via elke prompt uit te laten voeren.".into());
         Some(tips.join("\n"))
+    }
+
+    fn can_offer_vormgever(&self, doc: &Document) -> bool {
+        self.pending_change.is_none()
+            && self.master_job.is_none()
+            && !self.pending
+            && !self.voice_mic.busy()
+            && doc
+                .project
+                .tracks
+                .values()
+                .any(|track| !track.clips.is_empty())
+    }
+
+    fn offer_vormgever(&mut self, ctx: &Context, shape: nada_core::arranger::VormBoog) {
+        self.apply_studio_actions_inner(
+            ctx,
+            &[nada_agent::StudioAction {
+                arrange_shape: Some(shape.slug().into()),
+                ..Default::default()
+            }],
+            None,
+        );
+    }
+
+    fn announce_proef(&mut self, name: &str, summary: String) {
+        let previous = self.guide.proef.as_ref().filter(|proof| {
+            self.pending_change
+                .as_ref()
+                .is_some_and(|change| change.proposed_text == proof.text)
+        });
+        self.start_proef(
+            previous.map_or(0., |proof| proof.beat),
+            previous.and_then(|proof| proof.module.clone()),
+            Some(summary),
+        );
+        self.notice(format!("{name} staat klaar in PROEF."));
     }
 
     fn start_proef(
@@ -4011,22 +4113,42 @@ impl eframe::App for Studio {
                 self.finish_audition(&ctx);
                 return;
             }
-            let max_editor = (ui.available_height() - 190.).max(192.);
             let rack = self.editor == Editor::Devices;
+            let mixer_proof = self.view == View::Mixer && self.pending_change.is_some();
+            let (min_editor, max_editor) = if mixer_proof {
+                let min_editor = 148.;
+                let console = timeline::STUDIO_VIEW_HEADER_HEIGHT
+                    + mixer::compact_console_height(&doc.project);
+                (
+                    min_editor,
+                    (ui.available_height() - console).max(min_editor),
+                )
+            } else {
+                let max_editor = (ui.available_height() - 190.).max(192.);
+                (
+                    (if rack { 310_f32 } else { 192. }).min(max_editor),
+                    max_editor,
+                )
+            };
             let h = (ui.available_height() * if rack { 0.55 } else { 0.43 })
                 .clamp(if rack { 290. } else { 192. }, 390.)
                 .min(max_editor);
             // Paint can take most of the window; it keeps its own panel size for that.
             let tall = self.editor == Editor::Paint && self.paint.expanded;
-            let editor = Panel::bottom(if tall {
+            let editor_id = if tall {
                 "editor-tall"
             } else if rack {
                 "rack_editor"
             } else {
                 "editor"
-            })
+            };
+            let editor = if mixer_proof {
+                Panel::bottom((editor_id, "mixer_proef"))
+            } else {
+                Panel::bottom(editor_id)
+            }
             .resizable(true)
-            .min_size((if rack { 310_f32 } else { 192. }).min(max_editor))
+            .min_size(min_editor)
             .max_size(max_editor)
             .frame(frame(PANEL, 0, 0));
             if tall {

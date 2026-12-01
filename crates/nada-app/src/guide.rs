@@ -11,6 +11,7 @@ use eframe::egui::{
     Align, Color32, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
 };
 use nada_core::{
+    arranger::VormBoog,
     cadence::{CadenceTarget, SpeechProfile},
     devices::{Control, spec},
     master::MasterStyle,
@@ -84,6 +85,8 @@ pub struct GuideState {
     module_editor: conversation::ModuleEditor,
     pub(crate) voice_sound: Option<String>,
     pub(crate) proef: Option<GuideProef>,
+    vormboog: VormBoog,
+    master_style: MasterStyle,
     herkleur: instruments::Herkleur,
     duet: instruments::Duet,
     pub detour: Option<(String, String, FocusKind)>,
@@ -1941,31 +1944,100 @@ impl Studio {
         });
     }
 
-    fn guide_master_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
-        conversation::surface(ui, PANEL, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(strong("AI Master", 15.).color(BONE));
-                    ui.label(small("Vergelijk de eindmix op gelijk luistervolume."));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if action(ui, "Exporteer WAV, MP3 of stems…", false).clicked() {
-                        self.stop_all_auditions();
-                        self.project_dialog(crate::panels::ProjectAction::Export);
+    fn guide_vormgever_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        theme::titanium_panel(ui, |ui| {
+            ui.label(strong("Vormgever · Maak er een heel stuk van", 15.).color(BONE));
+            ui.horizontal_wrapped(|ui| {
+                for shape in VormBoog::ALL {
+                    if ui
+                        .add(
+                            Keycap::selectable(self.guide.vormboog == shape, shape.label_nl())
+                                .led(NEON),
+                        )
+                        .clicked()
+                    {
+                        self.guide.vormboog = shape;
                     }
-                });
+                }
             });
-            ui.add_enabled_ui(self.master_job.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let shape = self.guide.vormboog;
+                ui.label(small(shape.help_nl()));
+                if ui
+                    .add_enabled(
+                        self.can_offer_vormgever(doc),
+                        Keycap::new(strong("Zet vorm in mijn stuk", 12.).color(GOLD)).accent(GOLD),
+                    )
+                    .on_disabled_hover_text(
+                        "Voeg een hoorbare partij toe of rond je huidige proef af.",
+                    )
+                    .clicked()
+                {
+                    self.offer_vormgever(ui.ctx(), shape);
+                }
+            });
+        });
+    }
+
+    fn guide_master_card(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        theme::titanium_panel(ui, |ui| {
+            let mastering = self.master_job.is_some();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(strong("AI Master", 15.).color(BONE));
+                if ui
+                    .add_enabled(
+                        !mastering && !self.voice_mic.busy(),
+                        Keycap::new(strong("Klaar om te delen", 12.5).color(GOLD))
+                            .primary()
+                            .led(GOLD),
+                    )
+                    .on_hover_text("Proef Klankbalans en AI Master samen.")
+                    .clicked()
+                {
+                    self.apply_studio_actions_inner(
+                        ui.ctx(),
+                        &[nada_agent::StudioAction {
+                            finish_mix: Some(
+                                match self.guide.master_style {
+                                    MasterStyle::Streaming => "streaming",
+                                    MasterStyle::Club => "club",
+                                    MasterStyle::Vinyl => "vinyl",
+                                    MasterStyle::Cinema => "cinema",
+                                }
+                                .into(),
+                            ),
+                            ..Default::default()
+                        }],
+                        None,
+                    );
+                }
+                if action(ui, "Exporteer WAV, MP3 of stems…", false).clicked() {
+                    self.stop_all_auditions();
+                    self.project_dialog(crate::panels::ProjectAction::Export);
+                }
+            });
+            ui.add_enabled_ui(!mastering, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for style in MasterStyle::ALL {
                         if ui
-                            .add(Keycap::new(style.label()).small().accent(GOLD))
+                            .add(
+                                Keycap::selectable(self.guide.master_style == style, style.label())
+                                    .small()
+                                    .led(GOLD),
+                            )
                             .on_hover_text(style.subtitle())
                             .clicked()
                         {
-                            self.stop_all_auditions();
-                            self.run_ai_master(ui.ctx(), doc, style);
+                            self.guide.master_style = style;
                         }
+                    }
+                    if ui
+                        .add(Keycap::new("Proef AI Master").small())
+                        .on_hover_text("Vergelijk de eindmix op gelijk luistervolume.")
+                        .clicked()
+                    {
+                        self.stop_all_auditions();
+                        self.run_ai_master(ui.ctx(), doc, self.guide.master_style);
                     }
                 });
             });

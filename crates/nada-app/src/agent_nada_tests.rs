@@ -189,6 +189,111 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
 }
 
 #[test]
+fn opbouw_vormgever_stages_a_piece_with_a_drempel_and_keeps_in_one_undo() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    let path = doc.dir.join(nada_core::PROJECT_FILE);
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.guide_focus_from_name("opbouw", &doc);
+
+    click_text(&mut ui, "Band op het podium");
+    assert!(ui.studio.pending_change.is_none());
+    click_text(&mut ui, "Zet vorm in mijn stuk");
+    let pending = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("Vormgever in PROEF");
+    let proposed = pending.proposed_text.clone();
+    assert_eq!(pending.original_text, doc.text);
+    let arranged = Project::parse(&proposed).unwrap();
+    let climax = &arranged.sections["hoogtepunt"];
+    assert_eq!(arranged.sections.len(), 5);
+    assert!(
+        arranged
+            .tide
+            .iter()
+            .any(|point| point.snap && point.beat == climax.start_beats)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
+    assert!(!ui.studio.can_keep_proef());
+    click_text(&mut ui, "Voor");
+    click_text(&mut ui, "Na");
+    click_text(&mut ui, "Zet in mijn stuk");
+    assert_eq!(fs::read_to_string(&path).unwrap(), proposed);
+    nada_core::undo(&doc.dir).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
+}
+
+#[test]
+fn opbouw_klaar_om_te_delen_stages_balance_and_the_selected_master() {
+    use nada_core::{arranger::finish_for_sharing, master::MasterStyle};
+
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let mut sketch = klankbalans_test_piece();
+    sketch.returns.insert("Ruimte".into(), Default::default());
+    let doc = temp.write_doc(sketch);
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.guide_focus_from_name("opbouw", &doc);
+
+    click_text(&mut ui, "Warm Vinyl");
+    click_text(&mut ui, "Klaar om te delen");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while ui.studio.master_job.is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        ui.draw(vec![]);
+    }
+    let pending = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("Klaar om te delen in PROEF");
+    let after = Project::parse(&pending.proposed_text).unwrap();
+    let mut expected = doc.project.clone();
+    let report = finish_for_sharing(&mut expected, &doc.dir, MasterStyle::Vinyl).unwrap();
+    assert_eq!(after, expected);
+    assert!(after.tracks["koor"].pan < 0. && after.tracks["orgel"].pan > 0.);
+    assert!(
+        after
+            .master
+            .fx
+            .iter()
+            .any(|fx| fx.name.as_deref() == Some("ai_master_limiter"))
+    );
+    assert!(report.master.after.true_peak_db <= -1.1);
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+    assert!(!ui.studio.can_keep_proef());
+    text_rect(&ui.draw(vec![]), "PROEF");
+
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.view = View::Mixer;
+    ui.studio
+        .select(Channel::Track("bamboefluit".into()), Some(0));
+    ui.studio.editor = Editor::Notes;
+    ui.draw(vec![]);
+    let mixer = ui.draw(vec![]);
+    for label in ["−11.0 dB", "0.0 dB"] {
+        assert!(
+            mixer.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(text)
+                if text.galley.text() == label
+                    && entry.clip_rect.shrink(4.).contains_rect(text.visual_bounding_rect()))
+            }),
+            "{label} must fit inside the mixer viewport with PROEF open"
+        );
+    }
+}
+
+#[test]
 fn bandstand_and_studio_mixer_share_the_klankbalans_preview_with_agent_nada() {
     let mut ui = TestUi::new();
     ui.size = vec2(1280., 760.);

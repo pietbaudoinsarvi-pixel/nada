@@ -1,4 +1,5 @@
 //! Nada's public project, revision and playback interfaces.
+pub mod arranger;
 mod audio;
 pub mod cadence;
 pub mod devices;

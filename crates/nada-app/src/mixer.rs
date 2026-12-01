@@ -19,6 +19,8 @@ pub const FADER_FLOOR_DB: f32 = -96.;
 pub const FADER_TOP_DB: f32 = 6.;
 pub const STRIP_WIDTH: f32 = 96.;
 pub const FADER_HEIGHT: f32 = 160.;
+const MIN_FADER_HEIGHT: f32 = 96.;
+const CONSOLE_BOTTOM_ROOM: f32 = 8.;
 
 /// Fader travel as (gain in dB, position) pairs, linear in dB between them.
 /// Half the travel covers −12 to +6 dB; the rest falls smoothly to −60 dB and then to the floor.
@@ -425,7 +427,10 @@ pub(crate) fn draw_mixer_with_info(
     let mut actions = Vec::new();
     let returns: Vec<&String> = project.ordered_returns().collect();
     let send_rows = returns.len().div_ceil(SENDS_PER_ROW);
-    let height = strip_height(send_rows);
+    // Keep room for the dB readout when PROEF takes height from the mixer viewport.
+    let fader_height = (ui.available_height() - strip_height(send_rows, 0.) - CONSOLE_BOTTOM_ROOM)
+        .clamp(MIN_FADER_HEIGHT, FADER_HEIGHT);
+    let height = strip_height(send_rows, fader_height);
     let mut console = Console {
         project,
         meters,
@@ -433,6 +438,7 @@ pub(crate) fn draw_mixer_with_info(
         armed,
         returns: &returns,
         send_rows,
+        fader_height,
         actions: &mut actions,
         info,
     };
@@ -482,13 +488,18 @@ const READOUT: f32 = 24.;
 /// Room above and below the fader's travel for half the cap.
 const CAP: f32 = 7.;
 
-fn strip_height(send_rows: usize) -> f32 {
+pub(crate) fn compact_console_height(project: &Project) -> f32 {
+    let send_rows = project.ordered_returns().count().div_ceil(SENDS_PER_ROW);
+    strip_height(send_rows, MIN_FADER_HEIGHT) + CONSOLE_BOTTOM_ROOM
+}
+
+fn strip_height(send_rows: usize, fader_height: f32) -> f32 {
     TOP + NAME
         + BADGE
         + send_rows as f32 * SEND_ROW
         + PAN_ROW
         + BUTTONS
-        + FADER_HEIGHT
+        + fader_height
         + 2. * CAP
         + READOUT
 }
@@ -517,6 +528,7 @@ struct Console<'a> {
     armed: Option<&'a str>,
     returns: &'a [&'a String],
     send_rows: usize,
+    fader_height: f32,
     actions: &'a mut Vec<MixerAction>,
     info: &'a mut Option<crate::info_view::HoverInfo>,
 }
@@ -528,8 +540,10 @@ impl Console<'_> {
 
     fn strip(&mut self, ui: &mut Ui, channel: &Channel, color: Color32, width: f32) {
         let (gain, pan, mute, solo) = channel.mixer(self.project);
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(width, strip_height(self.send_rows)), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(width, strip_height(self.send_rows, self.fader_height)),
+            Sense::hover(),
+        );
         let id = Id::unique(("mixer", channel));
         // The strip is laid out by hand, in a child that leaves the console's own cursor alone.
         let ui = &mut ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
@@ -634,7 +648,7 @@ impl Console<'_> {
 
         self.buttons(ui, row(BUTTONS), channel, mute, solo);
 
-        let zone = row(FADER_HEIGHT + 2. * CAP);
+        let zone = row(self.fader_height + 2. * CAP);
         let travel = Rect::from_min_max(
             pos2(zone.left(), zone.top() + CAP),
             pos2(zone.right(), zone.bottom() - CAP),
@@ -670,7 +684,11 @@ impl Console<'_> {
         let response = ui
             .interact(fader, id.with("gain"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeVertical);
-        let (shown, edit) = drag(ui, &response, gain as f32, &GAIN, false);
+        let gain_travel = Travel {
+            pixels: self.fader_height,
+            ..GAIN
+        };
+        let (shown, edit) = drag(ui, &response, gain as f32, &gain_travel, false);
         let active = response.hovered() || response.dragged();
         let x = fader.center().x;
         let rail = Rect::from_min_max(pos2(x - 2., travel.top()), pos2(x + 2., travel.bottom()));
@@ -1110,7 +1128,7 @@ mod tests {
     /// A point on the first strip's fader, `down` of the travel from the top. The strip starts
     /// 8 px in and its rows 8 px further; the fader's column is 43 px into the row.
     fn on_fader(down: f32) -> egui::Pos2 {
-        let travel_top = strip_height(1) - READOUT - CAP - FADER_HEIGHT;
+        let travel_top = strip_height(1, FADER_HEIGHT) - READOUT - CAP - FADER_HEIGHT;
         pos2(8. + 8. + 43., travel_top + down * FADER_HEIGHT)
     }
 

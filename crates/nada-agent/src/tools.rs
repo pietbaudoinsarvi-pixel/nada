@@ -193,6 +193,8 @@ pub(crate) fn definitions() -> Value {
                 "set_tanpura": {"type":"boolean","description":"Enable or disable the project's ground-tone setting."},
                 "apply_sadhana_arc": {"type":"boolean","description":"Build the four-phase Adem-reis and its audible ground-tone track."},
                 "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
+                "arrange_shape": {"type":"string","enum":ARRANGE_SHAPES,"description":"Turn the sketch into a multi-section piece with Vormgever and offer a Before/After audition in the app."},
+                "finish_mix": {"type":"string","enum":FINISH_STYLES,"description":"Run Klankbalans plus AI Master together in one Before/After audition in the app."},
                 "whole_song_arc": {"type":"boolean","description":"Apply a complete 48-bar 5-section arc with living gain_db and filter automation."},
                 "undo": {"type":"boolean","description":"Undo the last project revision."},
                 "redo": {"type":"boolean","description":"Redo the last undone project revision."},
@@ -598,6 +600,9 @@ fn load_from_library(draft: &mut Draft<'_>, input: &Value) -> Result<(String, St
     ))
 }
 
+const ARRANGE_SHAPES: [&str; 3] = ["rustige_reis", "band", "spiraal"];
+const FINISH_STYLES: [&str; 4] = ["streaming", "club", "vinyl", "cinema"];
+
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
     if let Some(plan) = input.get("plan") {
         check_action_shape(plan, &plan_schema(), "plan")?;
@@ -627,6 +632,8 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
         ("set_tanpura", "boolean"),
         ("apply_sadhana_arc", "boolean"),
         ("mix_breath", "boolean"),
+        ("arrange_shape", "string"),
+        ("finish_mix", "string"),
     ] {
         if let Some(value) = input.get(field) {
             check_action_shape(value, &json!({"type":kind}), field)?;
@@ -778,6 +785,16 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
             "set_raga",
             action.set_raga.as_deref(),
             RAGA_SLUGS.as_slice(),
+        ),
+        (
+            "arrange_shape",
+            action.arrange_shape.as_deref(),
+            ARRANGE_SHAPES.as_slice(),
+        ),
+        (
+            "finish_mix",
+            action.finish_mix.as_deref(),
+            FINISH_STYLES.as_slice(),
         ),
     ] {
         if let Some(value) = value {
@@ -1090,6 +1107,45 @@ struct MakeSound {
 mod tests {
     use super::*;
     use std::{fs, path::Path, process::Command};
+
+    #[test]
+    fn control_studio_validates_arrange_shape_and_finish_mix() {
+        let schemas = definitions();
+        let schema = schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "control_studio")
+            .unwrap();
+        let properties = &schema["input_schema"]["properties"];
+        for (field, choices, alias) in [
+            (
+                "arrange_shape",
+                &["rustige_reis", "band", "spiraal"][..],
+                "podium",
+            ),
+            (
+                "finish_mix",
+                &["streaming", "club", "vinyl", "cinema"][..],
+                "warm",
+            ),
+        ] {
+            assert_eq!(properties[field]["enum"], json!(choices));
+            for choice in choices {
+                let input = json!({ (field): choice });
+                let (action, summary) = studio_action(&input).unwrap();
+                assert_eq!(
+                    StudioAction::parse_json(&input.to_string()).unwrap(),
+                    action
+                );
+                assert_eq!(summary, format!("{field}={choice}"));
+            }
+            for invalid in [json!(alias), json!(""), json!(null), json!(42)] {
+                let input = json!({ (field): invalid });
+                assert!(studio_action(&input).unwrap_err().starts_with(field));
+            }
+        }
+    }
 
     #[test]
     fn control_studio_validates_and_queues_mix_breath() {

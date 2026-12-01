@@ -488,8 +488,9 @@ impl Studio {
                 PlanWorkform::Groove => self.guide_groove(ui, doc),
                 PlanWorkform::Voice => self.guide_voice_sketch_card(ui, doc),
                 PlanWorkform::Master => {
-                    self.guide_arc(ui, doc);
+                    self.guide_vormgever_card(ui, doc);
                     self.guide_master_card(ui, doc);
+                    self.guide_arc(ui, doc);
                 }
                 PlanWorkform::Field => self.guide_field_mini_card(ui, doc),
                 PlanWorkform::Paint => {

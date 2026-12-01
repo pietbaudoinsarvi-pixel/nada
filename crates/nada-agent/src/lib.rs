@@ -178,6 +178,12 @@ pub struct StudioAction {
     /// Analyze the piece and propose a psychoacoustic mix balance.
     #[serde(default)]
     pub mix_breath: Option<bool>,
+    /// Turn the sketch into a whole piece: `"rustige_reis"`, `"band"`, or `"spiraal"`.
+    #[serde(default)]
+    pub arrange_shape: Option<String>,
+    /// Balance and master together: `"streaming"`, `"club"`, `"vinyl"`, or `"cinema"`.
+    #[serde(default)]
+    pub finish_mix: Option<String>,
     /// Undo or redo the last project step.
     pub undo: Option<bool>,
     pub redo: Option<bool>,
