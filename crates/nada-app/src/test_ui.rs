@@ -254,11 +254,11 @@ fn moment_test_studio() -> (TestUi, project_io::Worker, PathBuf) {
     nada_core::new_project_from_text(&dir, &project.to_text().unwrap()).unwrap();
     let mut worker = project_io::Worker::for_test(ui.studio.audio.clone());
     ui.studio.open_document(dir.clone());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
     (ui, worker, dir)
 }
 
-fn apply_moment_test_command(
+fn run_worker_command(
     ui: &mut TestUi,
     worker: &mut project_io::Worker,
     predicate: impl FnMut(&Command) -> bool,
@@ -316,7 +316,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
     version_b.tempo_bpm = 118.;
     version_b.key = "E dorian".into();
     ui.studio.edit(&base, version_b.clone());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     ui.studio.switch_main_mode(MainMode::Guide);
     let frame = ui.draw(vec![]);
     let guide = ["A", "B", "C", "D"].map(|slot| moment_key(&frame, slot));
@@ -352,7 +352,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
 
     ui.click(guide[0].center());
     assert_eq!(ui.studio.doc.as_ref().unwrap().project, base.project);
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     assert_eq!(ui.studio.status, "Moment A geladen");
     assert!(ui.studio.running);
     assert_eq!(ui.studio.cue, 2.5);
@@ -368,7 +368,7 @@ fn moments_capture_recall_undo_overwrite_and_clear_across_workspaces() {
         repeat: false,
         modifiers: Modifiers::CTRL | Modifiers::COMMAND,
     }]);
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
     assert_eq!(ui.studio.doc.as_ref().unwrap().project, version_b);
 
     ui.click_with(guide[0].center(), PointerButton::Primary, Modifiers::SHIFT);
@@ -397,20 +397,20 @@ fn moments_reopen_from_the_project_directory() {
     edited.key = "F major".into();
     ui.studio.edit(&base, edited.clone());
     ui.click(moment_key(&frame, "B").center());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     ui.studio.return_to_start(&ui.ctx.clone());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Close));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Close));
     assert!(ui.studio.on_start());
     assert_eq!(ui.studio.moments.filled_count(), 0);
     ui.studio.open_document(dir.clone());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
     assert_eq!(ui.studio.doc.as_ref().unwrap().project, edited);
     let saved_during_edit = ui.studio.moments.get(MomentSlot::B).unwrap();
     assert_eq!(saved_during_edit.tempo_bpm, base.project.tempo_bpm);
     assert_eq!(saved_during_edit.key, base.project.key);
     let frame = ui.draw(vec![]);
     ui.click(moment_key(&frame, "A").center());
-    apply_moment_test_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     assert_eq!(ui.studio.doc.as_ref().unwrap().project, base.project);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -847,6 +847,189 @@ fn agent_kamerband_and_plan_preserve_the_existing_draft() {
     );
     assert!(!ui.studio.can_keep_proef());
     assert_eq!(ui.studio.doc.as_ref().unwrap().text, KAMERBAND_TRIO);
+}
+
+#[test]
+fn studio_noten_levend_spel_draws_a_phrase_arc_and_undo_restores_the_clip() {
+    let (mut ui, mut worker, dir) = feel_ui();
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Noten").center());
+    let frame = ui.draw(vec![]);
+    let grid_button = text_rect(&frame, "Zet op de tel");
+    let feel_button = text_rect(&frame, "Levend spel");
+    let compare_bars = |frame: &FullOutput| {
+        let lane = text_rect(frame, "Aanslag").center().y;
+        let mut bars: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::LineSegment {
+                    points: [base, top],
+                    stroke,
+                } if stroke.color == GOLD.gamma_multiply(0.78)
+                    && base.x == top.x
+                    && top.y < lane
+                    && lane < base.y =>
+                {
+                    Some((base.x, base.y - top.y))
+                }
+                _ => None,
+            })
+            .collect();
+        bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+        bars.into_iter()
+            .map(|(_, height)| height)
+            .collect::<Vec<_>>()
+    };
+    let flat = compare_bars(&frame);
+    assert_eq!(flat.len(), 7);
+    assert!(flat.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(feel_button.left() > grid_button.right());
+    assert!(feel_button.y_range().intersects(grid_button.y_range()));
+
+    ui.studio.info_view = true;
+    ui.draw(vec![UiEvent::PointerMoved(feel_button.center())]);
+    let info = ui.studio.last_hover_info.as_ref().unwrap();
+    assert_eq!(info.title, "Levend spel");
+    assert_eq!(
+        info.body,
+        "Geeft vlakke noten direct een natuurlijke frase-boog in aanslag en timing, met behoud van zuivere stemming en een vaste eerste tel."
+    );
+    ui.click(feel_button.center());
+    let frame = ui.draw(vec![]);
+    let shaped = compare_bars(&frame);
+    assert_eq!(shaped.len(), 7);
+    assert!(shaped[..=3].windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(shaped[3..].windows(2).all(|pair| pair[0] > pair[1]));
+
+    let original = Project::parse(FLAT_PHRASE).unwrap();
+    let after = feel_notes(&ui.studio.doc.as_ref().unwrap().project);
+    let before = feel_notes(&original);
+    assert_eq!(
+        after.iter().map(|n| n.cents).collect::<Vec<_>>(),
+        before.iter().map(|n| n.cents).collect::<Vec<_>>()
+    );
+    assert_eq!(after[0].start_beats, before[0].start_beats);
+    assert_ne!(after[1].start_beats, before[1].start_beats);
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    assert!(
+        !ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Edit(..)))
+    );
+    assert_eq!(feel_notes(&nada_core::load(&dir).unwrap()), after);
+    ui.draw(vec![UiEvent::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    }]);
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, original);
+    assert_eq!(compare_bars(&ui.draw(vec![])), flat);
+    assert!(nada_core::undo(&dir).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
+    use nada_core::human_feel::{FeelPreset, humanize_project_melodies};
+
+    let (mut ui, _worker, dir) = feel_ui();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.open_guide_module(nada_agent::GuideModule {
+        workform: nada_core::PlanWorkform::Groove,
+        role: None,
+        offer: None,
+    });
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Levend spel · Melodie adem geven");
+    for preset in FeelPreset::ALL {
+        text_rect(&frame, preset.label_nl());
+    }
+    ui.click(text_rect(&frame, "Vrije zang").center());
+    assert!(ui.studio.pending_change.is_none());
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Geef melodie adem").center());
+
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let change = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("melodie staat klaar");
+    let proposed = change.proposed_text.clone();
+    let proef = ui
+        .studio
+        .guide
+        .proef
+        .as_ref()
+        .expect("melodie staat in PROEF");
+    let mut expected = Project::parse(FLAT_PHRASE).unwrap();
+    let report = humanize_project_melodies(&mut expected, FeelPreset::VrijeZang).unwrap();
+    assert_eq!(proef.text, proposed);
+    assert_eq!(proef.summary.as_ref().unwrap().text, report.summary_nl);
+    assert_eq!(Project::parse(&proposed).unwrap(), expected);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FLAT_PHRASE);
+    assert!(ui.studio.hear_after && !ui.studio.can_keep_proef());
+
+    let frame = ui.draw(vec![]);
+    let after = text_rect(&frame, "Na");
+    let in_proef = |frame: &FullOutput, label| {
+        text_rects(frame, label)
+            .into_iter()
+            .find(|rect| rect.y_range().intersects(after.y_range()))
+            .unwrap()
+    };
+    text_rect(&frame, "PROEF");
+    ui.click(in_proef(&frame, "Voor").center());
+    assert!(!ui.studio.hear_after && ui.studio.can_keep_proef());
+    ui.click(after.center());
+    assert!(ui.studio.hear_after);
+    let frame = ui.draw(vec![]);
+    ui.click(in_proef(&frame, "Zet in mijn stuk").center());
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposed);
+    nada_core::undo(&dir).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FLAT_PHRASE);
+    assert!(nada_core::undo(&dir).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+const FLAT_PHRASE: &str = r#"
+tempo_bpm = 96
+key = "D minor"
+order = ["bamboefluit"]
+[tracks.bamboefluit]
+instrument = { kind = "bansuri" }
+[[tracks.bamboefluit.clips]]
+kind = "notes"
+start_beats = 0.0
+length_beats = 8.0
+notes = "0 D4 0.9 0.80\n1.1 F4-13.686286c 0.9 0.80\n2.2 G4+0.022c 0.9 0.80\n3.3 A4+1.955001c 0.9 0.80\n4.4 G4 0.9 0.80\n5.5 F4 0.9 0.80\n6.6 D4 0.9 0.80"
+"#;
+
+fn feel_ui() -> (TestUi, project_io::Worker, PathBuf) {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let dir =
+        nada_core::export::create_exclusive_staging_dir(&std::env::temp_dir(), "nada-feel-ui")
+            .unwrap();
+    nada_core::new_project_from_text(&dir, FLAT_PHRASE).unwrap();
+    let mut worker = project_io::Worker::for_test(ui.studio.audio.clone());
+    ui.studio.open_document(dir.clone());
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Open(_)));
+    ui.studio.info_view = false;
+    ui.studio.agent_nada.open = true;
+    (ui, worker, dir)
+}
+
+fn feel_notes(project: &Project) -> Vec<nada_core::project::TunedNote> {
+    let Clip::Notes(clip) = &project.tracks["bamboefluit"].clips[0] else {
+        panic!("expected a note clip");
+    };
+    nada_core::project::parse_tuned_notes(&clip.notes).unwrap()
 }
 
 #[test]

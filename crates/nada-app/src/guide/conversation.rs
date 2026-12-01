@@ -747,6 +747,7 @@ impl Studio {
     }
 
     fn guide_groove(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        self.guide_levend_spel(ui, doc);
         let state = &mut self.guide.module_editor;
         let changed = ui
             .horizontal_wrapped(|ui| {

@@ -38,6 +38,7 @@ nada devices
 nada measure <dir>
 nada compass <dir>
 nada balance <dir>
+nada feel <dir> [--preset <adem|hand|zang>]
 nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]
 nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
 nada finish <dir> [--style <streaming|club|vinyl|cinema>]
@@ -508,7 +509,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
         | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field"
         | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
-        | "shruti" | "tanpura" | "sadhana" => {}
+        | "shruti" | "tanpura" | "sadhana" | "feel" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -1124,6 +1125,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if command == "room" {
         return room(&dir, args);
     }
+    if command == "feel" {
+        return feel(&dir, args);
+    }
     if command == "master" {
         let style = match args.next() {
             None => nada_core::master::MasterStyle::Streaming,
@@ -1237,6 +1241,37 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "redo" => nada_core::redo(&dir),
         _ => unreachable!(),
     }
+}
+
+fn feel(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    use nada_core::{
+        Project,
+        human_feel::{FeelPreset, humanize_project_melodies},
+    };
+
+    let preset = match args.next() {
+        None => FeelPreset::default(),
+        Some(flag) if flag == "--preset" => args
+            .next()
+            .and_then(|value| FeelPreset::ALL.into_iter().find(|p| value == p.slug()))
+            .ok_or("--preset: kies adem, hand of zang.")?,
+        Some(flag) if flag == "--help" || flag == "-h" => {
+            println!("nada feel <dir> [--preset <adem|hand|zang>]");
+            return Ok(());
+        }
+        _ => return Err("nada feel accepteert --preset <adem|hand|zang>.".into()),
+    };
+    if args.next().is_some() {
+        return Err("Geef voor nada feel hoogstens één --preset optie op.".into());
+    }
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original =
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut project = Project::parse(&original)?;
+    let report = humanize_project_melodies(&mut project, preset)?;
+    nada_core::commit_if_current(dir, &original, &project.to_text()?)?;
+    println!("{}", report.summary_nl);
+    Ok(())
 }
 
 fn room(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {

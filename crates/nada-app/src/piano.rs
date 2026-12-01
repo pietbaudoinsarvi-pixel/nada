@@ -3,7 +3,10 @@ use crate::model::{pitch_name, pitch_scale};
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2,
 };
-use nada_core::nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc};
+use nada_core::{
+    human_feel::{FeelPreset, humanize_clip},
+    nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc},
+};
 
 const KEYBOARD: f32 = 68.;
 const MIN_NOTE: f64 = 0.001;
@@ -272,7 +275,7 @@ impl Studio {
             .as_ref()
             .filter(|instrument| instrument.kind == "drums")
             .map(|instrument| &instrument.pads);
-        let (quantise, constrain) =
+        let (quantise, feel, constrain) =
             self.piano_toolbar(ui, doc, clip, selection.is_some(), drums.is_some());
         self.pitch_constraint ^= constrain;
         if quantise
@@ -289,6 +292,31 @@ impl Studio {
             }
             self.piano_focus = true;
             self.save_notes(doc, (track, *index), clip, &draft);
+        }
+        if feel && let Some((track, index, clip, _)) = selection {
+            let mut shaped = clip.clone();
+            match humanize_clip(
+                &mut shaped,
+                doc.project.tempo_bpm,
+                FeelPreset::NatuurlijkeHand,
+            ) {
+                Ok(_) if shaped != *clip => {
+                    let mut project = doc.project.clone();
+                    project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(shaped);
+                    match project.validate() {
+                        Ok(()) => {
+                            self.piano.cancel();
+                            self.piano.selected.clear();
+                            self.piano_focus = true;
+                            self.edit(doc, project);
+                            ui.ctx().request_repaint();
+                        }
+                        Err(error) => self.error(error),
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => self.error(error),
+            }
         }
         let area = ui.available_rect_before_wrap();
         let key_width = if drums.is_some() { 130. } else { KEYBOARD };
@@ -552,12 +580,13 @@ impl Studio {
         clip: &NoteClip,
         editable: bool,
         drums: bool,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let mut quantise = false;
+        let mut feel = false;
         let mut constrain = false;
         frame(PANEL, 13, 4).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 if action(ui, "Kies", !self.draw_tool)
                     .on_hover_text("Kies noten · 1")
@@ -612,6 +641,16 @@ impl Studio {
                     .on_hover_text("Schuif het begin van de gekozen noten naar de dichtstbijzijnde rasterlijn")
                     .on_disabled_hover_text("Kies noten en een tijdraster om ze op de tel te zetten")
                     .clicked();
+                const FEEL_HELP: &str = "Geeft vlakke noten direct een natuurlijke frase-boog in aanslag en timing, met behoud van zuivere stemming en een vaste eerste tel.";
+                let response = ui.add_enabled(
+                    editable && !clip.notes.trim().is_empty() && !self.pending && self.pending_change.is_none(),
+                    Keycap::new("Levend spel").primary().accent(GOLD),
+                );
+                self.note_hover(&response, "Levend spel", FEEL_HELP, None);
+                feel = response.clicked();
+                if !self.info_view {
+                    response.on_hover_text(FEEL_HELP);
+                }
                 if !drums {
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
                         self.reine_klank_switch(ui, doc);
@@ -629,7 +668,7 @@ impl Studio {
                 }
             });
         });
-        (quantise, constrain)
+        (quantise, feel, constrain)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1151,11 +1190,11 @@ impl Studio {
                 let color = if selected {
                     GOLD
                 } else {
-                    Color32::from_rgb(147, 112, 67)
+                    GOLD.gamma_multiply(0.78)
                 };
                 lane.line_segment(
                     [pos2(xy.x, roll.velocity.bottom() - 2.), xy],
-                    Stroke::new(1.3_f32, color),
+                    Stroke::new(1.7_f32, color),
                 );
                 lane.circle_filled(xy, if selected { 3.4 } else { 2.5 }, color);
             }

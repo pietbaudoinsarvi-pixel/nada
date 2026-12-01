@@ -14,6 +14,7 @@ use nada_core::{
     arranger::VormBoog,
     cadence::{CadenceTarget, SpeechProfile},
     devices::{Control, spec},
+    human_feel::{FeelPreset, humanize_project_melodies},
     master::MasterStyle,
     project::{Setting, WarpLink},
 };
@@ -904,6 +905,66 @@ impl Studio {
                 });
             });
         ui.add_space(6.0);
+    }
+
+    fn guide_levend_spel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let id = ui.scope_id().with(("guide_levend_spel", &doc.dir));
+        let mut selected = ui.data(|data| data.get_temp::<FeelPreset>(id).unwrap_or_default());
+        let enabled = self.can_start_local_proef();
+        let try_feel = theme::titanium_strip(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(strong("Levend spel · Melodie adem geven", 13.));
+                for preset in FeelPreset::ALL {
+                    let response = ui.add_enabled(
+                        enabled,
+                        Keycap::selectable(selected == preset, preset.label_nl())
+                            .small()
+                            .led(NEON_BRIGHT),
+                    );
+                    self.note_hover(&response, preset.label_nl(), preset.help_nl(), None);
+                    if response.clicked() {
+                        selected = preset;
+                        ui.data_mut(|data| data.insert_temp(id, preset));
+                    }
+                    if !self.info_view {
+                        response.on_hover_text(preset.help_nl());
+                    }
+                }
+                ui.add_enabled(
+                    enabled,
+                    Keycap::new("Geef melodie adem")
+                        .small()
+                        .primary()
+                        .accent(GOLD),
+                )
+                .on_hover_text("Vergelijk de aanslag en timing van je melodie in PROEF.")
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+        if try_feel {
+            let mut candidate = doc.project.clone();
+            let staged = humanize_project_melodies(&mut candidate, selected).and_then(|report| {
+                self.stage_project_proef(
+                    doc,
+                    candidate,
+                    0.,
+                    None,
+                    Some(ProefSummary {
+                        title: "Levend spel",
+                        text: report.summary_nl,
+                    }),
+                )
+            });
+            match staged {
+                Ok(()) if self.pending_change.is_some() => {
+                    self.notice("Levend spel staat klaar in PROEF.")
+                }
+                Ok(()) => self.notice("Je melodie heeft deze frase-boog al."),
+                Err(error) => self.error(error),
+            }
+        }
     }
 
     fn guide_choices_card(&mut self, ui: &mut Ui, doc: &Arc<Document>, step: ChoiceStep) {
