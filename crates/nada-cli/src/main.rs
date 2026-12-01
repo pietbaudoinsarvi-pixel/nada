@@ -39,6 +39,7 @@ nada measure <dir>
 nada compass <dir>
 nada balance <dir>
 nada feel <dir> [--preset <adem|hand|zang>]
+nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>
 nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]
 nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
 nada finish <dir> [--style <streaming|club|vinyl|cinema>]
@@ -509,7 +510,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
         | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field"
         | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
-        | "shruti" | "tanpura" | "sadhana" | "feel" => {}
+        | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -542,6 +543,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         "shruti" | "tanpura" | "sadhana" => return yoga::run(command, &dir, args),
+        "motif" => return motif(&dir, args),
         "apply-action" => {
             let action = PathBuf::from(args.next().ok_or("apply-action requires <action.json>")?);
             if args.next().is_some() {
@@ -1274,6 +1276,88 @@ fn feel(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Stri
     Ok(())
 }
 
+fn motif(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    use nada_core::{
+        Project,
+        mix_breath::{TrackMixRole, classify_track_role},
+        motif_mirror::{MotifOp, transform_clip},
+        project::Clip,
+    };
+
+    let mut track = None;
+    let mut op = None;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--track") if track.is_none() => {
+                track = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or("--track: geef de naam van een spoor.")?,
+                );
+            }
+            Some("--op") if op.is_none() => {
+                op = Some(
+                    args.next()
+                        .and_then(|value| MotifOp::from_slug(value.to_str()?))
+                        .ok_or("--op: kies mirror, reverse, double of half.")?,
+                );
+            }
+            Some("--help" | "-h") => {
+                println!("nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>");
+                return Ok(());
+            }
+            _ => {
+                return Err(format!(
+                    "Onbekende of dubbele optie voor nada motif: {flag:?}"
+                ));
+            }
+        }
+    }
+    let op = op.ok_or("Geef --op <mirror|reverse|double|half> op.")?;
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original =
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut project = Project::parse(&original)?;
+    let name = match track {
+        Some(name) => name,
+        None => project
+            .order
+            .iter()
+            .find(|&name| {
+                let track = &project.tracks[name];
+                !matches!(
+                    classify_track_role(name, track),
+                    TrackMixRole::Foundation | TrackMixRole::Rhythm
+                ) && track
+                    .clips
+                    .iter()
+                    .any(|clip| matches!(clip, Clip::Notes(_)))
+            })
+            .cloned()
+            .ok_or("Geen melodisch spoor met notenclips gevonden.")?,
+    };
+    let track = project
+        .tracks
+        .get_mut(&name)
+        .ok_or_else(|| format!("Spoor {name:?} bestaat niet."))?;
+    let mut summaries = Vec::new();
+    for (index, clip) in track.clips.iter_mut().enumerate() {
+        if let Clip::Notes(clip) = clip {
+            let summary = transform_clip(clip, op)
+                .map_err(|error| format!("Spoor {name:?}, clip {}. {error}", index + 1))?;
+            summaries.push(summary);
+        }
+    }
+    if summaries.is_empty() {
+        return Err(format!("Spoor {name:?} heeft geen notenclips."));
+    }
+    nada_core::commit_if_current(dir, &original, &project.to_text()?)?;
+    for summary in summaries {
+        println!("{summary}");
+    }
+    Ok(())
+}
+
 fn room(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     use nada_core::{
         Project,
@@ -1415,7 +1499,7 @@ mod tests {
         }
     }
 
-    fn yoga_command(dir: &TestDir, command: &str, options: &[&str]) -> Result<(), String> {
+    fn run_in_project(dir: &TestDir, command: &str, options: &[&str]) -> Result<(), String> {
         run([OsString::from(command), dir.0.as_os_str().to_owned()]
             .into_iter()
             .chain(options.iter().map(OsString::from)))
@@ -1425,7 +1509,7 @@ mod tests {
     fn shruti_sets_canonical_values_and_rejects_bad_options_atomically() {
         let dir = TestDir::new("shruti");
         nada_core::new_project(&dir.0).unwrap();
-        yoga_command(
+        run_in_project(
             &dir,
             "shruti",
             &["--tuning", "22_shruti", "--raga", "desh", "--ascent", "0.5"],
@@ -1437,8 +1521,8 @@ mod tests {
         assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
         assert_eq!(project.raga.as_deref(), Some("desh"));
         assert_eq!(project.ascent, Some(0.5));
-        assert!(yoga_command(&dir, "shruti", &["--ascent", "1.1"]).is_err());
-        assert!(yoga_command(&dir, "shruti", &["--raga", "hart"]).is_err());
+        assert!(run_in_project(&dir, "shruti", &["--ascent", "1.1"]).is_err());
+        assert!(run_in_project(&dir, "shruti", &["--raga", "hart"]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
@@ -1446,13 +1530,13 @@ mod tests {
     fn tanpura_adds_a_playable_track_and_preserves_settings_when_disabled() {
         let dir = TestDir::new("tanpura");
         nada_core::new_project(&dir.0).unwrap();
-        yoga_command(
+        run_in_project(
             &dir,
             "tanpura",
             &["--on", "--string", "sa_ma", "--jawari", "0.73", "--track"],
         )
         .unwrap();
-        yoga_command(&dir, "tanpura", &["--track"]).unwrap();
+        run_in_project(&dir, "tanpura", &["--track"]).unwrap();
         let path = dir.0.join(PROJECT_FILE);
         let text = fs::read_to_string(&path).unwrap();
         let project = nada_core::Project::parse(&text).unwrap();
@@ -1469,9 +1553,9 @@ mod tests {
                 .kind,
             "tanpura"
         );
-        assert!(yoga_command(&dir, "tanpura", &["--on", "--off"]).is_err());
+        assert!(run_in_project(&dir, "tanpura", &["--on", "--off"]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        yoga_command(&dir, "tanpura", &["--off"]).unwrap();
+        run_in_project(&dir, "tanpura", &["--off"]).unwrap();
         let project = nada_core::Project::parse(&fs::read_to_string(path).unwrap()).unwrap();
         assert!(!project.tanpura.unwrap().enabled);
     }
@@ -1482,7 +1566,7 @@ mod tests {
         nada_core::new_project(&dir.0).unwrap();
         let path = dir.0.join(PROJECT_FILE);
         let original = fs::read_to_string(&path).unwrap();
-        yoga_command(&dir, "sadhana", &["--start", "0.2", "--peak", "0.83"]).unwrap();
+        run_in_project(&dir, "sadhana", &["--start", "0.2", "--peak", "0.83"]).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let project = nada_core::Project::parse(&text).unwrap();
         assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
@@ -1493,6 +1577,81 @@ mod tests {
         assert!(project.tide[4].snap);
         nada_core::undo(&dir.0).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn motif_transforms_every_note_clip_on_the_requested_or_first_melodic_track() {
+        use nada_core::project::{Clip, parse_tuned_notes};
+
+        let dir = TestDir::new("motif");
+        let original = r#"
+order = ["puls", "fluit", "strijkers"]
+[tracks.puls.instrument]
+kind = "kala"
+[[tracks.puls.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 60 1 0.8"
+[tracks.fluit.instrument]
+kind = "bansuri"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 D4 1 0.8\n1 F4-13.686286c 0.5 0.7\n2 E4+0.0022c 1 0.6"
+[tracks.strijkers.instrument]
+kind = "synth"
+[[tracks.strijkers.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 8
+loop_beats = 4
+notes = "0 D4 1 0.8\n1 F4-13.686286c 0.5 0.7"
+[[tracks.strijkers.clips]]
+kind = "notes"
+start_beats = 8
+length_beats = 4
+notes = "1 E4+0.0022c 1.5 0.6"
+"#;
+        let path = dir.0.join(PROJECT_FILE);
+        nada_core::new_project_from_text(&dir.0, original).unwrap();
+        let before = nada_core::Project::parse(original).unwrap();
+
+        run_in_project(&dir, "motif", &["--track", "strijkers", "--op", "reverse"]).unwrap();
+        let after = nada_core::Project::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        for unchanged in ["puls", "fluit"] {
+            assert_eq!(after.tracks[unchanged], before.tracks[unchanged]);
+        }
+        for (index, expected) in [
+            (0, "2.5 F4-13.686286c 0.5 0.7\n3 D4 1 0.8"),
+            (1, "1.5 E4+0.0022c 1.5 0.6"),
+        ] {
+            let Clip::Notes(clip) = &after.tracks["strijkers"].clips[index] else {
+                panic!("expected a note clip");
+            };
+            assert_eq!(parse_tuned_notes(&clip.notes), parse_tuned_notes(expected));
+        }
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            run_in_project(&dir, "motif", &["--track", "onbekend", "--op", "reverse"]).is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        nada_core::undo(&dir.0).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        run_in_project(&dir, "motif", &["--op", "mirror"]).unwrap();
+        let after = nada_core::load(&dir.0).unwrap();
+        let Clip::Notes(clip) = &after.tracks["fluit"].clips[0] else {
+            panic!("expected a note clip");
+        };
+        assert_eq!(
+            parse_tuned_notes(&clip.notes),
+            parse_tuned_notes("0 D4 1 0.8\n1 B3+13.686286c 0.5 0.7\n2 C4-0.0022c 1 0.6")
+        );
+        for unchanged in ["puls", "strijkers"] {
+            assert_eq!(after.tracks[unchanged], before.tracks[unchanged]);
+        }
     }
 
     #[test]

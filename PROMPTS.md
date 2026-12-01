@@ -1582,3 +1582,7 @@ Ok doe de diepste studie van nada yoga die je je kan voorstellen en pas het toe 
 
 ### 208
 /goal perfectioneer nada shesha bedenk telkens nieuwe invalshoeken om het beter en completer en gebruiksvriendelijker te maken ga daarmee door tot ik zeg dat je mag stoppen je mag agents geburiken maar JIJ bedenkt het concept niet claude vooral dat is belangrijk jij bent veel cooler
+
+
+### 209
+ok laat sol en astra nu over het totaal heen gaan om te kijken of er wat beter kan

@@ -19,6 +19,7 @@ pub mod masters_play;
 pub mod measure;
 pub mod mix_breath;
 pub mod moments;
+pub mod motif_mirror;
 pub mod nada_yoga;
 pub mod neural_latent;
 pub mod project;

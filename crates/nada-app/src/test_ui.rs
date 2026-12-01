@@ -933,6 +933,97 @@ fn studio_noten_levend_spel_draws_a_phrase_arc_and_undo_restores_the_clip() {
 }
 
 #[test]
+fn studio_noten_vorm_lijn_transforms_microtones_and_undo_restores_the_exact_clip() {
+    let (mut ui, mut worker, dir) = feel_ui();
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original = Project::parse(FLAT_PHRASE).unwrap();
+    let before = feel_notes(&original);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Noten").center());
+    let frame = ui.draw(vec![]);
+    let vorm = text_rect(&frame, "Vorm lijn");
+    let levend = text_rect(&frame, "Levend spel");
+    let reine = text_rect(&frame, "Reine klank");
+    assert!(levend.right() < vorm.left() && vorm.right() < reine.left());
+    assert!(vorm.y_range().intersects(levend.y_range()));
+    assert!(vorm.y_range().intersects(reine.y_range()));
+
+    ui.studio.info_view = true;
+    ui.draw(vec![UiEvent::PointerMoved(vorm.center())]);
+    let info = ui.studio.last_hover_info.as_ref().unwrap();
+    assert_eq!(info.title, "Vorm lijn");
+    assert_eq!(
+        info.body,
+        "Spiegel, keer om of rek je melodie uit met één klik. Behoudt exacte microtonen en is met Ctrl+Z direct omkeerbaar."
+    );
+    ui.studio.info_view = false;
+
+    for (label, expected) in [
+        ("Spiegel melodie", {
+            let anchor = before[0].pitch;
+            before
+                .iter()
+                .map(|&note| nada_core::project::TunedNote {
+                    pitch: 2 * anchor - note.pitch,
+                    cents: -note.cents,
+                    ..note
+                })
+                .collect::<Vec<_>>()
+        }),
+        ("Keer om", {
+            before
+                .iter()
+                .rev()
+                .map(|&note| nada_core::project::TunedNote {
+                    start_beats: 8. - (note.start_beats + note.length_beats),
+                    ..note
+                })
+                .collect::<Vec<_>>()
+        }),
+    ] {
+        ui.click(vorm.center());
+        let frame = ui.draw(vec![]);
+        for choice in [
+            "Spiegel melodie",
+            "Keer om",
+            "Dubbele adem",
+            "Dubbele vaart",
+        ] {
+            text_rect(&frame, choice);
+        }
+        ui.click(text_rect(&frame, label).center());
+        assert!(text_rects(&ui.draw(vec![]), label).is_empty());
+        assert_eq!(ui.studio.status, format!("{label}: 7 noten omgevormd."));
+        assert_eq!(
+            feel_notes(&ui.studio.doc.as_ref().unwrap().project),
+            expected
+        );
+        run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+        assert!(
+            !ui.commands
+                .try_iter()
+                .any(|c| matches!(c, Command::Edit(..)))
+        );
+        assert_eq!(feel_notes(&nada_core::load(&dir).unwrap()), expected);
+
+        for pressed in [true, false] {
+            ui.draw(vec![UiEvent::Key {
+                key: Key::Z,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+            }]);
+        }
+        run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, original);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FLAT_PHRASE);
+        assert!(nada_core::undo(&dir).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
     use nada_core::human_feel::{FeelPreset, humanize_project_melodies};
 

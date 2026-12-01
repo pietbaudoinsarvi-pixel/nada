@@ -5,6 +5,7 @@ use eframe::egui::{
 };
 use nada_core::{
     human_feel::{FeelPreset, humanize_clip},
+    motif_mirror::{MotifOp, transform_clip},
     nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc},
 };
 
@@ -275,7 +276,7 @@ impl Studio {
             .as_ref()
             .filter(|instrument| instrument.kind == "drums")
             .map(|instrument| &instrument.pads);
-        let (quantise, feel, constrain) =
+        let (quantise, feel, motif, constrain) =
             self.piano_toolbar(ui, doc, clip, selection.is_some(), drums.is_some());
         self.pitch_constraint ^= constrain;
         if quantise
@@ -293,30 +294,36 @@ impl Studio {
             self.piano_focus = true;
             self.save_notes(doc, (track, *index), clip, &draft);
         }
-        if feel && let Some((track, index, clip, _)) = selection {
+        if (feel || motif.is_some())
+            && let Some((track, index, clip, _)) = selection
+        {
             let mut shaped = clip.clone();
-            match humanize_clip(
-                &mut shaped,
-                doc.project.tempo_bpm,
-                FeelPreset::NatuurlijkeHand,
-            ) {
-                Ok(_) if shaped != *clip => {
+            let result = match motif {
+                Some(op) => transform_clip(&mut shaped, op).map(Some),
+                None => humanize_clip(
+                    &mut shaped,
+                    doc.project.tempo_bpm,
+                    FeelPreset::NatuurlijkeHand,
+                )
+                .map(|_| None),
+            };
+            match result.and_then(|msg| {
+                if shaped != *clip {
                     let mut project = doc.project.clone();
                     project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(shaped);
-                    match project.validate() {
-                        Ok(()) => {
-                            self.piano.cancel();
-                            self.piano.selected.clear();
-                            self.piano_focus = true;
-                            self.edit(doc, project);
-                            ui.ctx().request_repaint();
-                        }
-                        Err(error) => self.error(error),
-                    }
+                    project.validate()?;
+                    self.piano.cancel();
+                    self.piano.selected.clear();
+                    self.piano_focus = true;
+                    self.edit(doc, project);
                 }
-                Ok(_) => {}
+                Ok(msg)
+            }) {
+                Ok(Some(msg)) => self.notice(msg),
+                Ok(None) => {}
                 Err(error) => self.error(error),
             }
+            ui.ctx().request_repaint();
         }
         let area = ui.available_rect_before_wrap();
         let key_width = if drums.is_some() { 130. } else { KEYBOARD };
@@ -580,9 +587,10 @@ impl Studio {
         clip: &NoteClip,
         editable: bool,
         drums: bool,
-    ) -> (bool, bool, bool) {
+    ) -> (bool, bool, Option<MotifOp>, bool) {
         let mut quantise = false;
         let mut feel = false;
+        let mut motif = None;
         let mut constrain = false;
         frame(PANEL, 13, 4).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -642,8 +650,9 @@ impl Studio {
                     .on_disabled_hover_text("Kies noten en een tijdraster om ze op de tel te zetten")
                     .clicked();
                 const FEEL_HELP: &str = "Geeft vlakke noten direct een natuurlijke frase-boog in aanslag en timing, met behoud van zuivere stemming en een vaste eerste tel.";
+                let can_shape = editable && !clip.notes.trim().is_empty() && !self.pending && self.pending_change.is_none();
                 let response = ui.add_enabled(
-                    editable && !clip.notes.trim().is_empty() && !self.pending && self.pending_change.is_none(),
+                    can_shape,
                     Keycap::new("Levend spel").primary().accent(GOLD),
                 );
                 self.note_hover(&response, "Levend spel", FEEL_HELP, None);
@@ -651,6 +660,7 @@ impl Studio {
                 if !self.info_view {
                     response.on_hover_text(FEEL_HELP);
                 }
+                motif = self.piano_motif_menu(ui, can_shape);
                 if !drums {
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
                         self.reine_klank_switch(ui, doc);
@@ -668,7 +678,36 @@ impl Studio {
                 }
             });
         });
-        (quantise, feel, constrain)
+        (quantise, feel, motif, constrain)
+    }
+
+    fn piano_motif_menu(&mut self, ui: &mut Ui, enabled: bool) -> Option<MotifOp> {
+        const LABEL: &str = "Vorm lijn";
+        const HELP: &str = "Spiegel, keer om of rek je melodie uit met één klik. Behoudt exacte microtonen en is met Ctrl+Z direct omkeerbaar.";
+        let menu = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.keycap_menu(LABEL, |ui| {
+                    for op in MotifOp::ALL {
+                        let key =
+                            ui.add(Keycap::new(op.label_nl()).left().min_size(vec2(145., 0.)));
+                        self.note_hover(&key, op.label_nl(), op.help_nl(), None);
+                        if key.clicked() {
+                            ui.close();
+                            return Some(op);
+                        }
+                        if !self.info_view {
+                            key.on_hover_text(op.help_nl());
+                        }
+                    }
+                    None
+                })
+            })
+            .inner;
+        self.note_hover(&menu.response, LABEL, HELP, None);
+        if !self.info_view {
+            menu.response.on_hover_text(HELP);
+        }
+        menu.inner.flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
