@@ -38,6 +38,12 @@ pub(crate) enum FxOwner {
     Master,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LiveNoteTuning {
+    Offset(f32),
+    Exact(f32),
+}
+
 pub(crate) fn frame_at(beat: f64, tempo: f64) -> u64 {
     (beat * (60.0 * f64::from(SAMPLE_RATE) / tempo)).round() as u64
 }
@@ -1719,16 +1725,28 @@ impl Engine {
             .and_then(|s| s.strip.instrument.as_ref())
             .is_some_and(|inst| inst.dsp.is_kala())
     }
-    pub(crate) fn note(&mut self, track: usize, pitch: u8, mut cents: f32, velocity: Option<f64>) {
+    pub(crate) fn note(
+        &mut self,
+        track: usize,
+        pitch: u8,
+        tuning: LiveNoteTuning,
+        velocity: Option<f64>,
+    ) {
         let source = &mut self.sources[track];
         if let Some(inst) = &mut source.strip.instrument {
             if let Some(v) = velocity {
                 self.panic_idle = false;
-                if self.shruti.is_active() && source.shruti_follow > 0.0 {
-                    cents += self
-                        .shruti
-                        .cents_for(pitch, MelodicDir::Static, source.shruti_follow);
-                }
+                let cents = match tuning {
+                    LiveNoteTuning::Offset(cents)
+                        if self.shruti.is_active() && source.shruti_follow > 0.0 =>
+                    {
+                        cents
+                            + self
+                                .shruti
+                                .cents_for(pitch, MelodicDir::Static, source.shruti_follow)
+                    }
+                    LiveNoteTuning::Offset(cents) | LiveNoteTuning::Exact(cents) => cents,
+                };
                 inst.dsp
                     .note_on(pitch, cents, v, u64::MAX, &inst.values, &self.roots, None);
             } else {

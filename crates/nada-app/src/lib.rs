@@ -52,7 +52,7 @@ use nada_core::{
     listening_compass::{CompassAction, apply_compass_action},
     live_memory::LiveMemory,
     moments::{MomentBank, MomentSlot},
-    nada_yoga::{AscentLevel, TuningSystem},
+    nada_yoga::{AscentLevel, MelodicDir, ShrutiResolver, TuningSystem},
     project::{Clip, Note, NoteClip},
     room_band::{DEFAULT_AMOUNT, RoomFeel, apply_kamerband},
 };
@@ -577,6 +577,12 @@ impl Studio {
                     self.notice(
                         "Summoned a Chimera · press Space to listen, drag the XY pad to morph",
                     );
+                }
+                LaunchMode::Showcase => {
+                    self.main_mode = MainMode::Studio;
+                    self.pulse = false;
+                    self.snap = false;
+                    self.notice(format!("{} · Spatie om te luisteren", title(&doc)));
                 }
                 LaunchMode::Paint => {
                     self.pulse = false;
@@ -3730,7 +3736,7 @@ impl Studio {
         } else {
             self.cue
         };
-        let Some(phrase) = self.live_memory.harvest_last_phrase(
+        let Some(mut phrase) = self.live_memory.harvest_last_phrase(
             project.tempo_bpm,
             bar_beats(&project),
             start,
@@ -3762,7 +3768,26 @@ impl Studio {
             project.tracks.get_mut(&name).unwrap().shruti_follow = Some(0.);
             name
         });
-        let clips = &mut project.tracks.get_mut(&track_name).unwrap().clips;
+        let resolver = ShrutiResolver::from_project(&project);
+        let track = project.tracks.get_mut(&track_name).unwrap();
+        let follow = track.shruti_follow.unwrap_or(1.) as f32;
+        if resolver.is_active() && follow > 0. {
+            use std::fmt::Write as _;
+            if let Ok(notes) = nada_core::project::parse_tuned_notes(&phrase.clip.notes) {
+                phrase.clip.notes.clear();
+                for note in notes {
+                    let cents = (note.cents
+                        - resolver.cents_for(note.pitch, MelodicDir::Static, follow))
+                    .clamp(-1200., 1200.);
+                    let _ = writeln!(
+                        phrase.clip.notes,
+                        "{} {}{cents:+}c {} {}",
+                        note.start_beats, note.pitch, note.length_beats, note.velocity
+                    );
+                }
+            }
+        }
+        let clips = &mut track.clips;
         let clip_index = clips.len();
         clips.push(Clip::Notes(phrase.clip));
         if let Err(error) = project.validate() {

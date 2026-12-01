@@ -424,7 +424,11 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
         repeat: false,
         modifiers,
     };
-    for (with_track, by_click) in [(true, true), (false, false)] {
+    for (with_track, by_click, pure) in [
+        (true, true, false),
+        (false, false, false),
+        (true, true, true),
+    ] {
         let mut ui = TestUi::new();
         ui.size = vec2(1280., 760.);
         let dir = nada_core::export::create_exclusive_staging_dir(
@@ -433,6 +437,11 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
         )
         .unwrap();
         let mut original = Project::default();
+        if pure {
+            original.tuning = Some("22_shruti".into());
+            original.raga = Some("yaman".into());
+            original.key = "D minor".into();
+        }
         let track = if with_track {
             let instrument = model::device("bansuri", &original.sounds);
             model::add_track(&mut original, "fluit", Some(instrument))
@@ -511,7 +520,8 @@ fn live_memory_click_and_shortcut_save_microtonal_notes_in_one_undo() {
         assert_eq!(clip.start_beats, 2.75);
         let notes = nada_core::project::parse_tuned_notes(&clip.notes).unwrap();
         assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [66, 69]);
-        assert_eq!(notes.iter().map(|n| n.cents).collect::<Vec<_>>(), cents);
+        let expected = if pure { [0., 0.] } else { cents };
+        assert_eq!(notes.iter().map(|n| n.cents).collect::<Vec<_>>(), expected);
         assert_eq!(
             project.tracks[&track].instrument.as_ref().unwrap().kind,
             "bansuri"

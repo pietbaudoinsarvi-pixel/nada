@@ -6,7 +6,7 @@ use crate::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
     dsp::{Declick, EDGE, TRANSITION, fade},
-    engine::{ChannelMeter, Edit, EditLayout, FxOwner},
+    engine::{ChannelMeter, Edit, EditLayout, FxOwner, LiveNoteTuning},
     field_warp::FieldTelemetry,
 };
 pub use device::{DeviceInfo, Devices, OutputStatus, devices};
@@ -310,7 +310,7 @@ enum Command {
     Panic,
     Seek(u64),
     Loop(Option<Range<u64>>),
-    Note(usize, u8, f32, Option<f64>),
+    Note(usize, u8, LiveNoteTuning, Option<f64>),
     Light(f64),
     Sustain {
         track: usize,
@@ -998,9 +998,13 @@ impl Live {
         &mut self,
         track: &str,
         pitch: u8,
-        cents: f32,
+        tuning: LiveNoteTuning,
         velocity: Option<f64>,
     ) -> Result<(), String> {
+        let (LiveNoteTuning::Offset(cents) | LiveNoteTuning::Exact(cents)) = tuning;
+        if !(-1200.0..=1200.0).contains(&cents) {
+            return Err("note tuning must be in -1200..=1200 cents".into());
+        }
         let i = self
             .tracks
             .iter()
@@ -1009,11 +1013,13 @@ impl Live {
         if !self.tracks[i].1 || pitch > 127 || velocity.is_some_and(|v| !(0.0..=1.).contains(&v)) {
             return Err("note needs an instrument, MIDI 0..127 and velocity 0..1".into());
         }
-        self.send(Command::Note(i, pitch, cents, velocity))
+        self.send(Command::Note(i, pitch, tuning, velocity))
     }
     pub fn note_on(&mut self, track: &str, pitch: u8, velocity: f64) -> Result<(), String> {
         self.note_on_tuned(track, pitch, 0.0, velocity)
     }
+
+    /// Play a note with a cent offset added to the track's active tuning.
     pub fn note_on_tuned(
         &mut self,
         track: &str,
@@ -1021,10 +1027,18 @@ impl Live {
         cents: f32,
         velocity: f64,
     ) -> Result<(), String> {
-        if !(-1200.0..=1200.0).contains(&cents) {
-            return Err("note tuning must be in -1200..=1200 cents".into());
-        }
-        self.note(track, pitch, cents, Some(velocity))
+        self.note(track, pitch, LiveNoteTuning::Offset(cents), Some(velocity))
+    }
+
+    /// Play a resolved pitch in cents from MIDI, bypassing track tuning for this note.
+    pub fn note_on_exact(
+        &mut self,
+        track: &str,
+        pitch: u8,
+        cents: f32,
+        velocity: f64,
+    ) -> Result<(), String> {
+        self.note(track, pitch, LiveNoteTuning::Exact(cents), Some(velocity))
     }
 
     /// Move the surface-to-depth balance without replacing the running engine.
@@ -1036,7 +1050,7 @@ impl Live {
     }
 
     pub fn note_off(&mut self, track: &str, pitch: u8) -> Result<(), String> {
-        self.note(track, pitch, 0.0, None)
+        self.note(track, pitch, LiveNoteTuning::Offset(0.0), None)
     }
     /// MIDI sustain pedal (CC64) on a playable instrument track.
     pub fn sustain(&mut self, track: &str, down: bool) -> Result<(), String> {

@@ -1,6 +1,7 @@
 use crate::model::pitch_scale;
 use nada_core::{
     Project,
+    nada_yoga::{AscentLevel, MelodicDir, ShrutiResolver, parse_tonic_pc},
     project::{Clip, parse_tuned_notes},
 };
 
@@ -16,6 +17,15 @@ impl Pitch {
     pub fn hz(self) -> f32 {
         440. * 2_f32.powf((f32::from(self.note) - 69. + self.cents / 100.) / 12.)
     }
+
+    /// The tuning offset added by a destination track to a stationary note.
+    pub fn static_shruti_cents(self, project: &Project, shruti_follow: f64) -> f32 {
+        ShrutiResolver::from_project(project).cents_for(
+            self.note,
+            MelodicDir::Static,
+            shruti_follow as f32,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +36,7 @@ pub(crate) enum KeySound {
 
 /// The pitches audible at the playhead, including the active cycle of looped clips.
 pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
+    let resolver = ShrutiResolver::from_project(project);
     let mut pitches = Vec::new();
     let solo = project.tracks.values().any(|track| track.solo);
     for track in project.tracks.values() {
@@ -53,7 +64,11 @@ pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
                     {
                         pitches.push(Pitch {
                             note: note.pitch,
-                            cents: note.cents,
+                            cents: if resolver.is_active() && note.cents.abs() < 0.05 {
+                                resolver.cents_for(note.pitch, MelodicDir::Static, 1.)
+                            } else {
+                                note.cents
+                            },
                         });
                     }
                 }
@@ -69,11 +84,33 @@ pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
     });
     pitches.dedup();
     if pitches.is_empty() {
-        let (tonic, scale) = pitch_scale(project.key_at(beat)).unwrap_or((0, &WHITE));
-        pitches.extend(scale.iter().map(|degree| Pitch {
-            note: 60 + tonic + degree,
-            cents: 0.,
-        }));
+        let key = project.key_at(beat);
+        if resolver.is_active() || project.raga.is_some() || project.ascent.is_some() {
+            let level = project
+                .raga
+                .as_deref()
+                .and_then(AscentLevel::from_slug)
+                .unwrap_or_else(|| AscentLevel::from_unit(project.ascent.unwrap_or(0.5)));
+            let sa_pc = parse_tonic_pc(key);
+            let resolver = if sa_pc == resolver.sa_pc {
+                resolver
+            } else {
+                ShrutiResolver::new(resolver.tuning, sa_pc, resolver.tanpura)
+            };
+            pitches.extend(level.profile().arohana_semis.iter().map(|degree| {
+                let note = 60 + sa_pc + degree;
+                Pitch {
+                    note,
+                    cents: resolver.cents_for(note, MelodicDir::Static, 1.),
+                }
+            }));
+        } else {
+            let (tonic, scale) = pitch_scale(key).unwrap_or((0, &WHITE));
+            pitches.extend(scale.iter().map(|degree| Pitch {
+                note: 60 + tonic + degree,
+                cents: 0.,
+            }));
+        }
     }
     pitches
 }
@@ -102,6 +139,124 @@ pub(crate) fn wheel_light(value: u8) -> f64 {
 mod tests {
     use super::*;
     use nada_core::project::{Device, NoteClip, Section, Track};
+
+    #[test]
+    fn empty_yaman_bar_offers_the_exact_shruti_degrees() {
+        let mut project = Project {
+            key: "D minor".into(),
+            tuning: Some("22_shruti".into()),
+            raga: Some("yaman".into()),
+            ..Project::default()
+        };
+        let degrees = [0, 2, 4, 6, 7, 9, 11];
+        let ratios = [
+            1.,
+            9. / 8.,
+            5. / 4.,
+            45. / 32.,
+            3. / 2.,
+            27. / 16.,
+            15. / 8.,
+        ];
+        let expected = std::array::from_fn::<_, 7, _>(|i| Pitch {
+            note: 62 + degrees[i],
+            cents: (1200. * f64::log2(ratios[i]) - 100. * f64::from(degrees[i])) as f32,
+        });
+        assert_eq!(piece_pitches(&project, 8.), expected);
+
+        project.sections.insert(
+            "change".into(),
+            Section {
+                start_beats: 12.,
+                length_beats: 4.,
+                key: Some("F minor".into()),
+            },
+        );
+        assert_eq!(
+            piece_pitches(&project, 12.),
+            expected.map(|pitch| Pitch {
+                note: pitch.note + 3,
+                ..pitch
+            })
+        );
+    }
+
+    #[test]
+    fn raga_and_ascent_each_select_the_scale_in_equal_temperament() {
+        let mut project = Project {
+            key: "D minor".into(),
+            raga: Some("yaman".into()),
+            ascent: Some(AscentLevel::VrijeStroming.unit()),
+            ..Project::default()
+        };
+        let notes = |project: &Project| {
+            let pitches = piece_pitches(project, 0.);
+            assert!(pitches.iter().all(|pitch| pitch.cents == 0.));
+            pitches
+                .into_iter()
+                .map(|pitch| pitch.note)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&project), [62, 64, 66, 68, 69, 71, 73]);
+        project.raga = None;
+        assert_eq!(notes(&project), [62, 65, 67, 70, 72]);
+    }
+
+    #[test]
+    fn legacy_keys_keep_the_original_scale_and_unknown_key_fallback() {
+        for (key, notes) in [
+            ("D minor", [62, 64, 65, 67, 69, 70, 72]),
+            ("F major", [65, 67, 69, 70, 72, 74, 76]),
+            ("?", [60, 62, 64, 65, 67, 69, 71]),
+        ] {
+            let project = Project {
+                key: key.into(),
+                tuning: None,
+                raga: None,
+                ascent: None,
+                ..Project::default()
+            };
+            assert_eq!(
+                piece_pitches(&project, 0.)
+                    .into_iter()
+                    .map(|pitch| (pitch.note, pitch.cents.to_bits()))
+                    .collect::<Vec<_>>(),
+                notes.map(|note| (note, 0.0_f32.to_bits()))
+            );
+        }
+    }
+
+    #[test]
+    fn sounding_notes_take_pure_cents_only_without_a_manual_bend() {
+        let project = Project::parse(
+            r#"
+key = "D minor"
+tuning = "22_shruti"
+order = ["fluit"]
+[tracks.fluit.instrument]
+kind = "bansuri"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 F#4+0.04c 1 0.8\n0 A4-0.05c 1 0.8"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            piece_pitches(&project, 0.5),
+            [
+                Pitch {
+                    note: 66,
+                    cents: (1200. * f64::log2(5. / 4.) - 400.) as f32,
+                },
+                Pitch {
+                    note: 69,
+                    cents: -0.05,
+                },
+            ]
+        );
+    }
 
     #[test]
     fn white_keys_derive_exact_tuning_from_sounding_notes_and_loop_cycles() {

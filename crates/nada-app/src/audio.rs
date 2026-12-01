@@ -176,6 +176,7 @@ struct Take {
 struct HeldNote {
     track: Option<String>,
     pitch: Pitch,
+    clip_pitch: Pitch,
     started: Instant,
     velocity: f64,
     overlap: bool,
@@ -547,7 +548,9 @@ impl Audio {
                 return;
             }
             let organism = source != 0 && self.organism;
-            let sound = if organism && let Some(doc) = &self.organism_project {
+            let project = self.organism_project.as_ref();
+            let resolved = project.filter(|_| organism);
+            let sound = if let Some(doc) = resolved {
                 organism_keys::key_sound(key, &organism_keys::piece_pitches(&doc.project, beat))
             } else {
                 KeySound::Note(Pitch {
@@ -555,7 +558,7 @@ impl Audio {
                     cents: 0.,
                 })
             };
-            let (pitch, bridge) = match sound {
+            let (mut pitch, bridge) = match sound {
                 KeySound::Note(pitch) => (pitch, false),
                 KeySound::Bridge(left, right) => {
                     let pitch = if velocity < 0.5 { left } else { right };
@@ -589,11 +592,27 @@ impl Audio {
                 self.selected.as_ref()
             };
             let played = track.filter(|track| {
-                live.note_on_tuned(track, pitch.note, pitch.cents, velocity)
-                    .is_ok()
+                if resolved.is_some() {
+                    live.note_on_exact(track, pitch.note, pitch.cents, velocity)
+                } else {
+                    live.note_on_tuned(track, pitch.note, pitch.cents, velocity)
+                }
+                .is_ok()
             });
+            let mut clip_pitch = pitch;
             if let Some(track) = played {
-                emit(Event::Note(track.clone(), pitch, value, beat));
+                if let Some(doc) = project
+                    && let Some(part) = doc.project.tracks.get(track)
+                {
+                    let cents =
+                        pitch.static_shruti_cents(&doc.project, part.shruti_follow.unwrap_or(1.0));
+                    if resolved.is_some() {
+                        clip_pitch.cents = (clip_pitch.cents - cents).clamp(-1200., 1200.);
+                    } else {
+                        pitch.cents += cents;
+                    }
+                }
+                emit(Event::Note(track.clone(), clip_pitch, value, beat));
             } else if bridge {
                 Self::contact(live, pitch, velocity, 0.035, true, false);
             } else if organism && track.is_none() {
@@ -618,6 +637,7 @@ impl Audio {
                 HeldNote {
                     track: played.cloned(),
                     pitch,
+                    clip_pitch,
                     started,
                     velocity,
                     overlap,
@@ -635,8 +655,8 @@ impl Audio {
                 if held_for_pitch().next().is_none() {
                     let _ = live.note_off(&track, note.pitch.note);
                 }
-                if !held_for_pitch().any(|other| other.pitch == note.pitch) {
-                    emit(Event::Note(track, note.pitch, None, beat));
+                if !held_for_pitch().any(|other| other.clip_pitch == note.clip_pitch) {
+                    emit(Event::Note(track, note.clip_pitch, None, beat));
                 }
             }
             if note.organism {
@@ -1079,6 +1099,61 @@ fn click(hz: f64, level: f64) -> Arc<[Frame]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn organism_midi_sounds_the_resolved_third_once_and_records_an_offset() {
+        let project = nada_core::Project::parse(
+            r#"
+key = "D minor"
+tuning = "22_shruti"
+raga = "yaman"
+order = ["tone"]
+[tracks.tone.instrument]
+kind = "synth"
+params = { wave_a = "sine", wave_b = "sine", osc_mix = 0, attack_ms = 0 }
+"#,
+        )
+        .unwrap();
+        let mut ui = crate::test_ui::TestUi::new();
+        let base = ui.open_empty_project();
+        let engine = Engine::prepare(&project, &base.dir, None).unwrap();
+        let (live, mut output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            organism: true,
+            selected: Some("tone".into()),
+            organism_project: Some(Arc::new(base.with_project(project))),
+            ..Audio::default()
+        };
+        let (send, events) = mpsc::channel();
+        let emit = |event| send.send(event).unwrap();
+        audio.key(1, 64, Some(0.7), &emit);
+        let mut frames = vec![[0.; 2]; (SAMPLE_RATE / 2) as usize];
+        output.render(&mut frames);
+        let crossings: Vec<_> = frames
+            .windows(2)
+            .enumerate()
+            .skip(1024)
+            .filter_map(|(i, pair)| {
+                let [a, b] = [f64::from(pair[0][0]), f64::from(pair[1][0])];
+                (a < 0. && b >= 0.).then(|| i as f64 - a / (b - a))
+            })
+            .collect();
+        let hz = f64::from(SAMPLE_RATE) * (crossings.len() - 1) as f64
+            / (crossings.last().unwrap() - crossings[0]);
+        let d4 = 440. * 2.0_f64.powf(-7. / 12.);
+        assert!((hz - d4 * 5. / 4.).abs() < 0.1, "{hz} Hz");
+
+        audio.key(1, 64, None, &emit);
+        let recorded: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Note(_, pitch, value, _) => Some((pitch.note, pitch.cents, value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded, [(66, 0., Some(0.7)), (66, 0., None)]);
+    }
 
     #[test]
     fn live_memory_events_follow_computer_keys_midi_and_pads_without_a_take() {

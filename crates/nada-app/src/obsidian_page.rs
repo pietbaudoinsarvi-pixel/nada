@@ -1,6 +1,7 @@
 use super::*;
 use crate::glyphs::{self, Glyph, GlyphState};
 use egui::{RichText, ScrollArea, Sense, Stroke, pos2};
+use nada_core::nada_yoga::ShowcaseKind;
 use nada_core::rigs::{SoundCraftSpec, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
@@ -475,17 +476,34 @@ impl Studio {
                     }
                 }
             });
-            ui.keycap_menu("Voorbeelden", |ui| {
+            let examples = ui.keycap_menu("Voorbeelden", |ui| {
+                ui.spacing_mut().button_padding.x = 12.;
                 for (label, command) in [
                     ("First Light", Command::Example),
                     ("Chimera", Command::SeedChimera(None)),
+                    ("Adem-reis (Reine klank)", Command::Showcase(ShowcaseKind::AdemReis)),
+                    ("Discipline (6 tegen 7)", Command::Showcase(ShowcaseKind::Discipline)),
+                    ("Avondtrio (Kamerband)", Command::Showcase(ShowcaseKind::Avondtrio)),
                 ] {
-                    if ui.small_keycap(label).clicked() {
+                    if ui.add(Keycap::new(label).left().min_size(vec2(176., 24.))).clicked() {
+                        if let Command::Showcase(kind) = command {
+                            self.finish_voice_mic();
+                            self.stop_all_auditions();
+                            self.obsidian.creating = true;
+                            self.notice(format!("{} laden…", kind.title()));
+                        }
                         self.send(command);
                         ui.close();
+                        break;
                     }
                 }
             });
+            self.note_hover(
+                &examples.response,
+                "Voorbeelden",
+                "Open een speelbaar stuk. Ga mee met bamboefluit en tanpura, hoor twee gitaren verschuiven of luister naar drie spelers in een houtkamer.",
+                Some("Spatie om te luisteren"),
+            );
             if ui
                 .add(Keycap::selectable(self.sounds_open, "Bibliotheek"))
                 .clicked()
@@ -740,6 +758,102 @@ mod tests {
             ui.commands.try_recv(),
             Ok(Command::SeedChimera(None))
         ));
+    }
+
+    #[test]
+    fn every_example_opens_and_plays_from_the_start_menu() {
+        use crate::project_io::Worker;
+        use std::sync::mpsc;
+
+        let root = TempProject::new();
+        let root_dir = root.0.canonicalize().unwrap();
+        let (send_engine, receive_engine) = mpsc::channel();
+        let mut worker = Worker::with_project_root(send_engine, root_dir.clone());
+        let examples = [
+            ("First Light", None),
+            ("Chimera", None),
+            ("Adem-reis (Reine klank)", Some(ShowcaseKind::AdemReis)),
+            ("Discipline (6 tegen 7)", Some(ShowcaseKind::Discipline)),
+            ("Avondtrio (Kamerband)", Some(ShowcaseKind::Avondtrio)),
+        ];
+        for (label, kind) in examples {
+            let mut ui = at_start();
+            if kind.is_some() {
+                ui.studio.main_mode = MainMode::Guide;
+            }
+            click_text(&mut ui, "Voorbeelden");
+            let frame = ui.draw(vec![]);
+            let menu_rows = examples.map(|(label, _)| text_rect(&frame, label));
+            assert!(
+                menu_rows
+                    .windows(2)
+                    .all(|rows| rows[0].bottom() < rows[1].top())
+            );
+            click_text(&mut ui, label);
+            let command = ui.commands.try_recv().unwrap();
+            if let Some(kind) = kind {
+                assert!(matches!(command, Command::Showcase(actual) if actual == kind));
+            }
+            worker
+                .run(command, &|event| ui.replies.send(event).unwrap())
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+
+            let AudioCommand::Engine(mut engine, true) = receive_engine.try_recv().unwrap() else {
+                panic!("{label} must reset the playback engine");
+            };
+            let mut frames = vec![[0.; 2]; nada_core::SAMPLE_RATE as usize];
+            engine.render(&mut frames);
+            assert!(
+                frames.iter().flatten().all(|sample| sample.is_finite()),
+                "{label}"
+            );
+            assert!(
+                frames.iter().flatten().any(|sample| sample.abs() > 0.005),
+                "{label}"
+            );
+
+            ui.draw(vec![]);
+            assert!(!ui.studio.on_start());
+            let doc = ui.studio.doc.as_ref().unwrap();
+            doc.project.validate().unwrap();
+            assert!(doc.dir.starts_with(&root_dir));
+            if let Some(kind) = kind {
+                assert_eq!(doc.dir.file_name().unwrap(), kind.title());
+                assert_eq!(ui.studio.main_mode, MainMode::Studio);
+                assert!(!ui.studio.obsidian.creating);
+            }
+            ui.draw(vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(
+                ui.audio
+                    .try_iter()
+                    .any(|command| matches!(command, AudioCommand::Play(true))),
+                "{label}"
+            );
+        }
+
+        let first = root_dir.join("Adem-reis");
+        let first_text = fs::read(first.join(nada_core::PROJECT_FILE)).unwrap();
+        let (send_event, receive_event) = mpsc::channel();
+        worker
+            .run(Command::Showcase(ShowcaseKind::AdemReis), &|event| {
+                send_event.send(event).unwrap()
+            })
+            .unwrap();
+        let Event::Loaded(doc, true, LaunchMode::Showcase) = receive_event.try_recv().unwrap()
+        else {
+            panic!("expected a fresh showcase");
+        };
+        assert_eq!(doc.dir, root_dir.join("Adem-reis-2"));
+        assert_eq!(
+            fs::read(first.join(nada_core::PROJECT_FILE)).unwrap(),
+            first_text
+        );
     }
 
     #[test]

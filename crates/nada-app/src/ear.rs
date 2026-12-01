@@ -66,7 +66,11 @@ impl Ear {
         for (i, tap) in self.taps.iter().enumerate() {
             let (pitch, cents) = if contour.is_empty() {
                 let pitches = crate::organism_keys::piece_pitches(project, start + tap.beat);
-                (pitches[0].note, pitches[0].cents)
+                let pitch = pitches[0];
+                (
+                    pitch.note,
+                    pitch.cents - pitch.static_shruti_cents(project, 1.0),
+                )
             } else {
                 let note = contour[i % contour.len()];
                 (note.pitch, note.cents)

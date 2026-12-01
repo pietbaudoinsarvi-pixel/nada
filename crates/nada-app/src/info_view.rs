@@ -166,7 +166,7 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_ui::{TestUi, text_rect};
+    use crate::test_ui::{TestUi, text_rect, text_rects};
     use egui::{Event, RawInput, Rect};
 
     #[test]
@@ -338,6 +338,22 @@ mod tests {
                         .read_response(egui::Id::unique("agent_nada_input"))
                         .is_none()
                 );
+                ui.click(text_rect(&frame, "Voorbeelden").center());
+                let frame = ui.draw(vec![]);
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+                for label in [
+                    "First Light",
+                    "Chimera",
+                    "Adem-reis (Reine klank)",
+                    "Discipline (6 tegen 7)",
+                    "Avondtrio (Kamerband)",
+                ] {
+                    assert!(
+                        screen.contains_rect(text_rect(&frame, label)),
+                        "{label} at {size:?}"
+                    );
+                }
+                assert!(text_rects(&frame, "Inktstreek").is_empty());
             }
         }
     }

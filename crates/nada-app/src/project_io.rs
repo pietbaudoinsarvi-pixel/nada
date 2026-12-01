@@ -4,6 +4,7 @@ use crate::{
     voice_mic::{START_SOUND, VoicePhrase, VoiceTake, VoiceTarget, voice_sound},
 };
 use eframe::egui::Context;
+use nada_core::nada_yoga::{ShowcaseKind, build_showcase_project};
 use nada_core::project::{Clip, Note, Sound};
 use nada_core::{Assets, Frame, PROJECT_FILE, Project, Session};
 use std::{
@@ -189,6 +190,7 @@ pub enum LaunchMode {
     Normal,
     New,
     Chimera,
+    Showcase,
     Paint,
     Void,
     StoryGuide,
@@ -204,6 +206,7 @@ pub enum Command {
     NewLibrary(Box<nada_core::library::PreparedImport>, LaunchMode),
     Example,
     SeedChimera(Option<String>),
+    Showcase(ShowcaseKind),
     NewPaint,
     NewVoid,
     SaveAs(PathBuf),
@@ -268,12 +271,11 @@ pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Rec
             ctx.request_repaint();
         };
         emit(Event::Preferences(crate::preferences::Preferences::load()));
-        let mut worker = Worker {
-            audio,
-            current: None,
-            previewed: false,
-            rejected: None,
-        };
+        let mut worker =
+            Worker::with_project_root(audio, crate::preferences::Preferences::folder());
+        if let Some(path) = std::env::var_os("NADA_EXAMPLE_PROJECT") {
+            worker.first_light = path.into();
+        }
         loop {
             let result = match recv.recv_timeout(Duration::from_millis(250)) {
                 Ok(mut command) => {
@@ -302,20 +304,29 @@ pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Rec
 
 pub(super) struct Worker {
     audio: Sender<AudioCommand>,
+    project_root: PathBuf,
+    first_light: PathBuf,
     current: Option<(Arc<Document>, Session)>,
     previewed: bool,
     rejected: Option<String>,
 }
 
 impl Worker {
-    #[cfg(test)]
-    pub(super) fn for_test(audio: Sender<AudioCommand>) -> Self {
+    pub(super) fn with_project_root(audio: Sender<AudioCommand>, project_root: PathBuf) -> Self {
+        let first_light = project_root.join("First Light");
         Self {
             audio,
+            project_root,
+            first_light,
             current: None,
             previewed: false,
             rejected: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(audio: Sender<AudioCommand>) -> Self {
+        Self::with_project_root(audio, crate::preferences::Preferences::folder())
     }
 
     fn publish(
@@ -469,16 +480,19 @@ impl Worker {
                 Ok(())
             }
             Command::NewStory(project, mode, voice) => {
-                let path = unique_studio_folder("Obsidian")?;
+                let path = unique_studio_folder(&self.project_root, "Obsidian")?;
                 new_story(&path, &project, voice.as_deref())?;
                 self.open(path, mode, emit)
             }
             Command::NewLibrary(prepared, mode) => {
-                let path = unique_studio_folder(if mode == LaunchMode::Kweek {
-                    "Kweek"
-                } else {
-                    "Bibliotheek"
-                })?;
+                let path = unique_studio_folder(
+                    &self.project_root,
+                    if mode == LaunchMode::Kweek {
+                        "Kweek"
+                    } else {
+                        "Bibliotheek"
+                    },
+                )?;
                 fresh_folder(&path)?;
                 let result = (|| {
                     prepared
@@ -493,14 +507,17 @@ impl Worker {
                 self.open(path, mode, emit)
             }
             Command::NewKweek(project) => {
-                let path = unique_studio_folder("Kweek")?;
+                let path = unique_studio_folder(&self.project_root, "Kweek")?;
                 crate::kweek::open_kweek_project(&project, &path)?;
                 self.open(path, LaunchMode::Kweek, emit)
             }
-            Command::Example => self.open(example()?, LaunchMode::Normal, emit),
+            Command::Example => {
+                example(&self.first_light)?;
+                self.open(self.first_light.clone(), LaunchMode::Normal, emit)
+            }
             Command::SeedChimera(vibe) => {
                 let title = crate::vibes::folder_name_for_vibe(vibe.as_deref());
-                let path = unique_studio_folder(&title)?;
+                let path = unique_studio_folder(&self.project_root, &title)?;
                 let project = crate::vibes::seed_chimera_universe(
                     vibe.as_deref(),
                     crate::vibes::fresh_salt(),
@@ -508,15 +525,31 @@ impl Worker {
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Chimera, emit)
             }
+            Command::Showcase(kind) => {
+                let text = build_showcase_project(kind)?.to_text()?;
+                let path = loop {
+                    let path = unique_studio_folder(&self.project_root, kind.title())?;
+                    match fs::create_dir(&path) {
+                        Ok(()) => break path,
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(io_error(error)),
+                    }
+                };
+                if let Err(error) = nada_core::new_project_from_text(&path, &text) {
+                    let _ = fs::remove_dir_all(&path);
+                    return Err(error);
+                }
+                self.open(path, LaunchMode::Showcase, emit)
+            }
             Command::NewPaint => {
-                let path = unique_studio_folder("Painted")?;
+                let path = unique_studio_folder(&self.project_root, "Painted")?;
                 let mut project = Project::default();
                 crate::model::add_track(&mut project, "paint", None);
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Paint, emit)
             }
             Command::NewVoid => {
-                let path = unique_studio_folder("Void")?;
+                let path = unique_studio_folder(&self.project_root, "Void")?;
                 let project = Project::default();
                 nada_core::new_project_from_text(&path, &project.to_text()?)?;
                 self.open(path, LaunchMode::Void, emit)
@@ -934,10 +967,9 @@ fn fresh_folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn unique_studio_folder(base: &str) -> Result<PathBuf, String> {
-    let root = crate::preferences::Preferences::folder();
-    fs::create_dir_all(&root).map_err(io_error)?;
-    let name = crate::model::unique(base, |n| root.join(n).exists());
+fn unique_studio_folder(root: &Path, base: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(root).map_err(io_error)?;
+    let name = crate::model::unique(base, |n| root.join(n).symlink_metadata().is_ok());
     Ok(root.join(name))
 }
 
@@ -947,14 +979,11 @@ pub fn chimera_seed_project() -> Project {
     crate::vibes::seed_chimera_universe(None, crate::vibes::fresh_salt())
 }
 
-fn example() -> Result<PathBuf, String> {
-    let path = std::env::var_os("NADA_EXAMPLE_PROJECT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::preferences::Preferences::folder().join("First Light"));
+fn example(path: &Path) -> Result<(), String> {
     if path.join(PROJECT_FILE).is_file() {
-        return Ok(path);
+        return Ok(());
     }
-    fresh_folder(&path)?;
+    fresh_folder(path)?;
     let folder = path.join("sounds");
     fs::create_dir(&folder).map_err(io_error)?;
     for (file, bytes) in [
@@ -992,8 +1021,7 @@ fn example() -> Result<PathBuf, String> {
     let text = format!(
         "{original}\n[sections.begin]\nstart_beats = 0\nlength_beats = 8\n\n[sections.refrein]\nstart_beats = 8\nlength_beats = 8\n"
     );
-    nada_core::new_project_from_text(&path, &text)?;
-    Ok(path)
+    nada_core::new_project_from_text(path, &text)
 }
 
 pub(super) fn new_story(dir: &Path, project: &Project, voice: Option<&[u8]>) -> Result<(), String> {
@@ -1082,6 +1110,20 @@ fn write_wave(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_studio_folders_skip_a_dangling_link() {
+        let root = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-showcase-path",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), root.join("Adem-reis")).unwrap();
+        let path = unique_studio_folder(&root, "Adem-reis").unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(path, root.join("Adem-reis-2"));
+    }
 
     #[test]
     fn a_clip_move_preserves_the_unchanged_project_text() {

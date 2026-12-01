@@ -10,8 +10,12 @@
 //! - Seamless offline `render_tanpura_loop` powered by `AdharaShadjaEngine`
 
 use crate::Frame;
+use crate::arranger::{VormBoog, arrange_project};
 use crate::devices::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
 use crate::project::{Clip, Device, NoteClip, Project, Section, Setting, TidePoint, Track};
+use crate::rigs::device;
+use crate::room_band::{RoomFeel, apply_kamerband};
+use crate::songkits::{InfluenceLayers, SongKitId, blend_songkits};
 
 /// Exact Syntonic Comma (*Pramana Shruti*): `81 / 80` = `21.5063` cents.
 pub const SYNTONIC_COMMA_CENTS: f64 = 21.506_289_596_714_82;
@@ -964,6 +968,230 @@ pub fn apply_sadhana_arc(project: &mut Project, start_ascent: f64, peak_ascent: 
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowcaseKind {
+    AdemReis,
+    Discipline,
+    Avondtrio,
+}
+
+impl ShowcaseKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::AdemReis => "Adem-reis",
+            Self::Discipline => "Discipline",
+            Self::Avondtrio => "Avondtrio",
+        }
+    }
+}
+
+/// Build a complete, editable showcase using only built-in instruments and effects.
+pub fn build_showcase_project(kind: ShowcaseKind) -> Result<Project, String> {
+    let (key, tempo_bpm) = match kind {
+        ShowcaseKind::AdemReis => ("D minor", 92.0),
+        ShowcaseKind::Discipline => ("E minor", 112.0),
+        ShowcaseKind::Avondtrio => ("D dorian", 94.0),
+    };
+    let mut project = Project {
+        key: key.into(),
+        tempo_bpm,
+        ..Project::default()
+    };
+    match kind {
+        ShowcaseKind::AdemReis => {
+            let flute = device(
+                "bansuri",
+                &[
+                    ("breath", 0.35),
+                    ("meend_ms", 150.0),
+                    ("vibrato_depth", 0.22),
+                ],
+                &[],
+            );
+            let choir = Device {
+                corners: [
+                    "mycelium_strings",
+                    "ferrofluid_choir",
+                    "quantum_cello",
+                    "bowed_glass",
+                ]
+                .map(str::to_owned)
+                .into(),
+                ..device(
+                    "chimera",
+                    &[
+                        ("morph_x", 0.14),
+                        ("morph_y", 0.20),
+                        ("attack_ms", 420.0),
+                        ("release_ms", 950.0),
+                    ],
+                    &[],
+                )
+            };
+            // A late breath answers the drone, the choir rises at beat 16 and drops at the threshold.
+            showcase_part(
+                &mut project,
+                "bamboefluit",
+                flute,
+                -9.0,
+                -0.13,
+                &[
+                    (
+                        8.0,
+                        8.0,
+                        "0 D4 2.6 .62\n3 F4 1.2 .52\n4.25 G4 1.65 .57\n6 D4 1.7 .51",
+                    ),
+                    (
+                        16.0,
+                        16.0,
+                        "0 F4 2.8 .66\n3 G4 1.5 .61\n5 A4 2.6 .74\n9 C5 1.3 .68\n10.25 A4 2.5 .63\n13 G4 1 .55\n14 F4 1.6 .50",
+                    ),
+                    (
+                        32.0,
+                        18.0,
+                        "0 A4 3.4 .77\n3.25 C5 1.6 .72\n4.75 D5 3.0 .79\n8.5 C5 1.8 .72\n10.25 A4 2.5 .65\n13.5 G4 1.4 .61\n15 F4 1.25 .54\n16.5 D4 1.3 .48",
+                    ),
+                    (51.0, 5.0, "0 A3 1.35 .48\n1.25 D4 3.15 .47"),
+                ],
+            );
+            showcase_part(
+                &mut project,
+                "klankkoor",
+                choir,
+                -15.0,
+                0.17,
+                &[
+                    (
+                        16.0,
+                        16.0,
+                        "0 D3 7.5 .56\n0 A3 7.2 .47\n8 C3 7.5 .52\n8 G3 7.2 .46",
+                    ),
+                    (
+                        32.0,
+                        18.0,
+                        "0 D3 7.5 .65\n0 F3 7.4 .52\n0 A3 7.6 .58\n8 C3 4.8 .56\n8 G3 4.8 .53\n13 D3 4.9 .58\n13 A3 4.8 .51",
+                    ),
+                ],
+            );
+            apply_sadhana_arc(&mut project, 0.08, AscentLevel::KrachtEnVuur.unit());
+            apply_kamerband(&mut project, RoomFeel::OpenKapel, 0.68)?;
+        }
+        ShowcaseKind::Discipline => {
+            blend_songkits(
+                &mut project,
+                &[(
+                    SongKitId::KingCrimsonDiscipline,
+                    InfluenceLayers {
+                        key_tempo: false,
+                        ..InfluenceLayers::ALL
+                    },
+                )],
+                false,
+            );
+        }
+        ShowcaseKind::Avondtrio => {
+            let flute = device(
+                "bansuri",
+                &[("breath", 0.41), ("warmth", 0.72), ("meend_ms", 85.0)],
+                &[],
+            );
+            let choir = Device {
+                corners: [
+                    "ferrofluid_choir",
+                    "mycelium_strings",
+                    "lovers_pad",
+                    "quantum_cello",
+                ]
+                .map(str::to_owned)
+                .into(),
+                ..device(
+                    "chimera",
+                    &[("morph_x", 0.24), ("morph_y", 0.20), ("attack_ms", 290.0)],
+                    &[],
+                )
+            };
+            let bass = device(
+                "guitar",
+                &[("pick_pos", 0.31), ("damping", 0.63), ("cutoff_hz", 2200.0)],
+                &[("style", "warm_bass")],
+            );
+            // A D pedal ties the minor ninth to a G6 voicing. The flute brings out Dorian's B natural.
+            showcase_part(
+                &mut project,
+                "bamboefluit",
+                flute,
+                -8.0,
+                -0.18,
+                &[(
+                    0.0,
+                    8.0,
+                    "0 D4 1.55 .68\n1.5 F4 .9 .60\n2.5 A4 1.1 .72\n4 B4 1.05 .68\n5.25 A4 .6 .56\n6 E4 .7 .54\n6.75 D4 .95 .64",
+                )],
+            );
+            showcase_part(
+                &mut project,
+                "koor",
+                choir,
+                -16.0,
+                0.20,
+                &[(
+                    0.0,
+                    8.0,
+                    "0 F3 3.8 .58\n0 A3 3.8 .49\n0 E4 3.6 .42\n4 G3 3.7 .57\n4 B3 3.7 .47\n4 E4 3.6 .42",
+                )],
+            );
+            showcase_part(
+                &mut project,
+                "warme_bas",
+                bass,
+                -10.0,
+                0.0,
+                &[(
+                    0.0,
+                    8.0,
+                    "0 D2 2.15 .76\n2.75 A2 .55 .59\n3.5 C3 .35 .52\n4 D2 1.65 .75\n6 G2 .85 .64\n7.25 A2 .4 .59",
+                )],
+            );
+            arrange_project(&mut project, VormBoog::RustigeReis)?;
+            apply_kamerband(&mut project, RoomFeel::HoutenKamer, 0.72)?;
+        }
+    }
+    project.validate()?;
+    Ok(project)
+}
+
+fn showcase_part(
+    project: &mut Project,
+    name: &str,
+    instrument: Device,
+    gain_db: f64,
+    pan: f64,
+    phrases: &[(f64, f64, &str)],
+) {
+    let clips = phrases
+        .iter()
+        .map(|&(start_beats, length_beats, notes)| {
+            Clip::Notes(NoteClip {
+                start_beats,
+                length_beats,
+                notes: notes.into(),
+                loop_beats: None,
+            })
+        })
+        .collect();
+    project.order.push(name.into());
+    project.tracks.insert(
+        name.into(),
+        Track {
+            instrument: Some(instrument),
+            gain_db,
+            pan,
+            clips,
+            ..Track::default()
+        },
+    );
+}
+
 fn arrangement_beats(project: &Project, minimum: f64) -> f64 {
     project
         .tracks
@@ -1100,6 +1328,78 @@ pub fn render_tanpura_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn showcases_are_asset_free_and_keep_their_musical_forms() {
+        use crate::room_band::KAMERBAND_RETURN;
+
+        let adem = build_showcase_project(ShowcaseKind::AdemReis).unwrap();
+        let discipline = build_showcase_project(ShowcaseKind::Discipline).unwrap();
+        let trio = build_showcase_project(ShowcaseKind::Avondtrio).unwrap();
+        for (project, key, tempo) in [
+            (&adem, "D minor", 92.0),
+            (&discipline, "E minor", 112.0),
+            (&trio, "D dorian", 94.0),
+        ] {
+            assert_eq!(project.key, key);
+            assert_eq!(project.tempo_bpm, tempo);
+            assert!(project.sounds.is_empty());
+            let text = project.to_text().unwrap();
+            assert_eq!(Project::parse(&text).unwrap(), *project);
+        }
+
+        assert_eq!(adem.tuning.as_deref(), Some("22_shruti"));
+        assert_eq!(adem.order, ["bamboefluit", "klankkoor", "grondtoon"]);
+        assert_eq!(
+            adem.tracks["klankkoor"]
+                .instrument
+                .as_ref()
+                .unwrap()
+                .corners[0],
+            "mycelium_strings"
+        );
+        assert!(adem.tanpura.unwrap().enabled);
+        assert_eq!(adem.sections.len(), 4);
+        let threshold = adem.sections["Terug_naar_rust"].start_beats;
+        assert!(
+            adem.tide
+                .iter()
+                .any(|point| point.snap && point.beat == threshold)
+        );
+        assert_eq!(
+            adem.returns[KAMERBAND_RETURN].fx[0].params["decay_s"],
+            Setting::Number(3.4)
+        );
+
+        for (name, kind, period) in [
+            ("crimson_six", "guitar", Some(1.5)),
+            ("crimson_seven", "guitar", Some(1.75)),
+            ("crimson_stick_voicing_bass", "guitar", Some(5.25)),
+            ("crimson_kala_wood", "kala", Some(3.5)),
+            ("crimson_dry_kit", "kit", Some(4.0)),
+            ("crimson_mellotron_vocal", "chimera", None),
+        ] {
+            let track = &discipline.tracks[name];
+            assert_eq!(track.instrument.as_ref().unwrap().kind, kind);
+            let Clip::Notes(clip) = &track.clips[0] else {
+                panic!("{name} must have notes")
+            };
+            assert_eq!(clip.loop_beats, period);
+        }
+
+        assert_eq!(trio.order, ["bamboefluit", "koor", "warme_bas"]);
+        assert_eq!(trio.sections.len(), 5);
+        assert!(trio.sections.contains_key("adem_drempel"));
+        assert_eq!(
+            trio.returns[KAMERBAND_RETURN].fx[0].params["decay_s"],
+            Setting::Number(1.35)
+        );
+        assert!(
+            !trio.tracks["warme_bas"]
+                .sends
+                .contains_key(KAMERBAND_RETURN)
+        );
+    }
 
     #[test]
     fn renderer_sounds_the_pure_third_and_keeps_default_frequency_bit_exact() {
