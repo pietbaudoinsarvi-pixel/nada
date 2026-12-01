@@ -42,6 +42,7 @@ pub enum AudioCommand {
     ProjectLight(f64),
     Audition(Option<Arc<[Frame]>>),
     AuditionLoop(Arc<[Frame]>),
+    AuditionContact(Arc<[Frame]>),
     Inspect,
     InspectInput(Option<String>),
     Setup(Preferences),
@@ -452,7 +453,9 @@ impl Audio {
                     live.seek(frame_at(beat, self.tempo))?;
                 }
             }
-            cmd @ (AudioCommand::Audition(_) | AudioCommand::AuditionLoop(_)) => {
+            cmd @ (AudioCommand::Audition(_)
+            | AudioCommand::AuditionLoop(_)
+            | AudioCommand::AuditionContact(_)) => {
                 if !matches!(cmd, AudioCommand::Audition(None))
                     && self.organism_project.is_none()
                     && (self.live.is_none() || self.reopen)
@@ -474,6 +477,7 @@ impl Audio {
                     match cmd {
                         AudioCommand::Audition(sound) => live.audition(sound)?,
                         AudioCommand::AuditionLoop(sound) => live.audition_loop(sound)?,
+                        AudioCommand::AuditionContact(sound) => live.contact(Some(sound))?,
                         _ => unreachable!(),
                     }
                 }

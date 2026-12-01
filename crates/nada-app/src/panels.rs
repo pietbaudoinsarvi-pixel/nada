@@ -1091,7 +1091,7 @@ impl Studio {
                                             );
                                         }
                                         ui.separator();
-                                        if ui.keycap("Spraakpauzes → Tide").clicked() {
+                                        if ui.keycap("Spraakpauzes → Stijgboog").clicked() {
                                             speech_pauses = Some(name.clone());
                                             ui.close();
                                         }
@@ -1135,7 +1135,7 @@ impl Studio {
                                 neural_drone = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.keycap("Spraakpauzes → Tide").clicked() {
+                            if ui.keycap("Spraakpauzes → Stijgboog").clicked() {
                                 speech_pauses = Some(name.clone());
                                 ui.close();
                             }
@@ -1238,7 +1238,7 @@ impl Studio {
                 self.show_tide = true;
                 self.edit(doc, project);
                 self.notice(format!(
-                    "{} spraakpauzes uit {name} omgezet naar Tide",
+                    "{} spraakpauzes uit {name} omgezet naar Stijgboog",
                     analysis.pauses.len()
                 ));
             }
@@ -2491,7 +2491,15 @@ mod tests {
             .find(|rect| rect.center().x > 992.)
             .unwrap();
         let labels = [
-            "Tijdlijn", "Field", "Mixer", "Zielen", "Zoom", "Levend", "Tide", "Warp", "Volg",
+            "Tijdlijn",
+            "Field",
+            "Mixer",
+            "Zielen",
+            "Zoom",
+            "Levend",
+            "Stijgboog",
+            "Warp",
+            "Volg",
             "+ Spoor",
         ];
         let mut placed = Vec::new();

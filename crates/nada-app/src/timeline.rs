@@ -20,8 +20,70 @@ const HEADER: f32 = 211.;
 const LANE: f32 = 60.;
 const SECTION: f32 = 27.;
 const RULER: f32 = 27.;
-const TIDE_LANE: f32 = 44.;
-const TIDE_ALIEN: Color32 = Color32::from_rgb(90, 212, 232);
+const TIDE_LANE: f32 = 63.;
+const TIDE_ALIEN: Color32 = NEON;
+
+struct AscentPreset {
+    title: &'static str,
+    help: &'static str,
+    level: AscentLevel,
+    points: [(f64, f64, bool); 5],
+}
+
+const ASCENT_PRESETS: [AscentPreset; 3] = [
+    AscentPreset {
+        title: "Hele reis",
+        help: "Begin laag. Bouw breed op en laat de klank in één keer landen.",
+        level: AscentLevel::OpenStem,
+        points: [
+            (0., 0.10, false),
+            (0.25, 0.38, false),
+            (0.65, 0.91, false),
+            (0.78, 0.16, true),
+            (1., 0.06, false),
+        ],
+    },
+    AscentPreset {
+        title: "Diepe landing",
+        help: "Laat de volle samenklank zakken naar een lange, diepe grond.",
+        level: AscentLevel::VasteGrond,
+        points: [
+            (0., 0.72, false),
+            (0.23, 0.63, false),
+            (0.50, 0.40, false),
+            (0.62, 0.08, true),
+            (1., 0.03, false),
+        ],
+    },
+    AscentPreset {
+        title: "Stille piek",
+        help: "Klim langzaam naar één heldere piek en laat daar de ruimte openvallen.",
+        level: AscentLevel::StilleRuimte,
+        points: [
+            (0., 0.19, false),
+            (0.52, 0.36, false),
+            (0.80, 0.96, false),
+            (0.83, 0.04, true),
+            (1., 0., false),
+        ],
+    },
+];
+
+impl AscentPreset {
+    fn apply(&self, project: &mut Project, span: f64) {
+        set_project_ascent(project, self.level);
+        project.light = self.level.profile().preferred_light;
+        project.warp = 0.;
+        project.tide = self
+            .points
+            .map(|(at, value, snap)| TidePoint {
+                beat: at * span.max(32.),
+                value,
+                snap,
+            })
+            .into();
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Edge {
@@ -357,7 +419,7 @@ impl Studio {
                                 if ui
                                     .keycap("Indian Sacred Tabla & Kala")
                                     .on_hover_text(
-                                        "Layered Tabla Bayan (heel-bend Ge), Syahi Dayan, Ghatam, Mridangam, Dhol + autonomous Tala Kala wired via Field Cross-Warp",
+                                        "Lage en hoge trommels, aardewerk en een actieve ritmelaag bewegen samen door het klankveld.",
                                     )
                                     .clicked()
                                 {
@@ -465,14 +527,14 @@ impl Studio {
                                     ui.close();
                                 }
                             });
-                            ui.keycap_menu("Speech Cadence (Osho / SG / Maharishi)", |ui| {
+                            ui.keycap_menu("Spraakritme", |ui| {
                                 let bars = ((doc.end / bar_beats(&doc.project)).ceil() as usize)
                                     .clamp(8, 32);
                                 let bpb = bar_beats(&doc.project);
                                 if ui
-                                    .keycap("Osho Pauses → Tide Wave")
+                                    .keycap("Diepe stiltes")
                                     .on_hover_text(
-                                        "Map Osho's dramatic silences onto the global Order ↔ Chaos Tide wave",
+                                        "Laat de Stijgboog op de stiltes omslaan.",
                                     )
                                     .clicked()
                                 {
@@ -485,13 +547,13 @@ impl Studio {
                                     nada_core::cadence::apply_pauses_to_tide(&mut project, &a, true);
                                     self.show_tide = true;
                                     self.edit(doc, project);
-                                    self.notice("Applied Osho pauses to the Tide wave");
+                                    self.notice("Diepe stiltes op de Stijgboog gezet");
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Sadhguru Cadence → Organic Kala")
+                                    .keycap("Geaarde hartslag")
                                     .on_hover_text(
-                                        "Grounded resonant baritone syllable pulse as a living Kala layer",
+                                        "Hoor hoe een lage, rustige spreekstem een percussielaag draagt.",
                                     )
                                     .clicked()
                                 {
@@ -505,16 +567,16 @@ impl Studio {
                                         &mut project,
                                         &a,
                                         nada_core::cadence::CadenceTarget::Kala,
-                                        "sadhguru",
+                                        "hartslag",
                                     );
                                     self.select(Channel::Track(name), None);
                                     self.edit(doc, project);
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Maharishi Wave → Bansuri Melody")
+                                    .keycap("Golvende adem")
                                     .on_hover_text(
-                                        "Lilting melodic speech cadence translated into legato Bansuri meend glides",
+                                        "Een zangerig spreekritme klinkt als vloeiende bamboefluit.",
                                     )
                                     .clicked()
                                 {
@@ -528,7 +590,7 @@ impl Studio {
                                         &mut project,
                                         &a,
                                         nada_core::cadence::CadenceTarget::Bansuri,
-                                        "maharishi",
+                                        "golvende_adem",
                                     );
                                     self.select(Channel::Track(name), None);
                                     self.edit(doc, project);
@@ -592,7 +654,7 @@ impl Studio {
                 ("Fast · 4 bars", 4.0),
                 ("Breathing · 8 bars", 8.0),
                 ("Slow · 16 bars", 16.0),
-                ("Deep Tide · 32 bars", 32.0),
+                ("Lange golf · 32 maten", 32.0),
             ] {
                 let active_bars = (doc.project.warp_bars - bars).abs() < 0.1;
                 let text = if active_bars {
@@ -664,39 +726,17 @@ impl Studio {
         };
         let label = if active {
             let cur = (doc.project.tide_at_beat(self.position.beat) * 100.).round() as u32;
-            format!("Tide {cur}%")
+            format!("Stijgboog {cur}%")
         } else {
-            "Tide".into()
+            "Stijgboog".into()
         };
         let r = ui
-            .add(
-                Keycap::new(strong(label, 12.).color(color)).selected(shown),
-            )
-            .on_hover_text(
-                "Order ↔ Chaos Tide wave · fluctuate between grounded structure (0%) and Nada Shesha chaos (100%)",
-            );
+            .add(Keycap::new(strong(label, 12.).color(color)).selected(shown))
+            .on_hover_text("Vorm de weg van vaste grond naar stille klank.");
         if r.clicked() {
             if !active && !self.show_tide {
-                // Seed a gentle Order ↔ Chaos breathing wave on first activation.
                 let mut project = doc.project.clone();
-                let span = doc.end.max(32.0);
-                project.tide = vec![
-                    TidePoint {
-                        beat: 0.0,
-                        value: 0.12,
-                        snap: false,
-                    },
-                    TidePoint {
-                        beat: (span * 0.45).round().max(8.0),
-                        value: 0.88,
-                        snap: false,
-                    },
-                    TidePoint {
-                        beat: (span * 0.72).round().max(16.0),
-                        value: 0.10,
-                        snap: true,
-                    },
-                ];
+                ASCENT_PRESETS[0].apply(&mut project, doc.end);
                 self.show_tide = true;
                 self.edit(doc, project);
             } else {
@@ -719,7 +759,36 @@ impl Studio {
             pos2(grid.right(), top + height),
         );
         let head = Rect::from_min_max(full.min, pos2(grid.left(), full.bottom()));
-        let lane = Rect::from_min_max(pos2(grid.left(), top), full.max);
+        let lane = Rect::from_min_max(pos2(grid.left(), top + 23.), full.max);
+        let presets = Rect::from_min_max(pos2(grid.left(), top), pos2(full.right(), lane.top()));
+        ui.painter_at(presets).rect_filled(presets, 0., PANEL);
+        paint_brushed_surface(ui, presets, 0., 0.7, false);
+        let mut chosen = None;
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("stijgboog presets")
+                .max_rect(presets.shrink2(vec2(7., 2.))),
+            |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(presets));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    for preset in &ASCENT_PRESETS {
+                        if ui
+                            .small_keycap(preset.title)
+                            .on_hover_text(preset.help)
+                            .clicked()
+                        {
+                            chosen = Some(preset);
+                        }
+                    }
+                });
+            },
+        );
+        if let Some(preset) = chosen {
+            let mut project = doc.project.clone();
+            preset.apply(&mut project, doc.end);
+            self.edit(doc, project);
+        }
 
         // Header label + quick presets
         let hp = ui.painter_at(head);
@@ -733,7 +802,7 @@ impl Studio {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(strong("TIDE", 11.5).color(TIDE_ALIEN));
+                    ui.label(strong("Stijgboog", 12.).color(NEON_BRIGHT));
                     if doc.project.warp > 0.0 {
                         ui.label(
                             RichText::new(format!(
@@ -744,14 +813,12 @@ impl Studio {
                             .size(10.5)
                             .color(GOLD),
                         );
-                    } else {
-                        ui.label(small("Order ↔ Chaos"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if doc.project.has_tide_or_warp()
                             && ui
                                 .small_keycap("×")
-                                .on_hover_text("Clear Tide wave and turn Warp off")
+                                .on_hover_text("Wis de Stijgboog en zet Warp uit.")
                                 .clicked()
                         {
                             let mut project = doc.project.clone();
@@ -763,8 +830,9 @@ impl Studio {
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("↑ Alien").size(10.).color(TIDE_ALIEN));
-                    ui.label(RichText::new("↓ Grounded").size(10.).color(SAFFRON));
+                    ui.spacing_mut().item_spacing.x = 9.;
+                    ui.label(RichText::new("Vaste grond").size(10.).color(GOLD));
+                    ui.label(RichText::new("Stille klank").size(10.).color(NEON_BRIGHT));
                 });
             },
         );
@@ -785,14 +853,7 @@ impl Studio {
         let val_for = |y: f32| -> f64 {
             f64::from(((lane.bottom() - pad - y) / (lane.height() - 2.0 * pad)).clamp(0.0, 1.0))
         };
-        let tide_color = |val: f64| -> Color32 {
-            let t = val.clamp(0.0, 1.0) as f32;
-            Color32::from_rgb(
-                (SAFFRON.r() as f32 * (1.0 - t) + TIDE_ALIEN.r() as f32 * t) as u8,
-                (SAFFRON.g() as f32 * (1.0 - t) + TIDE_ALIEN.g() as f32 * t) as u8,
-                (SAFFRON.b() as f32 * (1.0 - t) + TIDE_ALIEN.b() as f32 * t) as u8,
-            )
-        };
+        let tide_color = |val: f64| GOLD.lerp_to_gamma(NEON, val.clamp(0., 1.) as f32);
 
         // Draw luminous curve sampled across pixels (from drawn [[tide]] and/or continuous warp).
         let pts = &doc.project.tide;
@@ -823,7 +884,7 @@ impl Studio {
                     p.vline(
                         x,
                         lane.y_range(),
-                        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(245, 210, 120, 170)),
+                        Stroke::new(1.2, GOLD.gamma_multiply(0.55)),
                     );
                 }
             }
@@ -831,7 +892,7 @@ impl Studio {
             p.text(
                 lane.center(),
                 Align2::CENTER_CENTER,
-                "Click anywhere to sculpt the Order ↔ Chaos Tide wave",
+                "Klik om de boog te vormen",
                 FontId::proportional(11.5),
                 FAINT,
             );
@@ -851,18 +912,18 @@ impl Studio {
                 .interact(hit, Id::unique(("tide_pt", i)), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::Grab)
                 .on_hover_text(format!(
-                    "Beat {:.1} · {}% {} · Drag to move · Right-click for Snap / Delete",
+                    "Tel {:.1} · {}% · {} · Sleep om te verplaatsen",
                     pt.beat,
                     (pt.value * 100.).round() as u32,
                     if pt.snap {
-                        "(Threshold Snap)"
+                        "Drempel"
                     } else {
-                        "(Smooth Wave)"
+                        "Vloeiende overgang"
                     }
                 ));
             let c = tide_color(pt.value);
             if pt.snap {
-                // Diamond for hard threshold snap
+                p.circle_filled(center, 10., GOLD.gamma_multiply(0.24));
                 let d = 5.5_f32;
                 p.add(egui::Shape::convex_polygon(
                     vec![
@@ -871,9 +932,18 @@ impl Studio {
                         pos2(center.x, center.y + d),
                         pos2(center.x - d, center.y),
                     ],
-                    c,
+                    GOLD,
                     Stroke::new(1.2, INK),
                 ));
+                if center.x + 52. < lane.right() {
+                    p.text(
+                        pos2(center.x + 8., lane.top() + 2.),
+                        Align2::LEFT_TOP,
+                        "Drempel",
+                        FontId::proportional(10.),
+                        GOLD,
+                    );
+                }
             } else {
                 p.circle(center, 4.5, c, Stroke::new(1.2, INK));
             }
@@ -919,15 +989,15 @@ impl Studio {
             }
             r.context_menu(|ui| {
                 let text = if pt.snap {
-                    "Switch to Smooth Wave"
+                    "Maak vloeiend"
                 } else {
-                    "Switch to Threshold Snap"
+                    "Maak een drempel"
                 };
                 if ui.keycap(text).clicked() {
                     toggle_snap = Some(i);
                     ui.close();
                 }
-                if ui.keycap("Delete point").clicked() {
+                if ui.keycap("Wis punt").clicked() {
                     delete_idx = Some(i);
                     ui.close();
                 }
@@ -2113,10 +2183,15 @@ impl Studio {
         );
         p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, LINE));
         let channel_type = match channel {
-            Channel::Track(name) => doc.project.tracks[name]
-                .instrument
-                .as_ref()
-                .map_or("audio", |d| d.kind.as_str()),
+            Channel::Track(name) => {
+                doc.project.tracks[name]
+                    .instrument
+                    .as_ref()
+                    .map_or("audio", |d| match d.kind.as_str() {
+                        "tanpura" => "4 snaren",
+                        kind => kind,
+                    })
+            }
             Channel::Return(_) => "Retour",
             Channel::Master => "Uitvoer",
         };
@@ -2303,7 +2378,7 @@ impl Studio {
                                     );
                                 cr.context_menu(|ui| {
                                     for (lbl, follow) in [
-                                        ("Follow Tide / Warp (+100%)", 1.0),
+                                        ("Volg Stijgboog / Warp (+100%)", 1.0),
                                         ("Subtle Follow (+35%)", 0.35),
                                         ("Invert / Counter-Warp (−100% · Chaos↔Order)", -1.0),
                                         ("Subtle Counter-Warp (−50%)", -0.5),

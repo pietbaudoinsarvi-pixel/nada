@@ -84,9 +84,7 @@ impl Ground {
         match self {
             Self::Rhythm => "Kruis inzetten en speelruimte met Kala, Quasikristal en Swap Chairs.",
             Self::Tone => "Laat de E8-wereld, het hout en de stem samen één klank vormen.",
-            Self::Melody => {
-                "Laat een contour vertakken of hoor hoe hij met Meend tussen de noten glijdt."
-            }
+            Self::Melody => "Laat een lijn vertakken of hoor hoe hij tussen de tonen glijdt.",
             Self::Hook => "Vind een korte zin die kan terugkomen, gespeeld of uit een opname.",
             Self::Form => {
                 "Kruis een Hook met Form om de inzet te missen. Volg levende wortels of wandel door een beeld."
@@ -160,6 +158,7 @@ struct Habitat<'a> {
     selected: Option<&'a str>,
     selected_clip: Option<usize>,
     tone: Tone,
+    glijtoon: bool,
     voices: Option<&'a BTreeMap<Ground, VoiceSpecimen>>,
 }
 
@@ -362,7 +361,38 @@ fn number(device: &mut nada_core::project::Device, parameter: &str, value: f64) 
         .insert(parameter.into(), Setting::Number(value));
 }
 
-fn note_phrase(source: &[TunedNote], length: f64, hook: bool, meend: bool) -> NoteClip {
+fn glide_ms(project: &Project) -> f64 {
+    f64::from(crate::project_ascent(project).profile().meend_ms).max(180.)
+}
+
+fn shape_glide(clip: &mut NoteClip, lift_bass: bool) -> Result<(), String> {
+    let mut notes = parse_tuned_notes(&clip.notes)?;
+    notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+    let end = clip.loop_beats.unwrap_or(clip.length_beats);
+    for i in 0..notes.len().saturating_sub(1) {
+        let distance = notes[i + 1].start_beats - notes[i].start_beats;
+        if distance > 0. && distance <= 1.4 {
+            let overlap = (distance + 0.14).min(end - notes[i].start_beats);
+            notes[i].length_beats = notes[i].length_beats.max(overlap);
+        }
+    }
+    clip.notes.clear();
+    for note in notes {
+        let pitch = if lift_bass && note.pitch < 55 {
+            note.pitch + 12
+        } else {
+            note.pitch
+        };
+        let _ = writeln!(
+            clip.notes,
+            "{} {pitch}{:+.3}c {} {}",
+            note.start_beats, note.cents, note.length_beats, note.velocity,
+        );
+    }
+    Ok(())
+}
+
+fn note_phrase(source: &[TunedNote], length: f64, hook: bool, overlap: f64) -> NoteClip {
     let mut notes = source.to_vec();
     notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
     notes.truncate(if hook { 4 } else { 16 });
@@ -377,9 +407,9 @@ fn note_phrase(source: &[TunedNote], length: f64, hook: bool, meend: bool) -> No
     let mut text = String::new();
     for (i, n) in notes.iter().enumerate() {
         let at = (n.start_beats - origin) * factor;
-        let duration = if meend {
+        let duration = if overlap > 0. {
             notes.get(i + 1).map_or(n.length_beats, |next| {
-                (next.start_beats - n.start_beats) * factor + 0.07
+                (next.start_beats - n.start_beats) * factor + overlap
             })
         } else {
             n.length_beats
@@ -414,6 +444,7 @@ fn plant(
     seed: &Seed,
     tone: Tone,
     variant: usize,
+    glijtoon: bool,
 ) -> Result<String, String> {
     let Specimen(ground, _) = specimen;
     let length = sketch_beats(project);
@@ -446,7 +477,14 @@ fn plant(
         number(&mut instrument, "morph_x", 0.46 + 0.09 * variant as f64);
         number(&mut instrument, "attack_graft", 0.56);
     } else if ground == Ground::Melody {
-        number(&mut instrument, "meend_ms", [95., 185., 290.][variant]);
+        let glide = if glijtoon {
+            glide_ms(project)
+        } else {
+            [95., 185., 290.][variant]
+        };
+        number(&mut instrument, "meend_ms", glide);
+    } else if ground == Ground::Hook && glijtoon {
+        number(&mut instrument, "glide_ms", glide_ms(project) * 0.65);
     }
     let name = model::add_track(project, ground.track_name(), Some(instrument));
     let track = project.tracks.get_mut(&name).unwrap();
@@ -455,7 +493,11 @@ fn plant(
         &seed.notes,
         length,
         ground == Ground::Hook,
-        ground == Ground::Melody,
+        match ground {
+            Ground::Melody | Ground::Hook if glijtoon => 0.16,
+            Ground::Melody => 0.07,
+            _ => 0.,
+        },
     )));
     match ground {
         Ground::Rhythm if variant == 1 => {
@@ -503,6 +545,13 @@ fn plant(
         }
         Ground::Form => evolve_form(project, &name, &seed.notes, tone.root, variant)?,
         _ => {}
+    }
+    if glijtoon && matches!(ground, Ground::Melody | Ground::Hook) {
+        for clip in &mut project.tracks.get_mut(&name).unwrap().clips {
+            if let Clip::Notes(clip) = clip {
+                shape_glide(clip, false)?;
+            }
+        }
     }
     Ok(name)
 }
@@ -661,13 +710,27 @@ fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring
             let weight = [0.26, 0.52, 0.78][i];
             let left_seed = cross_seed(&first, &second, weight);
             let right_seed = cross_seed(&second, &first, 1. - weight);
-            let left = plant(&mut project, a, &left_seed, habitat.tone, i)?;
+            let left = plant(
+                &mut project,
+                a,
+                &left_seed,
+                habitat.tone,
+                i,
+                habitat.glijtoon,
+            )?;
             let right_variant = if b.0 == Ground::Rhythm {
                 i
             } else {
                 (i + 1) % 3
             };
-            let right = plant(&mut project, b, &right_seed, habitat.tone, right_variant)?;
+            let right = plant(
+                &mut project,
+                b,
+                &right_seed,
+                habitat.tone,
+                right_variant,
+                habitat.glijtoon,
+            )?;
             let label = if missed {
                 let (hook, room) = if a.0 == Ground::Hook {
                     (&left, &right)
@@ -715,6 +778,7 @@ fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, St
             &seed(habitat, specimen),
             habitat.tone,
             variant,
+            habitat.glijtoon,
         )?;
         project.validate()?;
         Ok(vec![Offspring { label, project }])
@@ -967,7 +1031,7 @@ impl Studio {
 
     fn kweek_source(&self) -> Project {
         self.kweek_document()
-            .map_or_else(Project::default, |doc| doc.project.clone())
+            .map_or_else(|| self.start_seed_project(), |doc| doc.project.clone())
     }
 
     fn habitat<'a>(&'a self, source: &'a Project) -> Habitat<'a> {
@@ -986,6 +1050,7 @@ impl Studio {
                 .map(|seed| &seed.doc.assets)
                 .or_else(|| self.doc.as_ref().map(|doc| &doc.assets)),
             tone: self.kweek.tone,
+            glijtoon: self.kweek.gesture.glijtoon,
             voices: seed.is_none().then_some(&self.kweek.voices),
         }
     }
@@ -1131,6 +1196,12 @@ impl Studio {
                 library.apply(&entry.id, &empty, None, LoadMode::NewProject)
             }
             .map_err(|error| error.to_string())?;
+            if self.doc.is_none() {
+                crate::obsidian_page::sculptor::seed_felt_state(
+                    &mut prepared.project,
+                    self.obsidian.felt_state,
+                );
+            }
             add_sample_track(entry, &mut prepared, 0.);
             let text = prepared.project.to_text()?;
             let dir = std::env::temp_dir()
@@ -1541,7 +1612,7 @@ impl Studio {
                         (
                             "Glijdende stemlijn",
                             SeedAction::Melody(1),
-                            "De bamboefluit volgt de toonhoogte van je lijn of opname. Met Meend hoor je hoe de toon tussen noten glijdt.",
+                            "De bamboefluit volgt je lijn of opname en glijdt vloeiend van toon naar toon.",
                         ),
                     ],
                     Ground::Hook => &[
@@ -1563,9 +1634,9 @@ impl Studio {
                             "Het refrein valt later in. De begeleiding blijft op haar oorspronkelijke inzet, zodat je de ruimte ertussen hoort.",
                         ),
                         (
-                            "Groeiende vorm",
+                            "Levende vertakking",
                             SeedAction::Form,
-                            "Vergelijk Physarum, dat een netwerk van gevoede paden laat groeien, met E8-NCA, dat na verstoring naar samenhang tussen de wortels terugkeert.",
+                            "Hoor hoe een ritme vertakt in nieuwe paden, of na een verstoring weer samenvalt.",
                         ),
                     ],
                     Ground::Tone => unreachable!(),
@@ -1738,7 +1809,14 @@ impl Studio {
         {
             add_spoken_loop(&mut sketch, &seed, habitat.assets)
         } else {
-            plant(&mut sketch, specimen, &seed, habitat.tone, variant)
+            plant(
+                &mut sketch,
+                specimen,
+                &seed,
+                habitat.tone,
+                variant,
+                habitat.glijtoon,
+            )
         };
         match planted {
             Ok(track) => {
@@ -2015,6 +2093,7 @@ mod tests {
             selected: None,
             selected_clip: None,
             tone: Tone::default(),
+            glijtoon: false,
             voices: None,
         }
     }

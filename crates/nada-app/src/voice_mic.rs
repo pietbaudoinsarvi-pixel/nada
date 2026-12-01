@@ -13,6 +13,8 @@ use nada_core::{
     Frame, Project, SAMPLE_RATE,
     cadence::{self, SpeechOnset},
     devices::chimera::{Archetype, DEFAULT_CORNERS},
+    devices::tanpura::TanpuraTuning,
+    nada_yoga::{parse_tonic_pc, render_tanpura_loop, tonic_pc_to_sa_hz},
     project::{AudioClip, Clip, Sound, TunedNote},
 };
 use std::{
@@ -59,6 +61,32 @@ pub(crate) struct VoiceMicState {
     pending_target: Option<PendingVoice>,
     processing: Option<VoiceJob>,
     ground_tone_off: bool,
+    ground_loop: Option<(GroundVoice, Arc<[Frame]>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct GroundVoice {
+    sa_hz: f32,
+    tuning: TanpuraTuning,
+    jawari: f32,
+}
+
+impl GroundVoice {
+    fn for_project(project: Option<&Project>, beat: f64) -> Self {
+        let Some(project) = project else {
+            return Self {
+                sa_hz: 146.83,
+                tuning: TanpuraTuning::SaPa,
+                jawari: 0.62,
+            };
+        };
+        let profile = crate::project_ascent(project).profile();
+        Self {
+            sa_hz: tonic_pc_to_sa_hz(parse_tonic_pc(project.key_at(beat))),
+            tuning: profile.tanpura,
+            jawari: profile.jawari_openness,
+        }
+    }
 }
 
 impl VoiceMicState {
@@ -377,23 +405,91 @@ impl Studio {
         self.update_voice_ground();
     }
 
-    fn update_voice_ground(&mut self) {
-        if self.voice_mic.ground_tone()
-            && self
-                .voice_mic
-                .active
-                .as_ref()
-                .is_some_and(|active| active.target == VoiceTarget::GuideStem)
-        {
-            let tonic = self
-                .doc
-                .as_ref()
-                .and_then(|doc| {
-                    model::pitch_scale(doc.project.key_at(self.cue)).map(|(tonic, _)| tonic)
-                })
-                .unwrap_or(0);
-            self.audition_loop(AuditionOwner::VoiceGround, breathing_ground(tonic));
+    pub(crate) fn grondtoon_active(&self) -> bool {
+        self.audition.is(&AuditionOwner::VoiceGround)
+    }
+
+    pub(crate) fn grondtoon_level(&self) -> f32 {
+        if !self.grondtoon_active() {
+            return 0.;
+        }
+        let Some((_, frames)) = &self.voice_mic.ground_loop else {
+            return 0.;
+        };
+        let index = self.audition.started().map_or(0, |at| {
+            (at.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE)) as usize % frames.len()
+        });
+        frames[index..]
+            .iter()
+            .take(360)
+            .step_by(4)
+            .flatten()
+            .map(|sample| sample.abs())
+            .fold(0., f32::max)
+            * 0.5
+    }
+
+    pub(crate) fn toggle_grondtoon(&mut self) {
+        if self.grondtoon_active() {
+            self.release_audition(&AuditionOwner::VoiceGround);
         } else {
+            self.start_grondtoon();
+        }
+        if self.guide_stem_recording() {
+            self.voice_mic.ground_tone_off = !self.grondtoon_active();
+        }
+    }
+
+    fn guide_stem_recording(&self) -> bool {
+        self.voice_mic
+            .active
+            .as_ref()
+            .is_some_and(|active| active.target == VoiceTarget::GuideStem)
+    }
+
+    fn start_grondtoon(&mut self) {
+        let beat = if self.running {
+            self.position.beat
+        } else {
+            self.cue
+        };
+        let voice = GroundVoice::for_project(self.doc.as_ref().map(|doc| &doc.project), beat);
+        let cached = &mut self.voice_mic.ground_loop;
+        if cached
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != voice)
+        {
+            *cached = Some((voice, breathing_ground(voice)));
+        }
+        let frames = cached.as_ref().unwrap().1.clone();
+        self.audition_loop(AuditionOwner::VoiceGround, frames);
+    }
+
+    pub(crate) fn refresh_grondtoon(&mut self) {
+        if self.grondtoon_active() {
+            let beat = if self.running {
+                self.position.beat
+            } else {
+                self.cue
+            };
+            let voice = GroundVoice::for_project(self.doc.as_ref().map(|doc| &doc.project), beat);
+            if self
+                .voice_mic
+                .ground_loop
+                .as_ref()
+                .is_none_or(|(previous, _)| *previous != voice)
+            {
+                self.start_grondtoon();
+            }
+        }
+    }
+
+    fn update_voice_ground(&mut self) {
+        if self.guide_stem_recording() && self.voice_mic.ground_tone() {
+            if !self.grondtoon_active() {
+                self.start_grondtoon();
+            }
+        } else if self.guide_stem_recording() {
             self.release_audition(&AuditionOwner::VoiceGround);
         }
     }
@@ -663,23 +759,15 @@ impl Studio {
     }
 }
 
-fn breathing_ground(tonic: u8) -> Arc<[Frame]> {
-    use std::f64::consts::TAU;
-
-    let pitch = 48. + f64::from(tonic);
-    let frequency = 440. * 2_f64.powf((pitch - 69.) / 12.);
-    let cycles = (frequency * 3.2).round();
-    let length = (cycles / frequency * f64::from(SAMPLE_RATE)).round() as usize;
-    (0..length)
-        .map(|index| {
-            let turn = TAU * index as f64 / length as f64;
-            let phase = turn * cycles;
-            let breath = 0.015 - 0.004 * turn.cos();
-            let signal = breath * (phase.sin() + 0.18 * (phase * 2.).sin());
-            [signal as f32; 2]
-        })
-        .collect::<Vec<_>>()
-        .into()
+fn breathing_ground(voice: GroundVoice) -> Arc<[Frame]> {
+    let mut frames = render_tanpura_loop(voice.sa_hz, voice.tuning, voice.jawari, 5.2);
+    // The preview player fades the last edge of every loop. Match it on the incoming edge.
+    let edge = (SAMPLE_RATE / 200) as usize;
+    for (i, frame) in frames[..edge].iter_mut().enumerate() {
+        let fade = i as f32 / edge as f32;
+        *frame = frame.map(|sample| sample * fade);
+    }
+    frames.into()
 }
 
 fn bind_track(

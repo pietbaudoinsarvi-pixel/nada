@@ -10,7 +10,8 @@ use nada_core::{
     devices::{chimera::Archetype, neural_amp},
     e8_ontology::RootId,
     library::{AssetSource, LibraryError, LibraryId, LibraryOrigin, LoadMode},
-    project::{Sound, Track, resolve_target},
+    nada_yoga::{parse_tonic_pc, tuned_pads_for_level},
+    project::{Sound, Track, parse_tuned_notes, resolve_target},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec,
         build_crafted_note, build_crafted_track, crafted_tone_pads,
@@ -20,6 +21,7 @@ use nada_core::{
 use std::sync::mpsc::TryRecvError;
 
 const WAVEFORM_BINS: usize = 96;
+const GRAPH_HEIGHT: f32 = 118.;
 const HISTORY_LIMIT: usize = 32;
 const SETTLE: Duration = Duration::from_millis(130);
 
@@ -38,10 +40,10 @@ enum LabTab {
     Phrase,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Preview {
     Phrase,
-    Note(u8),
+    Note(u8, f32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -55,6 +57,7 @@ struct LabRender {
     preview: Preview,
     job: SketchJob,
     solo_phrase: Option<PhraseSettings>,
+    against_ground: bool,
 }
 
 #[derive(Default)]
@@ -190,6 +193,32 @@ impl SoundLab {
             })
             .collect();
         self.spectrum = spectrum(frames);
+    }
+}
+
+fn lab_tone_pads(key: &str, project: &Project) -> [(u8, f32); 6] {
+    if reine_klank(project) {
+        tuned_pads_for_level(parse_tonic_pc(key), project_ascent(project), true)
+    } else {
+        crafted_tone_pads(key).map(|pitch| (pitch, 0.))
+    }
+}
+
+fn build_lab_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u8, cents: f32) {
+    let name = build_crafted_note(project, spec, pitch);
+    if reine_klank(project) {
+        let track = project.tracks.get_mut(&name).unwrap();
+        // The pad gives an exact interval. The engine must not apply a second offset.
+        track.shruti_follow = Some(0.);
+        if let Clip::Notes(clip) = &mut track.clips[0]
+            && let Ok(notes) = parse_tuned_notes(&clip.notes)
+            && let [note] = notes.as_slice()
+        {
+            clip.notes = format!(
+                "{} {}{:+.5}c {} {}",
+                note.start_beats, note.pitch, cents, note.length_beats, note.velocity,
+            );
+        }
     }
 }
 
@@ -483,10 +512,12 @@ impl Studio {
             self.notice("Stop de opname om de klank te beluisteren.");
             return;
         }
-        if matches!(self.sound_lab.playing, Some(Preview::Note(_))) {
+        if matches!(self.sound_lab.playing, Some(Preview::Note(..))) {
             self.release_audition(&AuditionOwner::SoundLab);
         }
-        self.claim_audition(AuditionOwner::SoundLab);
+        if !matches!(preview, Preview::Note(..)) || !self.grondtoon_active() {
+            self.claim_audition(AuditionOwner::SoundLab);
+        }
         if self.running {
             // Keep the playhead in place while the separate listening loop takes over.
             self.running = false;
@@ -497,6 +528,7 @@ impl Studio {
     }
 
     fn poll_sound_lab(&mut self, ctx: &Context, doc: &Arc<Document>) {
+        let ground = self.grondtoon_active();
         let lab = &mut self.sound_lab;
         if let Some(render) = &lab.job
             && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = render.job.try_recv()
@@ -504,19 +536,25 @@ impl Studio {
             let LabRender {
                 preview,
                 solo_phrase,
+                against_ground,
                 ..
             } = lab.job.take().unwrap();
             if let (Ok(Ok(frames)), Some(settings)) = (&result, solo_phrase) {
                 lab.saved_preview = Some((settings, frames.clone()));
             }
-            if !lab.obsolete && self.audition.is(&AuditionOwner::SoundLab) {
+            if !lab.obsolete
+                && (self.audition.is(&AuditionOwner::SoundLab) || (against_ground && ground))
+            {
                 match result {
                     Ok(Ok(frames)) => {
                         lab.scope(&frames);
-                        lab.playing = Some(preview);
+                        lab.playing = (!against_ground).then_some(preview);
                         match preview {
                             Preview::Phrase => self.audition_loop(AuditionOwner::SoundLab, frames),
-                            Preview::Note(_) => {
+                            Preview::Note(..) if against_ground => {
+                                self.audio(AudioCommand::AuditionContact(frames));
+                            }
+                            Preview::Note(..) => {
                                 self.audition_oneshot(AuditionOwner::SoundLab, frames)
                             }
                         }
@@ -543,11 +581,16 @@ impl Studio {
                     time_signature: doc.project.time_signature,
                     key: lab.key.clone(),
                     sounds: lab.source_project(doc).sounds,
+                    tuning: doc.project.tuning.clone(),
+                    raga: doc.project.raga.clone(),
+                    ascent: doc.project.ascent,
+                    tanpura: doc.project.tanpura.clone(),
                     ..Default::default()
                 };
                 match preview {
-                    Preview::Note(note) => {
-                        build_crafted_note(&mut project, &lab.spec, note);
+                    Preview::Note(note, cents) => {
+                        build_lab_note(&mut project, &lab.spec, note, cents);
+                        project.master.gain_db += body_trim(&lab.spec);
                     }
                     Preview::Phrase if lab.in_mix => {
                         let (mut mixed, track) = install_sound(
@@ -566,6 +609,7 @@ impl Studio {
                     }
                     Preview::Phrase => {
                         build_crafted_track(&mut project, &lab.spec);
+                        project.master.gain_db += body_trim(&lab.spec);
                     }
                 }
                 lab.pending = None;
@@ -583,10 +627,11 @@ impl Studio {
                                 ctx,
                                 Some(assets),
                                 project,
-                                matches!(preview, Preview::Note(_)),
+                                matches!(preview, Preview::Note(..)),
                             ),
                             solo_phrase: (preview == Preview::Phrase && !lab.in_mix)
                                 .then(|| lab.phrase_settings()),
+                            against_ground: ground && matches!(preview, Preview::Note(..)),
                         });
                     }
                     Err(error) => {
@@ -609,6 +654,7 @@ impl Studio {
             ..Default::default()
         };
         let track = build_crafted_track(&mut project, &lab.spec);
+        project.tracks.get_mut(&track).unwrap().gain_db += body_trim(&lab.spec);
         let tracks = project.order.clone();
         let detail = project.tracks[&track].instrument.as_ref().map_or_else(
             || lab.spec.engine.label_nl().to_owned(),
@@ -762,7 +808,7 @@ const KEYS: &[(&str, &str)] = &[
 const HARMONIES: [(CraftHarmony, &str, &str); 5] = [
     (
         CraftHarmony::FacgceMaj9,
-        "FACGCE Maj9",
+        "Open zwevend akkoord",
         "Open F–A–C–G–C–E met een heldere none bovenin.",
     ),
     (
@@ -1054,7 +1100,7 @@ fn machine_controls(
                 &mut spec.guitar_voicing,
                 &[
                     ("single", "Enkele toon"),
-                    ("facgce_maj9", "FACGCE Maj9"),
+                    ("facgce_maj9", "Open zwevend akkoord"),
                     ("daeac_add9", "DAEAC Add9"),
                     ("emo_m11", "Emo Minor 11"),
                     ("cluster_bite", "Bijtend cluster"),
@@ -1206,7 +1252,7 @@ const RHYTHMS: [(CraftRhythm, &str, &str); 6] = [
     ),
     (
         CraftRhythm::OshoStillnessPauses,
-        "Osho-pauzes",
+        "Diepe stiltes",
         "Enkele inzetten met lange stiltes ertussen.",
     ),
     (
@@ -1244,7 +1290,7 @@ const MELODIES: [(CraftMelody, &str, &str); 5] = [
     ),
     (
         CraftMelody::MeendGlide,
-        "Meend-glijders",
+        "Vloeiende glijtoon",
         "Op geschikte instrumenten glijdt de toon door naar zijn buur.",
     ),
 ];
@@ -1274,7 +1320,7 @@ const LAYERS: [(OrganicLayer, &str, &str); 4] = [
 
 fn graph(ui: &mut Ui, title: &str, interactive: bool) -> (Response, Rect, egui::Painter) {
     let (plate, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 96.),
+        vec2(ui.available_width(), GRAPH_HEIGHT),
         if interactive {
             Sense::click_and_drag()
         } else {
@@ -1371,11 +1417,180 @@ fn playhead(ui: &Ui, plot: Rect, painter: &egui::Painter, elapsed: f32, seconds:
     }
 }
 
+// Each corner carries a complete voicing. Brighter, quicker voicings receive a little
+// less level, while a longer attack and the room mix soften the airy corner.
+const BODY_POLES: [[f64; 6]; 3] = [
+    [0.35, 0.16, 0.91, 0.29, 0.13, 1.4],
+    [0.89, 0.36, 0.25, 0.11, 0.27, -1.8],
+    [0.67, 0.12, 0.43, 0.69, 0.79, 0.8],
+];
+
+fn body_mix(point: [f64; 2]) -> [f64; 3] {
+    let up = point[1].clamp(0., 1.);
+    let right = (point[0] - 0.5 * up).clamp(0., 1. - up);
+    [1. - up - right, up, right]
+}
+
+fn body_values(mix: [f64; 3]) -> [f64; 6] {
+    std::array::from_fn(|i| (0..3).map(|pole| mix[pole] * BODY_POLES[pole][i]).sum())
+}
+
+fn body_position(spec: &SoundCraftSpec) -> [f64; 2] {
+    let warm = spec.warmth - BODY_POLES[0][2];
+    let wet = spec.space - BODY_POLES[0][4];
+    let [a, b, c, d] = [
+        BODY_POLES[1][2] - BODY_POLES[0][2],
+        BODY_POLES[2][2] - BODY_POLES[0][2],
+        BODY_POLES[1][4] - BODY_POLES[0][4],
+        BODY_POLES[2][4] - BODY_POLES[0][4],
+    ];
+    let up = (d * warm - b * wet) / (a * d - b * c);
+    let right = (a * wet - c * warm) / (a * d - b * c);
+    [right + 0.5 * up, up]
+}
+
+fn body_trim(spec: &SoundCraftSpec) -> f64 {
+    let [cutoff, resonance, warmth, attack, space, trim] =
+        body_values(body_mix(body_position(spec)));
+    let distance = [
+        cutoff - spec.filter_cutoff,
+        resonance - spec.filter_resonance,
+        warmth - spec.warmth,
+        attack - spec.attack,
+        space - spec.space,
+    ]
+    .into_iter()
+    .map(f64::abs)
+    .fold(0., f64::max);
+    trim * (1. - distance / 0.15).clamp(0., 1.)
+}
+
+fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec) {
+    let (plate, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), GRAPH_HEIGHT),
+        Sense::click_and_drag(),
+    );
+    let p = ui.painter_at(plate);
+    p.rect_filled(plate, 6., PANEL);
+    paint_brushed_surface(ui, plate, 6., 0.85, false);
+    p.rect_stroke(plate, 6., Stroke::new(1.0, LINE), StrokeKind::Inside);
+    let plot = Rect::from_min_max(
+        pos2(plate.left() + 16., plate.top() + 37.),
+        pos2(plate.right() - 16., plate.bottom() - 20.),
+    );
+    let vertices = [
+        plot.left_bottom(),
+        pos2(plot.center().x, plot.top()),
+        plot.right_bottom(),
+    ];
+    let point_to_screen = |[x, y]: [f64; 2]| graph_point(plot, x, y);
+    let mut position = body_position(spec);
+    let before = position;
+    let [mut x, mut y] = position;
+    graph_input(&response, plot, &mut x, &mut y);
+    position = [x, y];
+    if position != before {
+        let [cutoff, resonance, warmth, attack, space, _] = body_values(body_mix(position));
+        spec.filter_cutoff = cutoff;
+        spec.filter_resonance = resonance;
+        spec.warmth = warmth;
+        spec.attack = attack;
+        spec.space = space;
+    }
+
+    p.add(egui::Shape::convex_polygon(
+        vertices.map(|v| v + vec2(0., 2.)).to_vec(),
+        OBSIDIAN,
+        Stroke::new(4., DARK),
+    ));
+    let mut surface = egui::Mesh::default();
+    for (pos, color) in vertices.into_iter().zip([PANEL, NEON_DEEP, RAISED]) {
+        surface.colored_vertex(pos, color);
+    }
+    surface.add_triangle(0, 1, 2);
+    p.add(surface);
+    let outline = vertices
+        .into_iter()
+        .chain([vertices[0]])
+        .collect::<Vec<_>>();
+    for (width, color) in [(5., NEON_GLOW), (1.1, STEEL_SPECULAR.gamma_multiply(0.7))] {
+        p.add(egui::Shape::line(
+            outline.clone(),
+            Stroke::new(width, color),
+        ));
+    }
+    for step in [0.25, 0.5, 0.75] {
+        for i in 0..3 {
+            let a = vertices[i];
+            let b = vertices[(i + 1) % 3];
+            let c = vertices[(i + 2) % 3];
+            p.line_segment(
+                [a.lerp(b, step), a.lerp(c, step)],
+                Stroke::new(0.65, STEEL_SPECULAR.gamma_multiply(0.28)),
+            );
+        }
+    }
+    let [_, up, right] = body_mix(position);
+    let cursor = point_to_screen([right + 0.5 * up, up]);
+    p.hline(
+        cursor.x - 12. ..=cursor.x + 12.,
+        cursor.y,
+        Stroke::new(1., NEON),
+    );
+    p.vline(
+        cursor.x,
+        cursor.y - 12. ..=cursor.y + 12.,
+        Stroke::new(1., NEON),
+    );
+    p.circle_filled(cursor, 9.5, NEON_GLOW);
+    p.circle_stroke(cursor, 5.3, Stroke::new(1.1, NEON_BRIGHT));
+    p.circle_filled(cursor, 2.8, GOLD);
+    for (at, align, title, size, tint) in [
+        (
+            plate.min + vec2(8., 4.),
+            Align2::LEFT_TOP,
+            "Klanklichaam",
+            12.,
+            BONE,
+        ),
+        (
+            vertices[1] - vec2(0., 4.),
+            Align2::CENTER_BOTTOM,
+            "Heldere glans",
+            10.,
+            BONE,
+        ),
+        (
+            plate.left_bottom() + vec2(7., -4.),
+            Align2::LEFT_BOTTOM,
+            "Warme aarde",
+            10.,
+            BONE,
+        ),
+        (
+            plate.right_bottom() - vec2(7., 4.),
+            Align2::RIGHT_BOTTOM,
+            "Ademende lucht",
+            10.,
+            BONE,
+        ),
+    ] {
+        p.text(at, align, title, FontId::proportional(size), tint);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), "Klanklichaam")
+    });
+    response
+        .on_hover_cursor(egui::CursorIcon::Crosshair)
+        .on_hover_text("Sleep tussen donker en dichtbij, helder en snel, of zacht en ruim.");
+}
+
 fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
-    ui.columns(4, |columns| {
-        let [scope, filter, envelope, morph] = columns else {
+    ui.columns(5, |columns| {
+        let [scope, field, filter, envelope, morph] = columns else {
             unreachable!()
         };
+        klanklichaam(field, &mut lab.spec);
         let (_, plot, painter) = graph(scope, "Oscilloscoop", false);
         let middle = plot.center().y;
         for (bin, amplitude) in lab.waveform.iter().enumerate() {
@@ -1816,6 +2031,7 @@ enum HeaderAction {
     Stop,
     Apply,
     Close,
+    Ground,
 }
 
 fn lab_header(
@@ -1823,8 +2039,7 @@ fn lab_header(
     lab: &mut SoundLab,
     target: &str,
     guide: bool,
-    playing: bool,
-    mic_busy: bool,
+    [playing, mic_busy, ground]: [bool; 3],
 ) -> Option<HeaderAction> {
     let mut action = None;
     let mut audition = false;
@@ -1841,6 +2056,12 @@ fn lab_header(
                     lab.in_mix = in_mix;
                     *audition = true;
                 }
+            }
+            if gold_switch(ui, "Grondtoon", ground)
+                .on_hover_text("Luister naar de grondtoon en speel de pads erboven.")
+                .clicked()
+            {
+                *action = Some(HeaderAction::Ground);
             }
             if ui
                 .add_enabled(
@@ -1995,13 +2216,13 @@ impl Studio {
         }
         self.poll_sound_lab(ui.ctx(), doc);
         let playing = self.audition.is(&AuditionOwner::SoundLab);
+        let ground = self.grondtoon_active();
         match lab_header(
             ui,
             &mut self.sound_lab,
             &name,
             guide,
-            playing,
-            self.voice_mic.busy(),
+            [playing, self.voice_mic.busy(), ground],
         ) {
             Some(HeaderAction::SaveLibrary) => self.save_library_craft(doc),
             Some(HeaderAction::BrowseLibrary) => {
@@ -2018,6 +2239,11 @@ impl Studio {
                 }
             }
             Some(HeaderAction::Stop) => self.release_audition(&AuditionOwner::SoundLab),
+            Some(HeaderAction::Ground) => {
+                self.sound_lab.pending = None;
+                self.sound_lab.obsolete = true;
+                self.toggle_grondtoon();
+            }
             Some(HeaderAction::Preview) => self.sound_lab_preview(Preview::Phrase, Duration::ZERO),
             None => {}
         }
@@ -2039,7 +2265,7 @@ impl Studio {
         });
         displays(ui, &mut state, elapsed);
         knobs(ui, &mut state.spec, &state.initial);
-        let pad = self.sound_lab_pads(ui, &state);
+        let pad = self.sound_lab_pads(ui, &state, &doc.project);
         let previous_tab = state.tab;
         ui.horizontal(|ui| {
             for (tab, name) in [
@@ -2070,8 +2296,8 @@ impl Studio {
             state.remember();
         }
         self.sound_lab = state;
-        if let Some(pitch) = pad {
-            self.sound_lab_preview(Preview::Note(pitch), Duration::ZERO);
+        if let Some((pitch, cents)) = pad {
+            self.sound_lab_preview(Preview::Note(pitch, cents), Duration::ZERO);
         } else if edited
             && self.audition.is(&AuditionOwner::SoundLab)
             && (self.sound_lab.playing == Some(Preview::Phrase)
@@ -2129,7 +2355,12 @@ impl Studio {
         .response
     }
 
-    fn sound_lab_pads(&self, ui: &mut Ui, state: &SoundLab) -> Option<u8> {
+    fn sound_lab_pads(
+        &self,
+        ui: &mut Ui,
+        state: &SoundLab,
+        project: &Project,
+    ) -> Option<(u8, f32)> {
         let keys = [
             Key::Num1,
             Key::Num2,
@@ -2146,7 +2377,7 @@ impl Studio {
         let mut note = None;
         let width = (ui.available_width() - 5. * ui.spacing().item_spacing.x) / 6.;
         ui.horizontal(|ui| {
-            for (i, (pitch, key)) in crafted_tone_pads(&state.key)
+            for (i, ((pitch, cents), key)) in lab_tone_pads(&state.key, project)
                 .into_iter()
                 .zip(keys)
                 .enumerate()
@@ -2161,10 +2392,10 @@ impl Studio {
                     )
                 });
                 let tone = [
-                    "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+                    "C", "Cis", "D", "Dis", "E", "F", "Fis", "G", "Gis", "A", "Bes", "B",
                 ][usize::from(pitch % 12)];
                 let tone = if i == 5 { format!("{tone}{}", pitch / 12 - 1) } else { tone.into() };
-                let playing = state.playing == Some(Preview::Note(pitch));
+                let playing = state.playing == Some(Preview::Note(pitch, cents));
                 let pad = Keycap::selectable(
                     down || playing,
                     strong(&tone, 15.).color(GOLD),
@@ -2179,7 +2410,7 @@ impl Studio {
                     .clicked()
                     || hit
                 {
-                    note = Some(pitch);
+                    note = Some((pitch, cents));
                 }
             }
         });
@@ -2212,6 +2443,52 @@ mod tests {
         ui.studio.studio_sound_lab = true;
         ui.draw(vec![]);
         ui
+    }
+
+    #[test]
+    fn klanklichaam_drag_couples_the_voicing_and_pure_pads_use_one_offset() {
+        let mut ui = studio_lab();
+        let frame = ui.draw(vec![]);
+        let earth = text_rect(&frame, "Warme aarde").left_center() + vec2(14., -11.);
+        let shine = text_rect(&frame, "Heldere glans").center() + vec2(0., 12.);
+        let air = text_rect(&frame, "Ademende lucht").right_center() + vec2(-14., -11.);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        ui.draw(vec![egui::Event::PointerMoved(earth)]);
+        ui.draw(vec![press(earth, true)]);
+        let bottom = ui.studio.sound_lab.spec.clone();
+        ui.draw(vec![egui::Event::PointerMoved(shine)]);
+        let high = ui.studio.sound_lab.spec.clone();
+        ui.draw(vec![egui::Event::PointerMoved(air)]);
+        ui.draw(vec![press(air, false)]);
+        let wide = &ui.studio.sound_lab.spec;
+        assert!(bottom.warmth > high.warmth && high.filter_cutoff > bottom.filter_cutoff);
+        assert!(high.filter_resonance > wide.filter_resonance && wide.attack > high.attack);
+        assert!(wide.space > bottom.space);
+        assert!(
+            body_values(body_mix(body_position(wide)))
+                .iter()
+                .all(|v| v.is_finite())
+        );
+
+        let mut project = Project {
+            key: "D major".into(),
+            tuning: Some("22_shruti".into()),
+            ..Default::default()
+        };
+        let (pitch, cents) = lab_tone_pads(&project.key, &project)[2];
+        assert!(cents.abs() > 1.);
+        build_lab_note(&mut project, wide, pitch, cents);
+        let track = &project.tracks[&project.order[0]];
+        let Clip::Notes(clip) = &track.clips[0] else {
+            panic!("expected a playable note")
+        };
+        assert_eq!(track.shruti_follow, Some(0.));
+        assert!((parse_tuned_notes(&clip.notes).unwrap()[0].cents - cents).abs() < 0.0001);
     }
 
     #[test]
@@ -2303,7 +2580,7 @@ mod tests {
         assert_eq!(ui.studio.sound_lab.spec.guitar_voicing, "facgce_maj9");
         let frame = ui.draw(vec![]);
         text_rect(&frame, "Neural Amp");
-        text_rect(&frame, "FACGCE Maj9");
+        text_rect(&frame, "Open zwevend akkoord");
         click(&mut ui, "Boutique Tube");
         let frame = ui.draw(vec![]);
         for model in neural_amp::builtin_rig_names() {

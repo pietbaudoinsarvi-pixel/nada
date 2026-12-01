@@ -1,4 +1,5 @@
 use super::*;
+use crate::{bar_beats, theme};
 use nada_core::masters_play::{GestureStyle, apply_hold_release_gesture};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,12 +13,14 @@ struct Hold {
     started: f64,
     beat: f64,
     tempo: f64,
+    glijtoon: bool,
     style: GestureStyle,
 }
 
 struct Release {
     at: f64,
     pressure: f32,
+    turn: f32,
 }
 
 pub(super) struct GestureComparison {
@@ -26,6 +29,7 @@ pub(super) struct GestureComparison {
 }
 
 pub(super) struct GesturePad {
+    pub(super) glijtoon: bool,
     style: GestureStyle,
     hold: Option<Hold>,
     last_frame: u64,
@@ -35,12 +39,77 @@ pub(super) struct GesturePad {
 impl Default for GesturePad {
     fn default() -> Self {
         Self {
+            glijtoon: false,
             style: GestureStyle::PocketRuimte,
             hold: None,
             last_frame: 0,
             released: None,
         }
     }
+}
+
+fn gesture_label(style: GestureStyle) -> &'static str {
+    match style {
+        GestureStyle::PocketRuimte => "Ademende terugkeer",
+        GestureStyle::SamTihai => "Drie keer thuiskomen",
+        GestureStyle::Interlock67 => "Twee tellen samen",
+        GestureStyle::ZwareStilte => "Plotselinge stilte",
+    }
+}
+
+fn gesture_help(style: GestureStyle) -> &'static str {
+    match style {
+        GestureStyle::SamTihai => {
+            "Drie keer hetzelfde ritme. De laatste slag landt precies wanneer je loslaat."
+        }
+        _ => style.help_nl(),
+    }
+}
+
+fn add_glide_to_gesture(project: &mut Project, names: &[String]) -> Result<(), String> {
+    let glide = glide_ms(project);
+    let existing = names.iter().find(|name| {
+        project.tracks[*name]
+            .instrument
+            .as_ref()
+            .is_some_and(|i| i.kind == "bansuri")
+    });
+    let name = if let Some(name) = existing {
+        name.clone()
+    } else {
+        let Some(source) = names
+            .iter()
+            .rev()
+            .filter(|name| name.starts_with("zware_bas") || name.starts_with("pocket_bas"))
+            .chain(names)
+            .map(|name| &project.tracks[name])
+            .find(|track| {
+                track
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|i| i.kind == "guitar")
+            })
+        else {
+            return Ok(());
+        };
+        let clips = source.clips.clone();
+        let solo = source.solo;
+        let instrument = model::device("bansuri", &project.sounds);
+        let name = model::add_track(project, "Glijdend antwoord", Some(instrument));
+        let track = project.tracks.get_mut(&name).unwrap();
+        track.clips = clips;
+        track.gain_db = -22.;
+        track.pan = 0.17;
+        track.solo = solo;
+        name
+    };
+    let track = project.tracks.get_mut(&name).unwrap();
+    number(track.instrument.as_mut().unwrap(), "meend_ms", glide);
+    for clip in &mut track.clips {
+        let Clip::Notes(clip) = clip else { continue };
+        shape_glide(clip, existing.is_none())?;
+    }
+    project.validate()
 }
 
 impl GesturePad {
@@ -66,9 +135,13 @@ fn gesture_preview_beat(project: &Project, release: f64, style: GestureStyle) ->
 
 impl Studio {
     pub(super) fn kweek_gesture(&mut self, ui: &mut Ui) {
-        let tempo = self
-            .kweek_document()
-            .map_or_else(|| Project::default().tempo_bpm, |doc| doc.project.tempo_bpm);
+        let (tempo, cycle) = self.kweek_document().map_or_else(
+            || {
+                let p = Project::default();
+                (p.tempo_bpm, bar_beats(&p))
+            },
+            |doc| (doc.project.tempo_bpm, bar_beats(&doc.project)),
+        );
         let cue = if self.kweek.library_seed.is_some() {
             0.
         } else if self.running {
@@ -117,14 +190,14 @@ impl Studio {
                 for style in GestureStyle::ALL {
                     let r = ui.add_enabled(
                         pad.hold.is_none(),
-                        Keycap::selectable(pad.style == style, style.label_nl())
+                        Keycap::selectable(pad.style == style, gesture_label(style))
                             .small()
                             .led(NEON),
                     );
                     if r.clicked() {
                         pad.style = style;
                     }
-                    r.on_hover_text(style.help_nl());
+                    r.on_hover_text(gesture_help(style));
                 }
             });
             let held = pad.hold.is_some();
@@ -143,6 +216,14 @@ impl Studio {
                     .accent(NEON)
                     .sense(Sense::click_and_drag());
                 let r = ui.add_enabled(focused, key);
+                ui.add_enabled_ui(pad.hold.is_none(), |ui| {
+                    if gold_switch(ui, "Glijtoon", pad.glijtoon)
+                        .on_hover_text("Verbind de tonen met een zachte glijbeweging.")
+                        .clicked()
+                    {
+                        pad.glijtoon = !pad.glijtoon;
+                    }
+                });
                 let pointer_start = r.contains_pointer()
                     && ui.input(|i| {
                         i.pointer.primary_pressed()
@@ -175,16 +256,24 @@ impl Studio {
                         beat,
                         tempo,
                         style: pad.style,
+                        glijtoon: pad.glijtoon,
                     });
                 }
                 let seconds = pad.hold.as_ref().map_or(0., |h| (now - h.started).max(0.));
                 let pressure = (1. - (-seconds * tempo / 120.).exp()) as f32;
+                let turn = pad.hold.as_ref().map_or_else(
+                    || pad.released.as_ref().filter(|_| flash).map_or(0., |r| r.turn),
+                    |h| ((seconds * h.tempo / 60.) / cycle).rem_euclid(1.) as f32,
+                );
+                theme::cycle_ring(ui, "Thuiskomen", turn, pad.hold.is_some())
+                    .on_hover_text("De paarse boog draait mee met je pols. Goud geeft het begin van de cyclus aan.");
                 ui.vertical(|ui| {
+                    ui.add_space(13.);
                     ui.label(
                         egui::RichText::new(if flash {
                             "Losgelaten · luister naar je gebaar"
                         } else {
-                            blocked.unwrap_or_else(|| pad.style.help_nl())
+                            blocked.unwrap_or_else(|| gesture_help(pad.style))
                         })
                         .size(12.)
                         .color(if flash { NEON_BRIGHT } else { BONE }),
@@ -200,10 +289,11 @@ impl Studio {
                     });
                     if up {
                         let beats = seconds * h.tempo / 60.;
-                        released = Some((beats, h.beat + beats, h.style));
+                        released = Some((beats, h.beat + beats, h.style, h.glijtoon));
                         pad.released = Some(Release {
                             at: now,
                             pressure: pressure.max(0.06),
+                            turn,
                         });
                     }
                     if up || !down {
@@ -215,16 +305,25 @@ impl Studio {
                 ui.ctx().request_repaint();
             }
         });
-        if let Some((hold, release, style)) = released {
+        if let Some((hold, release, style, glijtoon)) = released {
             let source = self.kweek_source();
-            match apply_hold_release_gesture(&source, hold, release, style) {
-                Ok((project, _)) => {
+            let candidate = apply_hold_release_gesture(&source, hold, release, style).and_then(
+                |(mut project, mut names)| {
+                    if glijtoon {
+                        names.retain(|name| !source.tracks.contains_key(name));
+                        add_glide_to_gesture(&mut project, &names)?;
+                    }
+                    Ok(project)
+                },
+            );
+            match candidate {
+                Ok(project) => {
                     let preview_beat = gesture_preview_beat(&project, release, style);
                     self.kweek_audition_from(project.clone(), preview_beat);
                     self.stage_kweek_from(
                         source,
                         vec![Offspring {
-                            label: style.label_nl(),
+                            label: gesture_label(style),
                             project,
                         }],
                         false,
@@ -265,6 +364,44 @@ mod tests {
     }
 
     #[test]
+    fn glijtoon_extends_the_played_notes_and_the_ring_records_a_cycle() {
+        let mut ui = ui();
+        ui.open_empty_project();
+        ui.studio.switch_main_mode(crate::MainMode::Kweek);
+        click(&mut ui, "Melodie", 0. ..900.);
+        click(&mut ui, "Drie keer thuiskomen", 0. ..900.);
+        click(&mut ui, "Glijtoon", 0. ..900.);
+        assert!(ui.studio.kweek.gesture.glijtoon);
+        ui.draw(vec![h(true, false)]);
+        for _ in 0..15 {
+            let frame = ui.draw(vec![]);
+            assert!(text_rect(&frame, "Thuiskomen").bottom() < ui.size.y);
+        }
+        ui.draw(vec![h(false, false)]);
+        let ring = ui.studio.kweek.gesture.released.as_ref().unwrap();
+        assert!((0. ..1.).contains(&ring.turn) && ring.turn > 0.01);
+        let tray = ui.studio.kweek.tray.as_ref().unwrap();
+        let after = &tray.offspring[0].project;
+        let track = after
+            .tracks
+            .values()
+            .find(|track| {
+                track
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|i| i.kind == "bansuri")
+            })
+            .unwrap();
+        let Clip::Notes(clip) = &track.clips[0] else {
+            panic!("expected the shaped melody")
+        };
+        let notes = parse_tuned_notes(&clip.notes).unwrap();
+        assert!(notes[0].start_beats + notes[0].length_beats > notes[1].start_beats + 0.12);
+        assert!(tray.gesture_comparison.as_ref().unwrap().after);
+        after.validate().unwrap();
+    }
+
+    #[test]
     fn slow_heavy_gesture_auditions_the_silence_and_the_return() {
         let source = Project {
             tempo_bpm: 10.,
@@ -301,7 +438,7 @@ mod tests {
         let source = fixture_project();
         document(&mut ui, &source);
         ui.studio.switch_main_mode(crate::MainMode::Kweek);
-        click(&mut ui, GestureStyle::SamTihai.label_nl(), 0. ..900.);
+        click(&mut ui, "Drie keer thuiskomen", 0. ..900.);
         let at = text_rect(&ui.draw(vec![]), "Houd vast").center();
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -353,7 +490,7 @@ mod tests {
         ui.open_empty_project();
         ui.studio.switch_main_mode(crate::MainMode::Kweek);
         click(&mut ui, "Melodie", 0. ..900.);
-        click(&mut ui, GestureStyle::Interlock67.label_nl(), 0. ..900.);
+        click(&mut ui, "Twee tellen samen", 0. ..900.);
         ui.studio.organism_keys = true;
         ui.draw(vec![h(true, false)]);
         assert!(!ui.studio.held_keys.contains(&69));
@@ -366,7 +503,7 @@ mod tests {
         ui.draw(vec![h(false, false)]);
         assert_eq!(
             ui.studio.kweek.tray.as_ref().unwrap().offspring[0].label,
-            GestureStyle::Interlock67.label_nl()
+            "Twee tellen samen"
         );
         click(&mut ui, "Laat los", 0. ..900.);
         assert!(ui.studio.kweek.tray.is_none());

@@ -43,6 +43,192 @@ impl Default for Duet {
 }
 
 impl Studio {
+    pub(super) fn guide_resonantieboog(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let active = crate::project_ascent(&doc.project);
+        let mut selected = None;
+        theme::titanium_panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(strong("Resonantie-boog", 13.));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::gold_switch(ui, "Grondtoon", self.grondtoon_active())
+                        .on_hover_text("Hoor de levende snaren onder je stuk.")
+                        .clicked()
+                    {
+                        self.toggle_grondtoon();
+                    }
+                    ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
+                        self.reine_klank_switch(ui, doc);
+                    });
+                });
+            });
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::hover());
+            let width = rect.width() / AscentLevel::ALL.len() as f32;
+            let x = |index: usize| rect.left() + (index as f32 + 0.5) * width;
+            let y = rect.top() + 10.;
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect.shrink(1.), 5., OBSIDIAN.gamma_multiply(0.67));
+            for (thickness, color) in [(7., NEON_GLOW), (1.5, NEON)] {
+                p.hline(x(0)..=x(6), y, Stroke::new(thickness, color));
+            }
+            let index_at = |pointer: egui::Pos2| {
+                ((pointer.x - rect.left()) / width).floor().clamp(0., 6.) as usize
+            };
+            let mut shown = active;
+            let stations = AscentLevel::ALL.map(|level| {
+                let i = level as usize;
+                let slot = Rect::from_center_size(
+                    egui::pos2(x(i), rect.center().y),
+                    vec2(width, rect.height()),
+                );
+                let response = ui
+                    .interact(
+                        slot,
+                        ui.scope_id().with(("resonantie", i)),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_text(level.subtitle_nl());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        active == level,
+                        level.label_nl(),
+                    )
+                });
+                if self.pending_change.is_none() {
+                    if response.clicked() {
+                        selected = Some(level);
+                    }
+                    if (response.dragged() || response.drag_stopped())
+                        && let Some(pointer) = response.interact_pointer_pos()
+                    {
+                        shown = AscentLevel::ALL[index_at(pointer)];
+                        if response.drag_stopped() {
+                            selected = Some(shown);
+                        }
+                    }
+                }
+                (level, response)
+            });
+            for (level, response) in stations {
+                let center = egui::pos2(x(level as usize), y);
+                let on = shown == level;
+                let hover = response.hovered() || response.has_focus();
+                let tint = if on {
+                    GOLD
+                } else if hover {
+                    NEON_BRIGHT
+                } else {
+                    NEON
+                };
+                p.circle_filled(
+                    center,
+                    8.5,
+                    tint.gamma_multiply(if on { 0.28 } else { 0.13 }),
+                );
+                p.circle_filled(center + vec2(0., 1.), 5.2, OBSIDIAN);
+                p.circle(
+                    center,
+                    4.3,
+                    if on { GOLD } else { PANEL },
+                    Stroke::new(1.1, tint),
+                );
+                if on {
+                    p.circle_filled(center - vec2(0.9, 0.9), 1.3, BONE);
+                }
+                p.text(
+                    center + vec2(0., 13.),
+                    egui::Align2::CENTER_TOP,
+                    level.label_nl(),
+                    egui::FontId::proportional(if width > 86. { 11.5 } else { 10. }),
+                    if on {
+                        GOLD
+                    } else if hover {
+                        BONE
+                    } else {
+                        MUTED
+                    },
+                );
+            }
+        });
+        if let Some(level) = selected {
+            let mut project = doc.project.clone();
+            crate::set_project_ascent(&mut project, level);
+            if project != doc.project {
+                self.edit(doc, project);
+            }
+        }
+    }
+
+    pub(super) fn guide_ademreis(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        use nada_core::nada_yoga::{SadhanaPhase, apply_sadhana_arc};
+        let mut stage = false;
+        theme::titanium_panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(strong("Adem-reis", 14.));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    stage = ui
+                        .add_enabled(
+                            !self.pending
+                                && self.pending_change.is_none()
+                                && !self.voice_mic.busy(),
+                            Keycap::new("Zet adem-reis in mijn stuk")
+                                .accent(GOLD)
+                                .small(),
+                        )
+                        .clicked();
+                });
+            });
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 41.), Sense::hover());
+            let p = ui.painter_at(rect);
+            let width = rect.width() / 4.;
+            let points = SadhanaPhase::ALL.map(|phase| {
+                let i = phase as usize;
+                egui::pos2(
+                    rect.left() + width * (i as f32 + 0.5),
+                    rect.top() + [15., 10., 5., 15.][i],
+                )
+            });
+            for (thickness, color) in [(7., NEON_GLOW), (1.3, NEON)] {
+                p.add(egui::Shape::line(
+                    points.to_vec(),
+                    Stroke::new(thickness, color),
+                ));
+            }
+            for (i, phase) in SadhanaPhase::ALL.into_iter().enumerate() {
+                let point = points[i];
+                let station = Rect::from_min_size(
+                    egui::pos2(rect.left() + i as f32 * width, rect.top()),
+                    vec2(width, rect.height()),
+                );
+                ui.interact(
+                    station,
+                    ui.scope_id().with(("adem-reis", i)),
+                    Sense::hover(),
+                )
+                .on_hover_text(phase.help_nl());
+                let accent = if i == 3 { GOLD } else { NEON_BRIGHT };
+                p.circle_filled(point, 7., accent.gamma_multiply(0.24));
+                p.circle(point, 3.8, OBSIDIAN, Stroke::new(1.3, accent));
+                p.text(
+                    egui::pos2(point.x, rect.bottom() - 3.),
+                    egui::Align2::CENTER_BOTTOM,
+                    phase.label_nl(),
+                    egui::FontId::proportional(11.),
+                    BONE,
+                );
+            }
+        });
+        if stage {
+            let mut candidate = doc.project.clone();
+            let start = candidate.ascent.unwrap_or(0.);
+            apply_sadhana_arc(&mut candidate, start, start.max(0.5));
+            if let Err(error) = self.stage_master_change(doc, candidate, 0.) {
+                self.error(error);
+            }
+        }
+    }
+
     pub(crate) fn stage_master_change(
         &mut self,
         doc: &Arc<Document>,
@@ -230,13 +416,13 @@ impl Studio {
                         });
                     });
                     ui.vertical(|ui| {
-                        ui.label(label("Suspensie-spanning"));
+                        ui.label(label("Samenklank-spanning"));
                         changed |= theme::titanium_fader(
                             ui,
                             "duet_suspension",
                             &mut state.suspension,
                             (0.18 * width).clamp(96., 210.),
-                            "Suspensie-spanning",
+                            "Samenklank-spanning",
                         )
                         .on_hover_text("Laat de vorige toon hangen voor de tweede stem mee beweegt")
                         .changed();
@@ -362,6 +548,78 @@ pub(super) fn first_beat(track: &nada_core::project::Track) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resonantieboog_and_reine_klank_stage_a_listenable_ademreis() {
+        use crate::library_ui::tests::{click, document, fixture_project, ui};
+        use crate::test_ui::text_rect;
+
+        let mut ui = ui();
+        let source = fixture_project();
+        let before = document(&mut ui, &source);
+        ui.studio.switch_main_mode(MainMode::Guide);
+        let frame = ui.draw(vec![]);
+        let stations = AscentLevel::ALL.map(|level| text_rect(&frame, level.label_nl()));
+        assert!(
+            stations
+                .windows(2)
+                .all(|pair| pair[0].right() < pair[1].left())
+        );
+        let press = |point, pressed| egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let from = stations[0].center();
+        let to = stations[4].center();
+        ui.draw(vec![egui::Event::PointerMoved(from)]);
+        ui.draw(vec![press(from, true)]);
+        ui.draw(vec![egui::Event::PointerMoved(to)]);
+        ui.draw(vec![press(to, false)]);
+        let changed = &ui.studio.doc.as_ref().unwrap().project;
+        assert_eq!(changed.ascent, Some(AscentLevel::OpenStem.unit()));
+        assert_eq!(changed.raga.as_deref(), Some("yaman"));
+        click(&mut ui, "Reine klank", 0. ..1280.);
+        assert_eq!(
+            ui.studio.doc.as_ref().unwrap().project.tuning.as_deref(),
+            Some("22_shruti")
+        );
+        click(&mut ui, "Reine klank", 0. ..1280.);
+        assert!(ui.studio.doc.as_ref().unwrap().project.tuning.is_none());
+
+        // The worker has committed the station and tuning edits before another Proef.
+        let mut tuned = source.clone();
+        crate::set_project_ascent(&mut tuned, AscentLevel::OpenStem);
+        let base = document(&mut ui, &tuned);
+        ui.studio.pending = false;
+        ui.studio.queued = false;
+        click(&mut ui, "Opbouw", 0. ..1280.);
+        let frame = ui.draw(vec![]);
+        for phase in nada_core::nada_yoga::SadhanaPhase::ALL {
+            assert!(text_rect(&frame, phase.label_nl()).bottom() < ui.size.y);
+        }
+        click(&mut ui, "Zet adem-reis in mijn stuk", 0. ..1280.);
+        let proposed =
+            Project::parse(&ui.studio.pending_change.as_ref().unwrap().proposed_text).unwrap();
+        assert_eq!(proposed.sections.len(), 4);
+        assert!(proposed.tide.iter().any(|point| point.snap));
+        assert!(proposed.tracks.values().any(|track| {
+            track
+                .instrument
+                .as_ref()
+                .is_some_and(|d| d.kind == "tanpura")
+        }));
+        assert_eq!(ui.studio.doc.as_ref().unwrap().text, base.text);
+        assert!(!ui.studio.can_keep_proef());
+        click(&mut ui, "Voor", 0. ..1280.);
+        click(&mut ui, "Na", 0. ..1280.);
+        click(&mut ui, "Zet in mijn stuk", 0. ..1280.);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, proposed);
+        assert!(ui.studio.pending_change.is_none());
+        std::fs::remove_dir_all(&before.dir).unwrap();
+        std::fs::remove_dir_all(&base.dir).unwrap();
+    }
     use crate::test_ui::{TestUi, text_rect, text_rects};
 
     fn guide(workform: nada_core::PlanWorkform) -> (TestUi, Arc<Document>) {
@@ -436,7 +694,7 @@ mod tests {
             "Tweede Stem",
             "Onderstem",
             "Bovenstem",
-            "Suspensie-spanning",
+            "Samenklank-spanning",
             "Lucht",
         ] {
             text_rect(&frame, label);

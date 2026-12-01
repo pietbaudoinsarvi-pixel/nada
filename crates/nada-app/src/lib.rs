@@ -49,8 +49,30 @@ use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuild
 use nada_agent::PendingChange;
 use nada_core::{
     Project,
+    nada_yoga::{AscentLevel, TuningSystem},
     project::{Clip, Note, NoteClip},
 };
+
+fn project_ascent(project: &Project) -> AscentLevel {
+    project
+        .ascent
+        .map(AscentLevel::from_unit)
+        .or_else(|| project.raga.as_deref().and_then(AscentLevel::from_slug))
+        .unwrap_or(AscentLevel::VasteGrond)
+}
+
+fn set_project_ascent(project: &mut Project, level: AscentLevel) {
+    project.ascent = Some(level.unit());
+    project.raga = Some(level.raga_slug().into());
+}
+
+fn reine_klank(project: &Project) -> bool {
+    project
+        .tuning
+        .as_deref()
+        .and_then(TuningSystem::from_slug)
+        .is_some_and(TuningSystem::is_pure)
+}
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
@@ -1789,6 +1811,12 @@ impl Studio {
                 match staged {
                     Ok(Some(proposed_text)) => {
                         if let Some(change) = &mut self.pending_change {
+                            if let Some(proof) = &mut self.guide.proef
+                                && proof.text == change.proposed_text
+                            {
+                                proof.text = proposed_text.clone();
+                                proof.heard_before = false;
+                            }
                             change.diff = nada_agent::ProjectDiff::between(
                                 &change.original_text,
                                 &proposed_text,
@@ -2382,7 +2410,7 @@ impl Studio {
             action.sounds_panel = Some(!has(&["verberg", "sluit", "uit", "hide"]));
             matched = true;
         }
-        if has(&["tide"]) {
+        if has(&["tide", "stijgboog"]) {
             action.show_tide = Some(!has(&["verberg", "uit", "hide"]));
             matched = true;
         }
@@ -2602,7 +2630,7 @@ impl Studio {
                     tips.push("Tip 2: Klik op de 'Field'-tab en druk op 'Auto-Weave' om sporen organisch in elkaars klankkleur en kadans te laten warpen.".into());
                 }
                 if !p.has_tide_or_warp() {
-                    tips.push("Tip 3: Zet de 'Tide' lane aan of activeer continu 'Warp' om structuur en organische chaos tegen elkaar in te laten ademen.".into());
+                    tips.push("Tip 3: Zet de Stijgboog aan of laat Warp doorlopend bewegen om structuur en organische chaos tegen elkaar in te laten ademen.".into());
                 }
             }
         }
@@ -2942,6 +2970,7 @@ impl Studio {
         } else {
             // The next edit starts from what the interface already shows.
             self.doc = Some(Arc::new(base.with_project(project.clone())));
+            self.refresh_grondtoon();
             if self.pending {
                 self.queued = true;
             } else {
@@ -2950,6 +2979,18 @@ impl Studio {
             }
         }
         self.preview_at = None;
+    }
+
+    fn reine_klank_switch(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let active = reine_klank(&doc.project);
+        if gold_switch(ui, "Reine klank", active)
+            .on_hover_text("Stem de tonen op de grondtoon, zodat samenklanken rustiger klinken.")
+            .clicked()
+        {
+            let mut project = doc.project.clone();
+            project.tuning = (!active).then(|| TuningSystem::Shruti22.slug().into());
+            self.edit(doc, project);
+        }
     }
     fn preview_due(&self) -> bool {
         !self.pending

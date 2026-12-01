@@ -900,7 +900,7 @@ fn klankreis_actions_open_one_preview_without_writing_the_project() {
     let mut ui = TestUi::new();
     ui.studio.doc = Some(doc.clone());
     let action = nada_agent::StudioAction::parse_json(
-        r#"{"apply_sadhana_arc":true,"set_tuning":"just_5","set_ascent":0.5,"set_tanpura":true}"#,
+        r#"{"apply_sadhana_arc":true,"set_tuning":"just_5","set_ascent":0.5,"set_raga":"yaman","set_tanpura":true}"#,
     )
     .unwrap();
     ui.studio
@@ -908,7 +908,9 @@ fn klankreis_actions_open_one_preview_without_writing_the_project() {
     let change = ui.studio.pending_change.as_ref().unwrap();
     let proposed = Project::parse(&change.proposed_text).unwrap();
     assert_eq!(proposed.tuning.as_deref(), Some("just_5"));
-    assert_eq!(proposed.raga.as_deref(), Some("desh"));
+    assert_eq!(proposed.raga.as_deref(), Some("yaman"));
+    assert_eq!(proposed.ascent, Some(0.5));
+    assert!(proposed.tanpura.as_ref().unwrap().enabled);
     assert_eq!(proposed.order, ["grondtoon"]);
     assert_eq!(change.original_text, doc.text);
     assert_eq!(

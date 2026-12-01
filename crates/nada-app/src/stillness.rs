@@ -46,6 +46,7 @@ const RINGS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StillnessAction {
     TogglePlay,
+    ToggleGround,
     CaptureRemainder,
     Exit,
     /// Hear the Chimera at this morph point while the hand is still moving.
@@ -61,6 +62,7 @@ pub struct StillnessScene<'a> {
     pub title: &'a str,
     pub seconds: f64,
     pub playing: bool,
+    pub ground: bool,
     pub peak: [f32; 2],
     pub rms: [f32; 2],
     /// The studio's latest notice; a new one drifts past as a toast.
@@ -91,6 +93,8 @@ pub struct StillnessState {
     /// The last `RIBBON` frames of energy, newest last.
     ribbon: VecDeque<[f32; 2]>,
     clock: f64,
+    breath_turn: f32,
+    ascent: f32,
     awake: f32,
     hint: f32,
     seen: String,
@@ -111,6 +115,8 @@ impl Default for StillnessState {
             width: 0.,
             ribbon: vec![[0.; 2]; RIBBON].into(),
             clock: 0.,
+            breath_turn: 0.,
+            ascent: 0.,
             awake: LINGER,
             hint: 1.,
             seen: String::new(),
@@ -186,6 +192,7 @@ impl StillnessState {
         self.ribbon.pop_front();
         self.ribbon.push_back(self.energy);
         self.clock += f64::from(dt);
+        self.breath_turn = (self.breath_turn + dt / (7.5 + 2.5 * self.ascent)).fract();
     }
 
     /// Where a cycle of `seconds` stands, 0 to 1.
@@ -234,6 +241,23 @@ fn draw_stillness(
     draw_stillness_with_info(ui, state, scene, &mut None)
 }
 
+fn ground_key_pressed(input: &mut egui::InputState) -> bool {
+    let initial = input.events.iter().any(|event| {
+        let egui::Event::Key {
+            key: Key::D,
+            modifiers,
+            pressed: true,
+            repeat: false,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        modifiers.is_none()
+    });
+    input.consume_key(Modifiers::NONE, Key::D) && initial
+}
+
 fn draw_stillness_with_info(
     ui: &mut Ui,
     state: &mut StillnessState,
@@ -245,14 +269,20 @@ fn draw_stillness_with_info(
     let rect = ui.max_rect();
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     state.feed(scene.peak, scene.rms, dt);
-    for (key, action) in [
-        (Key::Space, TogglePlay),
-        (Key::R, CaptureRemainder),
-        (Key::Tab, Exit),
-        (Key::Escape, Exit),
-    ] {
-        if !ui.ctx().text_edit_focused() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-            actions.push(action);
+    if !ui.ctx().text_edit_focused() {
+        let ground = ui.input_mut(ground_key_pressed);
+        if ground {
+            actions.push(ToggleGround);
+        }
+        for (key, action) in [
+            (Key::Space, TogglePlay),
+            (Key::R, CaptureRemainder),
+            (Key::Tab, Exit),
+            (Key::Escape, Exit),
+        ] {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                actions.push(action);
+            }
         }
     }
     let painter = ui.painter().clone();
@@ -321,7 +351,7 @@ fn draw_stillness_with_info(
     if state.toast > 0. {
         let glow = (state.toast / 0.8).min((TOAST - state.toast) / 0.3).min(1.);
         // A whisper: only the notice itself, not the advice after it.
-        let whisper = state.seen.split(['·', '·']).next().unwrap_or_default();
+        let whisper = state.seen.split('·').next().unwrap_or_default();
         painter.text(
             pos2(rect.center().x, rect.bottom() - 66.),
             Align2::CENTER_CENTER,
@@ -338,19 +368,25 @@ fn draw_stillness_with_info(
     let about = ink(format!("{}   {}", scene.title, clock(scene.seconds)), 13.);
     let ghosts = [
         (
-            if scene.playing { "Pause" } else { "Play" },
-            "Space",
+            if scene.playing { "Pauze" } else { "Speel" },
+            "Spatie",
             TogglePlay,
         ),
-        ("Capture Remainder", "R", CaptureRemainder),
-        ("Return", "Tab", Exit),
+        ("Bewaar naklank", "R", CaptureRemainder),
+        ("Grondtoon", "D", ToggleGround),
+        ("Terug", "Tab", Exit),
     ]
     .map(|(name, key, action)| (ink(name.into(), 13.), ink(key.into(), 11.), action));
     let (gap, key_gap) = (30., 7.);
     let width = about.size().x
         + ghosts
             .iter()
-            .map(|(name, key, _)| gap + name.size().x + key_gap + key.size().x)
+            .map(|(name, key, action)| {
+                gap + name.size().x
+                    + key_gap
+                    + key.size().x
+                    + if *action == ToggleGround { 13. } else { 0. }
+            })
             .sum::<f32>();
     let middle = rect.bottom() - 32.;
     let mut x = rect.center().x - width / 2.;
@@ -366,7 +402,11 @@ fn draw_stillness_with_info(
     write(&mut x, about, IVORY.gamma_multiply(0.7));
     for (i, (name, key, action)) in ghosts.into_iter().enumerate() {
         x += gap;
-        let size = vec2(name.size().x + key_gap + key.size().x, 30.);
+        let is_ground = action == ToggleGround;
+        let size = vec2(
+            name.size().x + key_gap + key.size().x + if is_ground { 13. } else { 0. },
+            30.,
+        );
         let mut ghost = ui.interact(
             Rect::from_min_size(pos2(x - 8., middle - 15.), size + vec2(16., 0.)),
             ui.scope_id().with(("stillness", i)),
@@ -377,26 +417,59 @@ fn draw_stillness_with_info(
         }
         let (title, body, tip) = match action {
             TogglePlay => (
-                "Play",
+                if scene.playing { "Pauze" } else { "Speel" },
                 "Luister naar hoe de klank zich ontvouwt in de ruimte.",
                 "Spatie",
             ),
             CaptureRemainder => (
-                "Capture Remainder",
+                "Bewaar naklank",
                 "Bewaar de laatste vier seconden van het geluid als nieuwe opname.",
                 "R",
             ),
-            _ => (
-                "Stillness",
-                "Keer terug naar de weergave van je stuk.",
-                "Tab",
+            ToggleGround => (
+                "Grondtoon",
+                "Luister naar vier snaren die samen rond de grondtoon ademen.",
+                "D",
             ),
+            _ => ("Terug", "Keer terug naar de weergave van je stuk.", "Tab"),
         };
         crate::info_view::HoverInfo::record(info, &ghost, title, body, Some(tip));
         if ghost.clicked() {
             actions.push(action);
         }
         let lit = ghost.hovered();
+        if is_ground {
+            ghost.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, scene.ground, "Grondtoon")
+            });
+            if awake || lit || scene.ground {
+                let pill = ghost.rect.shrink2(vec2(0., 4.));
+                let glow = if scene.ground {
+                    crate::theme::GOLD
+                } else {
+                    crate::theme::MUTED
+                };
+                let travel = crate::theme::paint_tactile_keycap(
+                    ui,
+                    pill,
+                    ghost.id,
+                    9.,
+                    scene.ground,
+                    lit,
+                    ghost.is_pointer_button_down_on(),
+                    ghost.clicked(),
+                    glow,
+                );
+                let led = pos2(x + 2., middle + travel);
+                painter.circle_filled(
+                    led,
+                    4.4,
+                    glow.gamma_multiply(if scene.ground { 0.24 } else { 0.10 }),
+                );
+                painter.circle_filled(led, 2.1, glow);
+            }
+            x += 13.;
+        }
         write(
             &mut x,
             name,
@@ -415,7 +488,13 @@ fn draw_stillness_with_info(
     }
     if actions.contains(&Exit) {
         ui.ctx().set_cursor_icon(CursorIcon::Default);
-    } else if !awake {
+    } else if !awake
+        && !ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|p| p.y > rect.bottom() - BAR)
+        })
+    {
         ui.ctx().set_cursor_icon(CursorIcon::None);
     }
     actions
@@ -426,10 +505,10 @@ fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState) {
     let center = rect.center();
     let span = rect.width().min(rect.height());
     let energy = (state.energy[0] + state.energy[1]) / 2.;
-    let breath = 0.5 + 0.5 * (TAU * state.turn(7.)).sin();
+    let breath = 0.5 + 0.5 * (TAU * state.breath_turn).sin();
     let chaos = state.chaos_pull;
     let stillness_breath = state.pause_depth;
-    // The rings open sideways as the two ears drift apart and widen serenely during Osho pauses.
+    // The rings open sideways with stereo energy and widen when the music pauses.
     let spread = vec2(1. + 0.5 * state.width + 0.14 * stillness_breath, 1.);
 
     if energy > 0. || stillness_breath > 0.05 {
@@ -621,12 +700,28 @@ impl Studio {
             self.position.field.pause_depth,
             dt,
         );
+        let ascent = doc.project.ascent.unwrap_or(0.);
+        let movement = if doc.project.tide.is_empty() || doc.project.ascent.is_none() {
+            ascent
+        } else {
+            0.76 * ascent + 0.24 * doc.project.tide_at_beat(self.position.beat)
+        };
+        self.stillness_state.ascent = toward(self.stillness_state.ascent, movement as f32, dt, 0.8);
+        let ground = self.grondtoon_active();
+        let anchor = self.grondtoon_level();
         let scene = StillnessScene {
             title: &title,
             seconds: self.position.beat * 60. / doc.project.tempo_bpm,
             playing: self.running,
-            peak: self.position.master,
-            rms: self.position.rms.first().copied().unwrap_or_default(),
+            ground,
+            peak: self.position.master.map(|sample| sample.max(anchor)),
+            rms: self
+                .position
+                .rms
+                .first()
+                .copied()
+                .unwrap_or_default()
+                .map(|sample| sample.max(anchor * 0.55)),
             status: &self.status,
             chimera,
             kala,
@@ -646,6 +741,7 @@ impl Studio {
         for action in actions {
             match (action, &track) {
                 (StillnessAction::TogglePlay, _) => self.play(!self.running),
+                (StillnessAction::ToggleGround, _) => self.toggle_grondtoon(),
                 (StillnessAction::CaptureRemainder, _) => {
                     self.audio(AudioCommand::CaptureRemainder(4.0));
                 }
@@ -734,6 +830,7 @@ mod tests {
             title: "song",
             seconds: 14.2,
             playing: level > 0.,
+            ground: false,
             peak: [level, level * 0.6],
             rms: [level * 0.5, level * 0.3],
             status: "",
@@ -860,12 +957,23 @@ mod tests {
             vec![
                 vec![key(Key::Space)],
                 vec![key(Key::R)],
+                vec![key(Key::D)],
+                vec![Event::Key {
+                    key: Key::D,
+                    physical_key: None,
+                    modifiers: Modifiers::NONE,
+                    pressed: true,
+                    repeat: true,
+                }],
                 vec![key(Key::Tab)],
                 vec![key(Key::Escape)],
             ],
         );
         use StillnessAction::*;
-        assert_eq!(actions, [TogglePlay, CaptureRemainder, Exit, Exit]);
+        assert_eq!(
+            actions,
+            [TogglePlay, CaptureRemainder, ToggleGround, Exit, Exit]
+        );
 
         // The last ghost button, right of the centre on the hint bar, is Return.
         let mut found = None;

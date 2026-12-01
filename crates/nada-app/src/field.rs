@@ -434,7 +434,7 @@ impl Studio {
                                 .color(FAINT),
                         )
                         .on_hover_text(
-                            "Live 12-neuron Echo-State reservoir listening to spectral flux, loop repetition and Osho pauses",
+                            "Luistert naar veranderingen in de klank, herhaling en diepe stiltes.",
                         );
                     });
                 });

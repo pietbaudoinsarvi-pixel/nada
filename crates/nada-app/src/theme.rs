@@ -24,7 +24,7 @@ pub const NEON_DEEP: Color32 = Color32::from_rgb(46, 44, 62);
 pub const NEON_GLOW: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 52);
 pub const NEON_SOFT: Color32 = Color32::from_rgba_unmultiplied_const(168, 85, 247, 115);
 pub const CYAN: Color32 = Color32::from_rgb(90, 212, 232);
-const STEEL_SPECULAR: Color32 = Color32::from_rgb(205, 214, 228);
+pub(crate) const STEEL_SPECULAR: Color32 = Color32::from_rgb(205, 214, 228);
 const PRESSED: Color32 = Color32::from_rgb(35, 38, 46);
 
 pub const COLORS: [Color32; 6] = [
@@ -902,6 +902,60 @@ pub(crate) fn titanium_fader(
                 NEON_BRIGHT
             },
         ),
+    );
+    response
+}
+
+pub(crate) fn gold_switch(ui: &mut Ui, title: &str, active: bool) -> egui::Response {
+    ui.add(
+        Keycap::selectable(active, title)
+            .small()
+            .accent(GOLD)
+            .led(if active { GOLD } else { MUTED }),
+    )
+}
+
+pub(crate) fn cycle_ring(ui: &mut Ui, label: &str, turn: f32, held: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(78., 78.), Sense::hover());
+    let center = rect.center();
+    let p = ui.painter_at(rect);
+    let stroke = |width, color| Stroke::new(width, color);
+    p.circle_filled(center + vec2(0., 2.), 36., OBSIDIAN);
+    p.circle(center, 35., PANEL, stroke(1.3, LINE));
+    p.circle_stroke(
+        center - vec2(0., 0.7),
+        33.7,
+        stroke(1., STEEL_SPECULAR.gamma_multiply(0.35)),
+    );
+    p.circle(center, 29., OBSIDIAN, stroke(1.1, SOFT_LINE));
+    for i in 0..24 {
+        let dir =
+            Vec2::angled(std::f32::consts::TAU * i as f32 / 24. - std::f32::consts::FRAC_PI_2);
+        p.line_segment([center + dir * 30., center + dir * 33.], stroke(0.8, MUTED));
+    }
+    let arc: Vec<_> = (0..=48)
+        .map(|i| {
+            center
+                + 26.
+                    * Vec2::angled(
+                        std::f32::consts::TAU * turn.clamp(0., 1.) * i as f32 / 48.
+                            - std::f32::consts::FRAC_PI_2,
+                    )
+        })
+        .collect();
+    if turn > 0. {
+        p.add(egui::Shape::line(arc.clone(), stroke(7., NEON_GLOW)));
+        p.add(egui::Shape::line(arc, stroke(2., NEON)));
+    }
+    let notch = [center - vec2(0., 35.), center - vec2(0., 27.)];
+    p.line_segment(notch, stroke(7., GOLD.gamma_multiply(0.25)));
+    p.line_segment(notch, stroke(2., GOLD));
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(8.5),
+        if held { BONE } else { GOLD },
     );
     response
 }

@@ -5,7 +5,7 @@ use nada_core::rigs::{SoundCraftSpec, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
 pub(crate) mod sculptor;
-use sculptor::{Sculptor, StartPreview};
+use sculptor::{FELT_STATES, Sculptor, StartPreview, seed_felt_state};
 
 #[derive(Default)]
 pub(crate) struct ObsidianState {
@@ -13,6 +13,7 @@ pub(crate) struct ObsidianState {
     pub(crate) plan: Option<nada_core::GuidePlan>,
     sculptor: Sculptor,
     preview: StartPreview,
+    pub(crate) felt_state: Option<AscentLevel>,
     pub(crate) pending_image: Option<PathBuf>,
     creating: bool,
 }
@@ -39,6 +40,7 @@ impl ObsidianState {
             }),
             ..Project::default()
         };
+        seed_felt_state(&mut project, self.felt_state);
         build_crafted_track(&mut project, &sculptor.spec);
         project
     }
@@ -189,6 +191,7 @@ impl Studio {
         self.start_preview_tick(ui.ctx());
         let width = (bounds.width() - 42.).clamp(0., MAX_WIDTH);
         let stack = width < 660.;
+        let short = self.info_view && bounds.height() < 580.;
         let card_width = if stack {
             width
         } else {
@@ -211,24 +214,28 @@ impl Studio {
             .id_salt("start entry")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let slack = bounds.height() - card_height - 158.;
+                let slack = bounds.height() - card_height - 264.;
                 let center = (slack * 0.5).max(20.);
                 ui.add_space(if stack {
                     28.
+                } else if short {
+                    8.
                 } else if self.info_view {
                     center.min((slack - 118.).max(20.))
                 } else {
                     center
                 });
                 ui.vertical_centered(|ui| {
-                    ui.label(strong("Nada Shesha", 38.));
-                    ui.add_space(5.);
+                    ui.label(strong("Nada Shesha", if short { 32. } else { 38. }));
+                    ui.add_space(if short { 2. } else { 5. });
                     ui.label(
                         RichText::new("Klanken uit een ander heelal")
                             .size(15.)
                             .color(MUTED),
                     );
-                    ui.add_space(31.);
+                    ui.add_space(if short { 12. } else { 22. });
+                    self.start_felt_states(ui, width);
+                    ui.add_space(if short { 9. } else { 20. });
                     ui.allocate_ui_with_layout(
                         vec2(width, 0.),
                         egui::Layout::top_down(egui::Align::Min),
@@ -261,7 +268,7 @@ impl Studio {
                                     ui.horizontal_top(cards);
                                 }
                             });
-                            ui.add_space(12.);
+                            ui.add_space(if short { 7. } else { 12. });
                             let (seam, _) = ui.allocate_exact_size(vec2(width, 2.), Sense::hover());
                             for (dy, tint) in [(0., OBSIDIAN), (1., SOFT_LINE)] {
                                 ui.painter().hline(
@@ -292,6 +299,93 @@ impl Studio {
         })
     }
 
+    fn start_felt_states(&mut self, ui: &mut Ui, width: f32) {
+        let columns = if width >= 650. { 4 } else { 2 };
+        let gap = 10.;
+        let width = width.min(860.);
+        let card = (width - (columns - 1) as f32 * gap) / columns as f32;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.set_width(width);
+                for row in FELT_STATES.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &(level, title, detail) in row {
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(card, 52.), Sense::click());
+                            let active = self.obsidian.felt_state == Some(level);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    active,
+                                    title,
+                                )
+                            });
+                            let travel = paint_tactile_keycap(
+                                ui,
+                                rect,
+                                response.id,
+                                7.,
+                                active,
+                                response.hovered() || response.has_focus(),
+                                response.is_pointer_button_down_on(),
+                                response.clicked(),
+                                GOLD,
+                            );
+                            let p = ui.painter_at(rect);
+                            p.text(
+                                pos2(rect.center().x, rect.top() + 17. + travel),
+                                egui::Align2::CENTER_CENTER,
+                                title,
+                                egui::FontId::proportional(14.),
+                                if active { GOLD } else { BONE },
+                            );
+                            p.text(
+                                pos2(rect.center().x, rect.top() + 36. + travel),
+                                egui::Align2::CENTER_CENTER,
+                                detail,
+                                egui::FontId::proportional(11.),
+                                MUTED,
+                            );
+                            if response.on_hover_text(level.subtitle_nl()).clicked() {
+                                self.obsidian.felt_state = Some(level);
+                            }
+                        }
+                    });
+                }
+                ui.add_space(5.);
+                ui.allocate_ui_with_layout(
+                    vec2(220., 24.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 9.;
+                        if ui.small_keycap("Verras me").clicked() {
+                            let alternatives = FELT_STATES
+                                .map(|(level, _, _)| level)
+                                .into_iter()
+                                .filter(|level| Some(*level) != self.obsidian.felt_state)
+                                .collect::<Vec<_>>();
+                            let index = crate::vibes::fresh_salt() as usize % alternatives.len();
+                            self.surprise_start(alternatives[index]);
+                        }
+                        if gold_switch(ui, "Voel de grondtoon", self.grondtoon_active()).clicked() {
+                            self.toggle_grondtoon();
+                        }
+                    },
+                );
+            },
+        );
+    }
+
+    pub(crate) fn start_seed_project(&self) -> Project {
+        let mut project = Project::default();
+        seed_felt_state(&mut project, self.obsidian.felt_state);
+        project
+    }
+
     fn open_start_mode(&mut self, mode: MainMode) {
         let launch = match mode {
             MainMode::Guide => LaunchMode::StoryGuide,
@@ -301,7 +395,7 @@ impl Studio {
                 return;
             }
         };
-        self.launch_story(Box::new(Project::default()), launch, None);
+        self.launch_story(Box::new(self.start_seed_project()), launch, None);
     }
 
     pub(super) fn on_start(&self) -> bool {
@@ -497,6 +591,68 @@ mod tests {
         let [guide, kweek, studio] =
             ["Guide", "Kweek", "Studio"].map(|name| text_rect(&workspace, name));
         assert!(guide.right() < kweek.left() && kweek.right() < studio.left());
+    }
+
+    #[test]
+    fn start_felt_state_reaches_each_door_and_the_ground_has_one_owner() {
+        for door in ["Guide", "Kweek", "Studio"] {
+            let mut ui = at_start();
+            click_text(&mut ui, "Heldere focus");
+            click_text(&mut ui, "Voel de grondtoon");
+            assert!(ui.studio.grondtoon_active());
+            let loops: Vec<_> = ui
+                .audio
+                .try_iter()
+                .filter_map(|command| match command {
+                    AudioCommand::AuditionLoop(anchor) => Some(anchor),
+                    _ => None,
+                })
+                .collect();
+            let [anchor] = loops.as_slice() else {
+                panic!("expected one living loop")
+            };
+            assert_eq!(
+                anchor.len(),
+                (5.2 * nada_core::SAMPLE_RATE as f32).round() as usize
+            );
+            assert!(anchor.iter().flatten().any(|sample| sample.abs() > 0.01));
+            click_text(&mut ui, "Voel de grondtoon");
+            assert!(!ui.studio.grondtoon_active());
+            assert_eq!(
+                ui.audio
+                    .try_iter()
+                    .filter(|command| matches!(command, AudioCommand::Audition(None)))
+                    .count(),
+                1
+            );
+            click_text(&mut ui, door);
+            let project = if door == "Kweek" {
+                click_text(&mut ui, "Melodie");
+                click_text(&mut ui, "Glijdende stemlijn");
+                click_text(&mut ui, "Behoud");
+                *ui.commands
+                    .try_iter()
+                    .find_map(|command| {
+                        if let Command::NewKweek(project) = command {
+                            Some(project)
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("expected Kweek to open the grown piece")
+            } else {
+                let Command::NewStory(project, _, None) = ui.commands.try_recv().unwrap() else {
+                    panic!("expected a seeded piece");
+                };
+                *project
+            };
+            assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
+            assert_eq!(project.ascent, Some(AscentLevel::HelderZicht.unit()));
+            assert_eq!(
+                project.raga.as_deref(),
+                Some(AscentLevel::HelderZicht.raga_slug())
+            );
+        }
     }
 
     #[test]

@@ -98,6 +98,77 @@ impl TestUi {
 }
 
 #[test]
+fn studio_presets_pure_notes_rack_and_agent_share_project_state() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.studio.info_view = false;
+    let base = ui.open_empty_project();
+    let mut project = Project {
+        key: "D minor".into(),
+        ..Default::default()
+    };
+    let track = nada_core::nada_yoga::add_tanpura_track(&mut project);
+    ui.studio.doc = Some(Arc::new(base.with_project(project)));
+    ui.studio.select(Channel::Track(track.clone()), Some(0));
+    ui.studio.show_tide = true;
+    ui.studio.editor = Editor::Devices;
+    ui.studio.agent_nada.open = true;
+    let click = |ui: &mut TestUi, title| {
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, title).center());
+    };
+    click(&mut ui, "Stille piek");
+    let project = &ui.studio.doc.as_ref().unwrap().project;
+    assert_eq!(project.ascent, Some(1.));
+    assert_eq!(project.tide.len(), 5);
+    assert!(project.tide[3].snap && project.tide[2].value - project.tide[3].value > 0.8);
+    let frame = ui.draw(vec![]);
+    for label in [
+        "Stemming",
+        "Brug-glans",
+        "Draad-grens",
+        "Cyclus",
+        "Meetrillen",
+        "Adem",
+    ] {
+        assert!(text_rect(&frame, label).bottom() < ui.size.y);
+    }
+    click(&mut ui, "Klankreis");
+    assert!(ui.studio.agent_nada.klankreis);
+    ui.studio.editor = Editor::Notes;
+    click(&mut ui, "Reine klank");
+    let project = &ui.studio.doc.as_ref().unwrap().project;
+    assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Reine klank");
+    let grid = ui
+        .ctx
+        .read_response(egui::Id::unique("piano_grid"))
+        .unwrap()
+        .rect;
+    ui.studio.draw_tool = true;
+    // Click a row away from the ground note already on the clip.
+    ui.click(grid.left_top() + vec2(28., 24.));
+    let project = &ui.studio.doc.as_ref().unwrap().project;
+    let Clip::Notes(clip) = &project.tracks[&track].clips[0] else {
+        panic!("expected note clip")
+    };
+    let notes = nada_core::project::parse_tuned_notes(&clip.notes).unwrap();
+    assert_eq!(notes.len(), 2);
+    let steps = AscentLevel::StilleRuimte.profile().arohana_semis;
+    assert!(
+        notes
+            .iter()
+            .all(|note| steps.contains(&((note.pitch + 10) % 12)))
+    );
+    assert!(notes.iter().all(|note| note.cents == 0.));
+    ui.studio.switch_main_mode(MainMode::Guide);
+    assert!(ui.studio.agent_nada.klankreis);
+    click(&mut ui, "Klankreis");
+    assert!(!ui.studio.agent_nada.klankreis);
+}
+
+#[test]
 fn studio_rack_klanklab_updates_the_selected_spoor_in_place() {
     use nada_core::rigs::{CraftEngine, SoundCraftSpec, build_crafted_track};
     let mut ui = TestUi::new();

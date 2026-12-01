@@ -203,7 +203,7 @@ impl Studio {
                         ),
                         (
                             CraftRhythm::OshoStillnessPauses,
-                            "Osho Stiltes",
+                            "Diepe stiltes",
                             "Laat klanken uitdoven voordat de volgende inzet komt.",
                         ),
                         (
@@ -264,7 +264,7 @@ impl Studio {
                         ),
                         (
                             CraftMelody::MeendGlide,
-                            "Meend Glijtonen",
+                            "Vloeiende glijtoon",
                             "De toonhoogte glijdt geleidelijk naar de volgende toon.",
                         ),
                     ],
@@ -283,7 +283,7 @@ impl Studio {
                     &[
                         (
                             CraftHarmony::FacgceMaj9,
-                            "FACGCE Maj9",
+                            "Open zwevend akkoord",
                             "Open ligging met een heldere grote septiem en none.",
                         ),
                         (

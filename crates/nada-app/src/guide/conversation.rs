@@ -198,8 +198,10 @@ impl Studio {
 
     pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
         self.guide_header(ui, doc);
+        self.guide_resonantieboog(ui, doc);
         let preview = self.pending_change.is_some();
-        let compact = self.guide.active_module.is_some() && self.guide_composer_compact(ui);
+        let compact = (self.guide.active_module.is_some() || self.guide.detour.is_some())
+            && self.guide_composer_compact(ui);
         let dock = Panel::bottom("guide_composer_dock")
             .exact_size(
                 if compact { 50. } else { 121. }
@@ -259,7 +261,7 @@ impl Studio {
             ScrollArea::vertical()
                 .id_salt("guide_conversation_stream")
                 .auto_shrink([false, false])
-                .stick_to_bottom(true)
+                .stick_to_bottom(conversation)
         };
         scroll.max_height(height).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(9., 6.);
@@ -722,6 +724,7 @@ impl Studio {
     }
 
     fn guide_arc(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        self.guide_ademreis(ui, doc);
         let has_music = doc
             .project
             .tracks
@@ -899,9 +902,9 @@ impl Groove {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Osho => "Osho Pauzes",
-            Self::Kala => "Sadhguru Kala",
-            Self::Bansuri => "Maharishi Bansuri",
+            Self::Osho => "Diepe stiltes",
+            Self::Kala => "Geaarde hartslag",
+            Self::Bansuri => "Golvende adem",
             Self::Midwest => "Midwest Emo 3+3+2",
         }
     }
@@ -967,19 +970,19 @@ impl Groove {
                     &cadence(SpeechProfile::Osho),
                     true,
                 );
-                "Osho-pauzes in de ruimtelaag gezet".into()
+                "Diepe stiltes in de ruimtelaag gezet".into()
             }
             Self::Kala => nada_core::cadence::add_cadence_track(
                 project,
                 &cadence(SpeechProfile::Sadhguru),
                 CadenceTarget::Kala,
-                "sadhguru",
+                "hartslag",
             ),
             Self::Bansuri => nada_core::cadence::add_cadence_track(
                 project,
                 &cadence(SpeechProfile::Maharishi),
                 CadenceTarget::Bansuri,
-                "maharishi",
+                "golvende_adem",
             ),
             Self::Midwest => build_crafted_track(
                 project,

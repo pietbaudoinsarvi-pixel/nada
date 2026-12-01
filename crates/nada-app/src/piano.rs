@@ -3,6 +3,7 @@ use crate::model::{pitch_name, pitch_scale};
 use eframe::egui::{
     Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2,
 };
+use nada_core::nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc};
 
 const KEYBOARD: f32 = 68.;
 const MIN_NOTE: f64 = 0.001;
@@ -547,7 +548,7 @@ impl Studio {
     fn piano_toolbar(
         &mut self,
         ui: &mut Ui,
-        doc: &Document,
+        doc: &Arc<Document>,
         clip: &NoteClip,
         editable: bool,
         drums: bool,
@@ -612,6 +613,9 @@ impl Studio {
                     .on_disabled_hover_text("Select notes and a timing grid to quantise")
                     .clicked();
                 if !drums {
+                    ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
+                        self.reine_klank_switch(ui, doc);
+                    });
                     let key = doc.project.key_at(clip.start_beats);
                     constrain = action(ui, "In key", self.pitch_constraint)
                         .on_hover_text("Keep new or moved notes in the section key")
@@ -668,6 +672,11 @@ impl Studio {
             Vec::new()
         };
         let bottom = roll.pitch(roll.grid.bottom());
+        let pure = (drums.is_none() && reine_klank(&doc.project)).then(|| {
+            let tonic = parse_tonic_pc(&doc.project.key);
+            let steps = project_ascent(&doc.project).profile().arohana_semis;
+            (tonic, steps, ShrutiResolver::from_project(&doc.project))
+        });
         for pitch in bottom..=roll.highest as u8 {
             let y = roll.y(pitch);
             let pc = pitch % 12;
@@ -748,6 +757,20 @@ impl Studio {
             }
             if pc == 0 && self.piano.guide {
                 notes_area.hline(roll.grid.x_range(), y, Stroke::new(1., SOFT_LINE));
+            }
+            if let Some((tonic, steps, resolver)) = &pure {
+                let interval = (pc + 12 - tonic) % 12;
+                if steps.contains(&interval) {
+                    let offset = resolver.cents_for(pitch, MelodicDir::Static, 1.);
+                    let anchor = row.center().y - roll.row_height * offset / 100.;
+                    let tint = GOLD.gamma_multiply(if interval == 0 { 0.48 } else { 0.24 });
+                    notes_area.hline(roll.grid.x_range(), anchor, Stroke::new(0.9, tint));
+                    keyboard.circle_filled(
+                        pos2(key.left() + 8., anchor),
+                        if interval == 0 { 2.4 } else { 1.4 },
+                        tint,
+                    );
+                }
             }
         }
         let tempo_grid = ui.painter_at(Rect::from_min_max(
@@ -952,6 +975,17 @@ impl Studio {
                 let alt = ui.input(|i| i.modifiers.alt);
                 let start = this.piano.snap(roll.beat(origin.x), alt).max(0.);
                 let pitch = roll.pitch(origin.y);
+                let pitch = if alt
+                    || !reine_klank(&doc.project)
+                    || doc.project.tracks[selection.0]
+                        .instrument
+                        .as_ref()
+                        .is_some_and(|instrument| instrument.kind == "drums")
+                {
+                    pitch
+                } else {
+                    pure_draw_pitch(&doc.project, pitch, |pitch| allowed(pitch, start))
+                };
                 if start < roll.length && allowed(pitch, start) {
                     let note = Note {
                         start_beats: start,
@@ -1514,6 +1548,19 @@ fn tuned_project(
 
 fn cent(cents: &[f32], index: usize) -> f32 {
     cents.get(index).copied().unwrap_or(0.)
+}
+
+fn pure_draw_pitch(project: &Project, pitch: u8, allowed: impl Fn(u8) -> bool) -> u8 {
+    let tonic = parse_tonic_pc(&project.key);
+    let steps = project_ascent(project).profile().arohana_semis;
+    // Store the musical row and let the transport resolve its tuning and direction.
+    // The cents column stays free for an expressive detune of the note itself.
+    (pitch.saturating_sub(6)..=pitch.saturating_add(6).min(127))
+        .filter(|&candidate| {
+            steps.contains(&((candidate % 12 + 12 - tonic) % 12)) && allowed(candidate)
+        })
+        .min_by_key(|candidate| candidate.abs_diff(pitch))
+        .unwrap_or(pitch)
 }
 
 fn allows_pitch(doc: &Document, track: &str, beat: f64, pitch: u8, in_key: bool) -> bool {

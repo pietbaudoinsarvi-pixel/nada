@@ -199,7 +199,9 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "vibrato_depth",
             "overblow",
         ]),
-        "tanpura" => Some(&["tuning", "jawari", "cycle_s", "breath", "warmth"]),
+        "tanpura" => Some(&[
+            "tuning", "jawari", "jiva_gap", "cycle_s", "sympathy", "breath",
+        ]),
         "kit" => Some(&[
             "style",
             "punch",
@@ -253,9 +255,8 @@ fn deep_key(channel: &Channel, path: &str) -> String {
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
-        "chimera" | "kala" | "sampler" | "texture" | "eq" | "compressor" | "neural_amp" => {
-            (6, 444.)
-        }
+        "chimera" | "kala" | "tanpura" | "sampler" | "texture" | "eq" | "compressor"
+        | "neural_amp" => (6, 444.),
         "synth" => {
             if deep {
                 (6, 444.)
@@ -539,6 +540,8 @@ impl Studio {
                     self.chimera_display(ui, doc, channel, d)
                 } else if d.kind == "kala" {
                     self.kala_display(ui, channel, d)
+                } else if d.kind == "tanpura" {
+                    self.tanpura_display(ui, channel, d)
                 } else {
                     std::borrow::Cow::Borrowed(d)
                 };
@@ -1458,7 +1461,11 @@ Inner tint · Stereo spread",
                 if !extra.is_empty() {
                     ui.add_space(4.);
                     ui.horizontal(|ui| {
-                        ui.label(label("DEEP"));
+                        ui.label(label(if device.kind == "tanpura" {
+                            "Meer diepte"
+                        } else {
+                            "DEEP"
+                        }));
                         let r = ui.available_rect_before_wrap();
                         ui.painter().hline(
                             r.x_range(),
@@ -1525,6 +1532,9 @@ Inner tint · Stereo spread",
         let title_text = match (ground, p.name) {
             (true, "breath") => "Adem".into(),
             (true, "warmth") => "Warmte".into(),
+            (true, "cutoff_hz") => "Helderheid".into(),
+            (true, "spread") => "Breedte".into(),
+            (true, "autonomous") => "Doorlopend".into(),
             _ => param_name(p),
         };
         let id = knob_id(knob.channel, knob.path);
@@ -2017,6 +2027,7 @@ pub(super) fn pretty(text: &str) -> String {
         "sa_pa" => return "Kwint".into(),
         "sa_ma" => return "Kwart".into(),
         "sa_ni" => return "Septiem".into(),
+        "facgce_maj9" => return "Open zwevend akkoord".into(),
         _ => {}
     }
     let mut chars = text.chars();
@@ -2046,11 +2057,11 @@ fn has_deep_automation(
 
 fn param_name(p: &Param) -> String {
     match p.name {
-        "jawari" => return "Snaarglans".into(),
-        "jiva_gap" => return "Draadafstand".into(),
-        "cycle_s" => return "Rondetijd".into(),
-        "sympathy" => return "Meeklank".into(),
-        "tuning" => return "Snaar".into(),
+        "jawari" => return "Brug-glans".into(),
+        "jiva_gap" => return "Draad-grens".into(),
+        "cycle_s" => return "Cyclus".into(),
+        "sympathy" => return "Meetrillen".into(),
+        "tuning" => return "Stemming".into(),
         "mid_db" => return "Mid A".into(),
         "bell2_db" => return "Mid B".into(),
         "mid_hz" => return "Mid A Hz".into(),

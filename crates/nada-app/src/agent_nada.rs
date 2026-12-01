@@ -107,6 +107,7 @@ pub(super) struct AgentNada {
     pub(super) pinned_info: Option<HoverInfo>,
     pub(super) boldness: Boldness,
     pub(super) active_masters: Vec<String>,
+    pub klankreis: bool,
     pub(super) masters_open: bool,
     pub(super) masters_query: String,
     masters_focus: bool,
@@ -130,6 +131,7 @@ impl Default for AgentNada {
             pinned_info: None,
             boldness: Boldness::default(),
             active_masters: Vec::new(),
+            klankreis: false,
             masters_open: false,
             masters_query: String::new(),
             masters_focus: false,
@@ -467,7 +469,17 @@ impl Studio {
             ctx.request_repaint();
             return true;
         }
-        let studio = self.agent_studio_context();
+        let mut studio = self.agent_studio_context();
+        if self.hear_after
+            && let Some(change) = &self.pending_change
+            && let Ok(project) = Project::parse(&change.proposed_text)
+        {
+            studio.tuning = project.tuning;
+            studio.raga = project.raga;
+            studio.ascent = project.ascent;
+            studio.tanpura_active =
+                self.grondtoon_active() || project.tanpura.is_some_and(|ground| ground.enabled);
+        }
         let project = self.doc.as_ref().map_or_else(
             || AskProject::Sketch(Box::new(self.obsidian.project())),
             |doc| AskProject::Open(doc.dir.clone()),
@@ -536,7 +548,13 @@ impl Studio {
         };
         context.surface = Some(surface.into());
         context.active_masters = self.agent_nada.active_masters.clone();
+        context.klankreis = self.agent_nada.klankreis;
+        context.tanpura_active |= self.grondtoon_active();
         if self.doc.is_none() {
+            let seed = self.start_seed_project();
+            context.tuning = seed.tuning;
+            context.raga = seed.raga;
+            context.ascent = seed.ascent;
             context.unsaved_sketch = true;
             context.plan = self.obsidian.plan.clone();
             context.story = nonempty(self.obsidian.story.trim()).map(str::to_owned);
@@ -705,12 +723,23 @@ impl Studio {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(input.clone(), font, BONE).size().x);
         // Keep room for the mic, send or stop, and style controls in the compact row.
-        let controls = if self.agent_nada.busy() { 785. } else { 620. };
+        let controls = if self.agent_nada.busy() { 865. } else { 700. };
         width < ui.available_width() - controls
     }
 
     pub(super) fn guide_agent_composer(&mut self, ui: &mut Ui, compact: bool) {
         self.agent_composer(ui, true, compact);
+    }
+
+    fn klankreis_key(&mut self, ui: &mut Ui) {
+        if gold_switch(ui, "Klankreis", self.agent_nada.klankreis)
+            .on_hover_text(
+                "Vraag om een grondtoon, reine samenklank of een reis van stilte naar volle klank.",
+            )
+            .clicked()
+        {
+            self.agent_nada.klankreis = !self.agent_nada.klankreis;
+        }
     }
 
     pub(super) fn suggest_guide_prompt(&mut self, prompt: &str) {
@@ -1115,6 +1144,7 @@ impl Studio {
             |detail| format!("{surface} · {detail}"),
         );
         if !guide {
+            ui.spacing_mut().item_spacing.y = 4.;
             ui.separator();
             ui.horizontal(|ui| {
                 Frame::new()
@@ -1138,8 +1168,11 @@ impl Studio {
                     self.agent_nada.pinned_info = None;
                 }
             });
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 self.master_key(ui);
+                self.klankreis_key(ui);
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label(small("Stijl:").color(BONE));
                 for (label, value, help) in [
                     (
@@ -1282,6 +1315,7 @@ impl Studio {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             if compact {
+                                self.klankreis_key(ui);
                                 self.master_key(ui);
                                 guide_style_controls(ui, &mut self.agent_nada.boldness);
                                 ui.separator();
@@ -1324,6 +1358,7 @@ impl Studio {
                         ui.label(small(phase));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.klankreis_key(ui);
                         self.master_key(ui);
                         guide_style_controls(ui, &mut self.agent_nada.boldness);
                     });

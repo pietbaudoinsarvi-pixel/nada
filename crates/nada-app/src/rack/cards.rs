@@ -17,6 +17,83 @@ type ChimeraPreview = Arc<([String; 4], ChimeraEngine)>;
 type AmpPreview = Arc<([String; 2], NeuralAmpProcessor)>;
 
 impl Studio {
+    pub(super) fn tanpura_display<'a>(
+        &mut self,
+        ui: &mut Ui,
+        channel: &Channel,
+        d: &'a Device,
+    ) -> Cow<'a, Device> {
+        let shown = self.device_with_drag(channel, "instrument", d);
+        let energy = self.peak(channel).into_iter().fold(0., f32::max).sqrt();
+        let live = self.running || self.grondtoon_active() || energy > 0.01;
+        let now = ui.input(|i| i.time) as f32;
+        let cycle = param_value(&shown, "cycle_s") as f32;
+        let bridge = param_value(&shown, "jawari") as f32;
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 6., PANEL);
+        paint_brushed_surface(ui, rect, 6., 0.9, false);
+        p.rect_stroke(
+            rect,
+            6.,
+            Stroke::new(1., STEEL_SPECULAR.gamma_multiply(0.37)),
+            StrokeKind::Inside,
+        );
+        let slot = rect.shrink(5.);
+        p.rect_filled(slot, 3., OBSIDIAN);
+        let left = slot.left() + 17.;
+        let right = slot.right() - 17.;
+        for (i, onset) in [0., 0.22, 0.44, 0.68].into_iter().enumerate() {
+            let tint = if i == 0 { NEON_BRIGHT } else { GOLD };
+            let y = slot.top() + 7. + i as f32 * (slot.height() - 14.) / 3.;
+            let age = (now / cycle - onset).rem_euclid(1.);
+            let pulse = if live {
+                (-5. * age).exp() * (0.25 + 0.75 * energy)
+            } else {
+                0.
+            };
+            let wave: Vec<_> = (0..=48)
+                .map(|step| {
+                    let x = step as f32 / 48.;
+                    let sin = |angle: f32| (angle * std::f32::consts::TAU).sin();
+                    let displacement = (sin(2. * x - now * (4. + i as f32))
+                        + bridge * 0.35 * sin(7. * x + 7. * now))
+                        * sin(0.5 * x);
+                    pos2(egui::lerp(left..=right, x), y + displacement * 5.0 * pulse)
+                })
+                .collect();
+            p.add(egui::Shape::line(
+                wave.clone(),
+                Stroke::new(3.8, tint.gamma_multiply(0.16 + 0.24 * pulse)),
+            ));
+            p.add(egui::Shape::line(
+                wave,
+                Stroke::new(1., tint.gamma_multiply(0.73 + 0.27 * pulse)),
+            ));
+            for x in [left, right] {
+                p.circle(
+                    pos2(x, y),
+                    2.8,
+                    PANEL,
+                    Stroke::new(0.8, STEEL_SPECULAR.gamma_multiply(0.55)),
+                );
+                p.circle_filled(pos2(x, y), 1.2, tint);
+            }
+        }
+        let glow = pos2(right - 9., slot.center().y);
+        p.circle_filled(
+            glow,
+            11.,
+            GOLD.gamma_multiply((0.08 + 0.32 * energy) * bridge),
+        );
+        response.on_hover_text("Vier snaren klinken om de beurt. Brug-glans opent de boventonen wanneer de snaar uitklinkt.");
+        if live {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        shown
+    }
+
     /// The XY morph pad, the corner pickers and the harmonic spectrum.
     /// Returns the device as it looks during a pad or knob drag.
     pub(super) fn chimera_display<'a>(
@@ -234,7 +311,10 @@ impl Studio {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
                 let words = [
-                    ("Cycle", "A tala circles to sam; tihai cadences land on it"),
+                    (
+                        "Cycle",
+                        "Een ritmische ronde waarop drie herhaalde frases samen landen",
+                    ),
                     (
                         "Weave",
                         "Two lanes interlock, three against two and further",

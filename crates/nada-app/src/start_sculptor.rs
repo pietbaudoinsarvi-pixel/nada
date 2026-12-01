@@ -4,6 +4,39 @@ use nada_core::rigs::{CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, Organ
 use nada_core::songkits::{SongKitId, profile, songkit_essence};
 use std::sync::mpsc::TryRecvError;
 
+pub(super) const FELT_STATES: [(AscentLevel, &str, &str); 4] = [
+    (
+        AscentLevel::VasteGrond,
+        "Stil en geaard",
+        "Diepe grondtoon, alle tijd",
+    ),
+    (
+        AscentLevel::VrijeStroming,
+        "Zacht ontwaken",
+        "Rustige adem, langzaam open",
+    ),
+    (
+        AscentLevel::WarmHart,
+        "Warme beweging",
+        "Lichte pols, warme hartslag",
+    ),
+    (
+        AscentLevel::HelderZicht,
+        "Heldere focus",
+        "Luchtig, ruim en helder",
+    ),
+];
+
+pub(crate) fn seed_felt_state(project: &mut Project, state: Option<AscentLevel>) {
+    if let Some(level) = state {
+        if project.key.is_empty() {
+            project.key = "D minor".into();
+        }
+        set_project_ascent(project, level);
+        project.tuning = Some(TuningSystem::Shruti22.slug().into());
+    }
+}
+
 pub(crate) struct BaseSound {
     pub timbre: CraftTimbre,
     pub name: &'static str,
@@ -466,6 +499,39 @@ impl StartPreview {
 }
 
 impl Studio {
+    pub(super) fn surprise_start(&mut self, level: AscentLevel) {
+        let sculptor = &mut self.obsidian.sculptor;
+        let (timbre, rhythm, feeling) = match level {
+            AscentLevel::VasteGrond => (
+                CraftTimbre::WarmBass,
+                CraftRhythm::OshoStillnessPauses,
+                Feeling::Hypnosis,
+            ),
+            AscentLevel::VrijeStroming => (
+                CraftTimbre::BambooAir,
+                CraftRhythm::BreathingPulse,
+                Feeling::Glide,
+            ),
+            AscentLevel::WarmHart => (
+                CraftTimbre::FeltPiano,
+                CraftRhythm::LooseHumanSwing,
+                Feeling::Memory,
+            ),
+            _ => (
+                CraftTimbre::OrganicVoice,
+                CraftRhythm::BreathingPulse,
+                Feeling::Hope,
+            ),
+        };
+        sculptor.spec.soul = None;
+        sculptor.select(timbre);
+        sculptor.spec.rhythm = rhythm;
+        sculptor.feel(feeling);
+        self.obsidian.felt_state = Some(level);
+        self.claim_audition(AuditionOwner::StartSketch);
+        self.obsidian.preview.pending = true;
+    }
+
     pub(crate) fn apply_start_sound(&mut self, sound: &nada_agent::CockpitAction) {
         let sculptor = &mut self.obsidian.sculptor;
         if let Some(soul) = sound.soul.as_deref().and_then(SongKitId::parse) {

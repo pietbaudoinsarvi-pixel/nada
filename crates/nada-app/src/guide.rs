@@ -113,7 +113,7 @@ fn knob_label_nl(device_kind: &str, knob: &str) -> String {
         ("guitar", "body_res") => Some("Klankkast-resonantie"),
         ("bansuri", "style") => Some("Fluit-type"),
         ("bansuri", "breath") => Some("Ademlucht"),
-        ("bansuri", "meend_ms") => Some("Meend Glijtijd (ms)"),
+        ("bansuri", "meend_ms") => Some("Glijtijd (ms)"),
         ("bansuri", "vibrato_depth") => Some("Vibrato-diepte"),
         ("bansuri", "warmth") => Some("Warmte"),
         ("chimera", "morph_x") => Some("Morph Horizontaal (X)"),
@@ -186,7 +186,7 @@ fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
             "Karakter van de gitaar: open Midwest Emo chime, agressieve Emo Drive bite, Shamisen of warme bas."
         }
         ("guitar", "voicing") => {
-            "Breidt elke noot uit tot echte Math Rock / Midwest Emo akkoorden (FACGCE maj9, DAEAC#E add9, m11, cluster_bite, overtone_wall)."
+            "Laat elke noot uitwaaieren in een open akkoord of dicht op elkaar liggende tonen."
         }
         ("guitar", "strum_ms") => {
             "Snelheid waarmee het plectrum fysiek over de snaren raakt (afwisselend neer- en opslag)."
@@ -202,9 +202,7 @@ fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
             "Warme Indiase bamboe-bansuri of donkere, ademende Japanse shakuhachi."
         }
         ("bansuri", "breath") => "Hoeveel houtige ademlucht door de fluittoon heen ruist.",
-        ("bansuri", "meend_ms") => {
-            "Lengte van vloeiende legato-glijtonen (meend) bij overlappende noten."
-        }
+        ("bansuri", "meend_ms") => "Lengte van vloeiende glijtonen bij overlappende noten.",
         ("bansuri", "vibrato_depth") => "Hoe diep de aangehouden toon organisch wiegt.",
         ("tanpura", "tuning") => "Kies het interval dat meeklinkt boven je grondtoon.",
         ("tanpura", "jawari") => "Laat de boventonen hoger oplichten na een aanslag.",
@@ -228,14 +226,14 @@ fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
         }
         ("chimera", "breath") => "Mengt gefilterde adem en organische ruis door de hybride klank.",
         ("kala", "law") => {
-            "Tijdswet: cycle (tala/sam), weave (Afrikaanse 3-tegen-2), drop (stenen), swarm (zwerm) of mycelium."
+            "Kies een ronde of verweven ritme, stuiterende stenen, een zwerm of een vertakkend netwerk."
         }
         ("kala", "matter") => "Materiaal: huid, hout, brons, obsidiaan, water of ijs.",
         ("kala", "cohesion") => {
             "Hoe strak de zes ritmeknopen samen op één puls blijven (laag = zwevende zwerm)."
         }
         ("kala", "tension") => {
-            "Verhoogt de ritmische spanning: meer tihai-cadensen of fellere polyritmiek."
+            "Verhoogt de ritmische spanning: drievoudige landingen of fellere ritmes door elkaar."
         }
         ("kala", "alive") => {
             "Laat elke aanslag organisch verschuiven in timing, plek en materiaal."
@@ -394,7 +392,7 @@ pub fn route_tweak_request(
             "Voice Sketch → AI Instrument / Drone".into(),
             "Neem je geneurie of spraak op en laat Lyria/Stability/Fal er een instrumentpartij of solo van maken, of distilleer hem naar een Neural Drone.".into(),
             FocusKind::VoiceSketch,
-            "Klik op 'Start microfoon-opname', neurie of spreek je idee in, en kies daarna of je er met AI een instrument/solo van laat maken (Sketch), een Neural Voice-Drone van bouwt of Osho-pauzes uit haalt.".into(),
+            "Klik op 'Start microfoon-opname', neurie of spreek je idee in, en kies daarna of je er met AI een instrument/solo van laat maken (Sketch), een Neural Voice-Drone van bouwt of diepe stiltes uit haalt.".into(),
         ));
     }
 
@@ -624,12 +622,20 @@ pub fn route_tweak_request(
             "Hier bouw je met één klik een volledige 48-maten boog (Intro → Opbouw → Drempel → Climax → Uitloop) én levende volume-/filter-automation zodat er elke 4–8 maten iets beweegt. Proefluister eerst, klik dan 'Kies deze'!".into(),
         ));
     }
-    if has(&["warp", "chaos", "tide", "fluctu", "alive", "attractor"]) {
+    if has(&[
+        "warp",
+        "chaos",
+        "tide",
+        "stijgboog",
+        "fluctu",
+        "alive",
+        "attractor",
+    ]) {
         return Some((
             "Tweak: Structuur ↔ Chaos & Neural Warp".into(),
             "Stuur de zelfluisterende 12-neuronen Echo-State Attractor, de globale Warp-diepte en Alive.".into(),
             FocusKind::SoulTweaker(TweakTarget::GlobalWarp),
-            "Zet 'Warp' omhoog zodat de Echo-State Attractor live meeluistert: herhaling trekt het stuk de chaos in, Osho-stiltes kristalliseren terug naar structuur.".into(),
+            "Zet 'Warp' omhoog zodat de Echo-State Attractor live meeluistert: herhaling trekt het stuk de chaos in, stiltes brengen het ritme weer bij elkaar.".into(),
         ));
     }
     if has(&["field", "link", "kruis", "versmelt", "elkaar", "orbit"]) {
@@ -650,10 +656,10 @@ pub fn route_tweak_request(
         "stem",
     ]) {
         return Some((
-            "Focus: Spraak-kadans & Osho-pauzes".into(),
-            "Vertaal echte spreekritmes en dramatische stiltes naar Tide, Kala of Bansuri.".into(),
+            "Spraakritme en diepe stiltes".into(),
+            "Laat spreekritme terugkomen in je Stijgboog, percussie of bamboefluit.".into(),
             FocusKind::Choices(ChoiceStep::CadenceAndPauses),
-            "Proefluister eerst Osho-pauzes, Sadhguru-Kala of Maharishi-Bansuri in je eigen nummer voordat je ze vastzet.".into(),
+            "Proefluister diepe stiltes, een geaarde hartslag of een golvende adem in je eigen stuk.".into(),
         ));
     }
     if has(&["master", "export", "mp3", "wav", "afmak", "luid"]) {
@@ -896,18 +902,18 @@ impl Studio {
                 self.render_choice_option(
                     ui,
                     doc,
-                    "A · Osho Pauzes → Tide Drempels",
+                    "Diepe stiltes",
                     "Dramatische, hangende stiltes die de hele ruimte ineens laten stilstaan en openbreken.",
                     move |p| {
                         let a = nada_core::cadence::from_profile(SpeechProfile::Osho, 16, bpb);
                         nada_core::cadence::apply_pauses_to_tide(p, &a, true);
-                        "Osho-pauzes op de Tide gezet".into()
+                        "Diepe stiltes op de Stijgboog gezet".into()
                     },
                 );
                 self.render_choice_option(
                     ui,
                     doc,
-                    "B · Sadhguru Kadans → Organische Kala Puls",
+                    "Geaarde hartslag",
                     "Geaarde, resonante bariton-spreekkadans vertaald naar een levend Kala-ritmespoor.",
                     move |p| {
                         let a = nada_core::cadence::from_profile(SpeechProfile::Sadhguru, 16, bpb);
@@ -915,25 +921,25 @@ impl Studio {
                             p,
                             &a,
                             CadenceTarget::Kala,
-                            "sadhguru",
+                            "hartslag",
                         );
-                        format!("Sadhguru Kala '{name}' toegevoegd")
+                        format!("Geaarde hartslag '{name}' toegevoegd")
                     },
                 );
                 self.render_choice_option(
                     ui,
                     doc,
-                    "C · Maharishi Golvende Kadans → Bansuri Meend",
-                    "De zangerige spreekmelodie van Maharishi omgezet naar vloeiende bamboefluit-glijtonen.",
+                    "Golvende adem",
+                    "Een zangerig spreekritme wordt een vloeiende lijn op bamboefluit.",
                     move |p| {
                         let a = nada_core::cadence::from_profile(SpeechProfile::Maharishi, 16, bpb);
                         let name = nada_core::cadence::add_cadence_track(
                             p,
                             &a,
                             CadenceTarget::Bansuri,
-                            "maharishi",
+                            "golvende_adem",
                         );
-                        format!("Maharishi Bansuri '{name}' toegevoegd")
+                        format!("Golvende adem '{name}' toegevoegd")
                     },
                 );
             }
@@ -957,7 +963,7 @@ impl Studio {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(strong("Structuur ↔ Chaos Warp (Echo-State Attractor)", 14.0).color(CYAN));
-                        ui.label(small("Luistert live naar herhaling en stiltes: herhaling trekt het stuk de chaos in, Osho-pauzes kristalliseren terug naar structuur."));
+                        ui.label(small("Luistert live naar herhaling en stiltes: herhaling trekt het stuk de chaos in, stiltes brengen het ritme weer bij elkaar."));
                         let wr = crate::field::live_slider(
                             ui,
                             Id::unique("guide_global_warp"),
@@ -1177,7 +1183,9 @@ impl Studio {
                                     Control::Choice(words) => {
                                         ui.horizontal_wrapped(|ui| {
                                             for (wi, &word) in words.iter().enumerate() {
-                                                let label = if inst_kind == "tanpura" {
+                                                let label = if inst_kind == "tanpura"
+                                                    || word == "facgce_maj9"
+                                                {
                                                     crate::rack::pretty(word)
                                                 } else {
                                                     word.into()
@@ -1664,11 +1672,11 @@ impl Studio {
         self.render_choice_option(
             ui,
             doc,
-            "Bouw hele 48-maten boog MÉT plotselinge Osho-drempel & Chaos-explosie",
-            "Zelfde volledige spanningsboog + bewegende volumes, maar met een vlijmscherpe Tide-drempel op maat 20 en herkristallisatie in de climax.",
+            "Bouw hele 48-maten boog MÉT plotselinge drempel & Chaos-explosie",
+            "Zelfde volledige spanningsboog + bewegende volumes, maar met een vlijmscherpe drempel in de Stijgboog op maat 20 en herkristallisatie in de climax.",
             |p| {
                 apply_whole_song_arc(p, true);
-                "48-maten boog + Osho-drempel & levende automation toegepast".into()
+                "48-maten boog + drempel & levende automation toegepast".into()
             },
         );
 
@@ -1903,7 +1911,10 @@ impl Studio {
                                 &analysis,
                                 true,
                             );
-                            self.mark_guide_step(&mut candidate, "Stempauzes in Tide gezet");
+                            self.mark_guide_step(
+                                &mut candidate,
+                                "Stempauzes in de Stijgboog gezet",
+                            );
                             self.offer_master_change(
                                 doc,
                                 candidate,
