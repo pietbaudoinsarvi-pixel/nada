@@ -309,7 +309,7 @@ mod tests {
             .expect("harvest");
         assert_eq!(phrase.note_count, 3);
         assert_eq!(phrase.summary_nl, "Laatste spel (3 noten)");
-        assert!(!phrase.summary_nl.contains('—'));
+        assert!(!phrase.summary_nl.contains('\u{2014}'));
         assert_eq!(phrase.clip.start_beats, 4.0);
         assert!(phrase.clip.length_beats >= 4.0);
 

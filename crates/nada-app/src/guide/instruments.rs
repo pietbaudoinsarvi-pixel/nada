@@ -61,10 +61,12 @@ impl Studio {
                     None,
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::gold_switch(ui, "Grondtoon", self.grondtoon_active())
-                        .on_hover_text("Hoor de levende snaren onder je stuk.")
-                        .clicked()
-                    {
+                    if crate::voice_mic::grondtoon_switch(
+                        ui,
+                        self.grondtoon_active(),
+                        self.running,
+                        "Hoor de levende snaren onder je stuk.",
+                    ) {
                         self.toggle_grondtoon();
                     }
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
@@ -249,14 +251,6 @@ impl Studio {
         beat: f64,
     ) -> Result<(), String> {
         self.stage_project_proef(doc, candidate, beat, self.guide.active_module.clone(), None)
-    }
-
-    pub(crate) fn install_master_change(
-        &mut self,
-        change: Box<PendingChange>,
-        beat: f64,
-    ) -> Result<(), String> {
-        self.install_project_proef(change, beat, self.guide.active_module.clone(), None)
     }
 
     pub(super) fn guide_herkleur(&mut self, ui: &mut Ui, doc: &Arc<Document>, key: &str) {

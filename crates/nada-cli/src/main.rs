@@ -17,7 +17,7 @@ use std::{
 };
 
 const USAGE: &str = "\
-Nada Shesha — Sounds from another universe
+Nada Shesha · Sounds from another universe
 
 nada                       (open the studio)
 nada new <dir>
@@ -1145,10 +1145,13 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         if args.next().is_some() {
             return Err(USAGE.into());
         }
-        let session = Session::open(&dir)?;
-        let (mastered, report) = nada_core::master::auto_master(&session.project, &dir, style)?;
+        let path = dir.join(nada_core::PROJECT_FILE);
+        let original =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let project = nada_core::Project::parse(&original)?;
+        let (mastered, report) = nada_core::master::auto_master(&project, &dir, style)?;
         let text = mastered.to_text()?;
-        nada_core::commit(&dir, &text)?;
+        nada_core::commit_if_current(&dir, &original, &text)?;
         println!("{}", report.summary());
         return Ok(());
     }

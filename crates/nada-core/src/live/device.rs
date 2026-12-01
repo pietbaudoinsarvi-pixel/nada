@@ -516,7 +516,7 @@ impl Drop for LinuxPulseStream {
 
 /// Native PulseAudio / PipeWire-Pulse output loaded dynamically from `libpulse-simple.so.0`.
 ///
-/// Talks directly to PulseAudio just like Chrome and system audio — bypassing the
+/// Talks directly to PulseAudio just like Chrome and system audio · bypassing the
 /// `alsa-plugins-pulse` bridge completely, so sink latency shifts, USB audio interfaces
 /// (e.g. 30 ms `tsched` sinks), and window switches never trigger ALSA XRUN loops.
 /// Returns `Err((lease, reason))` without losing `lease` if PulseAudio is unavailable,

@@ -25,6 +25,21 @@ use std::{
 };
 
 pub(crate) const START_SOUND: &str = "stem-begin";
+pub(crate) const GROUND_PAUSE_HINT: &str = "Pauzeer je stuk om de grondtoon te horen";
+
+pub(crate) fn grondtoon_switch(ui: &mut Ui, active: bool, playing: bool, help: &str) -> bool {
+    let switch = ui
+        .add_enabled_ui(!playing, |ui| {
+            crate::theme::gold_switch(ui, "Grondtoon", active)
+        })
+        .inner
+        .on_hover_text(help)
+        .on_disabled_hover_text(GROUND_PAUSE_HINT);
+    switch.clicked()
+        || (playing
+            && switch.contains_pointer()
+            && ui.input(|input| input.pointer.primary_clicked()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VoiceTarget {
@@ -53,6 +68,7 @@ struct PendingVoice {
     project: Option<PathBuf>,
     beat: f64,
     discarded: bool,
+    panic_generation: u64,
 }
 
 #[derive(Default)]
@@ -402,6 +418,7 @@ impl Studio {
             project,
             beat,
             discarded: false,
+            panic_generation: self.panic_generation,
         });
         self.update_voice_ground();
         self.notice("Microfoon neemt op · klik opnieuw of druk op Esc");
@@ -437,6 +454,10 @@ impl Studio {
     }
 
     pub(crate) fn toggle_grondtoon(&mut self) {
+        if self.running {
+            self.notice(GROUND_PAUSE_HINT);
+            return;
+        }
         if self.grondtoon_active() {
             self.release_audition(&AuditionOwner::VoiceGround);
         } else {
@@ -672,14 +693,13 @@ impl Studio {
             }
             PreparedVoice::Asset(take) => {
                 let doc = doc.ok_or("Open een stuk om deze opname te gebruiken.")?;
-                let target = if request.target == VoiceTarget::GuideStem
-                    && (self.start_requested || self.project_replacement.is_some())
-                {
-                    VoiceTarget::Sounds
-                } else {
-                    request.target
-                };
-                self.save_voice_edit(doc, target, take, request.beat)?;
+                self.save_voice_edit(
+                    doc,
+                    request.target,
+                    take,
+                    request.beat,
+                    request.panic_generation,
+                )?;
             }
         }
         Ok(())
@@ -691,6 +711,7 @@ impl Studio {
         target: VoiceTarget,
         take: VoiceTake,
         beat: f64,
+        panic_generation: u64,
     ) -> Result<(), String> {
         let mut project = doc.project.clone();
         let name = model::unique("stem", |name| {
@@ -730,6 +751,7 @@ impl Studio {
                 target,
                 name,
                 take,
+                panic_generation,
             ))
             .map_err(|e| e.to_string())?;
         if let Some(next) = next {
@@ -1284,6 +1306,50 @@ mod tests {
         let wave = change.generated_files[0].clone();
         ui.studio.discard_change();
         assert!(!wave.exists());
+    }
+
+    #[test]
+    fn new_blank_piece_waits_for_a_guide_stem_and_stilte_keeps_it_quiet_in_proef() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let (mut worker, _audio) = dir.open(&mut ui, &Project::default());
+        let before = ui.studio.doc.clone().unwrap();
+        ui.studio.start_voice_mic(VoiceTarget::GuideStem);
+        ui.commands.try_iter().for_each(drop);
+
+        ui.studio.apply_studio_actions_inner(
+            &ui.ctx,
+            &[nada_agent::StudioAction {
+                new_project: Some(true),
+                ..Default::default()
+            }],
+            None,
+        );
+        assert!(ui.studio.project_replacement.is_some());
+        assert!(ui.commands.try_recv().is_err());
+        ui.studio.panic_silence();
+        send_take(&mut ui, hum());
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::RecordVoice(..)))
+            .unwrap();
+        dir.run(&mut ui, &mut worker, record);
+
+        assert!(ui.studio.project_replacement.is_none());
+        assert!(ui.studio.pending_post_load_actions.is_none());
+        assert!(!ui.studio.obsidian.creating);
+        assert!(!ui.studio.running && !ui.studio.hear_after);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().text, before.text);
+        let draft = ui.studio.pending_change.as_ref().unwrap();
+        assert!(draft.generated_files[0].is_file());
+        assert!(!ui.studio.can_keep_proef());
+        assert!(
+            ui.commands
+                .try_iter()
+                .all(|command| !matches!(command, Command::ListenChange(..)))
+        );
+        ui.studio.discard_change();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! loudness calibration.
 
 use crate::{
-    Engine, Project, SAMPLE_RATE,
+    Assets, Engine, Project, SAMPLE_RATE,
     measure::Measurements,
     project::{Device, Setting},
 };
@@ -109,8 +109,8 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn analyze_project(project: &Project, dir: &Path) -> Result<Measurements, String> {
-    let mut engine = Engine::prepare(project, dir, None)?;
+fn analyze_project(project: &Project, assets: &Assets) -> Result<Measurements, String> {
+    let mut engine = Engine::with_assets(project, assets, None)?;
     let dur = engine.duration();
     if dur <= MAX_ANALYZE_FRAMES {
         return Ok(Measurements::analyze_range(&mut engine, 0, dur));
@@ -122,7 +122,8 @@ fn analyze_project(project: &Project, dir: &Path) -> Result<Measurements, String
     if mid_end <= mid_start + SAMPLE_RATE as u64 / 2 {
         return Ok(first);
     }
-    let mut engine2 = Engine::prepare(project, dir, None)?;
+    let mut engine2 = Engine::with_assets(project, assets, None)?;
+    engine2.seek_offline(mid_start.saturating_sub(SAMPLE_RATE as u64));
     let second = Measurements::analyze_range(&mut engine2, mid_start, mid_end);
     let loudness_lufs = match (
         first.loudness_lufs.is_finite(),
@@ -353,7 +354,8 @@ pub fn auto_master(
     let mut base = project.clone();
     strip_ai_master(&mut base);
 
-    let before = analyze_project(&base, dir)?;
+    let assets = Assets::load(project, dir)?;
+    let before = analyze_project(&base, &assets)?;
     if !before.loudness_lufs.is_finite() {
         return Err("Je stuk is nog stil. Voeg eerst noten of geluid toe voor je eindmix.".into());
     }
@@ -366,7 +368,7 @@ pub fn auto_master(
         let mut candidate = base.clone();
         let (chain, notes) = build_chain(&before, style, makeup);
         candidate.master.fx.extend(chain);
-        let after = analyze_project(&candidate, dir)?;
+        let after = analyze_project(&candidate, &assets)?;
         Ok((candidate, after, notes))
     };
 

@@ -788,7 +788,7 @@ const ENGINES: [(CraftEngine, &str); 7] = [
     (CraftEngine::Chimera, "Chimera · 4-Hoek Morph (24)"),
     (CraftEngine::GuitarNeural, "Neural Midwest Emo Gitaar"),
     (CraftEngine::Kala, "Kala · Materiaal & Tijdswet"),
-    (CraftEngine::Bansuri, "Bamboefluit · Bansuri / Shakuhachi"),
+    (CraftEngine::Bansuri, crate::display_nl::BAMBOEFLUIT),
     (CraftEngine::Synth, "Analoge Dual-Synth"),
     (CraftEngine::Kit, "Percussie-Wereld Kit (6)"),
     (CraftEngine::Auto, "Snelle presets (18)"),
@@ -1183,11 +1183,12 @@ fn machine_controls(
             );
         }
         CraftEngine::Bansuri => {
-            string_menu(
+            combo(
                 ui,
-                "Fluit-stijl",
+                &crate::display_nl::knob_label_nl("bansuri", "style"),
                 &mut spec.bansuri_style,
-                &[("bansuri", "Bansuri"), ("shakuhachi", "Shakuhachi")],
+                crate::display_nl::FLUITTYPES.map(|(value, label)| (value.to_owned(), label, "")),
+                "",
                 120.,
             );
         }
@@ -2050,7 +2051,7 @@ fn lab_header(
     lab: &mut SoundLab,
     target: &str,
     guide: bool,
-    [playing, mic_busy, ground]: [bool; 3],
+    [playing, mic_busy, ground, transport_playing]: [bool; 4],
 ) -> Option<HeaderAction> {
     let mut action = None;
     let mut audition = false;
@@ -2068,10 +2069,12 @@ fn lab_header(
                     *audition = true;
                 }
             }
-            if gold_switch(ui, "Grondtoon", ground)
-                .on_hover_text("Luister naar de grondtoon en speel de pads erboven.")
-                .clicked()
-            {
+            if crate::voice_mic::grondtoon_switch(
+                ui,
+                ground,
+                transport_playing,
+                "Luister naar de grondtoon en speel de pads erboven.",
+            ) {
                 *action = Some(HeaderAction::Ground);
             }
             if ui
@@ -2233,7 +2236,7 @@ impl Studio {
             &mut self.sound_lab,
             &name,
             guide,
-            [playing, self.voice_mic.busy(), ground],
+            [playing, self.voice_mic.busy(), ground, self.running],
         ) {
             Some(HeaderAction::SaveLibrary) => self.save_library_craft(doc),
             Some(HeaderAction::BrowseLibrary) => {
@@ -2251,8 +2254,10 @@ impl Studio {
             }
             Some(HeaderAction::Stop) => self.release_audition(&AuditionOwner::SoundLab),
             Some(HeaderAction::Ground) => {
-                self.sound_lab.pending = None;
-                self.sound_lab.obsolete = true;
+                if !self.running {
+                    self.sound_lab.pending = None;
+                    self.sound_lab.obsolete = true;
+                }
                 self.toggle_grondtoon();
             }
             Some(HeaderAction::Preview) => self.sound_lab_preview(Preview::Phrase, Duration::ZERO),

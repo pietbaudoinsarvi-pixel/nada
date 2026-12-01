@@ -2217,6 +2217,8 @@ impl Studio {
 
     fn track_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel, rect: Rect) {
         let color = channel_color(channel);
+        let recording = self.is_recording_any();
+        let renameable = *channel != Channel::Master && !recording;
         let selected = self.track.as_ref() == Some(channel);
         let p = ui.painter_at(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, 0., if selected { RAISED } else { PANEL });
@@ -2243,7 +2245,7 @@ impl Studio {
         if response.hovered() && *channel != Channel::Master {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
-        if response.double_clicked() && *channel != Channel::Master {
+        if response.double_clicked() && renameable {
             self.rename = Some(channel.clone());
         }
         if response.dnd_hover_payload::<SoundDrag>().is_some()
@@ -2274,9 +2276,14 @@ impl Studio {
                 ui.spacing_mut().interact_size.y = 18.;
                 ui.spacing_mut().button_padding = vec2(4., 1.);
                 ui.horizontal(|ui| {
+                    let name_id = id.with("rename");
+                    let focus_key = name_id.with("focused");
+                    if recording && self.rename.as_ref() == Some(channel) {
+                        self.rename = None;
+                        ui.memory_mut(|m| m.surrender_focus(name_id));
+                        ui.data_mut(|d| d.remove::<bool>(focus_key));
+                    }
                     if self.rename.as_ref() == Some(channel) {
-                        let name_id = id.with("rename");
-                        let focus_key = name_id.with("focused");
                         let was_focused =
                             ui.data(|d| d.get_temp::<bool>(focus_key).unwrap_or(false));
                         if !was_focused {
@@ -2322,7 +2329,7 @@ impl Studio {
                         if response.clicked() {
                             self.select(channel.clone(), None);
                         }
-                        if response.double_clicked() && *channel != Channel::Master {
+                        if response.double_clicked() && renameable {
                             self.rename = Some(channel.clone());
                         }
                     }
@@ -2501,7 +2508,12 @@ impl Studio {
             }
         }
         response.context_menu(|ui| {
-            if *channel != Channel::Master && ui.keycap("Rename").clicked() {
+            if *channel != Channel::Master
+                && ui
+                    .add_enabled(renameable, Keycap::new("Hernoem spoor"))
+                    .on_disabled_hover_text("Rond je opname af om het spoor te hernoemen.")
+                    .clicked()
+            {
                 self.rename = Some(channel.clone());
                 ui.data_mut(|d| d.remove::<bool>(id.with("rename").with("focused")));
                 ui.close();

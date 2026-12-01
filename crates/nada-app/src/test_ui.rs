@@ -1259,7 +1259,7 @@ fn studio_rack_klanklab_updates_the_selected_spoor_in_place() {
     assert!(ui.studio.studio_sound_lab);
     ui.click(text_rect(&frame, "Analoge Dual-Synth").center());
     let frame = ui.draw(vec![]);
-    ui.click(text_rect(&frame, "Bamboefluit · Bansuri / Shakuhachi").center());
+    ui.click(text_rect(&frame, "Bamboefluit").center());
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, &format!("Gebruik op {name}")).center());
     let project = &ui.studio.doc.as_ref().unwrap().project;
@@ -1615,12 +1615,13 @@ fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
         source_text: doc.text.clone(),
         source_project: doc.project.clone(),
         from_pending: false,
-        finish: true,
+        title: "Je eindmix",
+        beat: 0.,
         panic_generation: ui.studio.panic_generation,
     });
     ui.studio.panic_silence();
     send.send(Ok((
-        mastered.to_text().unwrap(),
+        Some(mastered.to_text().unwrap()),
         "Je eindmix staat klaar.".into(),
     )))
     .unwrap();
@@ -1655,4 +1656,37 @@ fn notes_double_breath_grows_only_to_the_next_clip() {
     assert_eq!(model::clip_range(&clips[0]), (0., 11.));
     assert_eq!(model::clip_range(&clips[1]), (11., 8.));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn playing_grounds_the_switch_until_transport_pauses_in_guide_and_stilte() {
+    use crate::voice_mic::GROUND_PAUSE_HINT;
+
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let doc = ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.guide_focus_from_name("opbouw", &doc);
+    ui.studio.play(true);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Grondtoon").center());
+    assert_eq!(ui.studio.status, GROUND_PAUSE_HINT);
+    assert!(ui.studio.running && !ui.studio.grondtoon_active());
+
+    ui.studio.enter_stillness();
+    ui.studio.status.clear();
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Grondtoon").center());
+    assert_eq!(ui.studio.status, GROUND_PAUSE_HINT);
+    assert!(ui.studio.running && !ui.studio.grondtoon_active());
+
+    ui.studio.status.clear();
+    ui.draw(vec![key_event(Key::D, true)]);
+    ui.draw(vec![key_event(Key::D, false)]);
+    assert_eq!(ui.studio.status, GROUND_PAUSE_HINT);
+    assert!(ui.studio.running && !ui.studio.grondtoon_active());
+
+    ui.studio.play(false);
+    ui.draw(vec![key_event(Key::D, true)]);
+    assert!(ui.studio.grondtoon_active());
 }

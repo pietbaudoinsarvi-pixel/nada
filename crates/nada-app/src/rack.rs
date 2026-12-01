@@ -2010,17 +2010,20 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn knob_choice(kind: &str, choice: &str) -> String {
-    match (kind, choice) {
-        ("bansuri", "bansuri") => "Open".into(),
-        ("bansuri", "shakuhachi") => "Donker".into(),
-        _ => pretty(choice),
+    if kind == "bansuri"
+        && let Some((_, label)) = crate::display_nl::FLUITTYPES
+            .iter()
+            .find(|(value, _)| *value == choice)
+    {
+        return (*label).into();
     }
+    pretty(choice)
 }
 
 pub(super) fn pretty(text: &str) -> String {
     match text {
         "tanpura" => return "Grondtoon".into(),
-        "bansuri" => return "Bamboefluit".into(),
+        "bansuri" => return crate::display_nl::BAMBOEFLUIT.into(),
         "shakuhachi" => return "Donkere fluit".into(),
         "neural_amp" => return "Versterker".into(),
         "enhancer" => return "Klankverrijking".into(),

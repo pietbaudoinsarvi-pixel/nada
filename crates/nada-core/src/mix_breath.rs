@@ -7,7 +7,7 @@
 //! headroom (`<= -2.0 dBTP`) without touching a single note.
 
 use crate::{
-    Engine, Project, SAMPLE_RATE,
+    Assets, Engine, Project, SAMPLE_RATE,
     measure::Measurements,
     project::{Device, Setting, Track},
 };
@@ -68,8 +68,8 @@ impl MixBreathReport {
             );
         }
         format!(
-            "Klankbalans ({} sporen): {} (piek {:.1} -> {:.1} dBTP)",
-            self.adjusted_tracks.len(),
+            "Klankbalans ({}): {} (piek {:.1} -> {:.1} dBTP)",
+            sporen_label(self.adjusted_tracks.len()),
             self.notes_nl.join(" "),
             self.before.true_peak_db,
             self.after.true_peak_db,
@@ -199,8 +199,12 @@ fn merge_measurements(a: Measurements, b: Measurements) -> Measurements {
     }
 }
 
-fn measure_mix(project: &Project, dir: &Path, max_frames: u64) -> Result<Measurements, String> {
-    let mut engine = Engine::prepare(project, dir, None)?;
+fn measure_mix(
+    project: &Project,
+    assets: &Assets,
+    max_frames: u64,
+) -> Result<Measurements, String> {
+    let mut engine = Engine::with_assets(project, assets, None)?;
     let dur = engine.duration();
     if dur <= max_frames {
         return Ok(Measurements::analyze_range(&mut engine, 0, dur));
@@ -210,7 +214,8 @@ fn measure_mix(project: &Project, dir: &Path, max_frames: u64) -> Result<Measure
     let mid_start = ((dur.saturating_sub(w)) / 2).max(w);
     let mid_end = (mid_start.saturating_add(w)).min(dur);
     if mid_end > mid_start + SAMPLE_RATE as u64 / 2 {
-        let mut engine2 = Engine::prepare(project, dir, None)?;
+        let mut engine2 = Engine::with_assets(project, assets, None)?;
+        engine2.seek_offline(mid_start.saturating_sub(SAMPLE_RATE as u64));
         let second = Measurements::analyze_range(&mut engine2, mid_start, mid_end);
         Ok(merge_measurements(first, second))
     } else {
@@ -220,7 +225,7 @@ fn measure_mix(project: &Project, dir: &Path, max_frames: u64) -> Result<Measure
 
 fn measure_single_track(
     project: &Project,
-    dir: &Path,
+    assets: &Assets,
     track_name: &str,
 ) -> Result<Measurements, String> {
     let mut solo_proj = project.clone();
@@ -235,10 +240,11 @@ fn measure_single_track(
             track.mute = false;
         }
     }
-    let mut engine = Engine::prepare(&solo_proj, dir, None)?;
+    let mut engine = Engine::with_assets(&solo_proj, assets, None)?;
     let dur = engine.duration();
     let start = start_frame.min(dur);
     let end = (start.saturating_add(MAX_TRACK_FRAMES)).min(dur);
+    engine.seek_offline(start.saturating_sub(SAMPLE_RATE as u64));
     Ok(Measurements::analyze_range(&mut engine, start, end))
 }
 
@@ -301,9 +307,10 @@ fn set_managed_trim(track: &mut Track, trim_db: f64) {
 /// from the musician's authored baseline on a candidate copy, never alters notes or user faders,
 /// and validates before publishing.
 pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathReport, String> {
+    let assets = Assets::load(project, dir)?;
     let mut candidate = project.clone();
     strip_mix_breath(&mut candidate);
-    let before = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
+    let before = measure_mix(&candidate, &assets, FULL_MIX_THRESHOLD_FRAMES)?;
 
     let audible_names: Vec<String> = candidate
         .tracks
@@ -315,7 +322,7 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
     let mut analyses = Vec::with_capacity(audible_names.len());
     for name in &audible_names {
         let role = classify_track_role(name, &candidate.tracks[name]);
-        let m = measure_single_track(&candidate, dir, name)?;
+        let m = measure_single_track(&candidate, &assets, name)?;
         if m.peak_dbfs.is_finite() && m.peak_dbfs > -70.0 {
             let shares = band_shares(&m);
             analyses.push(TrackBreathAnalysis {
@@ -453,7 +460,7 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
     }
 
     // 4. Headroom safety check: keep summed true peak cleanly <= -2.0 dBTP via managed trim.
-    let mut after = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
+    let mut after = measure_mix(&candidate, &assets, FULL_MIX_THRESHOLD_FRAMES)?;
     if after.true_peak_db.is_finite() && after.true_peak_db > -2.0 {
         let trim = round2((after.true_peak_db + 2.5).clamp(0.5, 18.0));
         for info in &analyses {
@@ -464,7 +471,7 @@ pub fn apply_mix_breath(project: &mut Project, dir: &Path) -> Result<MixBreathRe
                 }
             }
         }
-        after = measure_mix(&candidate, dir, FULL_MIX_THRESHOLD_FRAMES)?;
+        after = measure_mix(&candidate, &assets, FULL_MIX_THRESHOLD_FRAMES)?;
         notes_nl.push(format!(
             "Alle sporen gelijkmatig {trim:.1} dB teruggenomen voor veilige ruimte zonder clippen."
         ));
@@ -604,7 +611,8 @@ mod tests {
         // 1. SadhanaArc dogfood
         let mut yoga = dense_test_project();
         let _ = apply_sadhana_arc(&mut yoga, 0.15, 0.85);
-        let m_yoga = measure_mix(&yoga, Path::new("."), SAMPLE_RATE as u64 * 12).expect("yoga");
+        let assets = Assets::load(&yoga, Path::new(".")).unwrap();
+        let m_yoga = measure_mix(&yoga, &assets, SAMPLE_RATE as u64 * 12).expect("yoga");
         eprintln!(
             "SADHANA ARC: LUFS={:.1} TP={:.1} dBTP width={:.0}% bands={:?}",
             m_yoga.loudness_lufs, m_yoga.true_peak_db, m_yoga.width_percent, m_yoga.band_power_dbfs

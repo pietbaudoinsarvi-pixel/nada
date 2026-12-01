@@ -1,5 +1,8 @@
 use std::borrow::Cow;
 
+pub(crate) const BAMBOEFLUIT: &str = "Bamboefluit";
+pub(crate) const FLUITTYPES: [(&str, &str); 2] = [("bansuri", "Open"), ("shakuhachi", "Donker")];
+
 pub(crate) fn plain_text(text: &str) -> Cow<'_, str> {
     if text.contains('\u{2014}') {
         Cow::Owned(text.replace('\u{2014}', " · "))
@@ -211,13 +214,9 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("guitar", "strum_ms") => {
             "Snelheid waarmee het plectrum fysiek over de snaren raakt (afwisselend neer- en opslag)."
         }
-        ("guitar", "grit") => {
-            "Analoge voorversterker-crunch: laat maj7/add9-intervallen rijk schuren vóór de Neural Amp."
-        }
+        ("guitar", "grit") => "Draai verder voor een ruigere klank bij elke aanslag.",
         ("guitar", "twang") => "Heldere single-coil snijkracht en plectrum-attack.",
-        ("guitar", "ring") => {
-            "Laat open FACGCE-snaren sympathetisch meezingen als een zwevende halo."
-        }
+        ("guitar", "ring") => "Laat de open snaren zacht meeklinken.",
         ("bansuri", "style") => "Kies een warme open fluit of een donkere fluit met meer ademruis.",
         ("bansuri", "breath") => "Hoeveel houtige ademlucht door de fluittoon heen ruist.",
         ("bansuri", "meend_ms") => "Lengte van vloeiende glijtonen bij overlappende noten.",

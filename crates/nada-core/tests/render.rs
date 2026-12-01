@@ -931,3 +931,57 @@ notes = "0 C4 0.5 1"
         max_jump(&smooth)
     );
 }
+
+#[test]
+fn seeking_a_held_shruti_note_keeps_its_attack_pitch() {
+    let project = Project::parse(
+        r#"
+key = "C"
+tuning = "22_shruti"
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, release_ms = 0, cutoff_hz = 20000 }
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 1
+notes = "0.5 C4 0.1 0.8"
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 6
+notes = """
+0.5 F#4 5 0.8
+1 G4 0.1 0.8
+"""
+"#,
+    )
+    .unwrap();
+    let prepare = || Engine::prepare(&project, Path::new("."), None).unwrap();
+    let mut continuous = prepare();
+    let mut sought = prepare();
+    let frame = continuous.frames_at(2.);
+    continuous.render(&mut vec![[0.; 2]; frame as usize]);
+    sought.seek_offline(frame);
+
+    let frequency = |engine: &mut Engine| {
+        let mut frames = vec![[0.; 2]; SAMPLE_RATE as usize];
+        engine.render(&mut frames);
+        let crossings: Vec<_> = frames[2_400..]
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0][0] <= 0. && pair[1][0] > 0.)
+            .map(|(i, pair)| i as f64 - f64::from(pair[0][0] / (pair[1][0] - pair[0][0])))
+            .collect();
+        (crossings.len() - 1) as f64 * f64::from(SAMPLE_RATE)
+            / (crossings.last().unwrap() - crossings[0])
+    };
+    let played = frequency(&mut continuous);
+    let resumed = frequency(&mut sought);
+    let error = 1200. * (resumed / played).log2();
+    assert!(
+        error.abs() < 1.,
+        "directional pitch changed by {error:.2} cents"
+    );
+}

@@ -383,7 +383,7 @@ struct Strip {
     tide_fx_warp: Vec<TideFxWarp>,
     bypassed: Vec<(bool, Gate)>,
     bypass_delay: Vec<DelayLine>,
-    /// `(track_index, post_level_mute)` — `true` for managed `kamerband_adem` so muting the lead stops ducking.
+    /// `(track_index, post_level_mute)` · `true` for managed `kamerband_adem` so muting the lead stops ducking.
     detectors: Vec<Option<(usize, bool)>>,
     detector_pdc: Vec<DelayLine>,
     /// When the final effect is the managed `ai_master_limiter`, run it post-fader so master gain cannot defeat the ceiling.
@@ -1144,6 +1144,8 @@ struct NoteOn {
 }
 
 impl NoteOn {
+    const MAX_SHIFT_S: f64 = 0.010;
+
     /// Frame shift, velocity and cents of this note on repeat `lap`.
     fn on(&self, lap: u64) -> (i64, f64, f32) {
         if self.alive == 0. || lap == 0 {
@@ -1151,7 +1153,7 @@ impl NoteOn {
         }
         let [t, v, c] = alive::breath(self.seed, lap).map(|x| x * self.alive);
         (
-            (t * 0.010 * f64::from(SAMPLE_RATE)).round() as i64,
+            (t * Self::MAX_SHIFT_S * f64::from(SAMPLE_RATE)).round() as i64,
             if self.velocity == 0. {
                 0.
             } else {
@@ -1168,6 +1170,41 @@ impl NoteOn {
             frame_at(start, tempo).saturating_add_signed(shift),
             frame_at((start + self.length).min(self.clip_end), tempo).saturating_add_signed(shift),
         )
+    }
+
+    fn attack_before(&self, frame: u64, tempo: f64) -> Option<u64> {
+        let clip_end = frame_at(self.clip_end, tempo);
+        let shift = if self.alive > 0. && self.repeat.is_some() {
+            (self.alive * Self::MAX_SHIFT_S * f64::from(SAMPLE_RATE)).ceil() as u64
+        } else {
+            0
+        };
+        let limit = clip_end.min(frame.saturating_add(shift));
+        if frame_at(self.beat, tempo) >= limit {
+            return None;
+        }
+        let mut lap = self.repeat.map_or(0, |period| {
+            let beat = limit as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
+            ((beat - self.beat) / period).ceil() as u64
+        });
+        let mut latest = None;
+        loop {
+            let nominal = frame_at(self.beat + lap as f64 * self.repeat.unwrap_or(0.), tempo);
+            if latest.is_some_and(|at| nominal.saturating_add(shift) <= at) {
+                break;
+            }
+            if nominal < limit {
+                let (at, end) = self.span(lap, tempo);
+                if at < frame && end > at {
+                    latest = Some(latest.map_or(at, |last: u64| last.max(at)));
+                }
+            }
+            if lap == 0 {
+                break;
+            }
+            lap -= 1;
+        }
+        latest
     }
     fn key(&self) -> (u64, u8, u32, u64, u64, Option<u64>) {
         let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
@@ -1197,6 +1234,20 @@ struct Source {
     events: BinaryHeap<Reverse<(u64, usize, u64)>>,
     last_pitch: Option<u8>,
     shruti_follow: f32,
+}
+
+fn preceding_pitch(notes: &[NoteOn], attack: (u64, usize), tempo: f64) -> Option<u8> {
+    notes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, note)| {
+            // Attacks at the same frame are ordered by the scheduler's note index.
+            let limit = attack.0 + u64::from(index < attack.1);
+            note.attack_before(limit, tempo)
+                .map(|frame| ((frame, index), note.pitch))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, pitch)| pitch)
 }
 
 impl Source {
@@ -1288,8 +1339,10 @@ impl Source {
         running: bool,
         shruti: &ShrutiResolver,
     ) {
-        self.last_pitch = None;
-        let mut last_onset = None;
+        self.last_pitch = shruti
+            .is_active()
+            .then(|| preceding_pitch(&self.notes, (frame, 0), tempo))
+            .flatten();
         self.events.clear();
         if let Some(inst) = &mut self.strip.instrument {
             for (i, n) in self.notes.iter().enumerate() {
@@ -1306,15 +1359,12 @@ impl Source {
                 }
                 let (mut at, end) = n.span(lap, tempo);
                 if at < frame {
-                    if shruti.is_active() && last_onset.is_none_or(|last| (at, i) > last) {
-                        last_onset = Some((at, i));
-                        self.last_pitch = Some(n.pitch);
-                    }
                     if running && frame < end {
                         let (_, velocity, mut cents) = n.on(lap);
                         if shruti.is_active() && self.shruti_follow > 0.0 {
-                            cents +=
-                                shruti.cents_for(n.pitch, MelodicDir::Static, self.shruti_follow);
+                            let previous = preceding_pitch(&self.notes, (at, i), tempo);
+                            let dir = MelodicDir::between(previous, n.pitch);
+                            cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
                         }
                         inst.dsp.note_on(
                             n.pitch,

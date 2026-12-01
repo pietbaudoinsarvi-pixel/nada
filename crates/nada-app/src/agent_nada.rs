@@ -96,6 +96,7 @@ struct AgentJob {
     provider: AssistantProvider,
     from_sketch: bool,
     refining_from: Option<String>,
+    panic_generation: u64,
 }
 
 pub(super) struct AgentNada {
@@ -515,6 +516,7 @@ impl Studio {
             phase: AgentPhase::Reading,
             from_sketch: self.doc.is_none(),
             refining_from,
+            panic_generation: self.panic_generation,
         });
         ctx.request_repaint();
         true
@@ -615,6 +617,7 @@ impl Studio {
                 }
                 cloud::Reply::Done(reply) => {
                     let from_sketch = job.from_sketch;
+                    let panic_generation = job.panic_generation;
                     let stale = job.refining_from.as_ref().is_some_and(|text| {
                         self.pending_change
                             .as_ref()
@@ -668,7 +671,7 @@ impl Studio {
                                 }
                                 outcome.studio_actions.clear();
                             }
-                            self.finish_agent_outcome(ctx, outcome);
+                            self.finish_agent_outcome(ctx, outcome, panic_generation);
                             if stale && let Some(turn) = self.agent_nada.messages.last_mut() {
                                 turn.result = "Het voorstel is intussen gewijzigd.".into();
                             }
@@ -685,7 +688,12 @@ impl Studio {
                             {
                                 let local = (!from_sketch && !stale)
                                     .then(|| {
-                                        self.apply_offline_studio_fallback(ctx, &prompt, &error)
+                                        self.apply_offline_studio_fallback(
+                                            ctx,
+                                            &prompt,
+                                            &error,
+                                            panic_generation,
+                                        )
                                     })
                                     .flatten();
                                 if let Some(answer) = &local {

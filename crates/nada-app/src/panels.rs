@@ -2118,7 +2118,7 @@ impl Studio {
             self.pending_exports_after_master
                 .push_back((settings, range, from_dialog));
             self.notice(if waiting_master {
-                "Export wacht op AI Master en start automatisch zodra de master klaar is…"
+                "Export start automatisch zodra je mix klaar is…"
             } else {
                 "Export in wachtrij geplaatst en start zodra de huidige export klaar is…"
             });

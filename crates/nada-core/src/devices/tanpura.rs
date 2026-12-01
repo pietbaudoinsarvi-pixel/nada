@@ -458,7 +458,7 @@ impl AdharaShadjaEngine {
             (cycle_s * 0.96).clamp(3.2, 8.5)
         } else {
             // Clean passive decay when autonomous is off and note released.
-            0.55
+            0.42
         };
 
         let (mut sum_a, mut sum_b) = (0.0_f32, 0.0_f32);

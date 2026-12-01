@@ -243,8 +243,8 @@ mod tests {
         let mut bank = MomentBank::new();
         let entry_a = bank.capture(MomentSlot::A, &p_a, Some(&dir), None).unwrap();
         let entry_b = bank.capture(MomentSlot::B, &p_b, Some(&dir), None).unwrap();
-        assert!(!entry_a.summary_nl().contains('—'));
-        assert!(!entry_b.summary_nl().contains('—'));
+        assert!(!entry_a.summary_nl().contains('\u{2014}'));
+        assert!(!entry_b.summary_nl().contains('\u{2014}'));
         assert_eq!(bank.filled_count(), 2);
 
         // Reload from disk in a fresh bank.

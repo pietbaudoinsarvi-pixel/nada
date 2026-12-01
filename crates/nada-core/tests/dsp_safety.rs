@@ -409,7 +409,15 @@ fn every_instrument_is_finite_bounded_and_releases() {
                 );
             }
             passive_decay(&out, INSTRUMENT_INPUT, &label);
-            finishes_releasing(&mut engine, &project, &out[out.len() - WINDOW..], &label);
+            let final_window = &out[out.len() - WINDOW..];
+            if spec.name == "tanpura" {
+                let tail_peak = peak(final_window, &label);
+                assert!(
+                    tail_peak < QUIET * 0.5,
+                    "{label}: passive tail peak {tail_peak}"
+                );
+            }
+            finishes_releasing(&mut engine, &project, final_window, &label);
         }
         if spec.params.iter().any(|p| p.name == "autonomous") {
             let label = format!("{} AllMax autonomous", spec.name);

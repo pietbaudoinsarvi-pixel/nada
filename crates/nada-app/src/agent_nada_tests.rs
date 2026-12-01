@@ -102,6 +102,15 @@ impl Drop for TempProject {
     }
 }
 
+fn wait_for_mix_analysis(ui: &mut TestUi) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while ui.studio.master_job.is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        ui.draw(vec![]);
+    }
+    assert!(ui.studio.master_job.is_none(), "mix analysis timed out");
+}
+
 fn klankbalans_test_piece() -> Project {
     let mut project = Project {
         key: "D minor".into(),
@@ -152,6 +161,7 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
     });
 
     click_text(&mut ui, "Klankbalans");
+    wait_for_mix_analysis(&mut ui);
     let pending = ui
         .studio
         .pending_change
@@ -273,11 +283,7 @@ fn opbouw_klaar_om_te_delen_stages_balance_and_the_selected_master() {
 
     click_text(&mut ui, MasterStyle::Vinyl.label());
     click_text(&mut ui, "Beluister de eindmix");
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while ui.studio.master_job.is_some() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-        ui.draw(vec![]);
-    }
+    wait_for_mix_analysis(&mut ui);
     let pending = ui
         .studio
         .pending_change
@@ -332,6 +338,7 @@ fn bandstand_and_studio_mixer_share_the_klankbalans_preview_with_agent_nada() {
     ui.studio.switch_main_mode(MainMode::Studio);
     ui.studio.view = View::Mixer;
     click_text(&mut ui, "Klankbalans");
+    wait_for_mix_analysis(&mut ui);
     let mix = ui
         .studio
         .pending_change
@@ -346,6 +353,10 @@ fn bandstand_and_studio_mixer_share_the_klankbalans_preview_with_agent_nada() {
     let action = nada_agent::StudioAction::parse_json(r#"{"mix_breath":true}"#).unwrap();
     ui.studio
         .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    assert!(ui.studio.master_job.is_some());
+    ui.studio.panic_silence();
+    wait_for_mix_analysis(&mut ui);
+    assert!(!ui.studio.running && !ui.studio.hear_after);
     assert_eq!(
         ui.studio.pending_change.as_ref().unwrap().proposed_text,
         mix
@@ -1000,6 +1011,7 @@ fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
             pending: Some(change(&proposed)),
             studio_actions: vec![action],
         },
+        ui.studio.panic_generation,
     );
     assert!(ui.studio.pending_change.is_none());
     assert!(
@@ -1257,4 +1269,116 @@ fn a_follow_up_uses_the_heard_proposal_as_its_working_context() {
         fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
         doc.text
     );
+}
+
+#[test]
+fn proef_ai_master_requires_listening_to_the_original() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.guide_focus_from_name("opbouw", &doc);
+
+    click_text(&mut ui, "Proef AI Master");
+    wait_for_mix_analysis(&mut ui);
+    assert!(ui.studio.running && ui.studio.hear_after);
+    assert!(ui.studio.pending_change.is_some());
+    assert!(!ui.studio.can_keep_proef());
+    assert!(ui.studio.keep_change(false).is_none());
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+    click_text(&mut ui, "Mijn stuk");
+    assert!(ui.studio.can_keep_proef());
+}
+
+#[test]
+fn agent_arranges_the_same_turns_draft_without_restarting_after_stilte() {
+    use nada_core::arranger::{VormBoog, arrange_project};
+
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    ui.studio.doc = Some(doc.clone());
+    let requests = mock_worker(&mut ui.studio);
+    assert!(
+        ui.studio
+            .ask_agent_nada(&ui.ctx, "Vorm het stuk met een trager tempo.".into())
+    );
+    let (request, reply) = requests.try_recv().unwrap();
+    ui.studio.panic_silence();
+    let mut edited = doc.project.clone();
+    edited.tempo_bpm = 93.;
+    let proposed_text = edited.to_text().unwrap();
+    let shape = VormBoog::BandOpPodium;
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                answer: "Proef een tragere spanningsboog.".into(),
+                committed: false,
+                usage: Default::default(),
+                pending: Some(Box::new(PendingChange {
+                    dir: doc.dir.clone(),
+                    original_text: doc.text.clone(),
+                    diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+                    proposed_text,
+                    generated_files: vec![],
+                    wrote_full_project: false,
+                })),
+                studio_actions: vec![nada_agent::StudioAction {
+                    arrange_shape: Some(shape.slug().into()),
+                    ..Default::default()
+                }],
+            },
+        ))))
+        .unwrap();
+
+    ui.draw(vec![]);
+    let draft = ui.studio.pending_change.as_ref().unwrap();
+    arrange_project(&mut edited, shape).unwrap();
+    assert_eq!(Project::parse(&draft.proposed_text).unwrap(), edited);
+    assert!(!ui.studio.running && !ui.studio.hear_after);
+    assert!(!ui.studio.can_keep_proef());
+    assert!(
+        ui.commands
+            .try_iter()
+            .all(|command| !matches!(command, Command::ListenChange(..)))
+    );
+}
+
+#[test]
+fn one_agent_turn_balances_and_masters_the_same_proposal() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(klankbalans_test_piece());
+    ui.studio.doc = Some(doc.clone());
+    let action =
+        nada_agent::StudioAction::parse_json(r#"{"mix_breath":true, "ai_master":"streaming"}"#)
+            .unwrap();
+
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    wait_for_mix_analysis(&mut ui);
+
+    let draft = ui.studio.pending_change.as_ref().unwrap();
+    let project = Project::parse(&draft.proposed_text).unwrap();
+    assert!(
+        project.tracks["koor"]
+            .fx
+            .iter()
+            .any(|fx| fx.name.as_deref() == Some("mix_breath_eq"))
+    );
+    assert!(
+        project
+            .master
+            .fx
+            .iter()
+            .any(|fx| fx.name.as_deref() == Some("ai_master_limiter"))
+    );
+    assert!(!ui.studio.can_keep_proef());
+    assert_eq!(draft.original_text, doc.text);
 }

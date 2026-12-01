@@ -180,13 +180,27 @@ enum ExportReply {
 }
 
 struct MasterJob {
-    rx: Receiver<Result<(String, String), String>>,
+    rx: Receiver<Result<(Option<String>, String), String>>,
     dir: PathBuf,
     from_pending: bool,
     source_text: String,
     source_project: Project,
-    finish: bool,
+    title: &'static str,
+    beat: f64,
     panic_generation: u64,
+}
+
+enum MixAnalysis {
+    Master(nada_core::master::MasterStyle),
+    Finish(nada_core::master::MasterStyle, Box<Project>),
+    Balance {
+        project: Box<Project>,
+        text: String,
+        summaries: Vec<String>,
+        master: Option<nada_core::master::MasterStyle>,
+        title: &'static str,
+        beat: f64,
+    },
 }
 
 struct CompassJob {
@@ -201,6 +215,7 @@ struct PostLoadActions {
     actions: Vec<nada_agent::StudioAction>,
     alt_fx: Option<String>,
     expect_reset: bool,
+    panic_generation: u64,
 }
 
 fn next_barrier_tag() -> u64 {
@@ -721,8 +736,7 @@ impl Studio {
                 Event::Barrier(tag, res) if self.replacement_capture_save == Some(tag) => {
                     self.replacement_capture_save = None;
                     if let Err(error) = res {
-                        self.project_replacement = None;
-                        self.start_create_failed();
+                        self.cancel_project_replacement();
                         self.error(error);
                     }
                 }
@@ -744,7 +758,7 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.hear_change(true);
+                                            self.autoplay_change(post.panic_generation);
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -764,6 +778,7 @@ impl Studio {
                                     &post.actions,
                                     post.alt_fx.as_deref(),
                                     restored_draft,
+                                    post.panic_generation,
                                 );
                             }
                         }
@@ -783,6 +798,9 @@ impl Studio {
                             .is_some_and(|p| p.tag == tag)
                             && let Some(post) = self.pending_post_load_actions.take()
                         {
+                            if post.expect_reset {
+                                self.start_create_failed();
+                            }
                             // Even when Undo/Redo/NewVoid failed (e.g. `nothing to undo` at the
                             // first revision), preserve the same turn's carried draft (and its
                             // generated WAVs!) against the still-open document rather than losing work!
@@ -796,7 +814,7 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.hear_change(true);
+                                            self.autoplay_change(post.panic_generation);
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -810,7 +828,9 @@ impl Studio {
                             } else if self.pending_change.is_some() {
                                 // `Command::Barrier` restored the committed engine on error;
                                 // re-sync the audio engine to match the retained preview's Before/After state!
-                                self.hear_change(self.hear_after);
+                                if post.panic_generation == self.panic_generation {
+                                    self.hear_change(self.hear_after);
+                                }
                             }
                             if !post.expect_reset
                                 && (!post.actions.is_empty() || post.alt_fx.is_some())
@@ -820,6 +840,7 @@ impl Studio {
                                     &post.actions,
                                     post.alt_fx.as_deref(),
                                     restored_draft,
+                                    post.panic_generation,
                                 );
                             }
                         }
@@ -834,7 +855,7 @@ impl Studio {
                     }
                 }
                 Event::Failed(text) => {
-                    self.project_replacement = None;
+                    self.cancel_project_replacement();
                     self.start_create_failed();
                     self.guide.crafter.keep = None;
                     self.error(text);
@@ -891,9 +912,17 @@ impl Studio {
                 Event::VoiceSaved(target, dir, name, phrase) => {
                     self.voice_saved(target, &dir, name, phrase)
                 }
-                Event::VoiceProposed(change, name, beat) => {
+                Event::VoiceProposed(change, name, beat, panic_generation) => {
                     self.pending = false;
-                    match self.install_master_change(change, beat) {
+                    self.start_requested = false;
+                    self.cancel_project_replacement();
+                    match self.install_project_proef(
+                        change,
+                        beat,
+                        self.guide.active_module.clone(),
+                        None,
+                        panic_generation == self.panic_generation,
+                    ) {
                         Ok(()) => {
                             self.guide.voice_sound = Some(name);
                             self.notice("Je stemopname staat klaar in PROEF.");
@@ -1027,11 +1056,10 @@ impl Studio {
         self.poll_export(ctx);
         self.poll_agent_nada(ctx);
         self.poll_compass();
-        let master_wait_for_io = self
-            .master_job
-            .as_ref()
-            .is_some_and(|job| !job.from_pending && (self.pending || self.queued));
-        if master_wait_for_io {
+        let master_wait = self.master_job.as_ref().is_some_and(|job| {
+            self.is_recording_any() || (!job.from_pending && (self.pending || self.queued))
+        });
+        if master_wait {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if let Some(job) = &self.master_job
             && let Ok(result) = job.rx.try_recv()
@@ -1040,11 +1068,15 @@ impl Studio {
             let from_pending = job.from_pending;
             let source_text = job.source_text.clone();
             let source_project = job.source_project.clone();
-            let finish = job.finish;
+            let (title, beat) = (job.title, job.beat);
             let autoplay = job.panic_generation == self.panic_generation;
             self.master_job = None;
             match result {
-                Ok((proposed_text, summary)) => {
+                Ok((None, summary)) => {
+                    self.notice(summary);
+                    self.drain_queued_exports(ctx);
+                }
+                Ok((Some(proposed_text), summary)) => {
                     if let Some(doc) = self.doc.clone()
                         && doc.dir == job_dir
                     {
@@ -1084,35 +1116,12 @@ impl Studio {
                                 wrote_full_project: false,
                             };
                             self.pending_change = Some(Box::new(change));
-                            if finish && !autoplay {
-                                self.prepare_proef(
-                                    0.,
-                                    None,
-                                    Some(guide::ProefSummary {
-                                        title: "Je eindmix",
-                                        text: summary,
-                                    }),
-                                );
-                                self.notice("Je eindmix staat klaar in PROEF.");
-                            } else if finish {
-                                self.announce_proef("Je eindmix", summary);
-                            } else {
-                                self.keep_conflict = None;
-                                if autoplay {
-                                    self.hear_change(true);
-                                }
-                                self.notice(summary);
-                            }
+                            self.announce_proef_at(title, summary, beat, autoplay);
                             self.drain_queued_exports(ctx);
                         } else {
                             self.pending_exports_after_master.clear();
-                            let name = if finish {
-                                "Klaar om te delen"
-                            } else {
-                                "AI Master"
-                            };
                             self.notice(format!(
-                                "Je stuk is intussen gewijzigd. Start {name} opnieuw."
+                                "Je stuk is intussen gewijzigd. Start {title} opnieuw."
                             ));
                         }
                     } else {
@@ -1144,27 +1153,54 @@ impl Studio {
         doc: &Arc<Document>,
         style: nada_core::master::MasterStyle,
     ) -> bool {
-        self.run_mastering(ctx, doc, style, None)
+        self.run_mix_analysis(ctx, doc, MixAnalysis::Master(style), self.panic_generation)
     }
 
-    fn run_mastering(
+    fn run_mix_analysis(
         &mut self,
         ctx: &Context,
         doc: &Arc<Document>,
-        style: nada_core::master::MasterStyle,
-        finish_candidate: Option<Project>,
+        analysis: MixAnalysis,
+        panic_generation: u64,
     ) -> bool {
-        let finish = finish_candidate.is_some();
-        let name = if finish {
-            "Klaar om te delen"
-        } else {
-            "AI Master"
+        if self.master_job.is_some() {
+            self.notice("Je mix wordt al beluisterd.");
+            return false;
+        }
+        let (title, beat, progress) = match &analysis {
+            MixAnalysis::Master(style) => (
+                "AI Master",
+                0.,
+                format!("AI Master beluistert je mix ({})…", style.label()),
+            ),
+            MixAnalysis::Finish(style, _) => (
+                "Je eindmix",
+                0.,
+                format!("Je eindmix afstemmen ({})…", style.label()),
+            ),
+            MixAnalysis::Balance {
+                title,
+                beat,
+                master,
+                ..
+            } => (
+                *title,
+                *beat,
+                if master.is_some() {
+                    "Klankbalans en AI Master beluisteren je mix…".into()
+                } else {
+                    "Klankbalans beluistert je mix…".into()
+                },
+            ),
         };
         let (source_project, from_pending, source_text) = if let Some(change) = &self.pending_change
         {
-            if !self.hear_after {
+            if matches!(analysis, MixAnalysis::Master(_) | MixAnalysis::Finish(..))
+                && !self.hear_after
+                && panic_generation == self.panic_generation
+            {
                 self.notice(format!(
-                    "Kies Voorstel in PROEF om {name} op je voorstel te gebruiken."
+                    "Kies Voorstel in PROEF om {title} op je voorstel te gebruiken."
                 ));
                 return false;
             }
@@ -1178,39 +1214,59 @@ impl Studio {
         } else {
             (doc.project.clone(), false, doc.text.clone())
         };
-        let finish_base = finish.then(|| source_text.clone());
-        let mut project = finish_candidate.unwrap_or_else(|| source_project.clone());
         let dir = doc.dir.clone();
-        let job_dir = dir.clone();
         let repaint = ctx.clone();
         let (send, recv) = std::sync::mpsc::channel();
         self.master_job = Some(MasterJob {
             rx: recv,
-            dir: job_dir,
+            dir: dir.clone(),
             from_pending,
-            source_text,
-            source_project,
-            finish,
-            panic_generation: self.panic_generation,
+            source_text: source_text.clone(),
+            source_project: source_project.clone(),
+            title,
+            beat,
+            panic_generation,
         });
-        let analysis = if finish {
-            "Je eindmix afstemmen"
-        } else {
-            "AI Master beluistert je mix"
-        };
-        self.notice(format!("{analysis} ({})…", style.label()));
+        self.notice(progress);
         std::thread::spawn(move || {
-            let outcome = if let Some(text) = finish_base {
-                nada_core::arranger::finish_for_sharing(&mut project, &dir, style).and_then(
-                    |report| {
+            let outcome = match analysis {
+                MixAnalysis::Master(style) => {
+                    nada_core::master::auto_master(&source_project, &dir, style).and_then(
+                        |(mastered, report)| Ok((Some(mastered.to_text()?), report.summary())),
+                    )
+                }
+                MixAnalysis::Finish(style, mut project) => {
+                    nada_core::arranger::finish_for_sharing(&mut project, &dir, style).and_then(
+                        |report| {
+                            let before = Project::parse(&source_text)?;
+                            let proposed =
+                                project_io::edited_project_text(&source_text, &before, &project)?;
+                            Ok((Some(proposed), report.summary_nl))
+                        },
+                    )
+                }
+                MixAnalysis::Balance {
+                    mut project,
+                    text,
+                    mut summaries,
+                    master,
+                    ..
+                } => {
+                    nada_core::mix_breath::apply_mix_breath(&mut project, &dir).and_then(|report| {
+                        summaries.push(report.summary_nl());
+                        if let Some(style) = master {
+                            let (mastered, report) =
+                                nada_core::master::auto_master(&project, &dir, style)?;
+                            *project = mastered;
+                            summaries.push(report.summary());
+                        }
                         let before = Project::parse(&text)?;
-                        let proposed = project_io::edited_project_text(&text, &before, &project)?;
-                        Ok((proposed, report.summary_nl))
-                    },
-                )
-            } else {
-                nada_core::master::auto_master(&project, &dir, style)
-                    .and_then(|(mastered, report)| Ok((mastered.to_text()?, report.summary())))
+                        let proposed = (before != *project)
+                            .then(|| project_io::edited_project_text(&text, &before, &project))
+                            .transpose()?;
+                        Ok((proposed, summaries.join(" ")))
+                    })
+                }
             };
             let _ = send.send(outcome);
             repaint.request_repaint();
@@ -1218,7 +1274,13 @@ impl Studio {
         true
     }
 
-    fn finish_agent_outcome(&mut self, ctx: &Context, mut outcome: nada_agent::Outcome) {
+    fn finish_agent_outcome(
+        &mut self,
+        ctx: &Context,
+        mut outcome: nada_agent::Outcome,
+        panic_generation: u64,
+    ) {
+        let autoplay = panic_generation == self.panic_generation;
         // Plan-only turns can land directly. If a plan travels with audible edits,
         // keep the whole candidate together in the existing A/B preview.
         if let (Some(change), Some(plan)) = (
@@ -1282,8 +1344,8 @@ impl Studio {
                             self.notice("Voorstel weggegooid");
                         }
                     }
-                    "before" => self.hear_change(false),
-                    "after" => self.hear_change(true),
+                    "before" if autoplay => self.hear_change(false),
+                    "after" if autoplay => self.hear_change(true),
                     _ => {}
                 }
             }
@@ -1308,7 +1370,7 @@ impl Studio {
                         }
                         self.pending_change = Some(change);
                         self.keep_conflict = None;
-                        self.hear_change(true);
+                        self.autoplay_change(panic_generation);
                     }
                     Err(err) => {
                         change.discard();
@@ -1329,11 +1391,17 @@ impl Studio {
                 }
                 self.pending_change = Some(change);
                 self.keep_conflict = None;
-                self.hear_change(true);
+                self.autoplay_change(panic_generation);
             }
         }
         if had_actions && !same_turn_keep_conflicted {
-            self.apply_studio_actions_with_origin(ctx, &actions, None, turn_created_pending);
+            self.apply_studio_actions_with_origin(
+                ctx,
+                &actions,
+                None,
+                turn_created_pending,
+                panic_generation,
+            );
         }
     }
 
@@ -1414,7 +1482,13 @@ impl Studio {
         actions: &[nada_agent::StudioAction],
         offline_alt_fx: Option<&str>,
     ) {
-        self.apply_studio_actions_with_origin(ctx, actions, offline_alt_fx, false);
+        self.apply_studio_actions_with_origin(
+            ctx,
+            actions,
+            offline_alt_fx,
+            false,
+            self.panic_generation,
+        );
     }
 
     fn apply_studio_actions_with_origin(
@@ -1423,7 +1497,9 @@ impl Studio {
         actions: &[nada_agent::StudioAction],
         offline_alt_fx: Option<&str>,
         turn_created_pending: bool,
+        panic_generation: u64,
     ) {
+        let autoplay = panic_generation == self.panic_generation;
         // When `new_project`, `undo`, or `redo` appears in the turn, run that worker command FIRST
         // behind an exact `Command::Barrier(tag, ...)` and defer any remaining actions/mutations/drafts
         // onto `pending_post_load_actions` so neither an unrelated in-flight `Import` nor stale `doc`
@@ -1439,7 +1515,14 @@ impl Studio {
                 None
             }
         }) {
-            if kind != "new" && self.doc.is_none() {
+            if kind == "new" {
+                if self.start_requested
+                    || self.project_replacement.is_some()
+                    || self.obsidian.creating
+                {
+                    return;
+                }
+            } else if self.doc.is_none() {
                 return;
             }
             let mut stripped: Vec<nada_agent::StudioAction> = actions.to_vec();
@@ -1465,7 +1548,11 @@ impl Studio {
                 stripped.clear();
             }
             let tag = next_barrier_tag();
-            if has_action_followup || carried_draft.is_some() || discard_stale_preview {
+            if kind == "new"
+                || has_action_followup
+                || carried_draft.is_some()
+                || discard_stale_preview
+            {
                 self.pending_post_load_actions = Some(PostLoadActions {
                     tag,
                     carried_draft,
@@ -1473,21 +1560,24 @@ impl Studio {
                     actions: stripped,
                     alt_fx: offline_alt_fx.map(str::to_owned),
                     expect_reset: kind == "new",
+                    panic_generation,
                 });
             } else {
                 self.pending_post_load_actions = None;
             }
-            if self.pending {
-                self.pending_refreshes += 1;
+            if kind == "new" {
+                self.replace_document(Command::Barrier(tag, Box::new(Command::NewVoid)));
             } else {
-                self.pending = true;
+                if self.pending {
+                    self.pending_refreshes += 1;
+                } else {
+                    self.pending = true;
+                }
+                self.send(Command::Barrier(
+                    tag,
+                    Box::new(Command::Undo(kind == "redo")),
+                ));
             }
-            let inner_cmd = match kind {
-                "new" => Command::NewVoid,
-                "undo" => Command::Undo(false),
-                _ => Command::Undo(true),
-            };
-            self.send(Command::Barrier(tag, Box::new(inner_cmd)));
             return;
         }
         // Accumulate ALL project-mutating actions across the entire turn onto ONE working Project
@@ -1554,8 +1644,8 @@ impl Studio {
                         self.discard_change();
                         self.notice("Voorstel van Agent Nada weggegooid");
                     }
-                    "before" => self.hear_change(false),
-                    "after" => self.hear_change(true),
+                    "before" if autoplay => self.hear_change(false),
+                    "after" if autoplay => self.hear_change(true),
                     _ => {}
                 }
             }
@@ -1771,7 +1861,7 @@ impl Studio {
                             }
                         }
                         if let Some(msg) = summary {
-                            self.hear_change(true);
+                            self.autoplay_change(panic_generation);
                             self.songkits.last_message = Some(msg.clone());
                             self.notice(msg);
                         }
@@ -1820,7 +1910,7 @@ impl Studio {
                         }
                     }
                     if let Some(msg) = summary {
-                        self.hear_change(true);
+                        self.autoplay_change(panic_generation);
                         self.notice(msg);
                     }
                 } else {
@@ -1847,7 +1937,7 @@ impl Studio {
                         }
                     }
                     if updated {
-                        self.hear_change(true);
+                        self.autoplay_change(panic_generation);
                         self.notice("Heel nummer (48 maten + levende volume/filter automation) toegepast op het voorstel");
                     }
                 } else {
@@ -1893,7 +1983,7 @@ impl Studio {
                         updated = true;
                     }
                     if updated {
-                        self.hear_change(true);
+                        self.autoplay_change(panic_generation);
                         self.notice(
                             "Auto-Weave toegepast op het voorstel (STFT Sound + Kadans + Orbits)",
                         );
@@ -1953,7 +2043,7 @@ impl Studio {
                     applied_msg = Some(msg);
                 }
                 if let Some(msg) = applied_msg {
-                    self.hear_change(true);
+                    self.autoplay_change(panic_generation);
                     self.notice(msg);
                 }
             } else {
@@ -1990,14 +2080,14 @@ impl Studio {
                 let text = self
                     .pending_change
                     .as_ref()
-                    .filter(|_| shape.is_none())
+                    .filter(|_| shape.is_none() || turn_created_pending)
                     .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
                 let before = Project::parse(text)?;
                 let mut project = candidate.unwrap_or_else(|| {
-                    if shape.is_none() && self.pending_change.is_some() {
-                        before.clone()
-                    } else {
+                    if text == doc.text {
                         doc.project.clone()
+                    } else {
+                        before.clone()
                     }
                 });
                 if let Some(plan) = room_plan {
@@ -2019,12 +2109,35 @@ impl Studio {
                 }
                 if let Some(raw) = finish {
                     let style = nada_core::master::MasterStyle::parse(raw)?;
-                    master_blocked = !self.run_mastering(ctx, &doc, style, Some(project));
+                    let analysis = MixAnalysis::Finish(style, Box::new(project));
+                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
                     return Ok((None, None));
                 }
                 if mix_breath {
-                    let report = nada_core::mix_breath::apply_mix_breath(&mut project, &doc.dir)?;
-                    summaries.push(report.summary_nl());
+                    let (title, beat) = if room_band.is_some() {
+                        (
+                            "Kamerband",
+                            if self.running {
+                                self.position.beat
+                            } else {
+                                self.cue
+                            },
+                        )
+                    } else if shape.is_some() {
+                        ("Vormgever", 0.)
+                    } else {
+                        ("Klankbalans", 0.)
+                    };
+                    let analysis = MixAnalysis::Balance {
+                        project: Box::new(project),
+                        text: text.to_owned(),
+                        summaries,
+                        master: deferred_master.take(),
+                        title,
+                        beat,
+                    };
+                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
+                    return Ok((None, None));
                 }
                 let summary = (!summaries.is_empty()).then(|| summaries.join(" "));
                 let text = (project != before)
@@ -2053,18 +2166,18 @@ impl Studio {
                             } else {
                                 self.cue
                             };
-                            self.announce_proef_at("Kamerband", summary, beat);
+                            self.announce_proef_at("Kamerband", summary, beat, autoplay);
                         } else {
                             let name = if shape.is_some() {
                                 "Vormgever"
                             } else {
                                 "Klankbalans"
                             };
-                            self.announce_proef(name, summary);
+                            self.announce_proef_at(name, summary, 0., autoplay);
                         }
                     } else {
                         self.keep_conflict = None;
-                        self.hear_change(true);
+                        self.autoplay_change(panic_generation);
                         self.notice("Luister hoe de klankreis je stuk verandert.");
                     }
                 }
@@ -2212,9 +2325,9 @@ impl Studio {
                     self.seek(beat);
                 }
                 DeferredPostOp::Transport(tr) => match tr.as_str() {
-                    "play" => self.play(true),
+                    "play" if autoplay => self.play(true),
                     "stop" => self.play(false),
-                    "toggle" => self.play(!self.running),
+                    "toggle" if autoplay => self.play(!self.running),
                     _ => {}
                 },
                 DeferredPostOp::Record(rec) => {
@@ -2242,7 +2355,8 @@ impl Studio {
             && let Some(style) = deferred_master
             && let Some(doc) = self.doc.clone()
         {
-            master_blocked = !self.run_ai_master(ctx, &doc, style);
+            master_blocked =
+                !self.run_mix_analysis(ctx, &doc, MixAnalysis::Master(style), panic_generation);
         }
 
         if !master_blocked
@@ -2385,6 +2499,7 @@ impl Studio {
         ctx: &Context,
         prompt: &str,
         error: &str,
+        panic_generation: u64,
     ) -> Option<String> {
         let err_low = error.to_ascii_lowercase();
         // Never mask real rate-limit, quota, billing, or 5xx API errors behind offline keywords!
@@ -2491,7 +2606,13 @@ impl Studio {
                 editor: Some("conversation".into()),
                 ..Default::default()
             };
-            self.apply_studio_actions_inner(ctx, std::slice::from_ref(&action), None);
+            self.apply_studio_actions_with_origin(
+                ctx,
+                std::slice::from_ref(&action),
+                None,
+                false,
+                panic_generation,
+            );
             return Some(
                 "Je bent nu in **Studio-modus** met je hele arrangement intact.\n\
                  • Klik op een track en open **Devices** onderaan voor de versterker- en effectknoppen.\n\
@@ -2521,7 +2642,13 @@ impl Studio {
             } else {
                 off_action.metronome = Some(false);
             }
-            self.apply_studio_actions_inner(ctx, std::slice::from_ref(&off_action), None);
+            self.apply_studio_actions_with_origin(
+                ctx,
+                std::slice::from_ref(&off_action),
+                None,
+                false,
+                panic_generation,
+            );
             return Some("DAW-instelling direct bijgewerkt.".into());
         }
         // Never trigger local state mutations on negated sentences when offline.
@@ -2832,7 +2959,13 @@ impl Studio {
         if !matched {
             return None;
         }
-        self.apply_studio_actions_inner(ctx, std::slice::from_ref(&action), offline_alt_fx);
+        self.apply_studio_actions_with_origin(
+            ctx,
+            std::slice::from_ref(&action),
+            offline_alt_fx,
+            false,
+            panic_generation,
+        );
 
         // Build concrete project-aware Dutch tips right from the live arrangement!
         let mut tips = Vec::new();
@@ -2898,17 +3031,19 @@ impl Studio {
         );
     }
 
-    fn announce_proef(&mut self, name: &'static str, summary: String) {
-        self.announce_proef_at(name, summary, 0.);
-    }
-
-    fn announce_proef_at(&mut self, name: &'static str, summary: String, beat: f64) {
+    fn announce_proef_at(
+        &mut self,
+        name: &'static str,
+        summary: String,
+        beat: f64,
+        autoplay: bool,
+    ) {
         let previous = self.guide.proef.as_ref().filter(|proof| {
             self.pending_change
                 .as_ref()
                 .is_some_and(|change| change.proposed_text == proof.text)
         });
-        self.start_proef(
+        self.prepare_proef(
             previous.map_or(beat, |proof| proof.beat),
             previous.and_then(|proof| proof.module.clone()),
             Some(guide::ProefSummary {
@@ -2916,6 +3051,9 @@ impl Studio {
                 text: summary,
             }),
         );
+        if autoplay {
+            self.hear_change(true);
+        }
         self.notice(format!("{name} staat klaar in PROEF."));
     }
 
@@ -3046,6 +3184,7 @@ impl Studio {
             beat,
             module,
             summary,
+            true,
         )
     }
 
@@ -3055,6 +3194,7 @@ impl Studio {
         beat: f64,
         module: Option<nada_agent::GuideModule>,
         summary: Option<guide::ProefSummary>,
+        autoplay: bool,
     ) -> Result<(), String> {
         if self.pending_change.is_some() || self.pending || self.voice_mic.busy() {
             change.discard();
@@ -3069,18 +3209,11 @@ impl Studio {
             return Err("Je stuk is intussen gewijzigd. Probeer opnieuw.".into());
         }
         self.pending_change = Some(change);
-        self.start_proef(beat, module, summary);
-        Ok(())
-    }
-
-    fn start_proef(
-        &mut self,
-        beat: f64,
-        module: Option<nada_agent::GuideModule>,
-        summary: Option<guide::ProefSummary>,
-    ) {
         self.prepare_proef(beat, module, summary);
-        self.hear_change(true);
+        if autoplay {
+            self.hear_change(true);
+        }
+        Ok(())
     }
 
     fn prepare_proef(
@@ -3119,6 +3252,12 @@ impl Studio {
             proof.text = revised.to_owned();
             proof.heard_before = false;
             proof.summary = None;
+        }
+    }
+
+    fn autoplay_change(&mut self, panic_generation: u64) {
+        if panic_generation == self.panic_generation {
+            self.hear_change(true);
         }
     }
 
@@ -3407,6 +3546,23 @@ impl Studio {
         self.finish_project_replacement();
     }
 
+    fn cancel_project_replacement(&mut self) {
+        let Some(command) = self.project_replacement.take() else {
+            return;
+        };
+        if let Command::Barrier(tag, _) = command
+            && self
+                .pending_post_load_actions
+                .as_ref()
+                .is_some_and(|post| post.tag == tag)
+            && let Some(post) = self.pending_post_load_actions.take()
+            && let Some(draft) = post.carried_draft
+        {
+            draft.discard();
+        }
+        self.start_create_failed();
+    }
+
     fn is_recording_any(&self) -> bool {
         self.audio_capture.is_some() || self.take.is_some() || self.voice_mic.busy()
     }
@@ -3424,6 +3580,9 @@ impl Studio {
             && self.replacement_capture_save.is_none()
             && let Some(command) = self.project_replacement.take()
         {
+            if matches!(command, Command::Barrier(..)) {
+                self.pending = true;
+            }
             self.send(command);
         }
     }

@@ -1604,6 +1604,11 @@ doe nog iets dieper onderzoek naar samaveda je kwam te snel met conclusies
 Laat astra dingen oneshotten voortaan. En Sol simpele dingen bouwen en astra nakijken technisch jij nakijken semantisch (of het echt opleeft aan de verwactingen en het niet beter kan) En jij de laatste hand en het ontwerp en de architectuur
 
 
+### 214
+Mensen kunnen de optimale bandbreedte van informatie binnenhalen als iets audiovisueel en met woorden gecombineerd overgebracht word dat is hogeer dan alle andere media in bandbreedte: Hoe kunnen we daarvan gebruik maken in NADA shesha om de interface optimaal een extensie te maken van de human mind en hoe kunnen we optimaal ieder kleine dsp en slimmigheidje ook gebruikt laten worden doordat het duidelijk voor de gebruiker is in een oogopslag wat het doet en waar het voor is en de significantie ervan. Hier mag even echt veel rekenkracht aan besteed worden. Orchestreer zelf wat jij dnekt dat een optimaal resultaat gaat geven bespaar geen compute gebruik alle modellen door elkaar maar verdeel slim onder
+
+
+
 
 ## 1 December 2026
 
@@ -1704,3 +1709,39 @@ Your mission as **Sol 6.2** is to implement ALL remaining verified **P0 & P1** f
 3. Run `cargo test -p nada-core -p nada-app -p nada-cli` (Neon will run `nada-agent` directly outside sandbox too!)
 4. Verify `(! rg "—" crates/nada-app/src crates/nada-core/src/master.rs crates/nada-core/src/mix_breath.rs crates/nada-core/src/arranger.rs crates/nada-core/src/room_band.rs crates/nada-core/src/listening_compass.rs crates/nada-core/src/motif_mirror.rs crates/nada-core/src/human_feel.rs)` and `(! rg -il "lars" crates)` and `git diff --quiet -- songs`!
 5. Capture fresh `1280×760` EGL headless screenshots of the updated key screens into `/tmp/nada-audit-pass1/` (Start, Guide Kompas, Guide Opbouw, Guide Bandstand, Studio Mixer+Fluit rack, Studio Noten `Vorm lijn`, Stillness `Ademritme`, Sneltoetsen Atlas) so Neon and Astra 6.2 can inspect every single pixel!
+
+## 2 December 2026
+
+# Audit Fix Pass 2 · Clean Sweep of All Round 2 P1 Findings
+
+All 4 Round 2 audits reported **ZERO P0 bugs**. Your job as **Sol 6.2** is to cleanly fix the remaining small, verified **P1** findings so Phase A converges 100% before Astra 6.2 one-shots Samaveda and the Tri-Modal Levende Lens!
+
+## Exact P1 List to Fix Cleanly
+1. **`Klankbalans` performance + non-blocking worker (`mix_breath.rs`, `master.rs`, `lib.rs:2026`)**:
+   - In `mix_breath.rs`: load `Assets::load(project, dir)` ONCE and reuse `Engine::with_assets` across per-track and mix passes; in `measure_single_track` call `engine.seek_offline(start.saturating_sub(SAMPLE_RATE as u64))` before `Measurements::analyze_range(&mut engine, start, end)` so late-entering tracks do NOT render from frame 0! (Same in `master.rs` climax window!)
+   - In `lib.rs:2026`: run `apply_mix_breath` on a background worker thread (matching `run_mastering`, carrying `panic_generation`) so `Klankbalans` NEVER freezes the UI thread or blocks `Stilte`/`Esc`!
+2. **`tanpura.rs:461` passive decay margin**:
+   - Tighten passive `decay_s` when `!running` from `0.55` to `0.42` so `dsp_safety` has >6 dB headroom margin.
+3. **`Proef AI Master` PROEF comparison parity (`guide.rs:1920`, `lib.rs:1102, 3210`)**:
+   - Initialize the exact same PROEF comparison state (`heard_before = false`, playback comparison, `panic_generation` check) as `Beluister de eindmix` so `Proef AI Master` cannot save an unheard comparison!
+4. **`Grondtoon` visible pause hint during playback (`guide/instruments.rs:65`, `stillness.rs`, `voice_mic.rs:458`)**:
+   - While transport is playing and the drone monitor requires stopped playback, visibly disable the `Grondtoon` switch with hover/status `"Pauzeer je stuk om de grondtoon te horen"` (both on click and `D` shortcut in Stilte).
+5. **Display-boundary Dutch parity (Astra Round 2 #3, #4, #5)**:
+   - `sound_lab.rs:791, 1190`: use shared `display_nl` labels **`Bamboefluit`**, **`Fluittype`**, **`Open`** and **`Donker`** matching Rack!
+   - `field.rs:359, 903, 919, 957`: label link controls **`Deel klankkleur`**, **`Deel ritme`**, **`Beide richtingen`** and translate the direction tooltip cleanly!
+   - `display_nl.rs:215, 219`: simplify guitar `Rauwheid` and `Meeklinken` Info descriptions (`"Draai verder voor een ruigere klank bij elke aanslag."` and `"Laat de open snaren zacht meeklinken."`, zero `maj7/add9` or `FACGCE` jargon!).
+6. **Recording & State-Machine Guardrails (Sol Round 2)**:
+   - Route Agent Nada `NewVoid` (`lib.rs:1490`) through `replace_document` capture drain so creating a blank project never drops an active take.
+   - Disable track rename in `timeline.rs:2301` while `is_recording_any()` is true.
+   - In `VoiceProposed` (`lib.rs:894`), cancel any queued project replacement so a just-recorded Guide stem stays safely in PROEF instead of getting deleted!
+   - Carry originating `panic_generation` through `VoiceProposed` & Agent Nada PROEF completion (`lib.rs:896, 1332, 3141`) so `Esc` (`Stilte`) prevents stale workers from restarting playback.
+   - In `lib.rs:1993, 2038`, use the incoming draft as the arrangement base for Agent Nada `arrange_shape` turns (so edits in the same turn are preserved), keeping `doc.project` as base for local Vormgever clicks.
+   - In `crates/nada-cli/src/main.rs:1151` (`nada master`), read one exact TOML snapshot and write via `nada_core::commit_if_current(&dir, &original, &text)` so concurrent Studio edits are never overwritten.
+   - In `audio.rs:400`, emit an immediate matching `LiveNote` off with the same `note_id` for one-shot Klanklab pad hits so `LiveMemory` never treats a pad tap as held forever.
+   - In `engine.rs:1317` (`position_notes`), resolve resumed held notes using their preceding attack pitch in `(onset_frame, note_index)` order so seeking into a held note matches `Organism Keys` directional 22-shruti pitch to the cent!
+
+## Verification
+1. Run `cargo fmt --all`
+2. Run `cargo clippy --workspace --all-targets -- -D warnings`
+3. Run `cargo test -p nada-core -p nada-app -p nada-cli`
+4. Verify zero em-dashes, zero forbidden name, `git diff --quiet -- songs`!

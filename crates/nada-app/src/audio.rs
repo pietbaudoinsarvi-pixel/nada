@@ -398,6 +398,7 @@ impl Audio {
                 self.next_note_id += 1;
                 let at = Instant::now();
                 emit(Event::LiveNote(at, pitch, Some(0.8), self.next_note_id));
+                emit(Event::LiveNote(at, pitch, None, self.next_note_id));
             }
             AudioCommand::OrganismKeys(enabled) => {
                 if self.organism != enabled {
@@ -1362,13 +1363,15 @@ notes = "0 66-13.686286c 1 0.8"
                 (plain, None),
                 (organism, Some(0.6)),
                 (organism, None),
-                (pad, Some(0.8))
+                (pad, Some(0.8)),
+                (pad, None),
             ]
         );
         assert_eq!(events[0].3, events[1].3);
         assert_eq!(events[2].3, events[3].3);
         assert_ne!(events[0].3, events[2].3);
         assert!(events[4].3 > events[3].3);
+        assert_eq!((events[4].0, events[4].3), (events[5].0, events[5].3));
     }
 
     #[test]

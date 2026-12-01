@@ -227,7 +227,14 @@ pub enum Command {
     Refresh,
     Barrier(u64, Box<Command>),
     Record(Capture),
-    RecordVoice(Arc<Document>, Box<Project>, VoiceTarget, String, VoiceTake),
+    RecordVoice(
+        Arc<Document>,
+        Box<Project>,
+        VoiceTarget,
+        String,
+        VoiceTake,
+        u64,
+    ),
     SavePreferences(crate::preferences::Preferences),
 }
 
@@ -248,7 +255,7 @@ pub enum Event {
     Sketch(String),
     CraftSound(String),
     VoiceSaved(VoiceTarget, PathBuf, String, Option<VoicePhrase>),
-    VoiceProposed(Box<nada_agent::PendingChange>, String, f64),
+    VoiceProposed(Box<nada_agent::PendingChange>, String, f64, u64),
     Preferences(crate::preferences::Preferences),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
@@ -624,7 +631,7 @@ impl Worker {
                 Ok(())
             }
             Command::Record(capture) => self.record(capture, emit),
-            Command::RecordVoice(base, project, target, name, take) => {
+            Command::RecordVoice(base, project, target, name, take, panic_generation) => {
                 self.active(&base)?;
                 let text = edited_text(&base, &project)?;
                 let path = write_voice(&base.dir, &name, &take)?;
@@ -643,7 +650,12 @@ impl Worker {
                         generated_files: vec![path],
                         wrote_full_project: false,
                     };
-                    emit(Event::VoiceProposed(Box::new(change), name, beat));
+                    emit(Event::VoiceProposed(
+                        Box::new(change),
+                        name,
+                        beat,
+                        panic_generation,
+                    ));
                     return Ok(());
                 }
                 if let Err(error) = nada_core::commit_if_current(&base.dir, &base.text, &text) {

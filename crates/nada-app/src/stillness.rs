@@ -458,7 +458,10 @@ fn draw_stillness_with_info(
             ui.scope_id().with(("stillness", i)),
             Sense::CLICK,
         );
-        if awake {
+        let ground_blocked = action == ToggleGround && scene.playing;
+        if ground_blocked {
+            ghost = ghost.on_hover_text(crate::voice_mic::GROUND_PAUSE_HINT);
+        } else if awake {
             ghost = ghost.on_hover_cursor(CursorIcon::PointingHand);
         }
         let (title, body, tip) = match action {
@@ -474,7 +477,11 @@ fn draw_stillness_with_info(
             ),
             ToggleGround => (
                 "Grondtoon",
-                "Luister naar vier snaren die samen rond de grondtoon ademen.",
+                if ground_blocked {
+                    crate::voice_mic::GROUND_PAUSE_HINT
+                } else {
+                    "Luister naar vier snaren die samen rond de grondtoon ademen."
+                },
                 "D",
             ),
             ToggleBreath => (
@@ -488,10 +495,10 @@ fn draw_stillness_with_info(
         if ghost.clicked() {
             actions.push(action);
         }
-        let lit = ghost.hovered();
+        let lit = ghost.hovered() && !ground_blocked;
         if let Some(selected) = selected {
             ghost.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
+                egui::WidgetInfo::selected(egui::Role::Button, !ground_blocked, selected, title)
             });
             if awake || lit || (action == ToggleGround && selected) {
                 let pill = ghost.rect.shrink2(vec2(0., 4.));
@@ -507,8 +514,8 @@ fn draw_stillness_with_info(
                     9.,
                     selected,
                     lit,
-                    ghost.is_pointer_button_down_on(),
-                    ghost.clicked(),
+                    !ground_blocked && ghost.is_pointer_button_down_on(),
+                    !ground_blocked && ghost.clicked(),
                     glow,
                 );
                 let led = pos2(x + 2., middle + travel);
@@ -524,7 +531,9 @@ fn draw_stillness_with_info(
         write(
             &mut x,
             name,
-            if lit {
+            if ground_blocked {
+                IVORY.gamma_multiply(0.39)
+            } else if lit {
                 MOLTEN
             } else {
                 IVORY.gamma_multiply(0.55)
@@ -794,7 +803,12 @@ impl Studio {
         for action in actions {
             match (action, &track) {
                 (StillnessAction::TogglePlay, _) => self.play(!self.running),
-                (StillnessAction::ToggleGround, _) => self.toggle_grondtoon(),
+                (StillnessAction::ToggleGround, _) => {
+                    if self.running {
+                        self.stillness_state.seen.clear();
+                    }
+                    self.toggle_grondtoon();
+                }
                 (StillnessAction::ToggleBreath, _) => {
                     self.stillness_state.breath_guide = !self.stillness_state.breath_guide;
                 }

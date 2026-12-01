@@ -358,7 +358,11 @@ impl Studio {
                         }
                         self.field.selected_link = Some(0);
                         self.edit(doc, p);
-                        self.notice(format!("{a} en {b} bewegen om elkaar heen en delen kleur en ritme"));
+                        self.notice(format!(
+                            "{} en {} bewegen om elkaar heen en delen klankkleur en ritme",
+                            crate::display_nl::human_label(&a),
+                            crate::display_nl::human_label(&b),
+                        ));
                     }
 
                     // One-click reversible Parallel Universe mutation (preserves notes & tracks)
@@ -891,16 +895,16 @@ impl Studio {
                             strong(
                                 format!(
                                     "{} {} {}",
-                                    link.from,
+                                    crate::display_nl::human_label(&link.from),
                                     if link.bidirectional { "↔" } else { "→" },
-                                    link.to
+                                    crate::display_nl::human_label(&link.to)
                                 ),
                                 12.5,
                             )
                             .color(GOLD),
                         );
                         ui.label(
-                            RichText::new(if narrow_bot { "Sound" } else { "Sound Warp" })
+                            RichText::new("Deel klankkleur")
                                 .size(11.5)
                                 .color(GOLD),
                         );
@@ -916,7 +920,7 @@ impl Studio {
                             },
                         );
                         ui.label(
-                            RichText::new(if narrow_bot { "Cadence" } else { "Cadence Warp" })
+                            RichText::new("Deel ritme")
                                 .size(11.5)
                                 .color(CYAN),
                         );
@@ -954,10 +958,10 @@ impl Studio {
                         }
                         if action(
                             ui,
-                            if narrow_bot { "↔" } else { "↔ Both" },
+                            "Beide richtingen",
                             link.bidirectional,
                         )
-                        .on_hover_text("Fuse timbre & cadence in both directions")
+                        .on_hover_text("Laat beide sporen elkaars klankkleur en ritme beïnvloeden.")
                         .clicked()
                         {
                             let mut p = doc.project.clone();

@@ -1,4 +1,4 @@
-//! **Songkits** — Mixable artist, style & song-craft neural DNA profiles for Nada Shesha.
+//! **Songkits** · Mixable artist, style & song-craft neural DNA profiles for Nada Shesha.
 //!
 //! Each Songkit distills a landmark musical world into 6 modular, pick-and-choose influence layers
 //! built on Nada Shesha's boutique 4x-oversampled Neural Amp rigs, physical-modeled Guitar /
