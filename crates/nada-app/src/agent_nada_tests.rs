@@ -28,6 +28,35 @@ fn type_in(ui: &mut TestUi, id: &str, text: &str) {
     ui.draw(vec![UiEvent::Text(text.to_owned())]);
 }
 
+#[test]
+fn atlas_preserves_question_mark_typing_in_agent_nada() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    type_in(&mut ui, INPUT_ID, "Hoe klinkt dit");
+    assert!(ui.ctx.text_edit_focused());
+
+    let mut events = tap(Key::Questionmark, Modifiers::SHIFT);
+    events.push(UiEvent::Text("?".into()));
+    let frame = ui.draw(events);
+    assert_eq!(ui.studio.agent_nada.input, "Hoe klinkt dit?");
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+
+    ui.draw(tap(Key::F1, Modifiers::NONE));
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Sneltoetsen");
+    ui.draw(vec![UiEvent::Text("Open kaart".into())]);
+    assert_eq!(ui.studio.agent_nada.input, "Hoe klinkt dit?");
+    ui.draw(tap(Key::Escape, Modifiers::NONE));
+    assert!(ui.ctx.text_edit_focused());
+    ui.draw(vec![UiEvent::Text(" En wat hoor ik?".into())]);
+    assert_eq!(
+        ui.studio.agent_nada.input,
+        "Hoe klinkt dit? En wat hoor ik?"
+    );
+}
+
 fn finish((mut request, reply): MockTurn, answer: &str) {
     request
         .conversation

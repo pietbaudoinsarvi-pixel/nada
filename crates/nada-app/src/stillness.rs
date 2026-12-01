@@ -47,6 +47,7 @@ const RINGS: usize = 4;
 pub enum StillnessAction {
     TogglePlay,
     ToggleGround,
+    ToggleBreath,
     CaptureRemainder,
     Exit,
     /// Hear the Chimera at this morph point while the hand is still moving.
@@ -94,6 +95,7 @@ pub struct StillnessState {
     ribbon: VecDeque<[f32; 2]>,
     clock: f64,
     breath_turn: f32,
+    breath_guide: bool,
     ascent: f32,
     awake: f32,
     hint: f32,
@@ -116,6 +118,7 @@ impl Default for StillnessState {
             ribbon: vec![[0.; 2]; RIBBON].into(),
             clock: 0.,
             breath_turn: 0.,
+            breath_guide: false,
             ascent: 0.,
             awake: LINGER,
             hint: 1.,
@@ -238,24 +241,37 @@ fn draw_stillness(
     state: &mut StillnessState,
     scene: &StillnessScene,
 ) -> Vec<StillnessAction> {
-    draw_stillness_with_info(ui, state, scene, &mut None)
+    draw_stillness_with_info(ui, state, scene, &mut None, true)
 }
 
-fn ground_key_pressed(input: &mut egui::InputState) -> bool {
-    let initial = input.events.iter().any(|event| {
-        let egui::Event::Key {
-            key: Key::D,
-            modifiers,
-            pressed: true,
-            repeat: false,
-            ..
-        } = event
-        else {
-            return false;
-        };
-        modifiers.is_none()
-    });
-    input.consume_key(Modifiers::NONE, Key::D) && initial
+fn plain_key_tap(ui: &Ui, key: Key) -> bool {
+    ui.input_mut(|input| {
+        let mut tapped = false;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key: pressed_key,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } if *pressed_key == key && modifiers.is_none() => {
+                tapped |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        tapped
+    })
+}
+
+fn breath_phase(wall_time: f64) -> (f32, &'static str) {
+    let t = wall_time.rem_euclid(10.);
+    let (progress, cue) = if t < 4. {
+        (t / 4., "adem in")
+    } else {
+        ((10. - t) / 6., "laat los")
+    };
+    (0.5 - 0.5 * (PI * progress as f32).cos(), cue)
 }
 
 fn draw_stillness_with_info(
@@ -263,16 +279,18 @@ fn draw_stillness_with_info(
     state: &mut StillnessState,
     scene: &StillnessScene,
     info: &mut Option<crate::info_view::HoverInfo>,
+    keyboard: bool,
 ) -> Vec<StillnessAction> {
     use StillnessAction::*;
     let mut actions = Vec::new();
     let rect = ui.max_rect();
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     state.feed(scene.peak, scene.rms, dt);
-    if !ui.ctx().text_edit_focused() {
-        let ground = ui.input_mut(ground_key_pressed);
-        if ground {
-            actions.push(ToggleGround);
+    if keyboard && !ui.ctx().text_edit_focused() {
+        for (key, action) in [(Key::D, ToggleGround), (Key::B, ToggleBreath)] {
+            if plain_key_tap(ui, key) {
+                actions.push(action);
+            }
         }
         for (key, action) in [
             (Key::Space, TogglePlay),
@@ -287,7 +305,24 @@ fn draw_stillness_with_info(
     }
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0., OBSIDIAN);
-    paint_shesha(&painter, rect, state);
+    let breath = state.breath_guide.then(|| {
+        let (extent, cue) = breath_phase(ui.input(|i| i.time));
+        let span = rect.width().min(rect.height());
+        painter.circle_stroke(
+            rect.center(),
+            span * (0.154 + 0.125 * extent),
+            Stroke::new(0.9, GOLD.gamma_multiply(0.22 + 0.33 * extent)),
+        );
+        painter.text(
+            pos2(rect.center().x, rect.bottom() - BAR - 26.),
+            Align2::CENTER_CENTER,
+            cue,
+            FontId::proportional(14.),
+            GOLD.gamma_multiply(0.35),
+        );
+        extent
+    });
+    paint_shesha(&painter, rect, state, breath);
 
     // Without keyboard focus, so Tab and Space stay ours. Keep the bottom hint
     // strip strictly outside the hand interaction rect so clicking buttons never
@@ -371,21 +406,30 @@ fn draw_stillness_with_info(
             if scene.playing { "Pauze" } else { "Speel" },
             "Spatie",
             TogglePlay,
+            None,
         ),
-        ("Bewaar naklank", "R", CaptureRemainder),
-        ("Grondtoon", "D", ToggleGround),
-        ("Terug", "Tab", Exit),
+        ("Bewaar naklank", "R", CaptureRemainder, None),
+        ("Grondtoon", "D", ToggleGround, Some(scene.ground)),
+        ("Ademritme", "B", ToggleBreath, Some(state.breath_guide)),
+        ("Terug", "Tab", Exit, None),
     ]
-    .map(|(name, key, action)| (ink(name.into(), 13.), ink(key.into(), 11.), action));
+    .map(|(name, key, action, selected)| {
+        (
+            ink(name.into(), 13.),
+            ink(key.into(), 11.),
+            action,
+            selected,
+        )
+    });
     let (gap, key_gap) = (30., 7.);
     let width = about.size().x
         + ghosts
             .iter()
-            .map(|(name, key, action)| {
+            .map(|(name, key, _, selected)| {
                 gap + name.size().x
                     + key_gap
                     + key.size().x
-                    + if *action == ToggleGround { 13. } else { 0. }
+                    + if selected.is_some() { 13. } else { 0. }
             })
             .sum::<f32>();
     let middle = rect.bottom() - 32.;
@@ -400,11 +444,10 @@ fn draw_stillness_with_info(
         *x += size.x;
     };
     write(&mut x, about, IVORY.gamma_multiply(0.7));
-    for (i, (name, key, action)) in ghosts.into_iter().enumerate() {
+    for (i, (name, key, action, selected)) in ghosts.into_iter().enumerate() {
         x += gap;
-        let is_ground = action == ToggleGround;
         let size = vec2(
-            name.size().x + key_gap + key.size().x + if is_ground { 13. } else { 0. },
+            name.size().x + key_gap + key.size().x + if selected.is_some() { 13. } else { 0. },
             30.,
         );
         let mut ghost = ui.interact(
@@ -431,6 +474,11 @@ fn draw_stillness_with_info(
                 "Luister naar vier snaren die samen rond de grondtoon ademen.",
                 "D",
             ),
+            ToggleBreath => (
+                "Ademritme",
+                "Adem vier tellen in en laat zes tellen los met de gouden ring.",
+                "B",
+            ),
             _ => ("Terug", "Keer terug naar de weergave van je stuk.", "Tab"),
         };
         crate::info_view::HoverInfo::record(info, &ghost, title, body, Some(tip));
@@ -438,13 +486,13 @@ fn draw_stillness_with_info(
             actions.push(action);
         }
         let lit = ghost.hovered();
-        if is_ground {
+        if let Some(selected) = selected {
             ghost.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, scene.ground, "Grondtoon")
+                egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
             });
-            if awake || lit || scene.ground {
+            if awake || lit || (action == ToggleGround && selected) {
                 let pill = ghost.rect.shrink2(vec2(0., 4.));
-                let glow = if scene.ground {
+                let glow = if selected {
                     crate::theme::GOLD
                 } else {
                     crate::theme::MUTED
@@ -454,7 +502,7 @@ fn draw_stillness_with_info(
                     pill,
                     ghost.id,
                     9.,
-                    scene.ground,
+                    selected,
                     lit,
                     ghost.is_pointer_button_down_on(),
                     ghost.clicked(),
@@ -464,7 +512,7 @@ fn draw_stillness_with_info(
                 painter.circle_filled(
                     led,
                     4.4,
-                    glow.gamma_multiply(if scene.ground { 0.24 } else { 0.10 }),
+                    glow.gamma_multiply(if selected { 0.24 } else { 0.10 }),
                 );
                 painter.circle_filled(led, 2.1, glow);
             }
@@ -501,11 +549,11 @@ fn draw_stillness_with_info(
 }
 
 /// The rings, the serpent wave and the halo. In silence only a breath of them stays.
-fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState) {
+fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState, breath: Option<f32>) {
     let center = rect.center();
     let span = rect.width().min(rect.height());
     let energy = (state.energy[0] + state.energy[1]) / 2.;
-    let breath = 0.5 + 0.5 * (TAU * state.breath_turn).sin();
+    let breath = breath.unwrap_or_else(|| 0.5 + 0.5 * (TAU * state.breath_turn).sin());
     let chaos = state.chaos_pull;
     let stillness_breath = state.pause_depth;
     // The rings open sideways with stereo energy and widen when the music pauses.
@@ -735,6 +783,7 @@ impl Studio {
                     &mut self.stillness_state,
                     &scene,
                     &mut self.hover_info,
+                    !self.shortcuts_open,
                 )
             })
             .inner;
@@ -742,6 +791,9 @@ impl Studio {
             match (action, &track) {
                 (StillnessAction::TogglePlay, _) => self.play(!self.running),
                 (StillnessAction::ToggleGround, _) => self.toggle_grondtoon(),
+                (StillnessAction::ToggleBreath, _) => {
+                    self.stillness_state.breath_guide = !self.stillness_state.breath_guide;
+                }
                 (StillnessAction::CaptureRemainder, _) => {
                     self.audio(AudioCommand::CaptureRemainder(4.0));
                 }
@@ -770,6 +822,7 @@ impl Studio {
         if self.stillness {
             // The computer keyboard still plays the selected instrument.
             self.shortcuts(&ctx);
+            // Keep the wave and optional breath cue moving between input events.
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         Some(ear_bar.response.rect.top())
@@ -933,6 +986,21 @@ mod tests {
         assert_eq!(clock(14.2), "0:14.20");
         assert_eq!(clock(119.999), "1:59.99");
         assert_eq!(clock(-1.), "0:00.00");
+    }
+
+    #[test]
+    fn breath_phase_has_smooth_turns_and_a_ten_second_period() {
+        assert_eq!(breath_phase(0.), (0., "adem in"));
+        assert_eq!(breath_phase(4.), (1., "laat los"));
+        assert_eq!(breath_phase(12.), breath_phase(2.));
+        for time in [2., 7.] {
+            assert!((breath_phase(time).0 - 0.5).abs() < 1e-6);
+        }
+        for (turn, extent) in [(0., 0.), (4., 1.), (10., 0.)] {
+            for step in [-0.01, 0.01] {
+                assert!((breath_phase(turn + step).0 - extent).abs() < 0.00002);
+            }
+        }
     }
 
     #[test]

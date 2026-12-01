@@ -440,6 +440,16 @@ pub fn paint_tactile_keycap(
     press * 2.
 }
 
+pub(crate) fn keycap_legend(ui: &mut Ui, key: &str) {
+    let legend =
+        ui.painter()
+            .layout_no_wrap(key.to_owned(), FontId::new(11.5, bold_family()), BONE);
+    let (id, rect) = ui.allocate_space(vec2((legend.size().x + 16.).max(31.), 21.));
+    paint_tactile_keycap(ui, rect, id, 4., false, false, false, false, STEEL_SPECULAR);
+    ui.painter()
+        .galley(rect.center() - legend.size() * 0.5, legend, BONE);
+}
+
 /// An egui atom layout keeps tab focus, accessibility and stable hit targets as the face moves.
 pub(crate) struct Keycap<'a> {
     layout: egui::WidgetAtom<'a>,

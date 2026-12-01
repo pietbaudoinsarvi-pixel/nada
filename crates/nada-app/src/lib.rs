@@ -309,6 +309,8 @@ struct Studio {
     songkits: songkits_ui::SongKitsState,
     stillness: bool,
     stillness_state: stillness::StillnessState,
+    shortcuts_open: bool,
+    shortcuts_focus: Option<egui::Id>,
     meters: mixer::MixerMeterState,
     meter_clock: Instant,
     pending_change: Option<Box<PendingChange>>,
@@ -442,6 +444,8 @@ impl Studio {
             songkits: songkits_ui::SongKitsState::default(),
             stillness: false,
             stillness_state: stillness::StillnessState::default(),
+            shortcuts_open: false,
+            shortcuts_focus: None,
             meters: mixer::MixerMeterState::default(),
             meter_clock: Instant::now(),
             pending_change: None,
@@ -3893,7 +3897,8 @@ impl Studio {
     }
 
     fn workspace_keys(&self, ctx: &Context) -> bool {
-        !self.text_owned_keys
+        !self.shortcuts_open
+            && !self.text_owned_keys
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
             && !self.settings
@@ -4376,13 +4381,23 @@ fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.atlas_shortcuts(&ctx);
+        self.studio_ui(ui);
+        self.shortcuts_overlay(&ctx);
+    }
+}
+
+impl Studio {
+    fn studio_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
         self.hover_info = None;
         self.poll(&ctx);
         self.voice_mic_tick(&ctx);
         self.finish_return_to_start(&ctx);
         self.paint_tick(&ctx);
-        self.info_shortcut(&ctx);
-        self.agent_shortcut(&ctx);
+        if !self.shortcuts_open {
+            self.agent_shortcut(&ctx);
+        }
         self.settle_light(&ctx);
         self.advance_count(&ctx);
         self.text_owned_keys = ctx.text_edit_focused();
@@ -4392,7 +4407,7 @@ impl eframe::App for Studio {
         } else if self.agent_nada.open && nada_agent::agy_is_warming() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let library_keys = !self.stillness && self.library_keyboard(&ctx);
+        let library_keys = !self.shortcuts_open && !self.stillness && self.library_keyboard(&ctx);
         if !self.stillness && self.editor_keys(&ctx) {
             // Consume Space before egui can also activate the focused preview button.
             if self.running

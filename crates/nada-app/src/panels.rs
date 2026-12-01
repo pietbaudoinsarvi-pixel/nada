@@ -305,6 +305,228 @@ impl Studio {
         }
     }
 
+    pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            let info = glyphs::button(ui, Mark::Info, "Info", self.info_view, 0.0);
+            if info.clicked() {
+                self.toggle_info_view();
+            }
+            self.note_hover(
+                &info,
+                "Info View",
+                "Lees wat een bediening muzikaal doet terwijl je die aanwijst.",
+                None,
+            );
+            let atlas = ui.add(Keycap::new("?").small().min_size(vec2(24., 18.)));
+            if atlas.clicked() {
+                self.set_shortcuts_open(ui.ctx(), !self.shortcuts_open);
+            }
+            self.note_hover(
+                &atlas,
+                "Sneltoetsen (?)",
+                "Toont alle speel- en studio-sneltoetsen op één rustige kaart.",
+                None,
+            );
+            if !self.info_view {
+                atlas.on_hover_text("Sneltoetsen (?)");
+            }
+            if !self.on_start() && self.main_mode != MainMode::Guide {
+                ui.separator();
+                let activity = if self.agent_nada.busy() {
+                    crate::agent_nada::agent_pulse(ui.ctx())
+                } else {
+                    0.
+                };
+                let agent = glyphs::button(
+                    ui,
+                    Mark::AgentNada,
+                    "Agent Nada",
+                    self.agent_drawer_visible() || self.agent_nada.busy(),
+                    activity,
+                );
+                self.note_hover(
+                    &agent,
+                    "Agent Nada",
+                    "Vraag om advies of laat een bewerkbaar voorstel maken.",
+                    Some("Ctrl+L"),
+                );
+                if agent.clicked() {
+                    self.toggle_agent_nada(ui.ctx());
+                }
+            }
+            self.voice_stop_button(ui);
+            let status = self.status.lines().next().unwrap_or_default();
+            if !status.is_empty() {
+                ui.separator();
+                ui.label(
+                    RichText::new(status)
+                        .color(if self.fault { GOLD } else { FAINT })
+                        .size(11.),
+                )
+                .on_hover_text(&self.status);
+            }
+            if self.pending {
+                ui.label(small("Opslaan…"));
+            }
+        });
+    }
+
+    pub(super) fn atlas_shortcuts(&mut self, ctx: &Context) {
+        // egui 0.37 names its keyboard ownership query egui_wants_keyboard_input.
+        let accept_question = !ctx.egui_wants_keyboard_input();
+        let (mut close, mut toggle) = (false, false);
+        ctx.input_mut(|input| {
+            let question_key = input.key_pressed(Key::Questionmark);
+            input.events.retain(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    ..
+                } => match key {
+                    Key::Escape => {
+                        close |= self.shortcuts_open;
+                        // Holding the Atlas exit key must not reach the audio panic on the next frame.
+                        !self.shortcuts_open && !repeat
+                    }
+                    Key::F1 => {
+                        toggle |= !repeat;
+                        false
+                    }
+                    Key::Questionmark if accept_question => {
+                        toggle |= !repeat;
+                        false
+                    }
+                    _ => true,
+                },
+                egui::Event::Text(text) if accept_question && text == "?" => {
+                    toggle |= !question_key;
+                    false
+                }
+                _ => true,
+            });
+        });
+        if close {
+            self.set_shortcuts_open(ctx, false);
+        } else if toggle {
+            self.set_shortcuts_open(ctx, !self.shortcuts_open);
+        }
+    }
+
+    fn set_shortcuts_open(&mut self, ctx: &Context, open: bool) {
+        self.shortcuts_open = open;
+        if open {
+            ctx.memory_mut(|memory| {
+                if let Some(focus) = memory.focused() {
+                    self.shortcuts_focus.get_or_insert(focus);
+                    memory.surrender_focus(focus);
+                }
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn shortcuts_overlay(&mut self, ctx: &Context) {
+        if !self.shortcuts_open {
+            if let Some(focus) = self.shortcuts_focus.take() {
+                // The previous modal layer still blocks widgets during this frame's workspace draw.
+                ctx.memory_mut(|memory| memory.request_focus(focus));
+            }
+            return;
+        }
+        if ctx.output(|output| output.cursor_icon == egui::CursorIcon::None) {
+            ctx.set_cursor_icon(egui::CursorIcon::Default);
+        }
+        const GROUPS: [(&str, &[(&str, &str)]); 4] = [
+            (
+                "Spelen & luisteren",
+                &[
+                    ("Spatie", "Speel of pauzeer"),
+                    ("Esc", "Direct stil"),
+                    ("1–6", "Speel klankpads (Klanklab)"),
+                    ("Ctrl+L", "Open of sluit Agent Nada"),
+                ],
+            ),
+            (
+                "Vastleggen",
+                &[
+                    ("Shift+R", "Bewaar laatste spel"),
+                    ("H", "Houd vast en laat los (Kweek)"),
+                    ("T", "Tik je ritme mee"),
+                ],
+            ),
+            (
+                "Ruimte & stilte",
+                &[
+                    ("Tab", "Stilte-modus aan of uit"),
+                    ("D", "Grondtoon aan of uit (in Stilte)"),
+                    ("B", "Ademritme aan of uit (in Stilte)"),
+                ],
+            ),
+            (
+                "Verfijnen",
+                &[
+                    ("Shift+klik", "Overschrijf Moment (A B C D)"),
+                    ("Alt+sleep", "Buig noot fijn (Noten)"),
+                    ("Ctrl+Z", "Ongedaan maken"),
+                    ("Ctrl+Shift+Z", "Opnieuw"),
+                ],
+            ),
+        ];
+        let face = cockpit_frame(false)
+            .corner_radius(12)
+            .inner_margin(22)
+            .shadow(egui::Shadow {
+                offset: [0, 9],
+                blur: 30,
+                spread: 5,
+                color: Color32::from_black_alpha(170),
+            });
+        let atlas = egui::Modal::new(Id::unique("shortcuts_atlas"))
+            .backdrop_color(OBSIDIAN.gamma_multiply(0.82))
+            .frame(Frame::new())
+            .show(ctx, |ui| {
+                let panel = brushed_frame(ui, face, 0.76, false, |ui| {
+                    ui.set_width(724.);
+                    ui.spacing_mut().item_spacing = vec2(14., 12.);
+                    let mut close = false;
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.heading(strong("Sneltoetsen", 27.).color(BONE));
+                            ui.label(
+                                RichText::new("Alle fysieke grepen van Nada Shesha op één kaart")
+                                    .size(14.)
+                                    .color(MUTED),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                            close = ui.keycap("Sluiten (Esc)").clicked();
+                        });
+                    });
+                    ui.columns(2, |columns| {
+                        for (column, groups) in columns.iter_mut().zip([[0, 2], [1, 3]]) {
+                            for index in groups {
+                                let (title, rows) = GROUPS[index];
+                                shortcut_group(column, title, rows);
+                            }
+                        }
+                    });
+                    close
+                });
+                let top = panel.response.rect.top() + 3.;
+                let center = panel.response.rect.center().x;
+                ui.painter().line_segment(
+                    [pos2(center - 75., top), pos2(center + 75., top)],
+                    Stroke::new(1., NEON.gamma_multiply(0.64)),
+                );
+                panel.inner
+            });
+        if atlas.inner || atlas.backdrop_response.clicked() {
+            self.set_shortcuts_open(ctx, false);
+        }
+    }
+
     pub(crate) fn main_navigation(&mut self, ui: &mut Ui) {
         use crate::MainMode;
         ui.horizontal_centered(|ui| {
@@ -2509,6 +2731,27 @@ impl Studio {
             }
         }
     }
+}
+
+fn shortcut_group(ui: &mut Ui, title: &str, rows: &[(&str, &str)]) {
+    let frame = cockpit_frame(false)
+        .fill(INK)
+        .inner_margin(egui::Margin::symmetric(13, 10));
+    brushed_frame(ui, frame, 0.53, false, |ui| {
+        ui.set_min_size(vec2(ui.available_width(), 148.));
+        ui.spacing_mut().item_spacing = vec2(11., 6.);
+        ui.heading(strong(title, 15.).color(BONE));
+        let key_slot = vec2(82., 22.);
+        for &(key, meaning) in rows {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(key_slot, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_size(key_slot);
+                    keycap_legend(ui, key);
+                });
+                ui.label(RichText::new(meaning).size(13.5).color(MUTED));
+            });
+        }
+    });
 }
 
 fn device_select(

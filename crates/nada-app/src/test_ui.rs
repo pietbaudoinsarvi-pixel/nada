@@ -58,10 +58,15 @@ impl TestUi {
     }
 
     pub fn draw(&mut self, events: Vec<UiEvent>) -> FullOutput {
+        self.draw_at(events, None)
+    }
+
+    fn draw_at(&mut self, events: Vec<UiEvent>, time: Option<f64>) -> FullOutput {
         let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
+                time,
                 ..Default::default()
             },
             |ui| eframe::App::ui(&mut self.studio, ui, &mut self.frame),
@@ -106,6 +111,131 @@ impl TestUi {
         }
         frame
     }
+}
+
+fn key_event(key: Key, pressed: bool) -> UiEvent {
+    UiEvent::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn atlas_keycap_and_f1_open_and_escape_keeps_the_music_playing() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.agent_nada.open = false;
+    ui.studio.play(true);
+    let frame = ui.draw(vec![]);
+    let info = text_rect(&frame, "Info");
+    let atlas = text_rect(&frame, "?");
+    assert!(atlas.left() > info.right() && atlas.center().y > 732.);
+    ui.click(atlas.center());
+    let frame = ui.draw(vec![]);
+    let title = text_rect(&frame, "Sneltoetsen");
+    assert!(title.top() > 0. && title.bottom() < 380.);
+    let close = text_rect(&frame, "Sluiten (Esc)");
+    assert!(close.left() > 640. && close.y_range().intersects(title.y_range()));
+    let [play, capture, space, refine] = [
+        "Spelen & luisteren",
+        "Vastleggen",
+        "Ruimte & stilte",
+        "Verfijnen",
+    ]
+    .map(|group| text_rect(&frame, group));
+    assert!(play.right() < capture.left() && space.right() < refine.left());
+    assert!((play.top() - capture.top()).abs() < 2. && (space.top() - refine.top()).abs() < 2.);
+    assert!(play.bottom() < space.top());
+    let first = text_rect(&frame, "Speel of pauzeer");
+    let last = text_rect(&frame, "Open of sluit Agent Nada");
+    assert!((first.left() - last.left()).abs() < 2.);
+
+    ui.audio.try_iter().for_each(drop);
+    for pressed in [true, true, false] {
+        let frame = ui.draw(vec![key_event(Key::Escape, pressed)]);
+        assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+        assert!(ui.studio.running);
+    }
+    assert!(
+        !ui.audio
+            .try_iter()
+            .any(|command| matches!(command, AudioCommand::Panic | AudioCommand::Play(false)))
+    );
+
+    let info_view = ui.studio.info_view;
+    ui.draw(vec![key_event(Key::F1, true)]);
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Sneltoetsen");
+    assert_eq!(ui.studio.info_view, info_view);
+    ui.draw(vec![key_event(Key::F1, false)]);
+    let frame = ui.draw(vec![key_event(Key::F1, true)]);
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+
+    ui.draw(vec![key_event(Key::F1, false)]);
+    ui.draw(vec![key_event(Key::F1, true)]);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Sluiten (Esc)").center());
+    assert!(!ui.studio.shortcuts_open);
+}
+
+#[test]
+fn atlas_question_mark_accepts_key_and_text_once() {
+    let mut ui = TestUi::new();
+    let question = || UiEvent::Text("?".into());
+    ui.draw(vec![question()]);
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Sneltoetsen");
+    let frame = ui.draw(vec![key_event(Key::Questionmark, true), question()]);
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+    let frame = ui.draw(vec![key_event(Key::Questionmark, true), question()]);
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+}
+
+#[test]
+fn stillness_ademritme_toggles_by_key_and_pill_and_follows_wall_time() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.agent_nada.open = false;
+    ui.studio.enter_stillness();
+    let frame = ui.draw_at(vec![], Some(1.));
+    let ground = text_rect(&frame, "Grondtoon");
+    let breath = text_rect(&frame, "Ademritme");
+    assert!(ground.right() < breath.left() && ground.y_range().intersects(breath.y_range()));
+    assert!(text_rects(&frame, "adem in").is_empty());
+
+    ui.draw_at(vec![key_event(Key::B, true)], Some(1.9));
+    let frame = ui.draw_at(vec![], Some(2.));
+    let inhale = text_rect(&frame, "adem in");
+    assert!((inhale.center().x - 640.).abs() < 2. && inhale.bottom() < breath.top());
+    assert!(text_rects(&frame, "laat los").is_empty());
+    let frame = ui.draw_at(vec![key_event(Key::B, true)], Some(7.));
+    text_rect(&frame, "laat los");
+    assert!(text_rects(&frame, "adem in").is_empty());
+
+    ui.draw(vec![key_event(Key::B, false)]);
+    ui.draw(vec![key_event(Key::F1, true)]);
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Sneltoetsen");
+    let frame = ui.draw(vec![key_event(Key::Escape, true)]);
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
+    assert!(ui.studio.stillness);
+    text_rect(&frame, "laat los");
+
+    ui.click(breath.center());
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "laat los").is_empty());
+    ui.click(breath.center());
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "laat los");
+    ui.draw(vec![key_event(Key::B, true)]);
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "laat los").is_empty());
+    assert!(ui.studio.stillness);
 }
 
 fn moment_test_studio() -> (TestUi, project_io::Worker, PathBuf) {

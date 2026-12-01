@@ -48,23 +48,6 @@ fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Op
     })
 }
 
-fn info_shortcut(ctx: &Context) -> bool {
-    ctx.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    key: Key::F1,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                    ..
-                }
-            )
-        })
-    })
-}
-
 impl Studio {
     pub(crate) fn note_hover(
         &mut self,
@@ -78,70 +61,10 @@ impl Studio {
         }
     }
 
-    pub(crate) fn info_shortcut(&mut self, ctx: &Context) {
-        if info_shortcut(ctx) {
-            self.toggle_info_view();
-        }
-    }
-
-    fn toggle_info_view(&mut self) {
+    pub(super) fn toggle_info_view(&mut self) {
         self.info_view = !self.info_view;
         self.prefs.info_view = self.info_view;
         self.send(Command::SavePreferences(self.prefs.clone()));
-    }
-
-    pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            use crate::glyphs::{self, Glyph};
-            let info = glyphs::button(ui, Glyph::Info, "Info", self.info_view, 0.0);
-            if info.clicked() {
-                self.toggle_info_view();
-            }
-            self.note_hover(
-                &info,
-                "Info View",
-                "Lees wat een bediening muzikaal doet terwijl je die aanwijst.",
-                Some("F1"),
-            );
-            if !self.on_start() && self.main_mode != MainMode::Guide {
-                ui.separator();
-                let activity = if self.agent_nada.busy() {
-                    crate::agent_nada::agent_pulse(ui.ctx())
-                } else {
-                    0.
-                };
-                let agent = glyphs::button(
-                    ui,
-                    Glyph::AgentNada,
-                    "Agent Nada",
-                    self.agent_drawer_visible() || self.agent_nada.busy(),
-                    activity,
-                );
-                self.note_hover(
-                    &agent,
-                    "Agent Nada",
-                    "Vraag om advies of laat een bewerkbaar voorstel maken.",
-                    Some("Ctrl+L"),
-                );
-                if agent.clicked() {
-                    self.toggle_agent_nada(ui.ctx());
-                }
-            }
-            self.voice_stop_button(ui);
-            let status = self.status.lines().next().unwrap_or_default();
-            if !status.is_empty() {
-                ui.separator();
-                ui.label(
-                    RichText::new(status)
-                        .color(if self.fault { GOLD } else { FAINT })
-                        .size(11.),
-                )
-                .on_hover_text(&self.status);
-            }
-            if self.pending {
-                ui.label(small("Opslaan…"));
-            }
-        });
     }
 
     pub(crate) fn show_info_view(
@@ -420,33 +343,13 @@ mod tests {
     }
 
     #[test]
-    fn f1_toggles_on_press_and_preferences_round_trip() {
-        let ctx = Context::default();
-        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
-        assert!(prefs.info_view);
-        for repeat in [false, true] {
-            ctx.run_ui(
-                RawInput {
-                    events: vec![Event::Key {
-                        key: Key::F1,
-                        physical_key: None,
-                        pressed: true,
-                        repeat,
-                        modifiers: Modifiers::NONE,
-                    }],
-                    ..Default::default()
-                },
-                |_| {
-                    if info_shortcut(&ctx) {
-                        prefs.info_view = !prefs.info_view;
-                    }
-                },
-            )
-            .textures_delta
-            .clear();
-        }
-        prefs.organism_keys = true;
-        let saved = serde_json::to_string(&prefs).unwrap();
+    fn info_button_toggles_and_preferences_round_trip() {
+        let mut ui = TestUi::new();
+        assert!(ui.studio.info_view);
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, "Info").center());
+        ui.studio.prefs.organism_keys = true;
+        let saved = serde_json::to_string(&ui.studio.prefs).unwrap();
         let loaded: Preferences = serde_json::from_str(&saved).unwrap();
         assert!(!loaded.info_view);
         assert!(loaded.organism_keys);
