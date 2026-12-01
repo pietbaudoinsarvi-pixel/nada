@@ -130,6 +130,22 @@ impl SongKitId {
     }
 }
 
+impl serde::Serialize for SongKitId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.slug())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SongKitId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let slug = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::ALL
+            .into_iter()
+            .find(|kit| kit.slug() == slug)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown Songkit slug {slug:?}")))
+    }
+}
+
 /// A kit's timing and space between two performers. Gaps are (start, end)
 /// pairs in quarter-note beats relative to the speaker's original entrance.
 #[derive(Clone, Debug, PartialEq)]

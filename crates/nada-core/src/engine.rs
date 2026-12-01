@@ -909,6 +909,72 @@ impl PartialEq for AudioClip {
 }
 
 impl AudioClip {
+    fn prepare(
+        c: &crate::project::AudioClip,
+        assets: &Assets,
+        id: usize,
+        source_tempo: Option<f64>,
+        tempo: f64,
+        alive: f32,
+        seed: u64,
+    ) -> Result<Self, String> {
+        let start = frame_at(c.start_beats, tempo);
+        let stretch = if c.tempo_fit {
+            source_tempo.unwrap() / tempo
+        } else {
+            1.
+        };
+        let source_offset = (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize;
+        let raw_end = frame_at(c.start_beats + c.length_beats, tempo);
+        // For non-looping, forward clips, slice only the needed source window
+        // (plus safety margin) so long WAV files aren't stretched in full.
+        let max_source_frames = if !c.loop_on && !c.reverse {
+            let out_frames = raw_end.saturating_sub(start) as f64;
+            Some((out_frames / stretch).ceil() as usize + 2048)
+        } else {
+            None
+        };
+        let (wave, offset) = assets.region_window(
+            id,
+            source_offset,
+            max_source_frames,
+            stretch,
+            c.transpose_semitones,
+        )?;
+        let mut end = raw_end;
+        if !c.loop_on {
+            end = end.min(start.saturating_add((wave.len() - offset) as u64));
+        }
+        let repeat = c.loop_on.then(|| {
+            let exact_start = c.start_beats * (60. * f64::from(SAMPLE_RATE) / tempo);
+            let period = if c.tempo_fit {
+                // The fitted buffer is rounded once. Schedule each lap from
+                // the unrounded length in beats of the original source region.
+                ((assets.samples[id].len() - source_offset) as f64 * stretch).max(1.)
+            } else {
+                (wave.len() - offset) as f64
+            };
+            (exact_start, period)
+        });
+        Ok(Self {
+            start,
+            end,
+            repeat,
+            wave,
+            offset,
+            reverse: c.reverse,
+            gain: amplitude(c.gain_db) as f32,
+            fade_in: (c.fade_in_ms * 48.)
+                .round()
+                .max(f64::from(c.fade_in_ms > 0.)),
+            fade_out: (c.fade_out_ms * 48.)
+                .round()
+                .max(f64::from(c.fade_out_ms > 0.)),
+            alive,
+            seed,
+        })
+    }
+
     fn sample(&self, pos: u64) -> Frame {
         let len = (self.wave.len() - self.offset) as u64;
         let mut start = self.start;
@@ -962,6 +1028,39 @@ impl AudioClip {
             finite_f32(r * breath_gain * (1.0 + pan).min(1.0)),
         ]
     }
+}
+
+/// Extract the authored clip signal before track gain, routing, and effects.
+pub(crate) fn audio_cut(
+    project: &Project,
+    assets: &Assets,
+    track: &str,
+    index: usize,
+    region: (f64, f64),
+) -> Result<impl Iterator<Item = Frame>, String> {
+    let Clip::Audio(clip) = &project.tracks[track].clips[index] else {
+        unreachable!("only audio clips are rendered to a new source");
+    };
+    let id = project
+        .sounds
+        .keys()
+        .position(|name| name == &clip.sound)
+        .unwrap();
+    let prepared = AudioClip::prepare(
+        clip,
+        assets,
+        id,
+        project.sounds[&clip.sound].source_tempo_bpm,
+        project.tempo_bpm,
+        project.alive as f32,
+        alive::seed(track, index, 0),
+    )?;
+    let start = frame_at(region.0, project.tempo_bpm);
+    let end = frame_at(region.1, project.tempo_bpm);
+    if end - start > u64::from((u32::MAX - 64) / 8) {
+        return Err("The cut audio exceeds the size of one WAV file".into());
+    }
+    Ok((start..end).map(move |pos| prepared.sample(pos)))
 }
 
 #[derive(PartialEq)]
@@ -1050,64 +1149,18 @@ impl Source {
                     if assets.media_error(&c.sound).is_some() {
                         continue;
                     }
-                    let start = frame_at(c.start_beats, tempo);
-                    let id = routing.sounds[&c.sound];
-                    let stretch = if c.tempo_fit {
-                        routing.project.sounds[&c.sound].source_tempo_bpm.unwrap() / tempo
-                    } else {
-                        1.
-                    };
-                    let source_offset = (c.offset_s * f64::from(SAMPLE_RATE)).round() as usize;
-                    let raw_end = frame_at(c.start_beats + c.length_beats, tempo);
-                    // For non-looping, forward clips, slice only the needed source window
-                    // (plus safety margin) so long WAV files aren't stretched in full.
-                    let max_source_frames = if !c.loop_on && !c.reverse {
-                        let out_frames = raw_end.saturating_sub(start) as f64;
-                        Some((out_frames / stretch).ceil() as usize + 2048)
-                    } else {
-                        None
-                    };
-                    let (wave, offset) = assets
-                        .region_window(
-                            id,
-                            source_offset,
-                            max_source_frames,
-                            stretch,
-                            c.transpose_semitones,
+                    audio.push(
+                        AudioClip::prepare(
+                            c,
+                            assets,
+                            routing.sounds[&c.sound],
+                            routing.project.sounds[&c.sound].source_tempo_bpm,
+                            tempo,
+                            alive as f32,
+                            alive::seed(name, index, 0),
                         )
-                        .map_err(|e| format!("clips[{index}]: {e}"))?;
-                    let mut end = raw_end;
-                    if !c.loop_on {
-                        end = end.min(start.saturating_add((wave.len() - offset) as u64));
-                    }
-                    let repeat = c.loop_on.then(|| {
-                        let exact_start = c.start_beats * (60. * f64::from(SAMPLE_RATE) / tempo);
-                        let period = if c.tempo_fit {
-                            // The fitted buffer is rounded once. Schedule each lap from
-                            // the unrounded length in beats of the original source region.
-                            ((assets.samples[id].len() - source_offset) as f64 * stretch).max(1.)
-                        } else {
-                            (wave.len() - offset) as f64
-                        };
-                        (exact_start, period)
-                    });
-                    audio.push(AudioClip {
-                        start,
-                        end,
-                        repeat,
-                        wave,
-                        offset,
-                        reverse: c.reverse,
-                        gain: amplitude(c.gain_db) as f32,
-                        fade_in: (c.fade_in_ms * 48.)
-                            .round()
-                            .max(f64::from(c.fade_in_ms > 0.)),
-                        fade_out: (c.fade_out_ms * 48.)
-                            .round()
-                            .max(f64::from(c.fade_out_ms > 0.)),
-                        alive: alive as f32,
-                        seed: alive::seed(name, index, 0),
-                    });
+                        .map_err(|e| format!("clips[{index}]: {e}"))?,
+                    );
                 }
                 Clip::Notes(c) => {
                     let clip_end = c.start_beats + c.length_beats;

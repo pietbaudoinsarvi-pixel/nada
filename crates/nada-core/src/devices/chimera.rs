@@ -116,6 +116,8 @@ pub enum Archetype {
     QuantumCello,
 }
 
+pub(crate) const ARCHETYPE_PREFIX: &str = "archetype:";
+
 impl Archetype {
     pub const ALL: [Archetype; 24] = [
         Archetype::BowedGlass,
@@ -263,6 +265,7 @@ impl Archetype {
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
+        let key = key.strip_prefix(ARCHETYPE_PREFIX).unwrap_or(key);
         Self::ALL.into_iter().find(|a| a.key() == key)
     }
 

@@ -354,7 +354,8 @@ pub fn add_emo_rig(project: &mut Project, style: EmoRigStyle) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CraftTimbre {
     #[default]
     WoodStrings,
@@ -423,7 +424,8 @@ impl CraftTimbre {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CraftRhythm {
     #[default]
     BreathingPulse,
@@ -434,7 +436,8 @@ pub enum CraftRhythm {
     ForwardDrive,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CraftMelody {
     #[default]
     RisingHope,
@@ -444,7 +447,8 @@ pub enum CraftMelody {
     MeendGlide,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CraftHarmony {
     #[default]
     FacgceMaj9,
@@ -454,7 +458,8 @@ pub enum CraftHarmony {
     SuspendedTension,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OrganicLayer {
     #[default]
     None,
@@ -463,7 +468,8 @@ pub enum OrganicLayer {
     NeuralSampleWeave,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CraftEngine {
     #[default]
     Auto,
@@ -500,7 +506,8 @@ impl CraftEngine {
 }
 
 /// A single playable part and its optional organic companion. Continuous controls use 0..=1.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SoundCraftSpec {
     pub engine: CraftEngine,
     pub timbre: CraftTimbre,
@@ -1914,10 +1921,15 @@ fn explicit_crafted_instrument(
                         value.clone()
                     } else {
                         let corner = value.trim().to_ascii_lowercase();
-                        Archetype::from_key(&corner)
-                            .unwrap_or(fallback)
-                            .key()
-                            .into()
+                        match Archetype::from_key(&corner) {
+                            Some(_)
+                                if corner
+                                    .starts_with(crate::devices::chimera::ARCHETYPE_PREFIX) =>
+                            {
+                                corner
+                            }
+                            archetype => archetype.unwrap_or(fallback).key().into(),
+                        }
                     }
                 })
                 .collect();

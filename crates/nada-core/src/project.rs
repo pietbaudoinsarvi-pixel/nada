@@ -432,7 +432,7 @@ pub struct Note {
 }
 
 /// A note event including continuous per-note microtonal detune in cents (`-1200..=1200`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct TunedNote {
     pub start_beats: f64,
     pub pitch: u8,

@@ -8,6 +8,7 @@ mod engine;
 pub mod export;
 pub mod field_warp;
 mod history;
+pub mod library;
 pub mod live;
 pub mod master;
 pub mod measure;

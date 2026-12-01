@@ -1,12 +1,16 @@
 use crate::{Result, diff::ProjectDiff};
 use nada_core::{
-    GuidePlan, PROJECT_FILE, Project, Session, commit_if_current, measure::Measurements,
+    GuidePlan, PROJECT_FILE, Project, Session, commit_if_current,
+    devices::neural_amp::{RigEntry, find_rig},
+    library::PreparedImport,
+    measure::Measurements,
 };
 use nada_gen::{
     AnalysisHints, GeneratedSound, GenerationOptions, GenerationRequest, Provider, Shape,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     num::NonZeroU8,
     path::{Path, PathBuf},
@@ -48,6 +52,24 @@ impl<'a> Draft<'a> {
     pub fn replace(&mut self, text: String) -> Result<()> {
         self.set_text(text)?;
         self.wrote_full_project = true;
+        Ok(())
+    }
+
+    pub fn import_library(&mut self, before: &Project, import: &PreparedImport) -> Result<()> {
+        let before = before.to_text()?;
+        let after = import.project.to_text()?;
+        let text = crate::diff::merge_sequential(&before, &after, &self.text)
+            .ok_or("Could not place the Library import in the draft.")?;
+        let files = import
+            .materialize_into(self.dir)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = self.set_text(text) {
+            for file in files {
+                let _ = fs::remove_file(file);
+            }
+            return Err(error);
+        }
+        self.generated.extend(files);
         Ok(())
     }
 
@@ -138,7 +160,7 @@ impl<'a> Draft<'a> {
             error
         } else {
             format!(
-                "{error}\nGenerated WAVs remain in sounds/: {}.",
+                "{error}\nDraft media remain in the project: {}.",
                 self.generated
                     .iter()
                     .filter_map(|path| path.file_name())
@@ -492,7 +514,7 @@ pub struct PendingChange {
     pub dir: PathBuf,
     pub original_text: String,
     pub proposed_text: String,
-    /// WAVs the draft generated. Already in sounds/, referenced only by the draft.
+    /// WAV and NAM files the draft owns in the project until kept or discarded.
     pub generated_files: Vec<PathBuf>,
     pub diff: ProjectDiff,
     /// True when `write_project` replaced the whole document rather than incrementally patching `original_text`.
@@ -502,7 +524,7 @@ pub struct PendingChange {
 impl PendingChange {
     /// Keep the draft as one undoable revision. When project.toml changed meanwhile,
     /// the draft's changes are merged into it section by section; when both changed the
-    /// same thing, this fails and leaves everything, generated WAVs included, in place.
+    /// same thing, this fails and leaves everything, including owned media, in place.
     pub fn commit(&self) -> Result<bool> {
         self.commit_with_base().map(|(changed, _, _)| changed)
     }
@@ -581,8 +603,8 @@ impl PendingChange {
     }
 
     /// Rebase this draft onto a newly loaded document (`new_project`, `undo`, or `redo` in the same turn),
-    /// safely copying any referenced WAVs into `new_dir/sounds/` before unlinking unreferenced scratch WAVs
-    /// in `self.dir` when switching project directories.
+    /// copying referenced sounds and owned NAM rigs before unlinking unused draft files
+    /// in the previous directory.
     pub fn rebase_onto_loaded_doc(&mut self, new_dir: &Path, new_text: &str) -> Result<()> {
         if new_dir != self.dir {
             let mut next_proposed = self.project_onto_blank(new_text)?;
@@ -594,16 +616,54 @@ impl PendingChange {
             let referenced_by_old_disk =
                 self.referenced_paths(self.current().ok().as_deref(), old_root.as_deref());
 
-            // Phase 1: copy all WAVs referenced by `next_proposed` into `new_dir` first, checking
-            // every directory component BEFORE `create_dir` so symlinks never create external
-            // directories, and disambiguating any filename collision with differing bytes!
+            enum Media<'a> {
+                Sound(&'a str),
+                Rig(&'a str),
+            }
+            let mut media: Vec<_> = parsed
+                .sounds
+                .iter()
+                .map(|(name, sound)| (Media::Sound(name.as_str()), sound.file.clone()))
+                .collect();
+            let rigs: std::collections::BTreeSet<_> = parsed
+                .devices()
+                .flat_map(|(_, device)| [&device.model_a, &device.model_b])
+                .filter_map(Option::as_deref)
+                .collect();
+            for model in rigs {
+                let Some(root) = &old_root else { continue };
+                let Ok(RigEntry::File(source)) = find_rig(model, Some(root)) else {
+                    continue;
+                };
+                let Ok(source) = source.canonicalize() else {
+                    continue;
+                };
+                let Ok(relative) = source.strip_prefix(root) else {
+                    continue;
+                };
+                if self
+                    .generated_files
+                    .iter()
+                    .any(|file| file.canonicalize().ok().as_ref() == Some(&source))
+                {
+                    let relative = relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    media.push((Media::Rig(model), relative));
+                }
+            }
+
+            // Copy into the new project first, refusing symlinks and disambiguating filenames.
             let mut moved = Vec::new();
             let mut created_in_new = Vec::new();
             let mut created_dirs = Vec::new();
-            let mut renamed_sound_files: Vec<(String, String)> = Vec::new();
+            let mut renamed_sound_files = Vec::new();
+            let mut renamed_rigs = BTreeMap::new();
             let copy_res = (|| -> Result<()> {
-                for (sound_name, sound) in &parsed.sounds {
-                    let src = self.dir.join(&sound.file);
+                for (reference, relative) in &media {
+                    let src = self.dir.join(relative);
                     let canon_src = src
                         .canonicalize()
                         .map_err(|e| format!("{}: {e}", src.display()))?;
@@ -611,13 +671,13 @@ impl PendingChange {
                         && !canon_src.starts_with(root)
                     {
                         return Err(format!(
-                            "Sound {:?} resolves outside the original project.",
-                            sound.file
+                            "Media {:?} resolves outside the original project.",
+                            relative
                         ));
                     }
 
                     // Walk intermediate directories component-by-component, refusing symlinks BEFORE creating anything.
-                    let rel_parts: Vec<&str> = sound.file.split('/').collect();
+                    let rel_parts: Vec<&str> = relative.split('/').collect();
                     let mut cur_dir = new_dir.to_path_buf();
                     for comp in &rel_parts[..rel_parts.len().saturating_sub(1)] {
                         cur_dir.push(comp);
@@ -663,14 +723,14 @@ impl PendingChange {
                     } else {
                         String::new()
                     };
-                    let mut chosen_rel = sound.file.clone();
+                    let mut chosen_rel = relative.clone();
                     let mut target = cur_dir.join(leaf_name);
 
                     if fs::symlink_metadata(&target).is_ok() {
                         if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
                             return Err(format!(
                                 "Refusing to follow destination symlink for sound {:?}.",
-                                sound.file
+                                relative
                             ));
                         }
                         let canon_existing = target
@@ -678,8 +738,8 @@ impl PendingChange {
                             .map_err(|e| format!("{}: {e}", target.display()))?;
                         if !canon_existing.starts_with(&new_root) {
                             return Err(format!(
-                                "Destination sound {:?} resolves outside the new project.",
-                                sound.file
+                                "Destination media {:?} resolves outside the new project.",
+                                relative
                             ));
                         }
                         let same_bytes = fs::read(&canon_src)
@@ -687,10 +747,15 @@ impl PendingChange {
                             .zip(fs::read(&canon_existing).ok())
                             .is_some_and(|(a, b)| a == b);
                         if same_bytes {
+                            if let Media::Rig(model) = reference
+                                && *model != chosen_rel
+                            {
+                                renamed_rigs.insert(*model, chosen_rel);
+                            }
                             continue;
                         }
                         // Unrelated file already exists at `target` in `new_dir`: allocate a fresh
-                        // sibling filename (`take-2.wav`, …) and point `sound.file` to it!
+                        // sibling filename (`take-2.wav`, …) and point `relative` to it!
                         let p_leaf = Path::new(leaf_name);
                         let stem = p_leaf
                             .file_stem()
@@ -706,22 +771,92 @@ impl PendingChange {
                                 break;
                             }
                         }
-                        renamed_sound_files.push((sound_name.clone(), chosen_rel));
+                    }
+                    match reference {
+                        Media::Sound(name) if chosen_rel != *relative => {
+                            renamed_sound_files.push((*name, chosen_rel));
+                        }
+                        Media::Rig(model) if *model != chosen_rel => {
+                            renamed_rigs.insert(*model, chosen_rel);
+                        }
+                        _ => (),
                     }
 
-                    fs::copy(&canon_src, &target)
+                    let mut input = fs::File::open(&canon_src)
+                        .map_err(|e| format!("{}: {e}", canon_src.display()))?;
+                    let mut output = fs::File::create_new(&target)
                         .map_err(|e| format!("{}: {e}", target.display()))?;
                     created_in_new.push(target.clone());
+                    std::io::copy(&mut input, &mut output)
+                        .and_then(|_| output.sync_all())
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
                     let canon_target = target
                         .canonicalize()
                         .map_err(|e| format!("{}: {e}", target.display()))?;
                     if !canon_target.starts_with(&new_root) {
                         return Err(format!(
-                            "Copied sound {:?} resolved outside the new project.",
-                            sound.file
+                            "Copied media {:?} resolved outside the new project.",
+                            relative
                         ));
                     }
                     moved.push(target);
+                }
+                if !renamed_sound_files.is_empty()
+                    && let Ok(mut doc) = next_proposed.parse::<DocumentMut>()
+                {
+                    if let Some(sounds_item) = doc.get_mut("sounds") {
+                        if let Some(inline) = sounds_item.as_inline_table() {
+                            *sounds_item = Item::Table(inline.clone().into_table());
+                        }
+                        if let Some(sounds_tbl) = sounds_item.as_table_mut() {
+                            for (snd_name, new_rel) in renamed_sound_files {
+                                if let Some(snd_item) = sounds_tbl.get_mut(snd_name) {
+                                    if let Some(inline_s) = snd_item.as_inline_table() {
+                                        *snd_item = Item::Table(inline_s.clone().into_table());
+                                    }
+                                    if let Some(snd_tbl) = snd_item.as_table_mut() {
+                                        snd_tbl["file"] = value(new_rel);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let updated = doc.to_string();
+                    nada_core::Project::parse(&updated)?;
+                    next_proposed = updated;
+                }
+
+                if !renamed_rigs.is_empty() {
+                    let before = Project::parse(&next_proposed)?;
+                    let mut after = before.clone();
+                    let devices = after
+                        .tracks
+                        .values_mut()
+                        .flat_map(|track| track.instrument.iter_mut().chain(&mut track.fx))
+                        .chain(after.returns.values_mut().flat_map(|bus| &mut bus.fx))
+                        .chain(&mut after.master.fx);
+                    for device in devices {
+                        for model in [&mut device.model_a, &mut device.model_b]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if let Some(replacement) = renamed_rigs.get(model.as_str()) {
+                                model.clone_from(replacement);
+                            }
+                        }
+                    }
+                    next_proposed = crate::diff::merge_sequential(
+                        &before.to_text()?,
+                        &after.to_text()?,
+                        &next_proposed,
+                    )
+                    .ok_or("Could not update the moved amp rig paths in the draft.")?;
+                }
+                if media
+                    .iter()
+                    .any(|(reference, _)| matches!(reference, Media::Rig(_)))
+                {
+                    Session::from_text(new_dir, &next_proposed)?;
                 }
                 Ok(())
             })();
@@ -736,33 +871,7 @@ impl PendingChange {
                 return Err(err);
             }
 
-            if !renamed_sound_files.is_empty()
-                && let Ok(mut doc) = next_proposed.parse::<DocumentMut>()
-            {
-                if let Some(sounds_item) = doc.get_mut("sounds") {
-                    if let Some(inline) = sounds_item.as_inline_table() {
-                        *sounds_item = Item::Table(inline.clone().into_table());
-                    }
-                    if let Some(sounds_tbl) = sounds_item.as_table_mut() {
-                        for (snd_name, new_rel) in renamed_sound_files {
-                            if let Some(snd_item) = sounds_tbl.get_mut(&snd_name) {
-                                if let Some(inline_s) = snd_item.as_inline_table() {
-                                    *snd_item = Item::Table(inline_s.clone().into_table());
-                                }
-                                if let Some(snd_tbl) = snd_item.as_table_mut() {
-                                    snd_tbl["file"] = value(new_rel);
-                                }
-                            }
-                        }
-                    }
-                }
-                let updated = doc.to_string();
-                nada_core::Project::parse(&updated)?;
-                next_proposed = updated;
-            }
-
-            // Phase 2: now that `new_dir` has every needed audio file, clean up temporary
-            // `generated_files` from `self.dir` ONLY if `self.dir/project.toml` does NOT reference them!
+            // Files still used by the old piece belong to that piece.
             for old_file in &self.generated_files {
                 let Ok(canon_old) = old_file.canonicalize() else {
                     continue;
@@ -789,13 +898,14 @@ impl PendingChange {
     }
 
     /// Discard `self` when installing `next` in its place, transferring ownership of any generated
-    /// WAVs still referenced by `next.proposed_text` so `next` never loses its audio files.
+    /// media still referenced by `next.proposed_text` so `next` keeps those files.
     pub fn discard_transferring(&self, next: &mut Self) {
         let root = self.dir.canonicalize().ok();
         let referenced_by_disk =
             self.referenced_paths(self.current().ok().as_deref(), root.as_deref());
+        let next_root = next.dir.canonicalize().ok();
         let referenced_by_next =
-            self.referenced_paths(Some(next.proposed_text.as_str()), root.as_deref());
+            self.referenced_paths(Some(next.proposed_text.as_str()), next_root.as_deref());
         for file in &self.generated_files {
             let Ok(canonical) = file.canonicalize() else {
                 continue;
@@ -827,10 +937,14 @@ impl PendingChange {
         text: Option<&str>,
         root: Option<&Path>,
     ) -> std::collections::HashSet<PathBuf> {
-        text.and_then(|t| t.parse::<DocumentMut>().ok())
+        let (Some(text), Some(root)) = (text, root) else {
+            return Default::default();
+        };
+        let mut paths: std::collections::HashSet<_> = text
+            .parse::<DocumentMut>()
+            .ok()
             .and_then(|doc| {
                 let sounds = doc.get("sounds")?.as_table_like()?;
-                let root = root?;
                 Some(
                     sounds
                         .iter()
@@ -839,7 +953,21 @@ impl PendingChange {
                         .collect(),
                 )
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Ok(project) = Project::parse(text) {
+            paths.extend(
+                project
+                    .devices()
+                    .flat_map(|(_, d)| [&d.model_a, &d.model_b])
+                    .filter_map(
+                        |model| match find_rig(model.as_deref()?, Some(root)).ok()? {
+                            RigEntry::File(path) => path.canonicalize().ok(),
+                            RigEntry::BuiltIn(_) => None,
+                        },
+                    ),
+            );
+        }
+        paths
     }
 
     /// Keep the draft exactly, over any edit made meanwhile. That edit stays in the history.
@@ -851,26 +979,10 @@ impl PendingChange {
         Ok(true)
     }
 
-    /// Throw the draft away and delete the WAVs it generated. Use instead of committing.
-    /// Any file already referenced by the current `project.toml` is left intact.
+    /// Discard the draft and remove its owned media unless the current piece uses them.
     pub fn discard(&self) {
         let root = self.dir.canonicalize().ok();
-        let referenced: std::collections::HashSet<PathBuf> = self
-            .current()
-            .ok()
-            .and_then(|text| text.parse::<DocumentMut>().ok())
-            .and_then(|doc| {
-                let sounds = doc.get("sounds")?.as_table_like()?;
-                let root = root.as_ref()?;
-                Some(
-                    sounds
-                        .iter()
-                        .filter_map(|(_, item)| item.as_table_like()?.get("file")?.as_str())
-                        .filter_map(|rel| root.join(rel).canonicalize().ok())
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
+        let referenced = self.referenced_paths(self.current().ok().as_deref(), root.as_deref());
         for file in &self.generated_files {
             let Ok(canonical) = file.canonicalize() else {
                 continue;

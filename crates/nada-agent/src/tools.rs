@@ -3,7 +3,14 @@ use crate::{
     project::{Draft, Measure, Replacement, SoundOptions, SoundRequest},
 };
 use nada_core::{
-    GuidePlan, Project, e8_ontology::ROOT_COUNT, rigs::CraftTimbre, songkits::SongKitId,
+    GuidePlan, Project,
+    e8_ontology::ROOT_COUNT,
+    library::{
+        AssetSource, Library, LibraryFilter, LibraryId, LibraryKind, LibraryOrigin, LoadMode,
+        NewEntry, SampleInput,
+    },
+    rigs::CraftTimbre,
+    songkits::SongKitId,
 };
 use nada_gen::{GeneratedSound, GenerationRequest};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -89,6 +96,9 @@ fn sound_schema() -> Value {
 }
 
 pub(crate) fn definitions() -> Value {
+    let origin =
+        json!({"type":"string","enum":["kweek","klanklab","studio","opname","paint","agent"]});
+    let tags = json!({"type":"array","items":{"type":"string"}});
     json!([
         definition(
             "read_project",
@@ -202,6 +212,43 @@ pub(crate) fn definitions() -> Value {
             }),
             &[]
         ),
+        definition(
+            "browse_library",
+            "Find saved creations and samples in the musician's personal Library.",
+            json!({
+                "query": {"type":"string"},
+                "kind": {"type":"string","enum":["creation","sample"]},
+                "origin": origin,
+                "favorite": {"type":"boolean"},
+                "tags": tags
+            }),
+            &[]
+        ),
+        definition(
+            "save_to_library",
+            "Save the current draft as a portable creation, or save one registered sound as a sample.",
+            json!({
+                "name": {"type":"string"},
+                "track": {"type":"string","description":"Optional track in the current draft. Omit for all tracks."},
+                "sample": {"type":"string","description":"A sound key in the current draft. Use without track."},
+                "origin": origin,
+                "detail": {"type":"string"},
+                "tags": tags,
+                "favorite": {"type":"boolean"},
+                "notes": {"type":"string"}
+            }),
+            &["name"]
+        ),
+        definition(
+            "load_from_library",
+            "Add a saved creation, replace a track's rack, or import a saved sample into the draft.",
+            json!({
+                "id": {"type":"string","description":"The ID returned by browse_library."},
+                "mode": {"type":"string","enum":["add_tracks","replace_sound","import_sample"]},
+                "track_name": {"type":"string","description":"Required for replace_sound."}
+            }),
+            &["id", "mode"]
+        ),
     ])
 }
 
@@ -234,6 +281,9 @@ pub(crate) fn run(
         .unwrap_or_default();
     let label = match name {
         "read_project" => "Reading the draft".into(),
+        "browse_library" => "Zoeken in je bibliotheek".into(),
+        "save_to_library" => "Bewaren in je bibliotheek".into(),
+        "load_from_library" => "Klank uit je bibliotheek laden".into(),
         "write_project" | "edit_project" => "Checking project changes".into(),
         "make_sound" if input["seconds"].is_number() => {
             format!("Making sound: {sound_name}, {} s", input["seconds"])
@@ -284,6 +334,9 @@ fn execute(
     generate: &impl Fn(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
 ) -> Result<(String, String)> {
     match name {
+        "browse_library" => browse_library(input),
+        "save_to_library" => save_to_library(draft, input),
+        "load_from_library" => load_from_library(draft, input),
         "read_project" => {
             let _: Empty = parse(input)?;
             Ok((draft.text.clone(), "Read the draft".into()))
@@ -338,6 +391,166 @@ fn execute(
         }
         _ => Err("Unknown tool.".into()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowseLibrary {
+    query: Option<String>,
+    kind: Option<LibraryKind>,
+    origin: Option<LibraryOrigin>,
+    favorite: Option<bool>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+fn browse_library(input: &Value) -> Result<(String, String)> {
+    let BrowseLibrary {
+        query,
+        kind,
+        origin,
+        favorite,
+        tags,
+    } = parse(input)?;
+    let (entries, warnings) = Library::open_default()
+        .and_then(|library| {
+            library.list(&LibraryFilter {
+                query,
+                kind,
+                origin,
+                favorite,
+                tags,
+                has_craft: None,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    let entries: Vec<_> = entries.into_iter().map(|entry| json!({
+        "id": entry.id, "name": entry.name, "kind": entry.kind, "origin": entry.origin,
+        "detail": entry.detail, "favorite": entry.favorite, "tags": entry.tags, "key": entry.key,
+        "tempo_bpm": entry.tempo_bpm, "engine": entry.engine, "duration_s": entry.duration_s,
+        "notes": entry.notes
+    })).collect();
+    Ok((
+        json!({"entries": entries, "warnings": warnings}).to_string(),
+        "Bibliotheek doorzocht".into(),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveToLibrary {
+    name: String,
+    track: Option<String>,
+    sample: Option<String>,
+    #[serde(default)]
+    origin: LibraryOrigin,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    notes: String,
+}
+
+fn save_to_library(draft: &Draft<'_>, input: &Value) -> Result<(String, String)> {
+    let SaveToLibrary {
+        name,
+        track,
+        sample,
+        origin,
+        detail,
+        tags,
+        favorite,
+        notes,
+    } = parse(input)?;
+    if track.is_some() && sample.is_some() {
+        return Err("Choose either a track or a sample to save.".into());
+    }
+    let project = Project::parse(&draft.text)?;
+    let library = Library::open_default().map_err(|error| error.to_string())?;
+    let new = NewEntry {
+        name,
+        origin,
+        detail,
+        tags,
+        favorite,
+        notes,
+    };
+    let entry = if let Some(sample) = sample {
+        let sound = project
+            .sounds
+            .get(&sample)
+            .ok_or_else(|| format!("No sound named {sample:?}"))?;
+        let path = draft.dir.join(&sound.file);
+        library.save_sample(new, SampleInput::File(&path), sound)
+    } else {
+        let tracks: Vec<_> = track.into_iter().collect();
+        library.save_creation(
+            new,
+            &project,
+            &tracks,
+            None,
+            None,
+            AssetSource::from_project(draft.dir),
+            None,
+        )
+    }
+    .map_err(|error| error.to_string())?;
+    Ok((
+        json!({"id":entry.id,"name":entry.name,"kind":entry.kind,"duration_s":entry.duration_s})
+            .to_string(),
+        format!("{} bewaard in je bibliotheek", entry.name),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LibraryMode {
+    AddTracks,
+    ReplaceSound,
+    ImportSample,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoadFromLibrary {
+    id: LibraryId,
+    mode: LibraryMode,
+    track_name: Option<String>,
+}
+
+fn load_from_library(draft: &mut Draft<'_>, input: &Value) -> Result<(String, String)> {
+    let LoadFromLibrary {
+        id,
+        mode,
+        track_name,
+    } = parse(input)?;
+    let mode = match (mode, track_name) {
+        (LibraryMode::ReplaceSound, Some(track_name)) => LoadMode::ReplaceTrackSound { track_name },
+        (LibraryMode::ReplaceSound, None) => {
+            return Err("track_name is required for replace_sound".into());
+        }
+        (_, Some(_)) => return Err("track_name is only used with replace_sound".into()),
+        (LibraryMode::AddTracks, None) => LoadMode::AddTracks,
+        (LibraryMode::ImportSample, None) => LoadMode::ImportSample,
+    };
+    let project = Project::parse(&draft.text)?;
+    let library = Library::open_default().map_err(|error| error.to_string())?;
+    let (entry, _) = library.get(&id).map_err(|error| error.to_string())?;
+    let prepared = library
+        .apply(&id, &project, Some(draft.dir), mode)
+        .map_err(|error| error.to_string())?;
+    let content = json!({
+        "id": id, "name": entry.name, "added_tracks": prepared.added_tracks,
+        "primary_track": prepared.primary_track, "imported_sound": prepared.imported_sound
+    });
+    draft.import_library(&project, &prepared)?;
+    Ok((
+        content.to_string(),
+        format!("{} staat klaar om te beluisteren", entry.name),
+    ))
 }
 
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
@@ -756,4 +969,202 @@ struct MakeSound {
     // All remaining fields go through SoundRequest's strict parser.
     #[serde(flatten)]
     request: Map<String, Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path, process::Command};
+
+    #[test]
+    fn library_tools_own_wav_and_nam_until_preview_is_kept_or_discarded() {
+        const CHILD: &str = "NADA_AGENT_LIBRARY_CHILD_DIR";
+        if let Some(temp) = std::env::var_os(CHILD) {
+            exercise_library_tools(Path::new(&temp));
+            return;
+        }
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let temp =
+            nada_core::export::create_exclusive_staging_dir(&parent, "nada-agent-library").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tools::tests::library_tools_own_wav_and_nam_until_preview_is_kept_or_discarded",
+                "--nocapture",
+            ])
+            .env(CHILD, &temp)
+            .env("NADA_LIBRARY_DIR", temp.join("library"))
+            .output();
+        let _ = fs::remove_dir_all(&temp);
+        let output = output.unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    fn exercise_library_tools(temp: &Path) {
+        let source = temp.join("source");
+        fs::create_dir_all(source.join("rigs")).unwrap();
+        fs::write(
+            source.join("rigs/drive.nam"),
+            r#"{
+            "version":"0.5.4","architecture":"LSTM","sample_rate":44100,
+            "config":{"num_layers":2,"input_size":1,"hidden_size":1},
+            "weights":[0.7,-0.1,0.2,0.3,1.1,0.4,-0.6,0.2,0.1,-0.15,0.05,0.3,0.2,-0.3,
+                       0.3,0.2,-0.1,0.25,1.2,-0.2,0.4,0.3,0.1,0.2,-0.05,-0.3,-0.2,0.35,1.7,-0.06]
+        }"#,
+        )
+        .unwrap();
+        let wave: Vec<_> = (0..512)
+            .map(|i| [((i % 80) as f32 - 40.0) * 0.01; 2])
+            .collect();
+        nada_gen::Audio::from_stereo(wave)
+            .unwrap()
+            .save_wav(source.join("voice.wav"))
+            .unwrap();
+        let text = r#"order = ["bas"]
+            key = "D minor"
+            [sounds.voice]
+            file = "voice.wav"
+            [tracks.bas]
+            instrument = { kind = "sampler", sound = "voice" }
+            [[tracks.bas.fx]]
+            name = "drive"
+            kind = "neural_amp"
+            model_a = "rigs/drive.nam"
+            [[tracks.bas.clips]]
+            kind = "notes"
+            start_beats = 0.0
+            length_beats = 1.0
+            notes = "0 38 0.75 0.7"
+        "#;
+        nada_core::new_project_from_text(&source, text).unwrap();
+
+        let dispatch = |draft: &mut Draft<'_>, name, args: Value| {
+            let schemas = definitions();
+            assert!(
+                schemas
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == name)
+            );
+            execute(draft, &mut Vec::new(), None, name, &args, &|_| {
+                panic!("no generator")
+            })
+            .map(|(value, _)| serde_json::from_str::<Value>(&value).unwrap())
+        };
+        let mut draft = Draft::open(&source).unwrap();
+        let saved = dispatch(
+            &mut draft,
+            "save_to_library",
+            json!({
+                "name":"Nachtkwik","track":"bas","origin":"kweek","detail":"Tegenspel",
+                "tags":["bas","stem"],"favorite":true,"notes":"Een droge stem onder de bas"
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["id"], "n-nachtkwik");
+        let matches = dispatch(
+            &mut draft,
+            "browse_library",
+            json!({
+                "origin":"kweek","query":"nacht","favorite":true,"tags":["stem"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(matches["entries"][0]["id"], saved["id"]);
+        assert_eq!(
+            matches["entries"][0]["notes"],
+            "Een droge stem onder de bas"
+        );
+        let sample = dispatch(
+            &mut draft,
+            "save_to_library",
+            json!({"name":"Stem","sample":"voice"}),
+        )
+        .unwrap();
+        assert_eq!(sample["kind"], "sample");
+        assert!(!draft.changed());
+
+        let target = temp.join("target");
+        let original = "# Persoonlijke notitie\norder = []\n";
+        nada_core::new_project_from_text(&target, original).unwrap();
+        let mut draft = Draft::open(&target).unwrap();
+        let bad = dispatch(
+            &mut draft,
+            "load_from_library",
+            json!({"id":saved["id"],"mode":"replace_sound"}),
+        );
+        assert!(bad.is_err());
+        let load = |draft: &mut Draft<'_>| {
+            dispatch(
+                draft,
+                "load_from_library",
+                json!({
+                    "id":saved["id"],"mode":"add_tracks"
+                }),
+            )
+            .unwrap()
+        };
+        let loaded = load(&mut draft);
+        assert_eq!(loaded["primary_track"], "bas");
+        assert_eq!(loaded["added_tracks"], json!(["bas"]));
+        let pending = draft.pending();
+        assert_eq!(pending.generated_files.len(), 2);
+        for extension in ["wav", "nam"] {
+            assert!(
+                pending
+                    .generated_files
+                    .iter()
+                    .any(|file| file.extension().is_some_and(|ext| ext == extension)
+                        && file.is_file())
+            );
+        }
+        assert!(pending.proposed_text.starts_with("# Persoonlijke notitie"));
+        assert_eq!(
+            fs::read_to_string(target.join(nada_core::PROJECT_FILE)).unwrap(),
+            original
+        );
+        nada_core::Session::from_text(&target, &pending.proposed_text).unwrap();
+        pending.discard();
+        assert!(pending.generated_files.iter().all(|file| !file.exists()));
+
+        let mut draft = Draft::open(&target).unwrap();
+        load(&mut draft);
+        let mut pending = draft.pending();
+        let moved_to = temp.join("another-project");
+        fs::create_dir_all(moved_to.join("rigs")).unwrap();
+        let rig = pending
+            .generated_files
+            .iter()
+            .find(|file| file.extension().is_some_and(|ext| ext == "nam"))
+            .unwrap();
+        let occupied = moved_to.join("rigs").join(rig.file_name().unwrap());
+        fs::write(&occupied, b"existing rig").unwrap();
+        nada_core::new_project_from_text(&moved_to, original).unwrap();
+        pending.rebase_onto_loaded_doc(&moved_to, original).unwrap();
+        assert!(draft.generated.iter().all(|file| !file.exists()));
+        assert_eq!(fs::read(&occupied).unwrap(), b"existing rig");
+        nada_core::Session::from_text(&moved_to, &pending.proposed_text).unwrap();
+        assert_eq!(pending.generated_files.len(), 2);
+        pending.discard();
+        assert!(pending.generated_files.iter().all(|file| !file.exists()));
+        assert!(occupied.is_file());
+
+        let mut draft = Draft::open(&target).unwrap();
+        load(&mut draft);
+        let pending = draft.pending();
+        assert!(pending.commit().unwrap());
+        pending.discard();
+        assert!(pending.generated_files.iter().all(|file| file.is_file()));
+        assert_eq!(
+            nada_core::Session::open(&target).unwrap().project.order,
+            ["bas"]
+        );
+    }
 }

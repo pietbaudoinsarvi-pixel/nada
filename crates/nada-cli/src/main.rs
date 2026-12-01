@@ -1,4 +1,5 @@
 mod assistant;
+mod library;
 mod live;
 mod measure;
 
@@ -24,6 +25,7 @@ nada plan <dir|project.toml>
 nada validate-action <action.json>
 nada apply-action <dir|project.toml> <action.json>  (apply a plan and its agreed key/tempo)
 nada describe
+nada library <list|show|save|save-sample|load|patch|delete> [--help]
 nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
                   [--start <beat>] [--end <beat> | --tail <auto|seconds>]
                   [--bits <16|24|32>] [--rate <44100|48000|96000>] [--normalize <dB>]
@@ -321,6 +323,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     };
     let command = command.to_str().ok_or(USAGE)?;
     match command {
+        "library" => return library::run(args),
         "describe" | "--help" | "-h" if args.next().is_none() => {
             if command == "describe" {
                 println!("{}", nada_core::describe());
@@ -1155,7 +1158,9 @@ fn main() -> ExitCode {
     match run(env::args_os().skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            if !error.is_empty() {
+                eprintln!("{error}");
+            }
             ExitCode::FAILURE
         }
     }

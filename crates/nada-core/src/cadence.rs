@@ -70,7 +70,7 @@ pub enum UnderlayerStyle {
     GhostKala,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpeechOnset {
     pub beat: f64,
     pub length_beats: f64,

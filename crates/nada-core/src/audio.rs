@@ -18,7 +18,7 @@ use crate::{
     Project, SAMPLE_RATE,
     devices::{
         SamplerWave, Sinc,
-        chimera::{Archetype, DEFAULT_CORNERS, TimbreDna},
+        chimera::{ARCHETYPE_PREFIX, Archetype, DEFAULT_CORNERS, TimbreDna},
         neural_amp::{NamModel, find_rig, load_rig},
     },
     project::Device,
@@ -192,8 +192,11 @@ impl Assets {
         Ok(next)
     }
 
-    /// The DNA a Chimera corner names: a project sound first, else an archetype key.
+    /// A qualified archetype key always names stock DNA. Bare keys can name project sounds.
     pub fn chimera_corner(&self, project: &Project, name: &str) -> Option<Arc<TimbreDna>> {
+        if name.starts_with(ARCHETYPE_PREFIX) {
+            return Archetype::from_key(name).map(Archetype::dna);
+        }
         match self.files.keys().position(|k| k == name) {
             Some(id) => Some(self.dna(id, name, project.sounds.get(name)?.root_note)),
             None => Archetype::from_key(name).map(Archetype::dna),

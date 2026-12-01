@@ -635,7 +635,7 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         })
     );
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 9);
     for (tool, (name, required)) in tools.iter().zip([
         ("read_project", json!([])),
         ("write_project", json!(["text"])),
@@ -643,6 +643,9 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         ("make_sound", json!(["mode", "name", "prompt"])),
         ("measure", json!([])),
         ("control_studio", json!([])),
+        ("browse_library", json!([])),
+        ("save_to_library", json!(["name"])),
+        ("load_from_library", json!(["id", "mode"])),
     ]) {
         assert_eq!(tool["name"], name);
         assert!(tool["description"].is_string());
@@ -1323,7 +1326,7 @@ fn gemini_streams_thoughts_and_function_calls_and_returns_function_responses() {
     let declarations = first["tools"][0]["functionDeclarations"]
         .as_array()
         .unwrap();
-    assert_eq!(declarations.len(), 6);
+    assert_eq!(declarations.len(), 9);
     assert!(
         declarations[0].get("parameters").is_none(),
         "read_project takes nothing"

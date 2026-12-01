@@ -892,6 +892,11 @@ pub fn find_rig(name: &str, project_dir: Option<&Path>) -> Result<RigEntry, Stri
     if given.is_absolute() {
         places.push(given.to_path_buf());
     } else {
+        if let Some(dir) = project_dir
+            && given.components().count() > 1
+        {
+            places.push(dir.join(given));
+        }
         for dir in [
             project_dir.map(|d| d.join("rigs")),
             project_dir.map(Path::to_path_buf),

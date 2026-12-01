@@ -1526,3 +1526,37 @@ Read `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c615
 - **Color law**: Violet = instrument/cockpit, Gold = yours/active musical choice, Cyan = E8/universe!
 
 After all edits: run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-app`, verify `(! rg -il "lars" /home/piet/nada/crates)`, and verify `(! rg "—" /home/piet/nada/crates/nada-app/src)` (zero em-dashes in UI!). Report exact files changed and test results!
+
+
+## 2026-12-01
+
+### 194
+Maar hoe sla je je creaties op, bijvoorbeeld kweekgeluiden is er een library functie? Kan je die even extreem goed uitwerken? neem je tijd schakel je vrienden in. (sol en fable enzo)
+
+### 195
+Is het geheel te draaien als een webapp met lokale opslag? via vercel ofzo?
+
+### 196
+Ik wil er mijn eigen keys op aangesloten laten dus we moeten het achter een wachtwoord stoppen. De AI moet dus wel gewoon volledig zijn
+
+### 197
+ok maar misschien pas doen als ie echt goed is heb het gevoel dat ik nog weken aan het testen ben en jou aan het corrigeren
+
+### 198
+Anders moeten we het op twee plekken doen
+
+### 199
+Stel je voor dat je een Team van MAster musicians samensteld. Quincy jones, en topnamen uit ieder werelddeel. Allemaal door een aparte AI gespeeld. MAar allemaal vanuit het vak van musician: Hun doel? Het maken van AI muzieksoftware die iedereen toelaat om de meest complexe muziek te maken zonder drempels. Zonder oefening en met zo min mogelijk frictie. Wat zouden ze dan zeggen om met NAda Shesha te doen. Ieder muzikant is een ander model, modellen mogen dubbel doe like 20 meestermusicians (jacob collier nog een idee) En jij mag hun werk synthezisen
+
+### 200
+En dan voegen we dat toe/veranderen we dat aan nadashesha.
+Dus ze moeten weten wat het al kan
+
+### 201
+denk ook aan garfunkel
+
+### 202
+pink floyd, black sabbath, shpongle zelf,
+
+### 203
+O en King crimson SUPER BELNAngrijk maak daar ook een neural artiestprofiel van wat je hele song kan beinvloeden
