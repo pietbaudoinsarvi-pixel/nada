@@ -1189,6 +1189,10 @@ impl Studio {
             mentor_level: Some(self.mentor_level().label().into()),
             guide_step: self.guide_current_step_label(),
             plan: p.plan.clone(),
+            tuning: p.tuning.clone(),
+            raga: p.raga.clone(),
+            ascent: p.ascent,
+            tanpura_active: p.tanpura.as_ref().is_some_and(|t| t.enabled),
             playing: self.running,
             stillness: self.stillness,
             ..Default::default()
@@ -1749,6 +1753,67 @@ impl Studio {
                 working_doc.get_or_insert(doc);
                 if let Some(msg) = Self::apply_alternating_fx(project, fx_kind) {
                     working_notices.push(msg);
+                }
+            }
+        }
+
+        // A Klankreis change joins the current draft or opens one Proef for the whole turn.
+        if actions
+            .iter()
+            .any(nada_agent::StudioAction::changes_klankreis)
+        {
+            let base = self
+                .pending_change
+                .as_ref()
+                .map(|change| change.proposed_text.as_str())
+                .or_else(|| self.doc.as_ref().map(|doc| doc.text.as_str()));
+            if let Some(text) = base {
+                let staged = (|| {
+                    let before = Project::parse(text)?;
+                    let mut project = working_project.take().unwrap_or_else(|| {
+                        if self.pending_change.is_some() {
+                            before.clone()
+                        } else {
+                            self.doc
+                                .as_ref()
+                                .map_or_else(|| before.clone(), |doc| doc.project.clone())
+                        }
+                    });
+                    for action in actions {
+                        action.apply_klankreis(&mut project);
+                    }
+                    (project != before)
+                        .then(|| project_io::edited_project_text(text, &before, &project))
+                        .transpose()
+                })();
+                match staged {
+                    Ok(Some(proposed_text)) => {
+                        if let Some(change) = &mut self.pending_change {
+                            change.diff = nada_agent::ProjectDiff::between(
+                                &change.original_text,
+                                &proposed_text,
+                            );
+                            change.proposed_text = proposed_text;
+                        } else if let Some(doc) = &self.doc {
+                            let original_text = doc.text.clone();
+                            self.pending_change = Some(Box::new(PendingChange {
+                                dir: doc.dir.clone(),
+                                diff: nada_agent::ProjectDiff::between(
+                                    &original_text,
+                                    &proposed_text,
+                                ),
+                                original_text,
+                                proposed_text,
+                                generated_files: Vec::new(),
+                                wrote_full_project: false,
+                            }));
+                        }
+                        self.keep_conflict = None;
+                        self.hear_change(true);
+                        self.notice("Luister hoe de klankreis je stuk verandert.");
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.error(error),
                 }
             }
         }

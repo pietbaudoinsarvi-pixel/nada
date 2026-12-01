@@ -892,3 +892,32 @@ fn master_picker_closes_with_its_composer_without_losing_the_lenses() {
     assert!(!ui.studio.agent_nada.masters_focus);
     assert_eq!(ui.studio.agent_nada.active_masters, ["j_dilla"]);
 }
+
+#[test]
+fn klankreis_actions_open_one_preview_without_writing_the_project() {
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(doc.clone());
+    let action = nada_agent::StudioAction::parse_json(
+        r#"{"apply_sadhana_arc":true,"set_tuning":"just_5","set_ascent":0.5,"set_tanpura":true}"#,
+    )
+    .unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    let change = ui.studio.pending_change.as_ref().unwrap();
+    let proposed = Project::parse(&change.proposed_text).unwrap();
+    assert_eq!(proposed.tuning.as_deref(), Some("just_5"));
+    assert_eq!(proposed.raga.as_deref(), Some("desh"));
+    assert_eq!(proposed.order, ["grondtoon"]);
+    assert_eq!(change.original_text, doc.text);
+    assert_eq!(
+        fs::read_to_string(temp.0.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+    assert!(ui.studio.hear_after);
+    assert!(matches!(
+        ui.commands.try_recv().unwrap(),
+        Command::PreviewText(_)
+    ));
+}

@@ -12,11 +12,14 @@ pub mod kala;
 pub mod kit;
 pub mod neural_amp;
 mod sinc;
+pub mod tanpura;
 pub(crate) use e8::RAMP_FRAMES as E8_RAMP_FRAMES;
 pub(crate) use effects::Effect;
 pub use effects::neural_amp_params;
 pub(crate) use instruments::Instrument;
-pub use instruments::{bansuri_params, chimera_params, guitar_params, kala_params, kit_params};
+pub use instruments::{
+    bansuri_params, chimera_params, guitar_params, kala_params, kit_params, tanpura_params,
+};
 pub(crate) use mixer::Slot as MixerSlot;
 pub(crate) use pad::Slot as PadSlot;
 pub(crate) use sinc::{SamplerWave, Sinc};
@@ -272,6 +275,18 @@ devices! {
         warmth("fraction", 0., 1., 0.55, "Adds woody bore warmth and intimate stereo room air."),
         attack_ms("ms", 5., 800., 55., "Sets how softly each breath enters.", log),
         release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
+    }
+    Instrument tanpura "Physical-model four-string Adhara Shadja living drone with jawari bridge bloom." {
+        tuning("choice", 0., 2., 0., "Sets the companion string to a pure fifth, fourth or major seventh above the tonic.", ["sa_pa", "sa_ma", "sa_ni"]),
+        jawari("", 0., 1., 0.62, "Opens the bridge buzz into a brighter bloom of upper harmonics."),
+        jiva_gap("", 0.06, 0.34, 0.16, "Sets how far the thread sits from the strings, shaping how the bloom evolves."),
+        cycle_s("s", 2.8, 10.0, 5.6, "Sets the duration of a four-string plucking cycle."),
+        sympathy("", 0., 1., 0.45, "Lets a plucked string excite matching overtones on the other strings."),
+        breath("", 0., 1., 0.35, "Sets the depth of the ten-second breathing swell."),
+        warmth("", 0., 1., 0.58, "Brings out the low and mid resonances of the gourd."),
+        cutoff_hz("Hz", 1800., 11000., 6200., "Softens the highest overtones.", log),
+        spread("", 0., 1., 0.34, "Spreads the upper harmonics while keeping the low strings centered."),
+        autonomous("switch", 0., 1., 1., "Plucks by itself while transport runs. With this off, only held notes start a cycle.", switch),
     }
     Instrument kit "Play a collection of resonant drums and percussion bodies." {
         style("style", 0., 5., 0., "Chooses the percussion world: midwest_emo, imagine_lovers, naruto_taiko, indian_sacred (Tabla Bayan/Dayan, Mridangam, Ghatam, Dhol, Kanjira, Ghungroo), neural_ritual (evolving 6-neuron reservoir kit), or psy_shpongle.", ["midwest_emo", "imagine_lovers", "naruto_taiko", "indian_sacred", "neural_ritual", "psy_shpongle"]),

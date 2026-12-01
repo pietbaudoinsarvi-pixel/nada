@@ -102,6 +102,18 @@ fn fixed_knobs(path: &str, kind: &str, values: &[(&str, f64)], errors: &mut Vec<
         );
     }
 }
+fn optional_choice(path: &str, value: Option<&str>, choices: &[&str], errors: &mut Vec<String>) {
+    if value.is_some_and(|value| !choices.contains(&value)) {
+        errors.push(format!("{path}: choose one of {}", choices.join(", ")));
+    }
+}
+
+fn optional_range(path: &str, value: Option<f64>, min: f64, max: f64, errors: &mut Vec<String>) {
+    if value.is_some_and(|value| !(min..=max).contains(&value)) {
+        errors.push(format!("{path}: expected a number in {min}..{max}"));
+    }
+}
+
 fn check_name(path: &str, errors: &mut Vec<String>, name: &str) {
     if name.is_empty()
         || !name
@@ -394,6 +406,20 @@ impl Project {
         {
             errors.push(error);
         }
+        use crate::nada_yoga::{RAGA_SLUGS, TANPURA_STRINGS, TUNING_SLUGS};
+        optional_choice("tuning", self.tuning.as_deref(), &TUNING_SLUGS, errors);
+        optional_choice("raga", self.raga.as_deref(), &RAGA_SLUGS, errors);
+        optional_range("ascent", self.ascent, 0.0, 1.0, errors);
+        if let Some(tanpura) = &self.tanpura {
+            optional_choice(
+                "tanpura.string",
+                tanpura.string.as_deref(),
+                &TANPURA_STRINGS,
+                errors,
+            );
+            optional_range("tanpura.jawari", tanpura.jawari, 0.0, 1.0, errors);
+            optional_range("tanpura.level_db", tanpura.level_db, -60.0, 6.0, errors);
+        }
         if !(1.0..=999.).contains(&self.tempo_bpm) {
             errors.push("tempo_bpm: expected a number in 1..999 BPM".into());
         }
@@ -541,6 +567,13 @@ impl Project {
             {
                 errors.push(format!("{p}.chaos: expected a number in 0..1"));
             }
+            optional_range(
+                &format!("{p}.shruti_follow"),
+                t.shruti_follow,
+                0.0,
+                1.0,
+                errors,
+            );
             if let Some(f) = t.tide_follow
                 && !(-1.0..=1.0).contains(&f)
             {

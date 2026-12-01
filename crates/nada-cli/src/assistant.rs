@@ -1,7 +1,7 @@
 use clap::Parser;
 use nada_agent::{
     AskOptions, AssistantProvider, Boldness, Conversation, Direction, Event, SoundMode,
-    SoundOptions, SoundProvider, SoundRequest, Update,
+    SoundOptions, SoundProvider, SoundRequest, StudioContext, Update,
 };
 use std::{ffi::OsString, num::NonZeroU8, path::Path};
 
@@ -15,10 +15,13 @@ pub(super) fn ask(dir: &Path, args: impl Iterator<Item = OsString>) -> Result<()
     let direction = Direction {
         provider: args.provider,
         boldness: args.boldness,
+        studio: StudioContext {
+            klankreis: args.klankreis,
+            ..StudioContext::default()
+        },
         // Stage edits in memory first so `edit_project` + `studio_actions` + `ai_master`
         // fold cleanly into ONE atomic revision on disk (or discard cleanly on `--preview`)!
         preview_only: true,
-        ..Direction::default()
     };
     let options = AskOptions {
         model: args.model.as_deref(),
@@ -127,6 +130,10 @@ fn apply_cli_project_actions(
             mutated = true;
         }
     }
+    for action in actions.iter().filter(|action| action.changes_klankreis()) {
+        action.apply_klankreis(project);
+        mutated = true;
+    }
     mutated
 }
 
@@ -176,6 +183,7 @@ fn finalize_cli_ask_inner(
                 || a.add_perc_ensemble.is_some()
                 || a.whole_song_arc == Some(true)
                 || a.field_auto_weave == Some(true)
+                || a.changes_klankreis()
                 || a.ai_master.is_some()
                 || a.export.as_deref().is_some_and(|e| e != "dialog")
         });
@@ -481,7 +489,7 @@ fn finalize_cli_ask_inner(
     Ok(())
 }
 
-fn parse_args<T: Parser>(
+pub(super) fn parse_args<T: Parser>(
     command: &str,
     args: impl Iterator<Item = OsString>,
 ) -> Result<Option<T>, String> {
@@ -512,6 +520,9 @@ struct AskArgs {
     boldness: Boldness,
     #[arg(long, value_name = "id")]
     model: Option<String>,
+    /// Compose with the Klankreis lens.
+    #[arg(long)]
+    klankreis: bool,
     /// Print proposed changes and discard the draft.
     #[arg(long)]
     preview: bool,

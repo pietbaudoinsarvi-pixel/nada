@@ -167,7 +167,16 @@ fn used_sounds(project: &Project) -> BTreeSet<&str> {
 }
 
 fn diff_chips(diff: &nada_agent::ProjectDiff) -> Vec<String> {
-    let mut chips = Vec::new();
+    let mut chips: Vec<_> = diff
+        .summary_lines
+        .iter()
+        .filter(|line| {
+            ["Stemming:", "Resonantie:", "Grondtoon:"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        })
+        .cloned()
+        .collect();
     if !diff.tracks_added.is_empty() {
         chips.push(format!("+{}", diff.tracks_added.join(", +")));
     }

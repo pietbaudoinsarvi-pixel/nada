@@ -9,6 +9,7 @@ use nada_core::{
         AssetSource, Library, LibraryFilter, LibraryId, LibraryKind, LibraryOrigin, LoadMode,
         NewEntry, SampleInput,
     },
+    nada_yoga::{RAGA_SLUGS, TUNING_SLUGS},
     rigs::CraftTimbre,
     songkits::SongKitId,
 };
@@ -186,6 +187,11 @@ pub(crate) fn definitions() -> Value {
                 "export": {"type":"string","enum":["dialog","wav_32","wav_24","wav_16","mp3","stems"],"description":"Open the export dialog or immediately export WAV, 320 kbps MP3, or stems."},
                 "export_range": {"type":"string","enum":["full","loop"],"description":"Export the full piece or only the current loop range."},
                 "export_path": {"type":"string","description":"Optional filename or path for immediate export."},
+                "set_tuning": {"type":"string","enum":TUNING_SLUGS,"description":"Set project intonation."},
+                "set_raga": {"type":"string","enum":RAGA_SLUGS,"description":"Choose the tonal profile."},
+                "set_ascent": {"type":"number","minimum":0,"maximum":1,"description":"Set the resonance level."},
+                "set_tanpura": {"type":"boolean","description":"Enable or disable the project's ground-tone setting."},
+                "apply_sadhana_arc": {"type":"boolean","description":"Build the four-phase Adem-reis and its audible ground-tone track."},
                 "whole_song_arc": {"type":"boolean","description":"Apply a complete 48-bar 5-section arc with living gain_db and filter automation."},
                 "undo": {"type":"boolean","description":"Undo the last project revision."},
                 "redo": {"type":"boolean","description":"Redo the last undone project revision."},
@@ -613,6 +619,17 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
             "masters",
         )?;
     }
+    for (field, kind) in [
+        ("set_tuning", "string"),
+        ("set_raga", "string"),
+        ("set_ascent", "number"),
+        ("set_tanpura", "boolean"),
+        ("apply_sadhana_arc", "boolean"),
+    ] {
+        if let Some(value) = input.get(field) {
+            check_action_shape(value, &json!({"type":kind}), field)?;
+        }
+    }
     let mut action: StudioAction = parse(input)?;
     if let Some(ids) = &mut action.masters {
         if ids.len() > crate::MAX_ACTIVE_MASTERS {
@@ -748,6 +765,39 @@ fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
     if let Some(masters) = &action.masters {
         parts.push(format!("masters=[{}]", masters.join(",")));
+    }
+    for (field, value, choices) in [
+        (
+            "set_tuning",
+            action.set_tuning.as_deref(),
+            TUNING_SLUGS.as_slice(),
+        ),
+        (
+            "set_raga",
+            action.set_raga.as_deref(),
+            RAGA_SLUGS.as_slice(),
+        ),
+    ] {
+        if let Some(value) = value {
+            if !choices.contains(&value) {
+                return Err(format!("{field}: choose one of {}", choices.join(", ")));
+            }
+            parts.push(format!("{field}={value}"));
+        }
+    }
+    if let Some(value) = action.set_ascent {
+        if !(0.0..=1.0).contains(&value) {
+            return Err("set_ascent: expected a number in 0..1".into());
+        }
+        parts.push(format!("set_ascent={value}"));
+    }
+    for (field, value) in [
+        ("set_tanpura", action.set_tanpura),
+        ("apply_sadhana_arc", action.apply_sadhana_arc),
+    ] {
+        if let Some(value) = value {
+            parts.push(format!("{field}={value}"));
+        }
     }
     if let Some(plan) = &action.plan {
         plan.validate()?;

@@ -199,6 +199,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "vibrato_depth",
             "overblow",
         ]),
+        "tanpura" => Some(&["tuning", "jawari", "cycle_s", "breath", "warmth"]),
         "kit" => Some(&[
             "style",
             "punch",
@@ -1515,6 +1516,17 @@ Inner tint · Stereo spread",
 
     fn knob(&mut self, ui: &mut Ui, doc: &Arc<Document>, knob: Knob<'_>, value: f64) {
         let p = knob.param;
+        let ground = matches!(knob.slot, Slot::Instrument)
+            && knob
+                .channel
+                .track(&doc.project)
+                .and_then(|track| track.instrument.as_ref())
+                .is_some_and(|instrument| instrument.kind == "tanpura");
+        let title_text = match (ground, p.name) {
+            (true, "breath") => "Adem".into(),
+            (true, "warmth") => "Warmte".into(),
+            _ => param_name(p),
+        };
         let id = knob_id(knob.channel, knob.path);
         let mut updated = None;
         let mut select_lane = false;
@@ -1543,7 +1555,7 @@ Inner tint · Stereo spread",
                 );
             }
             let mut job = egui::text::LayoutJob::simple(
-                param_name(p),
+                title_text.clone(),
                 FontId::proportional(10.5),
                 MUTED,
                 title_rect.width(),
@@ -1563,7 +1575,7 @@ Inner tint · Stereo spread",
                     let body = format!("{} {}", p.description, knob.description);
                     this.note_hover(
                         response,
-                        &param_name(p),
+                        &title_text,
                         &body,
                         Some("Shift stelt fijner af. Dubbelklik voor de beginwaarde."),
                     );
@@ -2000,6 +2012,13 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub(super) fn pretty(text: &str) -> String {
+    match text {
+        "tanpura" => return "Grondtoon".into(),
+        "sa_pa" => return "Kwint".into(),
+        "sa_ma" => return "Kwart".into(),
+        "sa_ni" => return "Septiem".into(),
+        _ => {}
+    }
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return String::new();
@@ -2027,6 +2046,11 @@ fn has_deep_automation(
 
 fn param_name(p: &Param) -> String {
     match p.name {
+        "jawari" => return "Snaarglans".into(),
+        "jiva_gap" => return "Draadafstand".into(),
+        "cycle_s" => return "Rondetijd".into(),
+        "sympathy" => return "Meeklank".into(),
+        "tuning" => return "Snaar".into(),
         "mid_db" => return "Mid A".into(),
         "bell2_db" => return "Mid B".into(),
         "mid_hz" => return "Mid A Hz".into(),

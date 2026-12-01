@@ -127,6 +127,11 @@ fn knob_label_nl(device_kind: &str, knob: &str) -> String {
         ("kala", "cohesion") => Some("Samenhang"),
         ("kala", "tension") => Some("Ritmische Spanning"),
         ("kala", "alive") => Some("Levendigheid (Alive)"),
+        ("tanpura", "tuning") => Some("Meeklinkende snaar"),
+        ("tanpura", "jawari") => Some("Snaarglans"),
+        ("tanpura", "cycle_s") => Some("Tijd tussen rondes"),
+        ("tanpura", "breath") => Some("Adembeweging"),
+        ("tanpura", "warmth") => Some("Houtwarmte"),
         ("kit", "style") => Some("Kit-karakter"),
         ("kit", "punch") => Some("Slagkracht (Punch)"),
         ("kit", "tone") => Some("Klankkleur"),
@@ -201,6 +206,11 @@ fn explain_knob(device_kind: &str, knob: &str) -> &'static str {
             "Lengte van vloeiende legato-glijtonen (meend) bij overlappende noten."
         }
         ("bansuri", "vibrato_depth") => "Hoe diep de aangehouden toon organisch wiegt.",
+        ("tanpura", "tuning") => "Kies het interval dat meeklinkt boven je grondtoon.",
+        ("tanpura", "jawari") => "Laat de boventonen hoger oplichten na een aanslag.",
+        ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
+        ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
+        ("tanpura", "warmth") => "Breng de lage gloed van de klankkast naar voren.",
         ("chimera", "morph_x") => {
             "Beweegt het timbre horizontaal tussen de 4 spectrale DNA-hoeken (A/C ↔ B/D)."
         }
@@ -1130,6 +1140,7 @@ impl Studio {
                                 ],
                                 "kala" => &["law", "matter", "cohesion", "tension", "alive"],
                                 "kit" => &["style", "punch", "tone", "room", "taiko_depth"],
+                                "tanpura" => &["tuning", "jawari", "cycle_s", "breath", "warmth"],
                                 "synth" => {
                                     &["cutoff_hz", "resonance", "detune_cents", "sub", "unison"]
                                 }
@@ -1166,7 +1177,12 @@ impl Studio {
                                     Control::Choice(words) => {
                                         ui.horizontal_wrapped(|ui| {
                                             for (wi, &word) in words.iter().enumerate() {
-                                                if action(ui, word, cur.round() as usize == wi)
+                                                let label = if inst_kind == "tanpura" {
+                                                    crate::rack::pretty(word)
+                                                } else {
+                                                    word.into()
+                                                };
+                                                if action(ui, &label, cur.round() as usize == wi)
                                                     .clicked()
                                                 {
                                                     let mut p = doc.project.clone();

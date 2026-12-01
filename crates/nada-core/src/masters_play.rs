@@ -2,6 +2,7 @@
 
 use crate::Project;
 use crate::engine::frame_at;
+use crate::nada_yoga::{MelodicDir, ShrutiResolver};
 use crate::project::{
     Clip, Device, NoteClip, Setting, TidePoint, Track, TunedNote, parse_tuned_notes,
 };
@@ -78,10 +79,43 @@ const HARMONIES: [Harmony; 7] = [
     },
 ];
 
+fn harmony_at(x: f64) -> &'static Harmony {
+    &HARMONIES[(unit(x) * (HARMONIES.len() - 1) as f64).round() as usize]
+}
+
+fn pure_interval_cents(semitones: i16) -> f32 {
+    const RATIOS: [f64; 12] = [
+        1.0,
+        16.0 / 15.0,
+        9.0 / 8.0,
+        6.0 / 5.0,
+        5.0 / 4.0,
+        4.0 / 3.0,
+        45.0 / 32.0,
+        3.0 / 2.0,
+        8.0 / 5.0,
+        5.0 / 3.0,
+        9.0 / 5.0,
+        15.0 / 8.0,
+    ];
+    let degree = semitones.rem_euclid(12) as usize;
+    (1200.0 * RATIOS[degree].log2() - 100.0 * degree as f64) as f32
+}
+
+fn write_shruti(notes: &mut [TunedNote], shruti: &ShrutiResolver, follow: f32) {
+    if shruti.is_active() && follow > 0.0 {
+        let mut previous = None;
+        for note in notes {
+            let dir = MelodicDir::between(previous.replace(note.pitch), note.pitch);
+            note.cents += shruti.cents_for(note.pitch, dir, follow);
+        }
+    }
+}
+
 /// The pedal pitch is fixed while the harmony and the number of voices change.
 pub fn reharmonize_under_note(held_midi: u8, x: f64, y: f64, mirror: bool) -> ReharmChord {
     let anchor = i16::from(held_midi.clamp(48, 84));
-    let choice = &HARMONIES[(unit(x) * (HARMONIES.len() - 1) as f64).round() as usize];
+    let choice = harmony_at(x);
     let voices = 3 + (unit(y) * 5.0).round() as usize;
     // Leave room on both sides so every reflected voice stays playable at the range extremes.
     let radius = (anchor - 36).min(96 - anchor);
@@ -295,7 +329,12 @@ pub fn build_reharmonized_progression(
     apply_validated(project, |p| {
         let anchor = held_midi.clamp(48, 84);
         let duration = 2.0 * stops.len() as f64;
-        let mut notes = vec![note(0.0, anchor, duration, 0.66)];
+        let shruti = ShrutiResolver::from_project(p);
+        let anchor_cents = shruti.cents_for(anchor, MelodicDir::Static, 1.0);
+        let mut notes = vec![TunedNote {
+            cents: anchor_cents,
+            ..note(0.0, anchor, duration, 0.66)
+        }];
         for (i, &(x, y)) in stops.iter().enumerate() {
             let chord = reharmonize_under_note(anchor, x, y, mirror);
             let start = 2.0 * i as f64;
@@ -306,7 +345,16 @@ pub fn build_reharmonized_progression(
                 .enumerate()
             {
                 let drift = 0.022 * voice as f64;
-                notes.push(note(start + drift, pitch, 2.0 - drift, 0.47));
+                let mut voice = note(start + drift, pitch, 2.0 - drift, 0.47);
+                if shruti.is_active() {
+                    let reflection = if mirror { -1 } else { 1 };
+                    let root = harmony_at(x).root;
+                    let degree = reflection * (i16::from(pitch) - i16::from(anchor)) - root;
+                    voice.cents = anchor_cents
+                        + f32::from(reflection)
+                            * (pure_interval_cents(degree) - pure_interval_cents(-root));
+                }
+                notes.push(voice);
             }
         }
         let mut choir = notes_track(
@@ -332,6 +380,9 @@ pub fn build_reharmonized_progression(
             &notes,
             -13.0,
         );
+        if shruti.is_active() {
+            choir.shruti_follow = Some(0.0);
+        }
         choir.fx.push(memory(660.0, 0.42, 0.24));
         let name = add_track(p, "vaste_toon", choir);
         if long_bend {
@@ -339,16 +390,18 @@ pub fn build_reharmonized_progression(
             let approach = (landing - 0.8).max(0.0);
             let target = landing.max(0.42);
             let from = if mirror { anchor + 5 } else { anchor - 5 };
-            let melody = [
+            let mut melody = [
                 note(approach, from, target - approach + 0.14, 0.48),
                 note(target, anchor, duration - target, 0.62),
             ];
             let slide_ms = ((duration - target) * 34_800.0 / p.tempo_bpm).clamp(35.0, 660.0);
-            add_track(
-                p,
-                "bamboeboog",
-                notes_track(flute(slide_ms), &melody, -14.0),
-            );
+            if shruti.is_active() {
+                write_shruti(&mut melody, &shruti, 1.0);
+                melody[1].cents = anchor_cents;
+            }
+            let mut bow = notes_track(flute(slide_ms), &melody, -14.0);
+            bow.shruti_follow = shruti.is_active().then_some(0.0);
+            add_track(p, "bamboeboog", bow);
         }
         Ok(name)
     })
@@ -359,7 +412,7 @@ pub fn melodic_source(project: &Project) -> Option<&str> {
     project.order.iter().find_map(|name| {
         let track = project.tracks.get(name)?;
         let rhythmic = track.instrument.as_ref().is_some_and(|d| {
-            matches!(d.kind.as_str(), "kit" | "drums" | "kala")
+            matches!(d.kind.as_str(), "kit" | "drums" | "kala" | "tanpura")
                 || d.params
                     .get("style")
                     .is_some_and(|s| matches!(s, Setting::Choice(style) if style == "warm_bass"))
@@ -490,13 +543,18 @@ pub fn build_second_voice(
     let (height, suspension, air) = (unit(height), unit(suspension), unit(air));
     project.validate()?;
     apply_validated(project, |p| {
-        let mut melody = source_track(p, source_track_name)?
-            .map(track_notes)
-            .transpose()?
-            .unwrap_or_default();
+        let shruti = ShrutiResolver::from_project(p);
+        let lead = source_track(p, source_track_name)?;
+        let follow = lead.and_then(|track| track.shruti_follow).unwrap_or(1.0) as f32;
+        let mut melody = lead.map(track_notes).transpose()?.unwrap_or_default();
         if melody.is_empty() {
             melody = fallback_melody(p.key_at(0.0)).to_vec();
-            add_track(p, "duet_melodie", notes_track(flute(110.0), &melody, -13.0));
+            write_shruti(&mut melody, &shruti, 1.0);
+            let mut lead = notes_track(flute(110.0), &melody, -13.0);
+            lead.shruti_follow = shruti.is_active().then_some(0.0);
+            add_track(p, "duet_melodie", lead);
+        } else {
+            write_shruti(&mut melody, &shruti, follow);
         }
         // Keep the upper line when several notes begin together.
         melody.dedup_by(|a, b| a.start_beats == b.start_beats);
@@ -543,12 +601,20 @@ pub fn build_second_voice(
             if frame_at(end, p.tempo_bpm) <= frame_at(start, p.tempo_bpm) {
                 continue;
             }
+            let pitch = diatonic(source.pitch, p.key_at(source.start_beats), steps);
+            let cents = if shruti.is_active() {
+                let interval = i16::from(pitch) - i16::from(source.pitch);
+                (source.cents + f32::from(interval.signum()) * pure_interval_cents(interval.abs()))
+                    .clamp(-1200.0, 1200.0)
+            } else {
+                source.cents
+            };
             harmony.push(TunedNote {
                 start_beats: start,
                 length_beats: end - start,
-                pitch: diatonic(source.pitch, p.key_at(source.start_beats), steps),
+                pitch,
+                cents,
                 velocity: source.velocity * (0.66 - 0.10 * air),
-                ..source
             });
         }
         if harmony.is_empty() {
@@ -587,6 +653,7 @@ pub fn build_second_voice(
             voice.corners[0] = custom.into();
         }
         let mut track = notes_track(voice, &harmony, -13.5);
+        track.shruti_follow = shruti.is_active().then_some(0.0);
         track.pan = 0.17;
         track.fx.push(Device {
             name: Some("kapel".into()),
@@ -677,6 +744,8 @@ pub fn build_antwoord_track(
                 "De melodie laat tussen de frases geen gat van minstens driekwart tel.".into(),
             );
         }
+        let shruti = ShrutiResolver::from_project(p);
+        write_shruti(&mut answer, &shruti, 1.0);
         let mut call = notes_track(
             chimera(
                 p,
@@ -693,6 +762,7 @@ pub fn build_antwoord_track(
             &answer,
             -15.0,
         );
+        call.shruti_follow = shruti.is_active().then_some(0.0);
         call.pan = -0.22;
         call.fx.push(memory(415.0, 0.58, 0.14));
         Ok(add_track(p, "antwoord", call))
@@ -1211,6 +1281,57 @@ mod tests {
             .map(|sample| f64::from(*sample).powi(2))
             .sum::<f64>()
             / (audio.len() * 2) as f64
+    }
+
+    #[test]
+    fn pure_reharmonization_and_second_voice_write_consonant_intervals_once() {
+        let mut project = Project::parse(
+            r#"
+key = "C major"
+tuning = "22_shruti"
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = """
+0 C4 1 0.8
+3 G4 1 0.8
+"""
+"#,
+        )
+        .unwrap();
+        let name = build_reharmonized_progression(&mut project, 72, &[(0.66, 0.75)], false, true);
+        let choir = &project.tracks[&name];
+        let chord = track_notes(choir).unwrap();
+        let root = chord.iter().find(|note| note.pitch == 60).unwrap();
+        let third = chord.iter().find(|note| note.pitch == 64).unwrap();
+        let fifth = chord.iter().find(|note| note.pitch == 67).unwrap();
+        let ratio = |semitones: f64, cents: f32| {
+            2.0_f64.powf((semitones + f64::from(cents) / 100.0) / 12.0)
+        };
+        assert!((ratio(4.0, third.cents - root.cents) - 5.0 / 4.0).abs() < 1e-8);
+        assert!((ratio(7.0, fifth.cents - root.cents) - 3.0 / 2.0).abs() < 1e-8);
+        assert_eq!(choir.shruti_follow, Some(0.0));
+
+        let name = build_second_voice(&mut project, Some("lead"), 0.75, 0.5, 0.5, None).unwrap();
+        let harmony = &project.tracks[&name];
+        let third = track_notes(harmony).unwrap()[0];
+        assert_eq!(third.pitch, 64);
+        assert!((ratio(4.0, third.cents) - 5.0 / 4.0).abs() < 1e-8);
+        assert_eq!(harmony.shruti_follow, Some(0.0));
+
+        let name = build_antwoord_track(&mut project, Some("lead")).unwrap();
+        let answer = &project.tracks[&name];
+        assert_eq!(answer.shruti_follow, Some(0.0));
+        assert!(
+            track_notes(answer)
+                .unwrap()
+                .iter()
+                .any(|note| note.cents != 0.0)
+        );
     }
 
     #[test]

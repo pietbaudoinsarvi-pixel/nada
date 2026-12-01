@@ -1,5 +1,6 @@
 //! The transport owns mutable DSP state. All names, files, events and parameter
 //! addresses are resolved before it reaches the output callback.
+use crate::nada_yoga::{MelodicDir, ShrutiResolver};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -1129,6 +1130,8 @@ struct Source {
     active: Vec<usize>,
     notes: Arc<[NoteOn]>,
     events: BinaryHeap<Reverse<(u64, usize, u64)>>,
+    last_pitch: Option<u8>,
+    shruti_follow: f32,
 }
 
 impl Source {
@@ -1194,6 +1197,8 @@ impl Source {
             events,
             next_clip: 0,
             clip_cut: Default::default(),
+            last_pitch: None,
+            shruti_follow: track.shruti_follow.unwrap_or(1.0) as f32,
         })
     }
 
@@ -1204,7 +1209,16 @@ impl Source {
             .extend((0..self.next_clip).filter(|&i| self.audio[i].end > frame));
     }
 
-    fn position_notes(&mut self, frame: u64, tempo: f64, roots: &[u8], running: bool) {
+    fn position_notes(
+        &mut self,
+        frame: u64,
+        tempo: f64,
+        roots: &[u8],
+        running: bool,
+        shruti: &ShrutiResolver,
+    ) {
+        self.last_pitch = None;
+        let mut last_onset = None;
         self.events.clear();
         if let Some(inst) = &mut self.strip.instrument {
             for (i, n) in self.notes.iter().enumerate() {
@@ -1221,8 +1235,16 @@ impl Source {
                 }
                 let (mut at, end) = n.span(lap, tempo);
                 if at < frame {
+                    if shruti.is_active() && last_onset.is_none_or(|last| (at, i) > last) {
+                        last_onset = Some((at, i));
+                        self.last_pitch = Some(n.pitch);
+                    }
                     if running && frame < end {
-                        let (_, velocity, cents) = n.on(lap);
+                        let (_, velocity, mut cents) = n.on(lap);
+                        if shruti.is_active() && self.shruti_follow > 0.0 {
+                            cents +=
+                                shruti.cents_for(n.pitch, MelodicDir::Static, self.shruti_follow);
+                        }
                         inst.dsp.note_on(
                             n.pitch,
                             cents,
@@ -1275,6 +1297,7 @@ impl Source {
         transport: bool,
         chaos: Option<f64>,
         warp: f64,
+        shruti: &ShrutiResolver,
     ) -> Frame {
         let clip = if running {
             self.clip_sample(pos)
@@ -1382,6 +1405,10 @@ impl Source {
                             * c;
                         cents = (cents + drift as f32).clamp(-1200.0, 1200.0);
                     }
+                    let dir = MelodicDir::between(self.last_pitch.replace(n.pitch), n.pitch);
+                    if shruti.is_active() && self.shruti_follow > 0.0 {
+                        cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
+                    }
                     instrument.dsp.note_on(
                         n.pitch,
                         cents,
@@ -1422,6 +1449,7 @@ fn add(to: &mut Frame, from: Frame) {
 /// Move a fresh engine to the audio thread only after successful preparation.
 pub struct Engine {
     assets: Assets,
+    shruti: ShrutiResolver,
     roots: Vec<u8>,
     sources: Vec<Source>,
     returns: Vec<Strip>,
@@ -1599,8 +1627,9 @@ impl Engine {
         let track_count = project.order.len();
         let return_count = project.returns.len();
         let init_tide = project.tide_at_beat(0.0);
-        Ok(Self {
+        let mut engine = Self {
             assets: assets.clone(),
+            shruti: ShrutiResolver::from_project(project),
             roots,
             sources,
             inputs: vec![[0.; 2]; returns.len()],
@@ -1648,7 +1677,25 @@ impl Engine {
             fx_gr_slots,
             fx_gr_values,
             track_names: project.order.clone(),
-        })
+        };
+        engine.update_device_tuning();
+        Ok(engine)
+    }
+
+    fn update_device_tuning(&mut self) {
+        let ratios = self
+            .shruti
+            .is_active()
+            .then(|| self.shruti.ratios().map(|ratio| ratio as f32));
+        let tracks = self.sources.iter_mut().map(|source| &mut source.strip);
+        for strip in tracks.chain(&mut self.returns).chain([&mut self.master]) {
+            if let Some(instrument) = &mut strip.instrument {
+                instrument.dsp.set_pure_tuning(self.shruti.is_active());
+            }
+            for effect in &mut strip.effects {
+                effect.dsp.set_e8_ratios(ratios);
+            }
+        }
     }
 
     /// Total master output latency in 48 kHz frames due to lookahead/oversampling FX.
@@ -1672,10 +1719,16 @@ impl Engine {
             .and_then(|s| s.strip.instrument.as_ref())
             .is_some_and(|inst| inst.dsp.is_kala())
     }
-    pub(crate) fn note(&mut self, track: usize, pitch: u8, cents: f32, velocity: Option<f64>) {
-        if let Some(inst) = &mut self.sources[track].strip.instrument {
+    pub(crate) fn note(&mut self, track: usize, pitch: u8, mut cents: f32, velocity: Option<f64>) {
+        let source = &mut self.sources[track];
+        if let Some(inst) = &mut source.strip.instrument {
             if let Some(v) = velocity {
                 self.panic_idle = false;
+                if self.shruti.is_active() && source.shruti_follow > 0.0 {
+                    cents += self
+                        .shruti
+                        .cents_for(pitch, MelodicDir::Static, source.shruti_follow);
+                }
                 inst.dsp
                     .note_on(pitch, cents, v, u64::MAX, &inst.values, &self.roots, None);
             } else {
@@ -1729,6 +1782,7 @@ impl Engine {
         self.panic_idle = true;
         for source in &mut self.sources {
             source.active.clear();
+            source.last_pitch = None;
             source.clip_cut = Declick::default();
             source.strip.clear_audio();
         }
@@ -1782,7 +1836,7 @@ impl Engine {
             if let Some(inst) = &mut source.strip.instrument {
                 inst.dsp.end_sequence();
             }
-            source.position_notes(frame, self.tempo, &self.roots, running);
+            source.position_notes(frame, self.tempo, &self.roots, running, &self.shruti);
         }
         for bus in &mut self.returns {
             bus.automate(frame, true);
@@ -2122,6 +2176,7 @@ impl Engine {
                 transport,
                 chaos,
                 self.warp,
+                &self.shruti,
             ));
         }
         for (i, ((source, pdc), &chaos)) in self

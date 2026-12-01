@@ -115,6 +115,14 @@ record!(Project {
     tide: Vec<TidePoint> = Vec::new(), false;
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<WarpLink> = Vec::new(), false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tuning: Option<String> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raga: Option<String> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ascent: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tanpura: Option<TanpuraConfig> = None, false;
     order: Vec<String> = Vec::new(), false;
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<String, Section> = BTreeMap::new(), false;
@@ -124,6 +132,17 @@ record!(Project {
     return_order: Vec<String> = Vec::new(), false;
     returns: BTreeMap<String, Bus> = BTreeMap::new(), false;
     master: Bus = Bus::default(), false;
+});
+
+record!(TanpuraConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    enabled: bool = false, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    string: Option<String> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jawari: Option<f64> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level_db: Option<f64> = None, false;
 });
 
 record!(TidePoint {
@@ -187,6 +206,8 @@ record!(Track {
     field_y: Option<f64> = None, false;
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     field_orbit: f64 = 0.0, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shruti_follow: Option<f64> = None, false;
     instrument: Option<Device> = None, false;
     fx: Vec<Device> = Vec::new(), false;
     sends: BTreeMap<String,f64> = BTreeMap::new(), false;
@@ -744,12 +765,82 @@ cadence_warp = 0.7
                 }
             }
             let canonical = project.to_text().unwrap();
+            let serialized: Value = toml::from_str(&canonical).unwrap();
+            for key in ["tuning", "raga", "ascent", "tanpura"] {
+                if source.get(key).is_none() {
+                    assert!(serialized.get(key).is_none(), "{}: {key}", path.display());
+                }
+            }
+            for name in project.tracks.keys() {
+                if source["tracks"][name.as_str()]
+                    .get("shruti_follow")
+                    .is_none()
+                {
+                    assert!(
+                        serialized["tracks"][name.as_str()]
+                            .get("shruti_follow")
+                            .is_none()
+                    );
+                }
+            }
             let round_trip = Project::parse(&canonical).unwrap();
             assert_eq!(round_trip, project);
             assert_eq!(round_trip.to_text().unwrap(), canonical);
             checked += 1;
         }
         assert!(checked >= 10, "checked {checked} projects");
+    }
+
+    #[test]
+    fn yoga_config_rejects_noncanonical_slugs_ranges_and_unknown_knobs() {
+        let invalid = r#"
+tuning = "equal"
+raga = "warm_hart"
+ascent = nan
+order = ["lead"]
+[tracks.lead]
+shruti_follow = 1.01
+[tanpura]
+enabled = false
+string = "pa"
+jawari = -0.01
+level_db = 7
+extra = 1
+"#;
+        let error = Project::parse(invalid).unwrap_err();
+        for path in [
+            "tuning",
+            "raga",
+            "ascent",
+            "tracks.lead.shruti_follow",
+            "tanpura.string",
+            "tanpura.jawari",
+            "tanpura.level_db",
+            "tanpura.extra",
+        ] {
+            assert!(error.contains(path), "{path}: {error}");
+        }
+
+        let enabled = Project::parse(
+            r#"
+tuning = "22_shruti"
+raga = "malkauns"
+ascent = 0.25
+order = ["lead"]
+[tracks.lead]
+shruti_follow = 0.8
+[tanpura]
+enabled = true
+string = "sa_ma"
+jawari = 0.52
+level_db = -16
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Project::parse(&enabled.to_text().unwrap()).unwrap(),
+            enabled
+        );
     }
 
     #[test]

@@ -117,6 +117,12 @@ enum State {
 }
 
 impl Effect {
+    pub(crate) fn set_e8_ratios(&mut self, ratios: Option<[f32; 12]>) {
+        if let State::E8(effect) = &mut self.0 {
+            effect.set_ratios(ratios);
+        }
+    }
+
     pub(crate) fn visual_kind(&self) -> u32 {
         match self.0 {
             State::E8(_) => crate::live::AUDIBLE_E8,

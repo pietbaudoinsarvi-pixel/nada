@@ -733,3 +733,57 @@ kind = "synth"
     assert_eq!(fallback.flags, VISUAL_RUNNING);
     assert_eq!(fallback.release_frame, u64::MAX);
 }
+
+#[test]
+fn tanpura_with_shruti_renders_edits_and_panics_without_allocator_calls() {
+    use nada_core::live::Live;
+
+    let project = Project::parse(
+        r#"
+key = "C"
+tuning = "22_shruti"
+order = ["bed"]
+[tracks.bed.instrument]
+kind = "tanpura"
+params = { autonomous = false, cycle_s = 2.8 }
+[[tracks.bed.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 2
+loop_beats = 1
+notes = """
+0 C3 0.4 0.8
+0.5 E3 0.4 0.7
+"""
+"#,
+    )
+    .unwrap();
+    let prepare = |p: &Project| Engine::prepare(p, Path::new("."), None).unwrap();
+    let mut engine = prepare(&project);
+    let mut block = [[0.0; 2]; 2048];
+    let mut peak: f32 = 0.0;
+    CALLS.set(Some(0));
+    while engine.position() < engine.duration() {
+        engine.render(&mut block);
+        peak = peak.max(level(&block));
+    }
+    assert_eq!(CALLS.replace(None), Some(0));
+    assert!(peak > 0.01);
+
+    let (mut live, mut output) = Live::null(prepare(&project));
+    live.note_on("bed", 52, 0.8).unwrap();
+    callback(&mut output, &mut block);
+    assert!(level(&block) > 0.001);
+    let mut edited = project;
+    edited.tuning = Some("just_5".into());
+    edited.tracks.get_mut("bed").unwrap().shruti_follow = Some(0.5);
+    live.swap(prepare(&edited)).unwrap();
+    live.note_on("bed", 52, 0.75).unwrap();
+    callback(&mut output, &mut block);
+    assert!(level(&block) > 0.001);
+
+    live.panic().unwrap();
+    callback(&mut output, &mut block);
+    assert_eq!(level(&block), 0.0);
+    live.check().unwrap();
+}

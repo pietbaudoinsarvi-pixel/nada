@@ -3954,3 +3954,86 @@ sidechain = "kick"
     assert_eq!(sc_proj.master.fx[0].sidechain, None);
     assert_eq!(sc_proj.returns["hall"].fx[0].sidechain, None);
 }
+
+#[test]
+fn klankreis_adds_the_composition_lens_only_when_enabled() {
+    let dir = ProjectDir::new();
+    let mut direction = Direction {
+        studio: StudioContext {
+            tuning: Some("22_shruti".into()),
+            raga: Some("desh".into()),
+            ascent: Some(0.5),
+            tanpura_active: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let brief = direction.brief().unwrap();
+    assert!(brief.contains(
+        "Klankreis: false, tuning: 22_shruti, raga: desh, ascent: 0.5, tanpura_active: true"
+    ));
+    assert!(!brief.contains("Klankreis (Nada Yoga)"));
+
+    direction.studio.klankreis = true;
+    let content = direction.turn_content(&dir.text(), None, PROMPT, false);
+    let brief = content[1]["text"].as_str().unwrap();
+    for phrase in [
+        "Klankreis (Nada Yoga)",
+        "22_shruti",
+        "living tanpura",
+        "Arohana/Avarohana",
+        "0.1 Hz",
+        "Uit stilte -> Eerste pols -> Volle stroom -> Terug naar rust",
+        "warm, plain Dutch",
+        "zero Sanskrit jargon",
+        "PROEF",
+    ] {
+        assert!(brief.contains(phrase), "{phrase}");
+    }
+    assert!(!brief.contains('\u{2014}'));
+    assert_eq!(content.last().unwrap()["text"], PROMPT);
+}
+
+#[test]
+fn klankreis_tool_validates_every_setting_and_applies_one_project_edit() {
+    let valid = json!({
+        "set_tuning": "just_5",
+        "set_raga": "desh",
+        "set_ascent": 0.5,
+        "set_tanpura": true,
+        "apply_sadhana_arc": true,
+    });
+    let tools = tools::definitions();
+    let control = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "control_studio")
+        .unwrap();
+    for field in valid.as_object().unwrap().keys() {
+        assert!(control["input_schema"]["properties"].get(field).is_some());
+    }
+    let action = StudioAction::parse_json(&valid.to_string()).unwrap();
+    let mut project = Project::default();
+    action.apply_klankreis(&mut project);
+    project.validate().unwrap();
+    assert_eq!(project.tuning.as_deref(), Some("just_5"));
+    assert_eq!(project.raga.as_deref(), Some("desh"));
+    assert_eq!(project.ascent, Some(0.5));
+    assert!(project.tanpura.unwrap().enabled);
+    assert_eq!(project.sections.len(), 4);
+
+    for (field, invalid) in [
+        ("set_tuning", json!("equal")),
+        ("set_raga", json!("warm_hart")),
+        ("set_ascent", json!(1.01)),
+        ("set_ascent", json!(-0.1)),
+        ("set_tanpura", json!("on")),
+        ("apply_sadhana_arc", Value::Null),
+        ("unknown", json!(true)),
+    ] {
+        let input = json!({ (field): invalid });
+        let error = StudioAction::parse_json(&input.to_string()).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+}

@@ -42,6 +42,8 @@ pub struct BansuriEngine {
     /// Current & target pitch in MIDI semitones (for true logarithmic *meend*!).
     current_semi: f32,
     target_semi: f32,
+    glide_from: f32,
+    glide_phase: f32,
     /// Independent fast embouchure attack scoop (in semitones) so staccato notes stay in tune!
     scoop_semi: f32,
     pitch_bend_semi: f32,
@@ -88,6 +90,8 @@ impl BansuriEngine {
             held_len: 0,
             current_semi: 69.0,
             target_semi: 69.0,
+            glide_from: 69.0,
+            glide_phase: 1.0,
             scoop_semi: 0.0,
             pitch_bend_semi: 0.0,
             pitch_bend_smooth: 0.0,
@@ -153,13 +157,14 @@ impl BansuriEngine {
             self.held_cents[self.held_len - 1] = cents;
         }
 
-        self.target_semi = semi;
+        self.glide_to(semi);
         self.velocity = velocity.clamp(0.05, 1.0);
         self.active = true;
         if !legato {
             // Fresh breath: snap target semi & apply a fast, graceful 45 ms embouchure scoop (-24c)
             // completely decoupled from long legato meend_ms so staccato notes stay cleanly in tune!
             self.current_semi = semi;
+            self.glide_phase = 1.0;
             self.scoop_semi = -0.24;
             self.note_age_s = 0.0;
             self.chiff_env = 1.0;
@@ -182,8 +187,19 @@ impl BansuriEngine {
             self.held_len -= 1;
             if self.held_len > 0 {
                 let top = self.held_len - 1;
-                self.target_semi = Self::pitch_to_semi(self.held_stack[top], self.held_cents[top]);
+                self.glide_to(Self::pitch_to_semi(
+                    self.held_stack[top],
+                    self.held_cents[top],
+                ));
             }
+        }
+    }
+
+    fn glide_to(&mut self, target: f32) {
+        if target != self.target_semi {
+            self.glide_from = self.current_semi;
+            self.glide_phase = 0.0;
+            self.target_semi = target;
         }
     }
 
@@ -192,6 +208,10 @@ impl BansuriEngine {
     }
 
     pub fn render_frame(&mut self, params: &BansuriParams) -> Frame {
+        self.render_with_glide(params, true)
+    }
+
+    pub(crate) fn render_with_glide(&mut self, params: &BansuriParams, expressive: bool) -> Frame {
         if !self.active {
             return [0.0; 2];
         }
@@ -209,9 +229,21 @@ impl BansuriEngine {
 
         // True logarithmic *meend* pitch glide (in semitones!) + fast 45 ms decoupled embouchure scoop
         let meend_s = (params.meend_ms * 0.001).clamp(0.004, 1.6);
-        let glide = 1.0 - (-3.5 / (meend_s * RATE)).exp();
         let glide_err = self.target_semi - self.current_semi;
-        self.current_semi += glide * glide_err;
+        if expressive {
+            if self.glide_phase < 1.0 {
+                self.glide_phase = (self.glide_phase + 1.0 / (meend_s * RATE)).min(1.0);
+                let u = self.glide_phase;
+                let weight = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+                self.current_semi = self.glide_from + weight * (self.target_semi - self.glide_from);
+            }
+        } else {
+            // Preserve the sound of existing projects when pure tuning is off.
+            let glide = 1.0 - (-3.5 / (meend_s * RATE)).exp();
+            self.current_semi += glide * glide_err;
+            self.glide_from = self.current_semi;
+            self.glide_phase = 0.0;
+        }
         self.scoop_semi = zap(self.scoop_semi * 0.99954); // ~45 ms settle
         self.pitch_bend_smooth += 0.004 * (self.pitch_bend_semi - self.pitch_bend_smooth);
 
@@ -224,7 +256,14 @@ impl BansuriEngine {
         self.vib_phase = (self.vib_phase + params.vibrato_rate_hz / RATE).fract();
         self.drift_phase = (self.drift_phase + 0.37 / RATE).fract();
         let slow_drift_semi = (TAU * self.drift_phase).sin() * 0.035;
-        let vib_lfo = (TAU * self.vib_phase).sin();
+        let sine = (TAU * self.vib_phase).sin();
+        let vib_lfo = if expressive && params.vibrato_rate_hz <= 2.2 {
+            // The squared excursion spends more of each cycle near its low turning point.
+            let excursion = 0.5 + 0.5 * sine;
+            2.0 * excursion * excursion - 1.0
+        } else {
+            sine
+        };
         let vib_semi = vib_lfo * vib_env * params.vibrato_depth * 0.24;
 
         // Breath-jet turbulence FM (±2.5..6 cents alive embouchure flutter)

@@ -2,6 +2,7 @@ mod assistant;
 mod library;
 mod live;
 mod measure;
+mod yoga;
 
 use nada_core::{
     Engine, SAMPLE_RATE, Session,
@@ -25,6 +26,9 @@ nada plan <dir|project.toml>
 nada validate-action <action.json>
 nada apply-action <dir|project.toml> <action.json>  (apply a plan and its agreed key/tempo)
 nada describe
+nada shruti <dir> [--tuning <12tet|22_shruti|just_5>] [--raga <slug>] [--ascent <0..1>]
+nada tanpura <dir> [--on|--off] [--string <sa_pa|sa_ma|sa_ni>] [--jawari <0..1>] [--track]
+nada sadhana <dir> [--start <0..1>] [--peak <0..1>]
 nada library <list|show|save|save-sample|load|patch|delete> [--help]
 nada render <dir> (-o <file.wav> [--track <name>] | --stems <DIR>)
                   [--start <beat>] [--end <beat> | --tail <auto|seconds>]
@@ -45,7 +49,7 @@ nada songkit drape <dir> <kit>
 nada perc <dir> <indian|swarm|western|alien>
 nada rave <dir> <sound_a> <sound_b> [--ratio <0..1>] [--evolve] [--model <model.ts>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai|agy>]
-               [--boldness <subtle|bold|strange>] [--model <id>] [--preview]
+               [--boldness <subtle|bold|strange>] [--model <id>] [--klankreis] [--preview]
 nada sound <dir> <mode> <name> \"<prompt>\" [--help]
 nada undo <dir>
 nada redo <dir>
@@ -498,7 +502,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         }
         "new" | "check" | "render" | "play" | "measure" | "master" | "distill" | "cadence"
         | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask"
-        | "sound" | "plan" | "apply-action" => {}
+        | "sound" | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -530,6 +534,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "render" => return render(&dir, RenderOptions::parse(args)?),
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
+        "shruti" | "tanpura" | "sadhana" => return yoga::run(command, &dir, args),
         "apply-action" => {
             let action = PathBuf::from(args.next().ok_or("apply-action requires <action.json>")?);
             if args.next().is_some() {
@@ -1207,6 +1212,86 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn yoga_command(dir: &TestDir, command: &str, options: &[&str]) -> Result<(), String> {
+        run([OsString::from(command), dir.0.as_os_str().to_owned()]
+            .into_iter()
+            .chain(options.iter().map(OsString::from)))
+    }
+
+    #[test]
+    fn shruti_sets_canonical_values_and_rejects_bad_options_atomically() {
+        let dir = TestDir::new("shruti");
+        nada_core::new_project(&dir.0).unwrap();
+        yoga_command(
+            &dir,
+            "shruti",
+            &["--tuning", "22_shruti", "--raga", "desh", "--ascent", "0.5"],
+        )
+        .unwrap();
+        let path = dir.0.join(PROJECT_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        let project = nada_core::Project::parse(&text).unwrap();
+        assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
+        assert_eq!(project.raga.as_deref(), Some("desh"));
+        assert_eq!(project.ascent, Some(0.5));
+        assert!(yoga_command(&dir, "shruti", &["--ascent", "1.1"]).is_err());
+        assert!(yoga_command(&dir, "shruti", &["--raga", "hart"]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn tanpura_adds_a_playable_track_and_preserves_settings_when_disabled() {
+        let dir = TestDir::new("tanpura");
+        nada_core::new_project(&dir.0).unwrap();
+        yoga_command(
+            &dir,
+            "tanpura",
+            &["--on", "--string", "sa_ma", "--jawari", "0.73", "--track"],
+        )
+        .unwrap();
+        yoga_command(&dir, "tanpura", &["--track"]).unwrap();
+        let path = dir.0.join(PROJECT_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        let project = nada_core::Project::parse(&text).unwrap();
+        let config = project.tanpura.unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.jawari, Some(0.73));
+        assert_eq!(config.string.as_deref(), Some("sa_ma"));
+        assert_eq!(project.order, ["grondtoon"]);
+        assert_eq!(
+            project.tracks["grondtoon"]
+                .instrument
+                .as_ref()
+                .unwrap()
+                .kind,
+            "tanpura"
+        );
+        assert!(yoga_command(&dir, "tanpura", &["--on", "--off"]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        yoga_command(&dir, "tanpura", &["--off"]).unwrap();
+        let project = nada_core::Project::parse(&fs::read_to_string(path).unwrap()).unwrap();
+        assert!(!project.tanpura.unwrap().enabled);
+    }
+
+    #[test]
+    fn sadhana_uses_requested_endpoints_in_one_undoable_edit() {
+        let dir = TestDir::new("sadhana");
+        nada_core::new_project(&dir.0).unwrap();
+        let path = dir.0.join(PROJECT_FILE);
+        let original = fs::read_to_string(&path).unwrap();
+        yoga_command(&dir, "sadhana", &["--start", "0.2", "--peak", "0.83"]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let project = nada_core::Project::parse(&text).unwrap();
+        assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
+        assert_eq!(project.raga.as_deref(), Some("marwa"));
+        assert_eq!(project.ascent, Some(0.83));
+        assert_eq!(project.sections.len(), 4);
+        assert!((project.tide[0].value - 0.144).abs() < 1e-12);
+        assert!(project.tide[4].snap);
+        nada_core::undo(&dir.0).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

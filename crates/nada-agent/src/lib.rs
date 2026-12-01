@@ -165,6 +165,16 @@ pub struct StudioAction {
     pub export_path: Option<String>,
     /// Build a complete 48-bar multi-section arc with living volume + filter automation.
     pub whole_song_arc: Option<bool>,
+    #[serde(default)]
+    pub set_tuning: Option<String>,
+    #[serde(default)]
+    pub set_ascent: Option<f64>,
+    #[serde(default)]
+    pub set_raga: Option<String>,
+    #[serde(default)]
+    pub set_tanpura: Option<bool>,
+    #[serde(default)]
+    pub apply_sadhana_arc: Option<bool>,
     /// Undo or redo the last project step.
     pub undo: Option<bool>,
     pub redo: Option<bool>,
@@ -257,6 +267,37 @@ impl std::str::FromStr for Boldness {
     }
 }
 
+impl StudioAction {
+    pub fn changes_klankreis(&self) -> bool {
+        self.set_tuning.is_some()
+            || self.set_ascent.is_some()
+            || self.set_raga.is_some()
+            || self.set_tanpura.is_some()
+            || self.apply_sadhana_arc == Some(true)
+    }
+
+    /// Apply the arc first and let explicit choices in the same action override it.
+    pub fn apply_klankreis(&self, project: &mut Project) {
+        if self.apply_sadhana_arc == Some(true) {
+            let start = project.ascent.unwrap_or(0.0);
+            let peak = self.set_ascent.or(project.ascent).unwrap_or(0.5);
+            nada_core::nada_yoga::apply_sadhana_arc(project, start, peak);
+        }
+        if let Some(tuning) = &self.set_tuning {
+            project.tuning = Some(tuning.clone());
+        }
+        if let Some(ascent) = self.set_ascent {
+            project.ascent = Some(ascent);
+        }
+        if let Some(raga) = &self.set_raga {
+            project.raga = Some(raga.clone());
+        }
+        if let Some(enabled) = self.set_tanpura {
+            project.tanpura.get_or_insert_with(Default::default).enabled = enabled;
+        }
+    }
+}
+
 /// What the musician is looking at, so "this", "here" and "what I selected" resolve.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -287,6 +328,11 @@ pub struct StudioContext {
     pub stillness: bool,
     #[serde(default)]
     pub active_masters: Vec<String>,
+    pub klankreis: bool,
+    pub tuning: Option<String>,
+    pub raga: Option<String>,
+    pub ascent: Option<f64>,
+    pub tanpura_active: bool,
 }
 
 /// The studio-side controls of `ask_directed`. Kept apart from `AskOptions` so that
@@ -339,6 +385,29 @@ impl Direction {
             lines.push(format!(
                 "Current GuidePlan (keep the musician's agreed choices): {plan}"
             ));
+        }
+        if studio.klankreis
+            || studio.tuning.is_some()
+            || studio.raga.is_some()
+            || studio.ascent.is_some()
+            || studio.tanpura_active
+        {
+            lines.push(format!(
+                "Klankreis: {}, tuning: {}, raga: {}, ascent: {}, tanpura_active: {}",
+                studio.klankreis,
+                studio.tuning.as_deref().unwrap_or("12tet"),
+                studio.raga.as_deref().unwrap_or("(from ascent)"),
+                studio
+                    .ascent
+                    .map_or_else(|| "(unset)".into(), |value| value.to_string()),
+                studio.tanpura_active,
+            ));
+        }
+        if studio.klankreis {
+            lines.push(
+                "Klankreis (Nada Yoga): compose with 22_shruti pure intonation anchored by a living tanpura ground tone. Give rising and falling lines distinct Arohana/Avarohana phrasing and shape swells into 0.1 Hz breathing arcs. Use the four-phase SadhanaArc: Uit stilte -> Eerste pols -> Volle stroom -> Terug naar rust. Offer major changes for listening in PROEF. Speak only in warm, plain Dutch, with zero Sanskrit jargon and no em dashes. Describe what the musician hears: grondtoon, reine klank, ademruimte and the pull toward home."
+                    .into(),
+            );
         }
         if let Some(surface) = &studio.surface {
             lines.push(format!("Active workspace: {surface}"));
@@ -652,9 +721,16 @@ impl Conversation {
         let tools = tools::definitions();
         let mut messages = self.messages.clone();
         condense(&mut messages);
-        let project_plan = Project::parse(&draft.text)
-            .ok()
-            .and_then(|project| project.plan);
+        let mut direction = direction.clone();
+        let project = Project::parse(&draft.text).ok();
+        if let Some(project) = &project {
+            let studio = &mut direction.studio;
+            studio.tuning = studio.tuning.take().or_else(|| project.tuning.clone());
+            studio.raga = studio.raga.take().or_else(|| project.raga.clone());
+            studio.ascent = studio.ascent.or(project.ascent);
+            studio.tanpura_active |= project.tanpura.as_ref().is_some_and(|t| t.enabled);
+        }
+        let project_plan = project.as_ref().and_then(|project| project.plan.as_ref());
         let context_plan = direction
             .studio
             .plan
@@ -662,7 +738,7 @@ impl Conversation {
             .filter(|_| project_plan.is_none());
         let content = direction.turn_content(
             &draft.text,
-            project_plan.as_ref(),
+            project_plan,
             prompt,
             api.provider == AssistantProvider::Agy,
         );

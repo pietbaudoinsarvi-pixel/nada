@@ -821,12 +821,18 @@ fn read(dir: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn edited_text(base: &Document, project: &Project) -> Result<String, String> {
-    let mut text: DocumentMut = base
-        .text
+    edited_project_text(&base.text, &base.project, project)
+}
+
+pub(crate) fn edited_project_text(
+    source: &str,
+    before: &Project,
+    project: &Project,
+) -> Result<String, String> {
+    let mut text: DocumentMut = source
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let before: DocumentMut = base
-        .project
+    let before: DocumentMut = before
         .to_text()?
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;

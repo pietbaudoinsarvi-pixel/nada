@@ -262,6 +262,7 @@ struct HitVoice {
     velocity: f32,
     pan: f32,
     pitch_mod: f32,
+    tuning_ratio: f32,
     bright_mod: f32,
     neural_drive: f32,
     tail_bloom: f32,
@@ -286,6 +287,7 @@ impl HitVoice {
             velocity: 0.0,
             pan: 0.0,
             pitch_mod: 1.0,
+            tuning_ratio: 1.0,
             bright_mod: 0.0,
             neural_drive: 0.0,
             tail_bloom: 1.0,
@@ -578,7 +580,8 @@ impl HitVoice {
                 // Copper bass tabla (Ge/Ga): unmistakable upward wrist/heel-pressure vocal glide!
                 // Starts around 82 Hz, rises smoothly +4..+7 semitones (up to ~135 Hz) over 95 ms,
                 // then relaxes gracefully like a breathing human voice.
-                let base_hz = (84.0 * (1.06 - 0.18 * p.taiko_depth)) * tone_mul.sqrt();
+                let base_hz =
+                    (84.0 * (1.06 - 0.18 * p.taiko_depth)) * tone_mul.sqrt() * self.tuning_ratio;
                 let bend_up = (1.0 - (-t / 0.055).exp()) * (-t / 0.24).exp();
                 let heel_pressure = (0.38 + 0.48 * self.velocity) * (0.7 + 0.45 * p.punch);
                 let hz = base_hz * (1.0 + heel_pressure * bend_up);
@@ -594,7 +597,7 @@ impl HitVoice {
                 // Treble wood tabla with black Syahi iron-paste loading:
                 // Locks the circular membrane into true HARMONIC ratios 1 : 2 : 3 : 4 : 5!
                 let is_tun = self.piece == Piece::TablaDayanTun;
-                let base_hz = (if is_tun { 261.63 } else { 311.13 }) * tone_mul;
+                let base_hz = (if is_tun { 261.63 } else { 311.13 }) * tone_mul * self.tuning_ratio;
                 let hz = base_hz * (1.0 + 0.035 * (-t / 0.012).exp());
                 self.phase = (self.phase + hz / RATE).fract();
                 let w = TAU * self.phase;
@@ -615,9 +618,10 @@ impl HitVoice {
             }
             Piece::Ghatam => {
                 // South Indian baked clay pot (Helmholtz cavity resonance + belly-opening pitch glide!)
-                let cavity_hz =
-                    (145.0 + 95.0 * (1.0 - (-t / 0.045).exp()) * (-t / 0.18).exp()) * tone_mul;
-                let clay_ring_hz = 780.0 * tone_mul;
+                let cavity_hz = (145.0 + 95.0 * (1.0 - (-t / 0.045).exp()) * (-t / 0.18).exp())
+                    * tone_mul
+                    * self.tuning_ratio;
+                let clay_ring_hz = 780.0 * tone_mul * self.tuning_ratio;
                 self.phase = (self.phase + cavity_hz / RATE).fract();
                 self.phase2 = (self.phase2 + clay_ring_hz / RATE).fract();
                 self.phase3 = (self.phase3 + (clay_ring_hz * 1.46) / RATE).fract();
@@ -629,8 +633,8 @@ impl HitVoice {
             }
             Piece::Mridangam => {
                 // Carnatic double-headed jackfruit-wood barrel drum (rich Thom bass + crisp Nam ring)
-                let bass_hz = (116.0 + 48.0 * (-t / 0.018).exp()) * tone_mul;
-                let top_hz = 294.0 * tone_mul;
+                let bass_hz = (116.0 + 48.0 * (-t / 0.018).exp()) * tone_mul * self.tuning_ratio;
+                let top_hz = 294.0 * tone_mul * self.tuning_ratio;
                 self.phase = (self.phase + bass_hz / RATE).fract();
                 self.phase2 = (self.phase2 + top_hz / RATE).fract();
                 let thom = ((TAU * self.phase).sin() + 0.35 * (TAU * 2.0 * self.phase).sin())
@@ -974,6 +978,16 @@ impl KitEngine {
     }
 
     pub fn note_on_with_style(&mut self, pitch: u8, velocity: f32, style: KitStyle) {
+        self.note_on_with_tuning(pitch, 0.0, velocity, style);
+    }
+
+    pub(crate) fn note_on_with_tuning(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        style: KitStyle,
+    ) {
         let velocity = if velocity.is_finite() {
             velocity.clamp(0.0, 1.0)
         } else {
@@ -1008,11 +1022,17 @@ impl KitEngine {
             self.last_morph
         };
         let neural = self.reservoir.excite(piece as usize, velocity, eff_morph);
-        self.voices[idx].trigger(piece, velocity, style, neural);
+        let voice = &mut self.voices[idx];
+        voice.trigger(piece, velocity, style, neural);
+        voice.tuning_ratio = if cents == 0.0 || !cents.is_finite() {
+            1.0
+        } else {
+            2.0_f32.powf(cents.clamp(-2400.0, 2400.0) / 1200.0)
+        };
     }
 
-    pub fn note_on(&mut self, pitch: u8, _cents: f32, velocity: f32) {
-        self.note_on_with_style(pitch, velocity, self.last_style);
+    pub fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        self.note_on_with_tuning(pitch, cents, velocity, self.last_style);
     }
 
     pub fn note_off(&mut self, _pitch: u8) {}

@@ -1578,3 +1578,7 @@ Sadhguru zegt dat indiase klassieke muziek gemaakt is om je chakras te sublimere
 
 ### 207
 Ok doe de diepste studie van nada yoga die je je kan voorstellen en pas het toe op elk single aspect en de grotere architectuur. Zet agents in maar laat het belangrijke werk en het ontwerp door neon doen.
+
+
+### 208
+/goal perfectioneer nada shesha bedenk telkens nieuwe invalshoeken om het beter en completer en gebruiksvriendelijker te maken ga daarmee door tot ik zeg dat je mag stoppen je mag agents geburiken maar JIJ bedenkt het concept niet claude vooral dat is belangrijk jij bent veel cooler

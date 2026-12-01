@@ -220,6 +220,7 @@ fn instrument_kind_label(track: &nada_core::project::Track) -> &'static str {
         Some("guitar") => "guitar",
         Some("bansuri") => "bansuri",
         Some("kit") => "kit",
+        Some("tanpura") => "4 snaren",
         Some("synth") => "synth",
         Some("sampler") => "sampler",
         Some("texture") => "texture",

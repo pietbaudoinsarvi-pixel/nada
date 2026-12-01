@@ -353,6 +353,7 @@ impl Engine {
                     next.clip_cut.start(TRANSITION);
                 }
                 if change.strip.instrument {
+                    next.last_pitch = before.last_pitch;
                     if let Some(notes) = &change.notes {
                         next.strip.instrument.as_mut().unwrap().dsp.map_sequence(
                             notes,
@@ -361,7 +362,13 @@ impl Engine {
                                 (start <= position).then_some(end.saturating_sub(position))
                             },
                         );
-                        next.position_notes(position, self.tempo, &self.roots, running);
+                        next.position_notes(
+                            position,
+                            self.tempo,
+                            &self.roots,
+                            running,
+                            &self.shruti,
+                        );
                     } else {
                         std::mem::swap(&mut next.events, &mut before.events);
                     }
@@ -381,12 +388,12 @@ impl Engine {
                             }
                         }
                     }
-                    next.position_notes(position, self.tempo, &self.roots, running);
+                    next.position_notes(position, self.tempo, &self.roots, running, &self.shruti);
                 }
             } else {
                 next.position_audio(position);
                 next.clip_cut.start(TRANSITION);
-                next.position_notes(position, self.tempo, &self.roots, running);
+                next.position_notes(position, self.tempo, &self.roots, running, &self.shruti);
             }
         }
         if self.direct_pdc.len() == old.direct_pdc.len() {
@@ -409,6 +416,9 @@ impl Engine {
                 .get(idx)
                 .and_then(|t| t.as_ref().map(|s| s.from))
         });
+        // The prepared resolver applies to new attacks. Inherited voices retain their
+        // pitch and phase through the swap, so an edit cannot interrupt a held note.
+        self.update_device_tuning();
         self.tide_hop = 0;
     }
 }

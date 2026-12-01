@@ -1,4 +1,5 @@
 //! What a draft changes, in a musician's words, and a section-safe three-way merge.
+use nada_core::nada_yoga::{AscentLevel, TuningSystem};
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value as TomlValue};
 
@@ -257,6 +258,64 @@ impl ProjectDiff {
         if let Some((from, to)) = alive_change {
             lines.push(format!("Alive: {:.0}% → {:.0}%", from * 100.0, to * 100.0));
         }
+        let changed = |key| match (before.get(key), after.get(key)) {
+            (Some(a), Some(b)) => !items_equal(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed("tuning") {
+            let label = after
+                .get("tuning")
+                .and_then(Item::as_str)
+                .and_then(TuningSystem::from_slug)
+                .unwrap_or_default()
+                .label_nl();
+            lines.push(format!("Stemming: {label}"));
+        }
+        if changed("raga") || changed("ascent") {
+            let ascent = number(&after, "ascent", 0.5);
+            let level = after
+                .get("raga")
+                .and_then(Item::as_str)
+                .and_then(AscentLevel::from_slug)
+                .unwrap_or_else(|| AscentLevel::from_unit(ascent));
+            let label = level.label_nl();
+            let detail = after
+                .get("ascent")
+                .filter(|_| changed("ascent"))
+                .map_or_else(String::new, |_| format!(" · {:.0}%", ascent * 100.0));
+            lines.push(format!("Resonantie: {label}{detail}"));
+        }
+        if changed("tanpura") {
+            let ground = after.get("tanpura").and_then(Item::as_table_like);
+            let enabled = ground
+                .and_then(|table| table.get("enabled"))
+                .and_then(Item::as_bool);
+            let state = if enabled == Some(true) { "aan" } else { "uit" };
+            let companion = ground
+                .and_then(|table| table.get("string"))
+                .and_then(Item::as_str);
+            let detail = match companion {
+                Some("sa_pa") => " · open kwint",
+                Some("sa_ma") => " · zachte kwart",
+                Some("sa_ni") => " · heldere grote septiem",
+                _ => "",
+            };
+            let mut line = format!("Grondtoon: {state}{detail}");
+            for (key, label) in [("jawari", "glans"), ("level_db", "niveau")] {
+                if let Some(value) = ground.and_then(|table| table.get(key)).and_then(|item| {
+                    item.as_float()
+                        .or_else(|| item.as_integer().map(|n| n as f64))
+                }) {
+                    if key == "jawari" {
+                        line.push_str(&format!(" · {label} {:.0}%", value * 100.0));
+                    } else {
+                        line.push_str(&format!(" · {label} {value} dB"));
+                    }
+                }
+            }
+            lines.push(line);
+        }
         let [added, removed, modified] = changes(
             Some(&Item::Table(before.as_table().clone())),
             Some(&Item::Table(after.as_table().clone())),
@@ -266,7 +325,19 @@ impl ProjectDiff {
                 .into_iter()
                 .chain(removed)
                 .chain(modified)
-                .filter(|key| !["tracks", "sounds", "tempo_bpm", "alive"].contains(&key.as_str()))
+                .filter(|key| {
+                    ![
+                        "tracks",
+                        "sounds",
+                        "tempo_bpm",
+                        "alive",
+                        "tuning",
+                        "raga",
+                        "ascent",
+                        "tanpura",
+                    ]
+                    .contains(&key.as_str())
+                })
                 .map(|key| format!("Changed {key}")),
         );
         Self {
@@ -904,7 +975,7 @@ fn merge_table_list(
         let mut r_pair = vec![None; removed.len()];
         let mut a_used = vec![false; added.len()];
         // Pass 0: exact same slot AND full body (including `length_beats`) for in-place gain/fade edits.
-        // Pass 1: same full body at a new beat (moved/swapped clips — distinguishes 1-beat vs 2-beat clips
+        // Pass 1: same full body at a new beat (moved/swapped clips (distinguishes 1-beat vs 2-beat clips)
         //         sharing the same sample BEFORE bare same-slot!).
         // Pass 2: same loose content (e.g. moved clip whose `length_beats` was also resized).
         // Pass 3: same slot with edited notes/sound.
@@ -1531,4 +1602,45 @@ fn merge_table(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod yoga_tests {
+    use super::*;
+
+    #[test]
+    fn yoga_change_is_described_in_the_musicians_language() {
+        let original = "";
+        let proposed = r#"
+tuning = "22_shruti"
+raga = "desh"
+ascent = 0.5
+[tanpura]
+enabled = true
+string = "sa_pa"
+jawari = 0.7
+level_db = -16
+"#;
+        assert_eq!(
+            ProjectDiff::between(original, proposed).summary_lines,
+            [
+                "Stemming: Reine klank",
+                "Resonantie: Warm hart · 50%",
+                "Grondtoon: aan · open kwint · glans 70% · niveau -16 dB",
+            ],
+        );
+        assert_eq!(
+            ProjectDiff::between(proposed, original).summary_lines,
+            [
+                "Stemming: Standaard",
+                "Resonantie: Warm hart",
+                "Grondtoon: uit"
+            ],
+        );
+        assert!(
+            ProjectDiff::between(proposed, proposed)
+                .summary_lines
+                .is_empty()
+        );
+    }
 }

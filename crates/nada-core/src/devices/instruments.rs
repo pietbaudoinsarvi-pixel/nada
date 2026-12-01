@@ -3,6 +3,7 @@ use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, Tim
 use super::guitar::{GuitarEngine, GuitarParams, GuitarStyle};
 use super::kala::{KalaEngine, KalaLaw, KalaMatter, KalaParams, KalaSnapshot};
 use super::kit::{KitEngine, KitParams, KitStyle};
+use super::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
 use std::f64::consts::{FRAC_PI_4, TAU};
@@ -98,6 +99,7 @@ enum Kind {
     Bansuri(Box<BansuriEngine>),
     /// Multi-world built-in drum & Taiko percussion kit.
     Kit(Box<KitEngine>),
+    Tanpura(Box<AdharaShadjaEngine>),
 }
 impl Kind {
     /// The engine that renders its own voices, when this instrument has one.
@@ -108,6 +110,7 @@ impl Kind {
             Kind::Guitar(e) => Some(e.as_mut()),
             Kind::Bansuri(e) => Some(e.as_mut()),
             Kind::Kit(e) => Some(e.as_mut()),
+            Kind::Tanpura(e) => Some(e.as_mut()),
             _ => None,
         }
     }
@@ -156,12 +159,21 @@ impl Engine for KitEngine {
         KitEngine::note_off(self, pitch);
     }
 }
+impl Engine for AdharaShadjaEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        AdharaShadjaEngine::note_on(self, pitch, cents, velocity);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        AdharaShadjaEngine::note_off(self, pitch);
+    }
+}
 /// Brings Chimera's 16 voices in line with the synth and sampler on a chord.
 const CHIMERA_TRIM: f32 = 0.65;
 pub(crate) type Pad = Option<(usize, [Ramp; 5])>;
 
 pub(crate) struct Instrument {
     kind: Kind,
+    pure_tuning: bool,
     sound: Option<usize>,
     pads: Vec<Pad>,
     voices: Vec<Voice>,
@@ -184,6 +196,7 @@ impl Instrument {
             Kind::Guitar(engine) => engine.clear(),
             Kind::Bansuri(engine) => engine.clear(),
             Kind::Kit(engine) => engine.clear(),
+            Kind::Tanpura(engine) => engine.clear(),
             Kind::Sampler(..) | Kind::Drums(..) | Kind::Synth => {}
         }
     }
@@ -218,10 +231,12 @@ impl Instrument {
             "guitar" => Kind::Guitar(Box::default()),
             "bansuri" => Kind::Bansuri(Box::default()),
             "kit" => Kind::Kit(Box::default()),
+            "tanpura" => Kind::Tanpura(Box::default()),
             _ => unreachable!("validated instrument {kind}"),
         };
         Self {
             kind,
+            pure_tuning: false,
             sound,
             pads,
             voices: vec![Voice::default(); count],
@@ -231,6 +246,10 @@ impl Instrument {
             pitch_bend: Ramp::new(0.0),
         }
     }
+    pub(crate) fn set_pure_tuning(&mut self, pure_tuning: bool) {
+        self.pure_tuning = pure_tuning;
+    }
+
     pub(crate) fn pad_value(&self, pitch: u8, index: usize) -> f64 {
         self.pads[pitch as usize].unwrap().1[index].target()
     }
@@ -302,6 +321,7 @@ impl Instrument {
         if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
             return;
         }
+        let replaces_gate = matches!(self.kind, Kind::Tanpura(_));
         if let Some(engine) = self.kind.engine() {
             // The engine lets an earlier note on the same key ring out by itself.
             for v in self
@@ -310,6 +330,9 @@ impl Instrument {
                 .filter(|v| v.active && v.pitch == pitch)
             {
                 v.active = false;
+                if replaces_gate {
+                    engine.note_off(pitch);
+                }
             }
             let index = self
                 .voices
@@ -330,7 +353,7 @@ impl Instrument {
                     e.note_on_with_params(pitch, cents, velocity as f32, &guitar_params(p));
                 }
                 Kind::Kit(e) => {
-                    e.note_on_with_style(pitch, velocity as f32, kit_params(p).style);
+                    e.note_on_with_tuning(pitch, cents, velocity as f32, kit_params(p).style);
                 }
                 _ => self
                     .kind
@@ -496,6 +519,7 @@ impl Instrument {
             Kind::Guitar(engine) => engine.sounding(),
             Kind::Bansuri(engine) => engine.sounding(),
             Kind::Kit(engine) => engine.sounding(),
+            Kind::Tanpura(engine) => engine.sounding(),
             _ => self.voices.iter().any(|v| v.active || v.cut_left != 0),
         }
     }
@@ -522,6 +546,7 @@ impl Instrument {
             (Kind::Guitar(a), Kind::Guitar(b)) => std::mem::swap(a, b),
             (Kind::Bansuri(a), Kind::Bansuri(b)) => std::mem::swap(a, b),
             (Kind::Kit(a), Kind::Kit(b)) => std::mem::swap(a, b),
+            (Kind::Tanpura(a), Kind::Tanpura(b)) => std::mem::swap(a, b),
             _ => {}
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
@@ -592,8 +617,15 @@ impl Instrument {
                     .render_frame(&chimera_params(p))
                     .map(|x| x * CHIMERA_TRIM),
                 Kind::Guitar(engine) => engine.render_frame(&guitar_params(p)),
-                Kind::Bansuri(engine) => engine.render_frame(&bansuri_params(p)),
+                Kind::Bansuri(engine) => {
+                    engine.render_with_glide(&bansuri_params(p), self.pure_tuning)
+                }
                 Kind::Kit(engine) => engine.render_frame(&kit_params(p)),
+                Kind::Tanpura(engine) => {
+                    let mut params = tanpura_params(p);
+                    params.autonomous &= transport;
+                    engine.sample(&params)
+                }
                 _ => unreachable!("only engines render here"),
             };
         }
@@ -653,7 +685,8 @@ impl Instrument {
                     | Kind::Kala(_)
                     | Kind::Guitar(_)
                     | Kind::Bansuri(_)
-                    | Kind::Kit(_) => unreachable!("engines render above"),
+                    | Kind::Kit(_)
+                    | Kind::Tanpura(_) => unreachable!("engines render above"),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {
@@ -1307,5 +1340,23 @@ pub fn kit_params(p: &[f64]) -> KitParams {
         taiko_depth: k(taiko_depth),
         neural_morph: k(neural_morph),
         gain_db: k(gain_db),
+    }
+}
+
+/// Map the tanpura knob block onto the four-string engine.
+pub fn tanpura_params(p: &[f64]) -> TanpuraParams {
+    use knobs::tanpura::Slot::*;
+    let k = |slot: knobs::tanpura::Slot| p[slot as usize] as f32;
+    TanpuraParams {
+        tuning: TanpuraTuning::from_index(k(tuning) as usize),
+        jawari: k(jawari),
+        jiva_gap: k(jiva_gap),
+        cycle_s: k(cycle_s),
+        sympathy: k(sympathy),
+        breath: k(breath),
+        warmth: k(warmth),
+        cutoff_hz: k(cutoff_hz),
+        spread: k(spread),
+        autonomous: k(autonomous) >= 0.5,
     }
 }

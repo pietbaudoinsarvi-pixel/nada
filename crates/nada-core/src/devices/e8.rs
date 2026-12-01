@@ -461,6 +461,7 @@ pub(crate) struct E8 {
     control_left: u32,
     field_left: u32,
     visual_mix: f32,
+    coupling_ratios: Option<[f32; 12]>,
 }
 
 impl E8 {
@@ -480,7 +481,12 @@ impl E8 {
             control_left: 0,
             field_left: 0,
             visual_mix: 0.0,
+            coupling_ratios: None,
         }
+    }
+
+    pub(crate) fn set_ratios(&mut self, ratios: Option<[f32; 12]>) {
+        self.coupling_ratios = ratios;
     }
 
     pub(crate) fn clear(&mut self) {
@@ -639,7 +645,10 @@ impl E8 {
         let interval_bend = if other > 0.0 {
             let max_cents = anchor(axes[5], 18.0, 40.0);
             let fraction = anchor(axes[5], 0.6, 1.0);
-            let cents = interval_error(dominant.max(other) / fundamental);
+            let cents = interval_error(
+                dominant.max(other) / fundamental,
+                self.coupling_ratios.as_ref(),
+            );
             (-cents * fraction).clamp(-max_cents, max_cents) * axes[5].signum() * chimera
         } else {
             0.0
@@ -761,7 +770,7 @@ fn formant(hz: f32) -> f32 {
     peak(675.0) + 0.65 * peak(2250.0)
 }
 
-fn interval_error(ratio: f32) -> f32 {
+fn interval_error(ratio: f32, ratios: Option<&[f32; 12]>) -> f32 {
     const SIMPLE: [f32; 11] = [
         1.0,
         9.0 / 8.0,
@@ -777,8 +786,12 @@ fn interval_error(ratio: f32) -> f32 {
     ];
     let octave = ratio.log2().floor();
     let ratio = ratio / octave.exp2();
-    let nearest = SIMPLE
-        .into_iter()
+    let nearest = ratios
+        .map_or(SIMPLE.as_slice(), |table| table.as_slice())
+        .iter()
+        .copied()
+        // The 12 degrees omit the octave. Compare its upper edge to 2:1, too.
+        .chain(ratios.map(|_| 2.0))
         .min_by(|a, b| (a - ratio).abs().total_cmp(&(b - ratio).abs()))
         .unwrap();
     (ratio / nearest).log2() * 1200.0
@@ -799,6 +812,18 @@ mod tests {
             0.24 * (229.0 * t).sin() + 0.13 * (911.0 * t).cos() + 0.09 * (1717.0 * t).sin(),
             0.16 * (319.0 * t).sin() + 0.10 * (1042.0 * t).cos() - 0.13 * (1717.0 * t).sin(),
         ]
+    }
+
+    #[test]
+    fn optional_ratios_lock_to_the_project_intervals() {
+        use crate::devices::tanpura::TanpuraTuning;
+        use crate::nada_yoga::{ShrutiResolver, TuningSystem};
+
+        let resolver = ShrutiResolver::new(TuningSystem::Shruti22, 0, TanpuraTuning::SaMa);
+        let ratios = resolver.ratios().map(|ratio| ratio as f32);
+        assert!(interval_error(10.0 / 9.0, None).abs() > 5.0);
+        assert_eq!(interval_error(10.0 / 9.0, Some(&ratios)), 0.0);
+        assert_eq!(interval_error(3.0 / 2.0, None), 0.0);
     }
 
     #[test]
