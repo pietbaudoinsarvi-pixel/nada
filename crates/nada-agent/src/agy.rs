@@ -1,4 +1,5 @@
 //! Persistent stream-json connection to the locally installed AGY CLI.
+use crate::masters::{NO_MASTERS_PROMPT, PROMPT_HEADING};
 use crate::messages::Turn;
 use crate::{Event, Result, Update, Usage, check_cancel};
 use serde_json::{Value, json};
@@ -18,6 +19,8 @@ use std::{
 
 pub(crate) const DEFAULT_MODEL: &str = "gemini-4-neon";
 const POLL_INTERVAL: Duration = Duration::from_millis(15);
+const TOOL_START: &str = "<nada-tool>";
+const TOOL_END: &str = "</nada-tool>";
 static WARM: Mutex<Option<WarmAgy>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static WARMING: AtomicUsize = AtomicUsize::new(0);
@@ -207,13 +210,22 @@ pub(crate) fn turn(
             result => result?,
         };
         check_live(generation, cancel)?;
+        let tool = host_tool(&answer, messages)?;
         // The DAW may decline the turn after AGY finishes (for example on a
         // concurrent project edit). Reuse only when the host accepted the turn.
         warm.as_mut().unwrap().session = Some((session_id, messages.len() + 1));
+        let (block, reason) = if let Some((name, input)) = tool {
+            (
+                json!({"type":"tool_use","id":format!("agy_{}", messages.len()),"name":name,"input":input}),
+                "tool_use",
+            )
+        } else {
+            (json!({"type":"text","text":answer}), "end_turn")
+        };
         Ok(Turn {
-            content: vec![json!({"type": "text", "text": answer})],
+            content: vec![block],
             input_errors: vec![None],
-            reason: "end_turn".into(),
+            reason: reason.into(),
         })
     })();
     if result.is_err() {
@@ -222,13 +234,68 @@ pub(crate) fn turn(
     result
 }
 
+fn master_brief(messages: &[Value]) -> Option<&str> {
+    messages.iter().rev().find_map(|message| {
+        if message["role"] != "user" {
+            return None;
+        }
+        let blocks = message["content"].as_array()?;
+        if let Some((_, brief)) = blocks
+            .iter()
+            .rev()
+            .find_map(crate::masters::tool_master_brief)
+        {
+            return Some(brief);
+        }
+        // The last text of the request is the musician's prompt.
+        blocks.iter().rev().skip(1).find_map(|block| {
+            let text = block["text"].as_str()?;
+            text.starts_with(PROMPT_HEADING).then_some(text)
+        })
+    })
+}
+
+fn host_tool(answer: &str, messages: &[Value]) -> Result<Option<(String, Value)>> {
+    let Some(body) = answer.strip_prefix(TOOL_START) else {
+        return Ok(None);
+    };
+    let body = body
+        .strip_suffix(TOOL_END)
+        .ok_or("Onvolledige Nada-tool van AGY.")?;
+    let call: Value = serde_json::from_str(body).map_err(|e| format!("Nada-tool van AGY: {e}"))?;
+    let name = call["name"].as_str().unwrap_or_default();
+    let input = &call["input"];
+    let allowed = match name {
+        "control_studio" => input
+            .as_object()
+            .is_some_and(|fields| fields.len() == 1 && fields.contains_key("masters")),
+        "edit_project" | "write_project" => {
+            master_brief(messages).is_some_and(|brief| brief != NO_MASTERS_PROMPT)
+        }
+        "read_project" | "drape_songkit" => true,
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!("Nada-tool {name:?} is hier niet beschikbaar."));
+    }
+    Ok(Some((name.to_owned(), input.clone())))
+}
+
 fn prompt(system: &Value, messages: &[Value], full: bool) -> String {
     use std::fmt::Write as _;
     let mut prompt = if full {
         format!(
             "{}\n\nYou are Agent Nada inside the DAW. Use the supplied project and conversation. \
              Answer in text and offer live controls through nada-actie tags. Do not use CLI tools, \
-             read files, run commands or make changes outside this conversation.\n",
+             read files, run commands or make changes outside this conversation.\n\n\
+             For an explicit Master Lens selection or a whole-piece drape, send exactly one host call \
+             as the entire reply: <nada-tool>{{\"name\":\"control_studio\",\"input\":{{\"masters\":[\"js_bach\"]}}}}</nada-tool> \
+             or <nada-tool>{{\"name\":\"drape_songkit\",\"input\":{{\"soul\":\"king_crimson_discipline\"}}}}</nada-tool>. \
+             While a lens is active and the musician asks for edits, use the same host call with edit_project \
+             and input.replacements (an array of {{\"old\":\"exact TOML\",\"new\":\"replacement TOML\"}} objects), \
+             or write_project and input.text (complete project TOML). These tools validate a draft in Nada. \
+             After a structural change, use read_project with input {{}} to work from the latest draft. \
+             Wait for the host result before saying that anything changed. Use plain text when you are done.\n",
             crate::providers::system_text(system)
         )
     } else {
@@ -247,6 +314,8 @@ fn prompt(system: &Value, messages: &[Value], full: bool) -> String {
                 && text != crate::SNAPSHOT_OMITTED
             {
                 let _ = write!(prompt, "\n[{role}]\n{text}\n");
+            } else if matches!(block["type"].as_str(), Some("tool_use" | "tool_result")) {
+                let _ = write!(prompt, "\n[{role}]\n{block}\n");
             }
         }
     }
@@ -397,6 +466,7 @@ impl WarmAgy {
             let _ = sent.send((stdin, result));
         });
         let mut streamed = String::new();
+        let mut sent_text = 0;
         let mut result = None;
         loop {
             if self.stdin.is_none()
@@ -434,7 +504,11 @@ impl WarmAgy {
                             step["text_delta"].as_str().filter(|text| !text.is_empty())
                         {
                             streamed.push_str(text);
-                            emit(Event::Text(text.to_owned()).into());
+                            let prefix = streamed.trim_start();
+                            if !prefix.starts_with(TOOL_START) && !TOOL_START.starts_with(prefix) {
+                                emit(Event::Text(streamed[sent_text..].to_owned()).into());
+                                sent_text = streamed.len();
+                            }
                         }
                     }
                 }
@@ -457,7 +531,7 @@ impl WarmAgy {
                     if answer.is_empty() {
                         return Err("AGY CLI returned an empty response.".into());
                     }
-                    if streamed.is_empty() {
+                    if sent_text == 0 && !answer.starts_with(TOOL_START) {
                         emit(Event::Text(answer.to_owned()).into());
                     }
                     result = Some(answer.to_owned());

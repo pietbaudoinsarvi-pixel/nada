@@ -197,6 +197,15 @@ fn soul_patch(id: SongKitId) -> SoulPatch {
     use OrganicLayer::{ChimeraFacesMist as Mist, None as Dry, WoodBridgeBody as Wood};
     use SongKitId::*;
     let (name, timbre, character, rhythm, feeling, layer, effects) = match id {
+        KingCrimsonDiscipline => (
+            "King Crimson · Discipline",
+            WarmTubeGuitar,
+            [0.59, 0.32, 0.47],
+            MathAsymmetric332,
+            Hypnosis,
+            Wood,
+            [false, false, true, true],
+        ),
         CannonsHurricane => (
             "Cannons · Hurricane",
             AnalogBody,

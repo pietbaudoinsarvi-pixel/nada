@@ -11,6 +11,7 @@
 use crate::project::{Clip, Device, NoteClip, Project, Setting, TidePoint, Track, WarpLink};
 use std::collections::BTreeMap;
 
+mod discipline;
 mod essence;
 pub(crate) use essence::drape_crafted_essence;
 pub use essence::{
@@ -35,10 +36,11 @@ pub enum SongKitId {
     KlangkarussellGhostkeeper,
     ThieveryLaFemme,
     ThieveryLebaneseBlonde,
+    KingCrimsonDiscipline,
 }
 
 impl SongKitId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::CannonsHurricane,
         Self::InfectedMushroom,
         Self::ShpongleStarBanner,
@@ -54,6 +56,7 @@ impl SongKitId {
         Self::KlangkarussellGhostkeeper,
         Self::ThieveryLaFemme,
         Self::ThieveryLebaneseBlonde,
+        Self::KingCrimsonDiscipline,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -73,6 +76,7 @@ impl SongKitId {
             Self::KlangkarussellGhostkeeper => "klangkarussell_ghostkeeper",
             Self::ThieveryLaFemme => "thievery_la_femme",
             Self::ThieveryLebaneseBlonde => "thievery_lebanese_blonde",
+            Self::KingCrimsonDiscipline => "king_crimson_discipline",
         }
     }
 
@@ -84,7 +88,12 @@ impl SongKitId {
             }
         }
         // Friendly fuzzy matching for Dutch/English natural prompts!
-        if s.contains("cannon") || s.contains("hurricane") {
+        if ["crimson", "fripp", "discipline", "starless", "bruford"]
+            .iter()
+            .any(|alias| s.contains(alias))
+        {
+            Some(Self::KingCrimsonDiscipline)
+        } else if s.contains("cannon") || s.contains("hurricane") {
             Some(Self::CannonsHurricane)
         } else if s.contains("infected") || s.contains("mushroom") {
             Some(Self::InfectedMushroom)
@@ -273,6 +282,14 @@ pub fn extract_songkit_manners(id: SongKitId) -> SongKitManners {
             -3.8,
             [(1.38, 1.8), (4.43, 4.88)],
             Some(3.12),
+        ),
+        KingCrimsonDiscipline => (
+            "Meet on the forty-second pulse",
+            0.125,
+            0.25,
+            -5.8,
+            [(1.375, 1.5), (1.625, 1.75)],
+            Some(10.5),
         ),
         ThieveryLebaneseBlonde => (
             "Lift after the stroke",
@@ -553,6 +570,20 @@ pub struct SongKitProfile {
 
 pub fn profile(id: SongKitId) -> SongKitProfile {
     match id {
+        SongKitId::KingCrimsonDiscipline => SongKitProfile {
+            id,
+            title: "Discipline",
+            artist: "King Crimson",
+            style_tag: "Interlocking Art Rock",
+            tempo_bpm: 116.0,
+            key: "E minor",
+            tagline: "Two picked figures lose each other by one pulse, then meet over a tapped bass harmonic.",
+            neural_craft: "Six against seven on open add9 and semitone-cluster guitars, dry wooden percussion, long tape recollections and a late Mellotron choir.",
+            arya_lyria_prompts: &[
+                "Dry two-handed tapped electric bass in E, low pedal with high minor-third replies and short rests, 116 BPM",
+                "Held tape-string and choir chord moving from diminished tension to an open E fifth, gentle flutter, no drums",
+            ],
+        },
         SongKitId::CannonsHurricane => SongKitProfile {
             id,
             title: "Hurricane",
@@ -1055,6 +1086,21 @@ fn build_neural_portal_track(
         field_y: f64,
     }
     let r = match kit_id {
+        SongKitId::KingCrimsonDiscipline => PortalRecipe {
+            name: "crimson_tape_shadow",
+            corners: discipline::MELLOTRON,
+            orbit: "figure8",
+            body_warp: 0.12,
+            formant: -1.5,
+            attack_graft: 0.18,
+            attack_corner: "c",
+            fx_kind_a: "neural_glass",
+            fx_kind_b: "symbiosis",
+            erosion_mat: "rust",
+            symbiosis_bond: "mutual",
+            field_x: 0.64,
+            field_y: 0.31,
+        },
         SongKitId::CannonsHurricane => PortalRecipe {
             name: "cannons_frost_halo",
             corners: ["bowed_glass", "lovers_pad", "breath_voice", "ice_marimba"],
@@ -1895,6 +1941,7 @@ pub fn blend_songkits_with_options(
         let y_base = 0.30 + (slot_idx as f64 * 0.22) % 0.44;
 
         match kit_id {
+            SongKitId::KingCrimsonDiscipline => discipline::add(project, layers, &mut added),
             SongKitId::HendrixLittleWing => {
                 if layers.lead_neural || layers.harmony || layers.vocal_dna || layers.hooks_fx {
                     // Authentic Neural Stratocaster neck+middle double-stops & chord embellishments
@@ -3894,7 +3941,7 @@ pub fn blend_songkits_with_options(
                     ..Track::default()
                 },
             ));
-        } else if !layers.harmony {
+        } else if !layers.harmony && kit_id != SongKitId::KingCrimsonDiscipline {
             // When Harmony is unchecked on a shared stem, strip full chord voicings down to single-note lines & tuck pads back!
             for tr_name in &added[start_added..] {
                 if let Some(track) = project.tracks.get_mut(tr_name)
@@ -4050,7 +4097,7 @@ pub fn blend_songkits_with_options(
         // coupled to the Songkit's anchor track via live STFT Spectral Cross-Warp + optional user DNA!
         if auto_field_warp && added.len() > start_added {
             let anchor_track = added[start_added].clone();
-            let (portal_base, portal_track) = build_neural_portal_track(
+            let (portal_base, mut portal_track) = build_neural_portal_track(
                 kit_id,
                 &anchor_track,
                 root_semi,
@@ -4058,6 +4105,14 @@ pub fn blend_songkits_with_options(
                 weirdness,
                 valid_own_dna,
             );
+            // The tape shadow enters at the second meeting with the choir.
+            if kit_id == SongKitId::KingCrimsonDiscipline
+                && layers.lead_neural
+                && let [Clip::Notes(tape)] = portal_track.clips.as_mut_slice()
+            {
+                tape.start_beats = 2.0 * discipline::MEETING;
+                tape.length_beats = 32.0 - tape.start_beats;
+            }
             let portal_name = push_track(project, portal_base, portal_track);
             portal_pairs.push((anchor_track, portal_name.clone()));
             portal_names.push(portal_name.clone());
@@ -4099,7 +4154,10 @@ pub fn blend_songkits_with_options(
             if delta != 0 {
                 for tr_name in &added[start_added..] {
                     if let Some(track) = project.tracks.get_mut(tr_name) {
-                        let is_kit = track.instrument.as_ref().is_some_and(|i| i.kind == "kit");
+                        let is_kit = track.instrument.as_ref().is_some_and(|i| {
+                            i.kind == "kit"
+                                || (kit_id == SongKitId::KingCrimsonDiscipline && i.kind == "kala")
+                        });
                         if !is_kit {
                             for clip in &mut track.clips {
                                 if let Clip::Notes(nc) = clip {
@@ -4219,7 +4277,8 @@ pub fn blend_songkits_with_options(
                         ];
                         track
                             .automation
-                            .insert("instrument.morph_x".into(), morph_pts);
+                            .entry("instrument.morph_x".into())
+                            .or_insert(morph_pts);
                     }
                     "kit" => {
                         let nm_pts = vec![
@@ -4374,7 +4433,7 @@ mod tests {
                 appointment().tracks["hook"].instrument
             );
         }
-        assert_eq!(labels.len(), 15);
+        assert_eq!(labels.len(), SongKitId::ALL.len());
     }
 
     fn appointment() -> Project {
@@ -4433,8 +4492,24 @@ pan = [[2, 0.2]]
     }
 
     #[test]
-    fn all_15_songkits_parse_blend_validate_and_render_finite_audio() {
-        assert_eq!(SongKitId::ALL.len(), 15);
+    fn discipline_aliases_select_the_sixteenth_kit() {
+        let kit = *SongKitId::ALL.last().unwrap();
+        assert_eq!(kit.slug(), "king_crimson_discipline");
+        for alias in [
+            "King Crimson",
+            "FRIPP",
+            "discipline",
+            "Starless",
+            "Bruford",
+            "Frippertronics",
+        ] {
+            assert_eq!(SongKitId::parse(alias), Some(kit), "{alias}");
+        }
+    }
+
+    #[test]
+    fn all_16_songkits_parse_blend_validate_and_render_finite_audio() {
+        assert_eq!(SongKitId::ALL.len(), 16);
         for &kit in &SongKitId::ALL {
             assert_eq!(SongKitId::parse(kit.slug()), Some(kit));
             let mut p = Project::default();

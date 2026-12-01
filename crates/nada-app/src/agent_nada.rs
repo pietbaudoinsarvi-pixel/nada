@@ -8,6 +8,9 @@ use std::{fs, io, path::Path, sync::mpsc::TryRecvError};
 
 const INPUT_ID: &str = "agent_nada_input";
 
+#[path = "agent_masters.rs"]
+mod masters;
+
 #[derive(Default)]
 pub(super) struct AgentTurn {
     pub(super) prompt: String,
@@ -103,6 +106,10 @@ pub(super) struct AgentNada {
     chat_draft: Option<String>,
     pub(super) pinned_info: Option<HoverInfo>,
     pub(super) boldness: Boldness,
+    pub(super) active_masters: Vec<String>,
+    pub(super) masters_open: bool,
+    pub(super) masters_query: String,
+    masters_focus: bool,
     job: Option<AgentJob>,
     provider: AssistantProvider,
     configured: bool,
@@ -122,6 +129,10 @@ impl Default for AgentNada {
             chat_draft: None,
             pinned_info: None,
             boldness: Boldness::default(),
+            active_masters: Vec::new(),
+            masters_open: false,
+            masters_query: String::new(),
+            masters_focus: false,
             job: None,
             provider: AssistantProvider::Auto,
             configured: false,
@@ -392,6 +403,7 @@ impl Studio {
         self.return_to_agent_chat();
         self.agent_nada.open = false;
         self.agent_nada.focus = false;
+        self.agent_nada.close_masters();
         ctx.memory_mut(|m| m.surrender_focus(Id::unique(INPUT_ID)));
     }
 
@@ -404,6 +416,16 @@ impl Studio {
     }
 
     pub(super) fn agent_shortcut(&mut self, ctx: &Context) {
+        if !self.master_picker_visible() {
+            self.agent_nada.close_masters();
+        }
+        if self.agent_nada.masters_open
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.agent_nada.close_masters();
+            ctx.memory_mut(|memory| memory.request_focus(Id::unique(INPUT_ID)));
+            return;
+        }
         if ctx.input_mut(|input| {
             let mut toggle = false;
             input.events.retain(|event| {
@@ -513,6 +535,7 @@ impl Studio {
             "Studio"
         };
         context.surface = Some(surface.into());
+        context.active_masters = self.agent_nada.active_masters.clone();
         if self.doc.is_none() {
             context.unsaved_sketch = true;
             context.plan = self.obsidian.plan.clone();
@@ -682,7 +705,7 @@ impl Studio {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(input.clone(), font, BONE).size().x);
         // Keep room for the mic, send or stop, and style controls in the compact row.
-        let controls = if self.agent_nada.busy() { 665. } else { 500. };
+        let controls = if self.agent_nada.busy() { 785. } else { 620. };
         width < ui.available_width() - controls
     }
 
@@ -841,11 +864,17 @@ impl Studio {
         Panel::bottom("agent_nada_composer")
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
-            .exact_size(if self.agent_nada.chat_draft.is_some() {
-                210.
-            } else {
-                194.
-            })
+            .exact_size(
+                if self.agent_nada.chat_draft.is_some() {
+                    210.
+                } else {
+                    194.
+                } + if self.agent_nada.active_masters.is_empty() {
+                    0.
+                } else {
+                    54.
+                },
+            )
             .show(ui, |ui| self.agent_composer(ui, false, false));
         let busy = self.agent_nada.busy();
         let mut send = None;
@@ -1109,7 +1138,9 @@ impl Studio {
                     self.agent_nada.pinned_info = None;
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.master_key(ui);
+                ui.label(small("Stijl:").color(BONE));
                 for (label, value, help) in [
                     (
                         "Subtiel",
@@ -1127,11 +1158,23 @@ impl Studio {
                         "Zoek een klank of speelgebaar buiten mijn gebruikelijke keuzes.",
                     ),
                 ] {
-                    ui.select_keycap_value(&mut self.agent_nada.boldness, value, label)
-                        .on_hover_text(help);
+                    if ui
+                        .add(
+                            Keycap::selectable(
+                                self.agent_nada.boldness == value,
+                                small(label).color(BONE),
+                            )
+                            .small(),
+                        )
+                        .on_hover_text(help)
+                        .clicked()
+                    {
+                        self.agent_nada.boldness = value;
+                    }
                 }
             });
         }
+        self.master_chips(ui);
         let editing_sound = self.agent_nada.chat_draft.is_some();
         if editing_sound {
             ui.horizontal(|ui| {
@@ -1239,6 +1282,7 @@ impl Studio {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             if compact {
+                                self.master_key(ui);
                                 guide_style_controls(ui, &mut self.agent_nada.boldness);
                                 ui.separator();
                             }
@@ -1280,6 +1324,7 @@ impl Studio {
                         ui.label(small(phase));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.master_key(ui);
                         guide_style_controls(ui, &mut self.agent_nada.boldness);
                     });
                 });

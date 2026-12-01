@@ -727,3 +727,168 @@ fn a_plan_only_turn_installs_one_revision_while_stilte_keeps_the_audition() {
             .any(|command| matches!(command, AudioCommand::Panic))
     );
 }
+
+#[test]
+fn master_lenses_combine_cap_remove_and_clear() {
+    let mut agent = AgentNada::default();
+    let masters = &nada_agent::MASTERS;
+    for master in &masters[..3] {
+        agent.toggle_master(master.id);
+    }
+    assert_eq!(agent.active_masters.len(), nada_agent::MAX_ACTIVE_MASTERS);
+    agent.toggle_master(masters[3].id);
+    assert_eq!(agent.active_masters.len(), 3);
+    assert!(!agent.active_masters.iter().any(|id| id == masters[3].id));
+    agent.toggle_master(masters[1].id);
+    agent.toggle_master(masters[3].id);
+    assert_eq!(
+        agent.active_masters,
+        [masters[0].id, masters[2].id, masters[3].id]
+    );
+    agent.toggle_master("unknown-master");
+    assert_eq!(agent.active_masters.len(), 3);
+    agent.set_masters(&[]);
+    assert!(agent.active_masters.is_empty());
+}
+
+#[test]
+fn master_lenses_reach_the_worker_across_rooms_and_actions_clear_them() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    ui.studio.doc = Some(temp.write_doc(Project::default()));
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio
+        .agent_nada
+        .toggle_master(nada_agent::MASTERS[0].id);
+    ui.studio
+        .agent_nada
+        .toggle_master(nada_agent::MASTERS[1].id);
+    let expected = ui.studio.agent_nada.active_masters.clone();
+    for mode in [MainMode::Guide, MainMode::Kweek, MainMode::Studio] {
+        ui.studio.switch_main_mode(mode);
+        assert!(ui.studio.ask_agent_nada(
+            &ui.ctx,
+            "Hoe laat ik de gitaar antwoorden op de bas?".into()
+        ));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.0.direction.studio.active_masters, expected);
+        finish(request, "Laat de gitaar een kwart later inzetten.");
+        ui.studio.poll_agent_nada(&ui.ctx);
+    }
+    ui.studio.run_agent_choice(
+        &ui.ctx,
+        nada_agent::StudioAction {
+            masters: Some(vec![nada_agent::MASTERS[2].id.into()]),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        ui.studio.agent_nada.active_masters,
+        [nada_agent::MASTERS[2].id]
+    );
+    ui.studio.run_agent_choice(
+        &ui.ctx,
+        nada_agent::StudioAction {
+            masters: Some(Vec::new()),
+            ..Default::default()
+        },
+    );
+    assert!(ui.studio.agent_nada.active_masters.is_empty());
+    assert!(ui.studio.agent_studio_context().active_masters.is_empty());
+}
+
+#[test]
+fn master_picker_searches_selects_and_removes_in_the_shared_composer() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    click_text(&mut ui, "Meesters");
+    assert!(ui.studio.agent_nada.masters_open);
+    let master = &nada_agent::MASTERS[0];
+    ui.draw(vec![]);
+    assert!(
+        ui.ctx
+            .memory(|memory| memory.has_focus(Id::unique("agent_master_search")))
+    );
+    ui.draw(vec![UiEvent::Text(master.name.into())]);
+    assert_eq!(ui.studio.agent_nada.masters_query, master.name);
+    let frame = ui.draw(vec![]);
+    let card = format!(
+        "+ {}\n{}\n{}",
+        master.name, master.region, master.tagline_nl
+    );
+    ui.click(text_rect(&frame, &card).center());
+    assert_eq!(ui.studio.agent_nada.active_masters, [master.id]);
+    click_text(&mut ui, "Wis alles");
+    assert!(ui.studio.agent_nada.active_masters.is_empty());
+    click_text(&mut ui, &card);
+    ui.draw(tap(Key::Escape, Modifiers::NONE));
+    assert!(!ui.studio.agent_nada.masters_open);
+    assert!(
+        ui.ctx
+            .memory(|memory| memory.has_focus(Id::unique(INPUT_ID)))
+    );
+    let chip = format!("{} ×", master.name);
+    click_text(&mut ui, &chip);
+    assert!(ui.studio.agent_nada.active_masters.is_empty());
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.agent_nada.open = true;
+    click_text(&mut ui, "Meesters");
+    assert!(ui.studio.agent_nada.masters_open);
+    assert_eq!(ui.studio.agent_nada.masters_query, master.name);
+}
+
+#[test]
+fn master_picker_disables_a_fourth_lens_and_keeps_drawer_controls_visible() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.main_mode = MainMode::Studio;
+    ui.studio.agent_nada.open = true;
+    click_text(&mut ui, "Meesters");
+    for (index, master) in nada_agent::MASTERS[..4].iter().enumerate() {
+        ui.studio.agent_nada.masters_query = master.name.into();
+        let frame = ui.draw(vec![]);
+        let card = format!(
+            "+ {}\n{}\n{}",
+            master.name, master.region, master.tagline_nl
+        );
+        ui.click(text_rect(&frame, &card).center());
+        assert_eq!(
+            ui.studio.agent_nada.active_masters.len(),
+            (index + 1).min(3)
+        );
+    }
+    ui.draw(tap(Key::Escape, Modifiers::NONE));
+    ui.studio.agent_nada.active_masters =
+        vec!["js_bach".into(), "j_dilla".into(), "king_crimson".into()];
+    let frame = ui.draw(vec![]);
+    let send = text_rect(&frame, "Stuur");
+    assert!(send.top() > 0. && send.bottom() < 733.);
+    let input = ui.ctx.read_response(Id::unique(INPUT_ID)).unwrap();
+    assert!(input.rect.bottom() <= send.top());
+}
+
+#[test]
+fn master_picker_closes_with_its_composer_without_losing_the_lenses() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    ui.open_empty_project();
+    ui.studio.switch_main_mode(MainMode::Guide);
+    ui.studio.agent_nada.toggle_master("j_dilla");
+    ui.studio.agent_nada.masters_query = "hiphop".into();
+    click_text(&mut ui, "Meesters (1)");
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.draw(vec![]);
+    assert!(!ui.studio.agent_nada.masters_open);
+    assert!(!ui.studio.agent_nada.masters_focus);
+    assert_eq!(ui.studio.agent_nada.active_masters, ["j_dilla"]);
+    assert_eq!(ui.studio.agent_nada.masters_query, "hiphop");
+    ui.studio.agent_nada.open = true;
+    click_text(&mut ui, "Meesters (1)");
+    ui.studio.close_agent_nada(&ui.ctx);
+    assert!(!ui.studio.agent_nada.masters_open);
+    assert!(!ui.studio.agent_nada.masters_focus);
+    assert_eq!(ui.studio.agent_nada.active_masters, ["j_dilla"]);
+}

@@ -41,6 +41,7 @@ nada field <dir> [--gravity <0..1>] [--orbit <track|all> <0..1>]
 nada rig <dir> (<emo-wall|facgce|analog-wall> | chop <sound>)
 nada songkit list
 nada songkit blend <dir> <kit1> [kit2] [kit3]
+nada songkit drape <dir> <kit>
 nada perc <dir> <indian|swarm|western|alien>
 nada rave <dir> <sound_a> <sound_b> [--ratio <0..1>] [--evolve] [--model <model.ts>]
 nada ask <dir> \"<prompt>\" [--provider <auto|anthropic|gemini|openai|agy>]
@@ -361,7 +362,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             let sub = args
                 .next()
                 .and_then(|s| s.into_string().ok())
-                .ok_or("songkit requires 'list' or 'blend <dir> <kit1> [kit2] [kit3]'")?;
+                .ok_or("songkit requires 'list', 'blend', or 'drape'")?;
             match sub.as_str() {
                 "list" => {
                     if args.next().is_some() {
@@ -374,7 +375,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                     for id in nada_core::songkits::SongKitId::ALL {
                         let p = nada_core::songkits::profile(id);
                         println!(
-                            "  {:28} {} — {} ({}, {:.0} BPM, {})",
+                            "  {:28} {} · {} ({}, {:.0} BPM, {})",
                             id.slug(),
                             p.title,
                             p.artist,
@@ -462,13 +463,35 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                     }
                     return Ok(());
                 }
+                "drape" => {
+                    use nada_core::songkits::SongKitId;
+                    let dir =
+                        PathBuf::from(args.next().ok_or("songkit drape requires <dir> <kit>")?);
+                    let name = args
+                        .next()
+                        .and_then(|name| name.into_string().ok())
+                        .ok_or("songkit drape requires a Songkit name or slug")?;
+                    if args.next().is_some() {
+                        return Err("songkit drape takes exactly one Songkit".into());
+                    }
+                    let id = SongKitId::parse(&name).ok_or_else(|| {
+                        format!("unknown Songkit {name:?}; run `nada songkit list`")
+                    })?;
+                    let path = dir.join(nada_core::PROJECT_FILE);
+                    let original = fs::read_to_string(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let draped = nada_agent::drape_songkit_text(&original, id, 1.0)?;
+                    nada_core::commit_if_current(&dir, &original, &draped)?;
+                    println!("Draped {} over the whole project.", id.slug());
+                    return Ok(());
+                }
                 "--help" | "-h" => {
                     println!("{USAGE}");
                     return Ok(());
                 }
                 _ => {
                     return Err(format!(
-                        "unknown songkit subcommand {sub:?}; use 'list' or 'blend <dir> <kit1> [kit2] [kit3]'"
+                        "unknown songkit subcommand {sub:?}; use 'list', 'blend', or 'drape'"
                     ));
                 }
             }
@@ -1184,6 +1207,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn songkit_drape_resolves_discipline_and_keeps_the_existing_phrase() {
+        let temp = TestDir::new("discipline");
+        nada_core::new_project(&temp.0).unwrap();
+        let original = r#"
+# Keep my session note
+tempo_bpm = 120
+order = ["gitaar"]
+[tracks.gitaar.instrument]
+kind = "guitar"
+[[tracks.gitaar.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 24
+loop_beats = 4
+notes = "0 E4 0.8 0.8"
+"#;
+        let path = temp.0.join(PROJECT_FILE);
+        fs::write(&path, original).unwrap();
+        let drape = |name: &str| {
+            run([
+                "songkit".into(),
+                "drape".into(),
+                temp.0.as_os_str().to_owned(),
+                name.into(),
+            ]
+            .into_iter())
+        };
+        assert!(drape("unlisted").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        drape("bruford").unwrap();
+        let before = nada_core::Project::parse(original).unwrap();
+        let draped = fs::read_to_string(&path).unwrap();
+        assert!(draped.contains("# Keep my session note"));
+        let after = Session::from_text(&temp.0, &draped).unwrap().project;
+        assert_eq!(after.tracks["gitaar"].clips, before.tracks["gitaar"].clips);
+        assert!(
+            after.tracks["gitaar"]
+                .fx
+                .iter()
+                .any(|fx| fx.kind == "memory")
+        );
+        assert!(!after.tide.is_empty());
+        nada_core::undo(&temp.0).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 
     #[test]

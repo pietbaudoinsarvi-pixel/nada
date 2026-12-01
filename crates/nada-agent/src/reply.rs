@@ -207,10 +207,11 @@ fn parse_tags(
                 prompt: plain_text(body),
             });
         } else if let Some(action) = action {
-            let label = if label.is_empty() && action.plan.is_some() {
-                "Zet mijn plan klaar"
-            } else {
-                label
+            let label = match (label, &action.plan, &action.masters) {
+                ("", Some(_), _) => "Zet mijn plan klaar",
+                ("", _, Some(masters)) if masters.is_empty() => "Wis de meesters",
+                ("", _, Some(_)) => "Zet deze meesters aan",
+                (label, _, _) => label,
             };
             if !label.is_empty() {
                 parsed.actions.push(ProposedAction {

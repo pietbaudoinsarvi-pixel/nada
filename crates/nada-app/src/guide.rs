@@ -319,6 +319,11 @@ pub fn route_tweak_request(
     // 0. Zielen artist/style neural blender
     if has(&[
         "songkit",
+        "crimson",
+        "fripp",
+        "discipline",
+        "starless",
+        "bruford",
         "hendrix",
         "miles",
         "shpongle",
@@ -340,7 +345,7 @@ pub fn route_tweak_request(
         "klangkarussell",
     ]) {
         return Some((
-            "Zielen · 15 Artiesten & Stijlen Mengen".into(),
+            format!("Zielen · {} Artiesten & Stijlen Mengen", nada_core::songkits::SongKitId::ALL.len()),
             "Kies 1 tot 3 Zielen, vink per artiest de gewenste lagen aan en meng ze direct met live Field Cross-Warp en Arya/Lyria sample-recepten.".into(),
             FocusKind::SongKits,
             "Kies links tot 3 Zielen of laad rechts met één klik een Curated Multi-Kit Combo, pas de 6 laag-knoppen aan en klik 'Meng in Project →'.".into(),

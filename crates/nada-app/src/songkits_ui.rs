@@ -1,4 +1,4 @@
-//! `Zielen` · Serene 15-artist / style neural DNA blender UI for both Studio modal & Guide mode.
+//! `Zielen` · Artist / style neural DNA blender UI for both Studio modal & Guide mode.
 //!
 //! Zero unsupported Unicode glyphs (only Lato-verified characters) and dark-surface contrast safe.
 
@@ -42,6 +42,10 @@ impl Default for SongKitsState {
 fn kit_color(id: SongKitId) -> (&'static str, &'static str) {
     use SongKitId::*;
     match id {
+        KingCrimsonDiscipline => (
+            "In elkaar grijpende artrock",
+            "Twee heldere gitaren verschuiven tegen elkaar, boven een elastische bas en droge drums.",
+        ),
         CannonsHurricane => (
             "Nachtelijke synthpop",
             "Ronde analoge bas, glanzende gitaar en een stem als nevel.",
@@ -256,9 +260,9 @@ impl Studio {
         }
         let col_h = (body_h - 75.).max(180.);
         ui.columns(2, |cols| {
-            // --- Left column: All 15 Zielen catalog ---
+            // All available Zielen, with a maximum of three in the blend.
             cols[0].with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(label("15 ZIELEN (KIES TOT 3)"));
+                ui.label(label(format!("{} ZIELEN (KIES TOT 3)", SongKitId::ALL.len())));
                 ui.add_space(4.0);
                 ScrollArea::vertical()
                     .id_salt("songkits_catalog_scroll")
@@ -279,7 +283,7 @@ impl Studio {
                                 })
                                 .stroke(Stroke::new(
                                     1.0,
-                                    if selected { CYAN } else { SOFT_LINE },
+                                    if selected { NEON_SOFT } else { SOFT_LINE },
                                 ))
                                 .corner_radius(8.0)
                                 .inner_margin(9.0)
@@ -693,5 +697,49 @@ impl Studio {
             self.sound.prompt = prompt;
             self.notice("Arya / Lyria sample-prompt klaargezet in Sounds → klik 'Make takes'");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ui::{TestUi, text_rect, text_rects};
+
+    #[test]
+    fn king_crimson_can_be_chosen_and_heard_in_the_native_zielen_catalog() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        let doc = ui.open_empty_project();
+        ui.studio.songkits_open = true;
+        ui.draw(vec![]);
+        ui.scroll(egui::pos2(240., 420.), -8000.);
+        for _ in 0..15 {
+            ui.draw(vec![]);
+        }
+        let frame = ui.draw(vec![]);
+        let title = text_rect(&frame, "King Crimson · Discipline");
+        assert!(title.top() >= 0. && title.bottom() < 760.);
+        let control = |frame: &egui::FullOutput, label: &str| {
+            text_rects(frame, label)
+                .into_iter()
+                .find(|rect| rect.top() > title.bottom() && rect.top() < title.bottom() + 130.)
+                .expect("King Crimson card control")
+                .center()
+        };
+        ui.click(control(&frame, "+ Voeg toe"));
+        assert!(
+            ui.studio
+                .songkits
+                .slots
+                .iter()
+                .any(|(id, _)| *id == SongKitId::KingCrimsonDiscipline)
+        );
+        let frame = ui.draw(vec![]);
+        ui.click(control(&frame, "Hoor"));
+        assert_eq!(
+            ui.studio.audition.guide_card(),
+            Some("King Crimson · Discipline")
+        );
+        assert!(ui.commands.try_iter().any(|command| matches!(command, Command::Preview(base, project) if Arc::ptr_eq(&base, &doc) && project.tracks.len() >= 3)));
     }
 }

@@ -2453,6 +2453,54 @@ mod tests {
     }
 
     #[test]
+    fn king_crimson_is_a_selectable_audible_ziel_in_klanklab() {
+        let mut ui = studio_lab();
+        click(&mut ui, "Vrij (geen ziel)");
+        let frame = ui.draw(vec![]);
+        let menu = text_rect(&frame, "Cannons · Hurricane");
+        ui.scroll(menu.center() + vec2(0., 100.), -1500.);
+        for _ in 0..15 {
+            ui.draw(vec![]);
+        }
+        click(&mut ui, "King Crimson · Discipline");
+        assert_eq!(
+            ui.studio.sound_lab.spec.soul,
+            Some(SongKitId::KingCrimsonDiscipline)
+        );
+        assert_eq!(
+            ui.studio.sound_lab.spec.e8_root,
+            Some(
+                songkit_essence(SongKitId::KingCrimsonDiscipline)
+                    .home_root
+                    .get()
+            )
+        );
+        ui.draw(vec![egui::Event::Key {
+            key: Key::Num1,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.draw(vec![]);
+            if let Some(frames) = ui.audio.try_iter().find_map(|command| match command {
+                AudioCommand::Audition(Some(frames)) => Some(frames),
+                _ => None,
+            }) {
+                assert!(frames.iter().flatten().any(|sample| sample.abs() > 0.001));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "King Crimson tone pad did not produce audio"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn tone_pads_render_actual_stereo_into_the_scope() {
         let mut ui = studio_lab();
         ui.draw(vec![egui::Event::Key {

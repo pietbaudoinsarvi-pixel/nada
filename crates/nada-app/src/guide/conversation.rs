@@ -199,7 +199,15 @@ impl Studio {
         let preview = self.pending_change.is_some();
         let compact = self.guide.active_module.is_some() && self.guide_composer_compact(ui);
         let dock = Panel::bottom("guide_composer_dock")
-            .exact_size(if compact { 50. } else { 121. } + if preview { 60. } else { 0. })
+            .exact_size(
+                if compact { 50. } else { 121. }
+                    + if preview { 60. } else { 0. }
+                    + if self.agent_nada.active_masters.is_empty() {
+                        0.
+                    } else {
+                        30.
+                    },
+            )
             .frame(frame(PANEL, 16, 7).stroke(Stroke::new(1., LINE)))
             .show(ui, |ui| {
                 theme::paint_brushed_surface(ui, ui.max_rect(), 0., 0.65, false);

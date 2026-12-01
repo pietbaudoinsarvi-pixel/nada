@@ -4,6 +4,251 @@ mod http;
 use super::*;
 
 #[test]
+fn master_action_resolves_names_and_checks_the_same_rules_in_reply_tags() {
+    let input = r#"{"masters":["Bach","J DILLA","king_crimson",""]}"#;
+    assert!(
+        StudioAction::parse_json(input)
+            .unwrap_err()
+            .starts_with("masters:")
+    );
+    let input = r#"{"masters":["Bach","J DILLA","king_crimson"]}"#;
+    let action = StudioAction::parse_json(input).unwrap();
+    assert_eq!(
+        action.masters.as_deref().unwrap(),
+        ["js_bach", "j_dilla", "king_crimson"]
+    );
+    let tag = format!("<nada-actie label=\"Zet deze meesters aan\">{input}</nada-actie>");
+    assert_eq!(parse_reply_tags(&tag).actions[0].action, action);
+    for input in [
+        r#"{"masters":["onbekende naam"]}"#,
+        r#"{"masters":[5]}"#,
+        r#"{"masters":null}"#,
+    ] {
+        assert!(StudioAction::parse_json(input).is_err(), "{input}");
+    }
+    let clear = StudioAction::parse_json(r#"{"masters":[]}"#).unwrap();
+    assert_eq!(clear.masters, Some(Vec::new()));
+    assert_eq!(
+        parse_reply_tags(r#"<nada-actie>{"masters":[]}</nada-actie>"#).actions[0].label,
+        "Wis de meesters"
+    );
+}
+
+#[test]
+fn master_selection_is_backward_compatible_and_reaches_the_cloud_requests() {
+    let legacy: StudioContext = serde_json::from_str(r#"{"surface":"Guide"}"#).unwrap();
+    assert!(legacy.active_masters.is_empty());
+    let studio: StudioContext =
+        serde_json::from_str(r#"{"active_masters":["js_bach","j_dilla","king_crimson"]}"#).unwrap();
+    let dir = ProjectDir::new();
+    let direction = Direction {
+        studio,
+        ..Direction::default()
+    };
+    let content = direction.turn_content(&dir.text(), None, PROMPT, false);
+    let skill = find_master("Bach").unwrap().skill.trim_end();
+    let messages = vec![json!({"role":"user","content":content})];
+    let system = json!([]);
+    let tools = tools::definitions();
+    for wire in [
+        json!({"messages":messages}),
+        providers::gemini_body("gemini-2.5-pro", &system, &tools, &messages),
+        providers::openai_body("gpt-5", "medium", &system, &tools, &messages),
+    ] {
+        let wire = wire.to_string();
+        for expected in [
+            skill,
+            "Synthese-regel voor combinaties",
+            "# J Dilla",
+            "# King Crimson",
+        ] {
+            let escaped = serde_json::to_string(expected).unwrap();
+            assert!(wire.contains(escaped.trim_matches('"')), "{expected}");
+        }
+    }
+    let conversation = Conversation {
+        messages,
+        ..Conversation::default()
+    };
+    assert_eq!(
+        conversation.visible_turns(),
+        [(PROMPT.into(), String::new())]
+    );
+    conversation.save(&dir.0).unwrap();
+    let history = fs::read_to_string(dir.0.join(CHAT_FILE)).unwrap();
+    assert!(!history.contains(masters::PROMPT_HEADING));
+}
+
+#[test]
+fn selecting_masters_via_tool_supplies_the_skills_that_turn_and_clears_afterward() {
+    let dir = ProjectDir::new();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let mut actions = Vec::new();
+    let block = |input| json!({"id":"1","name":"control_studio","input":{"masters":input}});
+    let mut call = |input| {
+        tools::run(
+            &mut draft,
+            &mut actions,
+            None,
+            &block(input),
+            None,
+            "Test",
+            KEY,
+            &|_| unreachable!(),
+            &mut |_| (),
+        )
+        .unwrap()
+    };
+    let selected = call(json!(["J Dilla", "Bach"]));
+    let clear = call(json!([]));
+    let (summary, brief) = masters::tool_master_brief(&selected).unwrap();
+    assert!(summary.contains("masters=[j_dilla,js_bach]"));
+    assert!(brief.contains("Synthese-regel voor combinaties"));
+    assert!(brief.contains("# Johann Sebastian Bach"));
+    assert_eq!(
+        actions[0].masters.as_deref().unwrap(),
+        ["j_dilla", "js_bach"]
+    );
+    assert_eq!(actions[1].masters, Some(Vec::new()));
+    assert_eq!(
+        masters::tool_master_brief(&clear).unwrap().1,
+        masters::NO_MASTERS_PROMPT
+    );
+    let mut messages = [json!({"role":"user","content":[selected,clear]})];
+    condense(&mut messages);
+    assert!(!messages[0].to_string().contains(masters::PROMPT_HEADING));
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_activates_masters_and_stages_a_validated_edit_in_the_same_turn() {
+    let _lock = AGY_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    reset_agy();
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let api = agy_fixture(
+        &dir,
+        r#"
+printf '%s\n' '{"event":"init","conversation_id":"masters","init":{}}'
+IFS= read -r turn
+case "$turn" in *'Geen actieve meesters'*'Zet Bach en J Dilla aan'*) ;; *) exit 20;; esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"<nada-tool>{\"name\":\"control_studio\",\"input\":{\"masters\":[\"Bach\",\"J Dilla\"]}}</nada-tool>"}}'
+IFS= read -r turn
+case "$turn" in *'Synthese-regel'*'Johann Sebastian Bach'*'# J Dilla'*) ;; *) exit 21;; esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"<nada-tool>{\"name\":\"edit_project\",\"input\":{\"replacements\":[{\"old\":\"tempo_bpm = 120\",\"new\":\"tempo_bpm = 118\"}]}}</nada-tool>"}}'
+IFS= read -r turn
+case "$turn" in *'Project draft validated.'*) ;; *) exit 22;; esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"De partijen krijgen iets meer lucht."}}'
+while IFS= read -r turn; do
+    case "$turn" in *'Geen actieve meesters'*) ;; *) exit 23;; esac
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"We luisteren zonder lens."}}'
+done
+"#,
+    );
+    let mut conversation = Conversation::default();
+    let direction = Direction {
+        preview_only: true,
+        ..Direction::default()
+    };
+    let mut updates = Vec::new();
+    let outcome = conversation
+        .run_controlled(
+            &dir.0,
+            "Zet Bach en J Dilla aan en geef mijn stuk meer lucht.",
+            &api,
+            &direction,
+            |_| unreachable!(),
+            |update| updates.push(update),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.studio_actions[0].masters.as_deref().unwrap(),
+        ["js_bach", "j_dilla"]
+    );
+    assert!(
+        outcome
+            .pending
+            .unwrap()
+            .proposed_text
+            .contains("tempo_bpm = 118")
+    );
+    assert_eq!(original, dir.text());
+    assert!(!updates.iter().any(
+        |update| matches!(update, Update::Event(Event::Text(text)) if text.contains("<nada-tool>"))
+    ));
+    let next = conversation
+        .run_controlled(
+            &dir.0,
+            "Luister zonder lens.",
+            &api,
+            &direction,
+            |_| unreachable!(),
+            |_| (),
+            None,
+        )
+        .unwrap();
+    assert!(next.answer.contains("zonder lens"));
+    assert_eq!(conversation.visible_turns().len(), 2);
+    reset_agy();
+}
+
+#[test]
+fn agent_drapes_discipline_as_a_preview_over_existing_notes() {
+    let dir = ProjectDir::new();
+    let mut project = Project::parse(&dir.text()).unwrap();
+    let mut track = nada_core::project::Track {
+        instrument: Some(nada_core::project::Device {
+            kind: "guitar".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    track.clips.push(nada_core::project::Clip::Notes(
+        nada_core::project::NoteClip {
+            start_beats: 0.0,
+            length_beats: 16.0,
+            loop_beats: Some(4.0),
+            notes: "0 E4 0.8 0.8\n2 G4 0.8 0.6".into(),
+        },
+    ));
+    let original_clips = track.clips.clone();
+    project.order.push("gitaar".into());
+    project.tracks.insert("gitaar".into(), track);
+    let original = format!("# Gitaarproef\n{}", project.to_text().unwrap());
+    let id = nada_core::songkits::SongKitId::KingCrimsonDiscipline;
+    assert_eq!(drape_songkit_text(&original, id, 0.0).unwrap(), original);
+    fs::write(dir.0.join(nada_core::PROJECT_FILE), &original).unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let drape = json!({"id":"1","name":"drape_songkit","input":{
+        "soul":"Frippertronics","strength":0.8
+    }});
+    let result = tools::run(
+        &mut draft,
+        &mut Vec::new(),
+        None,
+        &drape,
+        None,
+        "Test",
+        KEY,
+        &|_| unreachable!(),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert!(result.get("is_error").is_none(), "{result}");
+    let pending = draft.pending();
+    let draped = Project::parse(&pending.proposed_text).unwrap();
+    assert_eq!(draped.tracks["gitaar"].clips, original_clips);
+    assert!(
+        draped.tracks["gitaar"]
+            .fx
+            .iter()
+            .any(|fx| fx.kind == "memory")
+    );
+    assert_eq!(original, dir.text());
+}
+
+#[test]
 fn direction_tells_agent_the_start_sketch_has_no_saved_user_project() {
     let mut direction = Direction::default();
     direction.studio.surface = Some("Start".into());
@@ -635,7 +880,7 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         })
     );
     let tools = first["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for (tool, (name, required)) in tools.iter().zip([
         ("read_project", json!([])),
         ("write_project", json!(["text"])),
@@ -646,6 +891,7 @@ fn plain_answer_checks_entire_request_and_keeps_context_for_follow_up() {
         ("browse_library", json!([])),
         ("save_to_library", json!(["name"])),
         ("load_from_library", json!(["id", "mode"])),
+        ("drape_songkit", json!(["soul"])),
     ]) {
         assert_eq!(tool["name"], name);
         assert!(tool["description"].is_string());
@@ -1326,7 +1572,7 @@ fn gemini_streams_thoughts_and_function_calls_and_returns_function_responses() {
     let declarations = first["tools"][0]["functionDeclarations"]
         .as_array()
         .unwrap();
-    assert_eq!(declarations.len(), 9);
+    assert_eq!(declarations.len(), 10);
     assert!(
         declarations[0].get("parameters").is_none(),
         "read_project takes nothing"

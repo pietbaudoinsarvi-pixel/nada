@@ -2,6 +2,7 @@
 //! Nada's transactional, blocking assistant. The caller owns the conversation.
 mod agy;
 mod diff;
+pub mod masters;
 mod messages;
 mod project;
 mod providers;
@@ -10,8 +11,14 @@ mod tools;
 
 pub use agy::{agy_is_warm, agy_is_warming, reset_agy, warm_agy};
 pub use diff::ProjectDiff;
+pub use masters::{
+    MASTERS, MAX_ACTIVE_MASTERS, MasterProfile, compose_master_prompt, find_master,
+    normalize_masters,
+};
 pub use nada_gen::{Provider as SoundProvider, generate as generate_sound};
-pub use project::{PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest};
+pub use project::{
+    PendingChange, ProjectSound, SoundMode, SoundOptions, SoundRequest, drape_songkit_text,
+};
 pub use providers::resolve as resolve_provider;
 pub use providers::{AssistantProvider, AssistantProvider as Provider, available_models};
 pub use reply::{
@@ -22,7 +29,7 @@ use messages::Messages;
 use nada_core::{GuidePlan, Project};
 use nada_gen::{GeneratedSound, GenerationRequest};
 use project::Draft;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -145,6 +152,9 @@ pub struct StudioAction {
     pub loop_end_beat: Option<f64>,
     /// Change assistant boldness: `"subtle"`, `"bold"`, or `"strange"`.
     pub boldness: Option<String>,
+    /// Replace the active Master Lenses. An empty list clears the selection.
+    #[serde(default)]
+    pub masters: Option<Vec<String>>,
     /// Launch AI Master analysis & preview: `"streaming"`, `"club"`, `"vinyl"`, or `"cinema"`.
     pub ai_master: Option<String>,
     /// Open export dialog (`"dialog"`) or run immediate export (`"wav_32"`, `"wav_24"`, `"wav_16"`, `"mp3"`, `"stems"`).
@@ -194,7 +204,7 @@ pub struct StudioAction {
     pub show_automation: Option<String>,
     /// Open the Sound Maker in a specific mode: `"text"`, `"transform"`, `"blend"`, `"sketch"`, or `"variations"`.
     pub open_sound_maker: Option<String>,
-    /// Open or close the 13-artist Songkits Blender modal (in Studio) or Songkits focus card (in Guide).
+    /// Open or close the Songkits Blender in Studio or its focus card in Guide.
     pub open_songkits: Option<bool>,
     /// Immediately blend 1..3 Songkits (slugs or fuzzy artist/song names) into the project with auto Field Cross-Warp.
     pub blend_songkits: Option<Vec<String>>,
@@ -248,7 +258,8 @@ impl std::str::FromStr for Boldness {
 }
 
 /// What the musician is looking at, so "this", "here" and "what I selected" resolve.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct StudioContext {
     /// The host is working on an in-memory sketch before a project has been opened.
     pub unsaved_sketch: bool,
@@ -274,6 +285,8 @@ pub struct StudioContext {
     pub guide_step: Option<String>,
     pub playing: bool,
     pub stillness: bool,
+    #[serde(default)]
+    pub active_masters: Vec<String>,
 }
 
 /// The studio-side controls of `ask_directed`. Kept apart from `AskOptions` so that
@@ -288,6 +301,30 @@ pub struct Direction {
 }
 
 impl Direction {
+    fn turn_content(
+        &self,
+        draft_text: &str,
+        plan: Option<&GuidePlan>,
+        prompt: &str,
+        agy: bool,
+    ) -> Vec<Value> {
+        let mut content = vec![json!({"type":"text","text":format!("{SNAPSHOT}{draft_text}")})];
+        let brief = match plan {
+            Some(plan) => self.brief_with_plan(Some(plan)),
+            None => self.brief(),
+        };
+        if let Some(brief) = brief {
+            content.push(json!({"type":"text","text":brief}));
+        }
+        let masters = compose_master_prompt(&self.studio.active_masters)
+            .or_else(|| agy.then(|| masters::NO_MASTERS_PROMPT.to_owned()));
+        if let Some(masters) = masters {
+            content.push(json!({"type":"text","text":masters}));
+        }
+        content.push(json!({"type":"text","text":prompt}));
+        content
+    }
+
     /// The text that travels with the prompt, or None when there is nothing to add.
     fn brief(&self) -> Option<String> {
         self.brief_with_plan(None)
@@ -615,7 +652,6 @@ impl Conversation {
         let tools = tools::definitions();
         let mut messages = self.messages.clone();
         condense(&mut messages);
-        let mut content = vec![json!({"type":"text","text":format!("{SNAPSHOT}{}", draft.text)})];
         let project_plan = Project::parse(&draft.text)
             .ok()
             .and_then(|project| project.plan);
@@ -624,14 +660,12 @@ impl Conversation {
             .plan
             .as_ref()
             .filter(|_| project_plan.is_none());
-        let brief = match project_plan.as_ref() {
-            Some(plan) => direction.brief_with_plan(Some(plan)),
-            None => direction.brief(),
-        };
-        if let Some(brief) = brief {
-            content.push(json!({"type":"text","text":brief}));
-        }
-        content.push(json!({"type":"text","text":prompt}));
+        let content = direction.turn_content(
+            &draft.text,
+            project_plan.as_ref(),
+            prompt,
+            api.provider == AssistantProvider::Agy,
+        );
         messages.push(json!({"role":"user","content":content}));
         let mut usage = Usage::default();
         let mut rounds = 0;
@@ -787,7 +821,9 @@ fn condense(messages: &mut [Value]) {
                 && Some(index) != last_text
                 && block["type"] == "text"
                 && block["text"].as_str().is_some_and(|text| {
-                    text.starts_with(CONTEXT) || text.starts_with("Boldness: ")
+                    text.starts_with(CONTEXT)
+                        || text.starts_with("Boldness: ")
+                        || text.starts_with(masters::PROMPT_HEADING)
                 });
             index += 1;
             !is_brief
@@ -799,6 +835,9 @@ fn condense(messages: &mut [Value]) {
         if !assistant {
             let last_text = content.iter().rposition(|block| block["type"] == "text");
             for (index, block) in content.iter_mut().enumerate() {
+                if let Some((summary, _)) = masters::tool_master_brief(block) {
+                    block["content"] = summary.to_owned().into();
+                }
                 if block["type"] != "text" {
                     continue;
                 }

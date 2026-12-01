@@ -181,6 +181,7 @@ pub(crate) fn definitions() -> Value {
                 "loop_start_beat": {"type":"number","minimum":0,"description":"Set loop start in quarter-note beats."},
                 "loop_end_beat": {"type":"number","minimum":0.25,"description":"Set loop end in quarter-note beats."},
                 "boldness": {"type":"string","enum":["subtle","bold","strange"],"description":"Change assistant boldness."},
+                "masters": {"type":"array","items":{"type":"string"},"maxItems":crate::MAX_ACTIVE_MASTERS,"description":"Replace the active Master Lenses with up to 3 names or IDs, e.g. ['js_bach','j_dilla','king_crimson']. Pass [] to clear."},
                 "ai_master": {"type":"string","enum":["streaming","club","vinyl","cinema"],"description":"Run AI Master analysis and open a live Before/After preview."},
                 "export": {"type":"string","enum":["dialog","wav_32","wav_24","wav_16","mp3","stems"],"description":"Open the export dialog or immediately export WAV, 320 kbps MP3, or stems."},
                 "export_range": {"type":"string","enum":["full","loop"],"description":"Export the full piece or only the current loop range."},
@@ -206,8 +207,8 @@ pub(crate) fn definitions() -> Value {
                 "field_auto_weave": {"type":"boolean","description":"Connect tracks in the Field with STFT Sound & Cadence warp, gravity, and orbits."},
                 "show_automation": {"type":"string","description":"Show an automation lane on the timeline (e.g. 'gain_db', 'instrument.cutoff_hz', or 'track:param')."},
                 "open_sound_maker": {"type":"string","enum":["text","transform","blend","sketch","variations"],"description":"Open the Sound Maker drawer in the requested generation mode."},
-                "open_songkits": {"type":"boolean","description":"Open or close the 15-artist Songkits Blender interface."},
-                "blend_songkits": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":3,"description":"Blend 1 to 3 Songkits by slug or artist/song name (e.g. ['thievery_la_femme','hendrix_little_wing','miles_davis','shpongle_star_banner'])."},
+                "open_songkits": {"type":"boolean","description":"Open or close the Songkits Blender interface."},
+                "blend_songkits": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":3,"description":"Blend 1 to 3 Songkits by slug or artist/song name (e.g. ['king_crimson_discipline','hendrix_little_wing','shpongle_star_banner'])."},
                 "add_perc_ensemble": {"type":"string","enum":["indian_sacred","neural_swarm","western_studio","alien_shots"],"description":"Add a 2-track Field-linked percussion ensemble (Indian Sacred Tabla+Kala, Transforming Neural Swarm, Western Studio acoustic kit, or never-existed Alien Percussion Shots)."},
             }),
             &[]
@@ -249,6 +250,15 @@ pub(crate) fn definitions() -> Value {
             }),
             &["id", "mode"]
         ),
+        definition(
+            "drape_songkit",
+            "Drape a Soul over the current whole draft. Keeps existing notes, audio clips, and instruments. Applies the Soul's form, resonance, and space as editable settings. Use blend_songkits to add new parts instead.",
+            json!({
+                "soul": {"type":"string","description":"Songkit name or slug, such as king_crimson_discipline."},
+                "strength": {"type":"number","minimum":0,"maximum":1,"description":"Influence strength. Defaults to 1."}
+            }),
+            &["soul"]
+        ),
     ])
 }
 
@@ -285,6 +295,7 @@ pub(crate) fn run(
         "save_to_library" => "Bewaren in je bibliotheek".into(),
         "load_from_library" => "Klank uit je bibliotheek laden".into(),
         "write_project" | "edit_project" => "Checking project changes".into(),
+        "drape_songkit" => "Ziel over het stuk leggen".into(),
         "make_sound" if input["seconds"].is_number() => {
             format!("Making sound: {sound_name}, {} s", input["seconds"])
         }
@@ -337,6 +348,19 @@ fn execute(
         "browse_library" => browse_library(input),
         "save_to_library" => save_to_library(draft, input),
         "load_from_library" => load_from_library(draft, input),
+        "drape_songkit" => {
+            let drape: DrapeSongKit = parse(input)?;
+            let id = SongKitId::parse(&drape.soul)
+                .ok_or_else(|| format!("Unknown Soul {:?}", drape.soul))?;
+            draft.drape_songkit(id, drape.strength.unwrap_or(1.0))?;
+            Ok((
+                format!("Draped {} over the whole project draft.", id.slug()),
+                format!(
+                    "Ziel {} ligt over het stuk",
+                    nada_core::songkits::profile(id).title
+                ),
+            ))
+        }
         "read_project" => {
             let _: Empty = parse(input)?;
             Ok((draft.text.clone(), "Read the draft".into()))
@@ -383,14 +407,28 @@ fn execute(
             } else if let Some(module) = &action.module {
                 module.validate(Project::parse(&draft.text)?.plan.as_ref().or(context_plan))?;
             }
+            let mut result = format!("Studio control queued: {summary}.");
+            if let Some(ids) = &action.masters {
+                let brief = crate::compose_master_prompt(ids);
+                result.push_str("\n\n");
+                result.push_str(
+                    brief
+                        .as_deref()
+                        .unwrap_or(crate::masters::NO_MASTERS_PROMPT),
+                );
+            }
             studio_actions.push(action);
-            Ok((
-                format!("Studio control queued: {summary}."),
-                format!("Studio: {summary}"),
-            ))
+            Ok((result, format!("Studio: {summary}")))
         }
         _ => Err("Unknown tool.".into()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrapeSongKit {
+    soul: String,
+    strength: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -568,7 +606,28 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
             check_action_shape(sound, &sound_schema(), name)?;
         }
     }
+    if let Some(masters) = input.get("masters") {
+        check_action_shape(
+            masters,
+            &json!({"type":"array","items":{"type":"string"}}),
+            "masters",
+        )?;
+    }
     let mut action: StudioAction = parse(input)?;
+    if let Some(ids) = &mut action.masters {
+        if ids.len() > crate::MAX_ACTIVE_MASTERS {
+            return Err(format!(
+                "masters: kies maximaal {} meesters",
+                crate::MAX_ACTIVE_MASTERS
+            ));
+        }
+        for (index, id) in ids.iter().enumerate() {
+            if crate::find_master(id).is_none() {
+                return Err(format!("masters[{index}]: onbekende meester {id:?}"));
+            }
+        }
+        *ids = crate::normalize_masters(ids);
+    }
     if let Some(sound) = action.sound.as_mut() {
         let field = if input.get("klank").is_some() {
             "klank"
@@ -687,6 +746,9 @@ fn validate_cockpit(sound: &CockpitAction, path: &str) -> Result<()> {
 
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
+    if let Some(masters) = &action.masters {
+        parts.push(format!("masters=[{}]", masters.join(",")));
+    }
     if let Some(plan) = &action.plan {
         plan.validate()?;
         parts.push("plan".into());

@@ -1,4 +1,4 @@
-use super::SongKitId;
+use super::{SongKitId, discipline};
 use crate::{
     SAMPLE_RATE,
     e8_ontology::{RootId, cadence_resolve, coxeter_next, dot, roots},
@@ -43,6 +43,7 @@ pub enum FormAlgo {
     Heal,
     TwoClock,
     Dub,
+    Interlock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +86,7 @@ macro_rules! essence {
     };
 }
 
-pub const SONGKIT_ESSENCES: [SongKitEssence; 15] = [
+pub const SONGKIT_ESSENCES: [SongKitEssence; 16] = [
     essence!(15, 20/78, 12/78/22/30 "water", 65, 82/56/15/48/65, Lull),
     essence!(1, 90/48, 90/85/18/66 "bone", 76, 62/20/12/54/70, Coxeter),
     essence!(128, 65/90, 42/76/38/54 "spring", 48, 75/48/35/55/28, Handoff),
@@ -101,6 +102,7 @@ pub const SONGKIT_ESSENCES: [SongKitEssence; 15] = [
     essence!(85, 54/46, 34/74/64/26 "wood", 40, 78/42/30/55/72, Heal),
     essence!(54, 28/52, 22/64/32/24 "bone", 47, 67/35/80/58/70, TwoClock),
     essence!(119, 34/60, 38/20/52/70 "water", 38, 75/45/34/62/80, Dub),
+    essence!(147, 74/38, 81/31/18/54 "wood", 53, 78/27/19/68/62, Interlock),
 ];
 
 pub fn songkit_essence(id: SongKitId) -> &'static SongKitEssence {
@@ -108,6 +110,14 @@ pub fn songkit_essence(id: SongKitId) -> &'static SongKitEssence {
 }
 
 pub fn infer_track_role(track: &Track, role_override: Option<TrackRole>) -> TrackRole {
+    infer_role(track, role_override, None)
+}
+
+fn infer_role(
+    track: &Track,
+    role_override: Option<TrackRole>,
+    interlock_name: Option<&str>,
+) -> TrackRole {
     use TrackRole::*;
     if let Some(role) = role_override {
         return role;
@@ -117,26 +127,34 @@ pub fn infer_track_role(track: &Track, role_override: Option<TrackRole>) -> Trac
     if matches!(kind, "kit" | "drums" | "kala") {
         return Drums;
     }
-    if kind == "texture"
-        || (!track.clips.is_empty()
-            && track
-                .clips
-                .iter()
-                .all(|clip| matches!(clip, Clip::Audio(_))))
-    {
+    let bass_guitar = kind == "guitar"
+        && match instrument.and_then(|d| d.params.get("style")) {
+            Some(Setting::Choice(style)) => style == "warm_bass",
+            Some(Setting::Number(2.0)) => true,
+            _ => false,
+        };
+    let recorded = !track.clips.is_empty()
+        && track
+            .clips
+            .iter()
+            .all(|clip| matches!(clip, Clip::Audio(_)));
+    if recorded && let Some(name) = interlock_name {
+        let name = name.to_ascii_lowercase();
+        if kind == "guitar" || name.contains("gitaar") || name.contains("guitar") {
+            let named_bass = name.contains("bass")
+                || name.contains("basgitaar")
+                || name.split(['_', '-']).any(|word| word == "bas");
+            return if bass_guitar || named_bass {
+                Bass
+            } else {
+                Lead
+            };
+        }
+    }
+    if kind == "texture" || recorded {
         return Texture;
     }
-    if kind == "guitar"
-        && matches!(
-            instrument.and_then(|d| d.params.get("style")),
-            Some(Setting::Choice(style)) if style == "warm_bass"
-        )
-    {
-        return Bass;
-    }
-    if kind == "guitar"
-        && instrument.and_then(|d| d.params.get("style")) == Some(&Setting::Number(2.0))
-    {
+    if bass_guitar {
         return Bass;
     }
     let (total, count) = track
@@ -508,6 +526,39 @@ impl Form {
                     self.shift(track, 12.0);
                 }
             }
+            Interlock => {
+                let meeting = discipline::MEETING;
+                if matches!(role, Lead | Bass | Drums) {
+                    // Existing notes stay intact. Alternate the accent periods so
+                    // two parts meet again after 42 sixteenths.
+                    let period = if i.is_multiple_of(2) { 1.5 } else { 1.75 };
+                    let end = clip_end(track);
+                    let mut accents = Vec::new();
+                    for cycle in 0..(end / period).ceil() as usize {
+                        let beat = cycle as f64 * period;
+                        accents.extend([
+                            (beat, 0.0),
+                            (beat + 0.18, -4.5),
+                            (beat + period - 0.06, -4.5),
+                        ]);
+                    }
+                    if !accents.is_empty() {
+                        self.gain(track, &accents);
+                    }
+                    if lead {
+                        append_named_fx(&mut track.fx, discipline::memory(self.strength));
+                    }
+                } else {
+                    let end = clip_end(track);
+                    let bloom = ((end * 2.0 / 3.0 / meeting).round() * meeting).min(end * 0.8);
+                    if bloom > self.beat_per_frame {
+                        self.gain(
+                            track,
+                            &[(0.0, -13.0), (self.edge(bloom), -13.0), (bloom, 0.0)],
+                        );
+                    }
+                }
+            }
             Coxeter => self.gate(track, b(3.75), b(4.0)),
             Handoff if i < 2 => {
                 let db = if i == 0 { [0.0, -6.0] } else { [-6.0, 0.0] };
@@ -701,8 +752,9 @@ fn drape_essence(
     };
     let exchange = matches!(plan.genome, ResonanceBlend::Exchange { .. });
     let resonance = crafted.is_none_or(|(_, enabled)| enabled);
-    let root_lane = if resonance && (form.algo == FormAlgo::Coxeter || exchange) {
-        let end = project
+    let writes_roots = resonance && (form.algo == FormAlgo::Coxeter || exchange);
+    let end = if writes_roots || form.algo == FormAlgo::Interlock {
+        project
             .tracks
             .iter()
             .filter(|(name, _)| crafted.is_none_or(|(target, _)| name.as_str() == target))
@@ -714,7 +766,18 @@ fn drape_essence(
                     .filter(|_| crafted.is_none())
                     .map(|s| s.start_beats + s.length_beats),
             )
-            .fold(0.0, f64::max);
+            .fold(0.0, f64::max)
+    } else {
+        0.0
+    };
+    // These lanes follow sixteenths independently of the project's meter.
+    let max_interlock_beats = MAX_WRITTEN_E8_BARS * 4;
+    if form.algo == FormAlgo::Interlock && end > max_interlock_beats as f64 {
+        return Err(format!(
+            "An editable interlock supports up to {max_interlock_beats} beats"
+        ));
+    }
+    let root_lane = if writes_roots {
         let bars = ((end / bar).ceil() as usize).max(4);
         if bars > MAX_WRITTEN_E8_BARS {
             return Err(format!(
@@ -742,6 +805,7 @@ fn drape_essence(
     if crafted.is_none() || out.order.len() == 1 {
         out.light = toward(out.light, plan.target_light);
     }
+    let mut interlocking_leads = Vec::new();
     for (i, name) in out
         .order
         .iter()
@@ -749,7 +813,11 @@ fn drape_essence(
         .enumerate()
     {
         let track = out.tracks.get_mut(name).expect("validated track order");
-        let role = infer_track_role(track, overrides.get(name).copied());
+        let role = infer_role(
+            track,
+            overrides.get(name).copied(),
+            (form.algo == FormAlgo::Interlock).then_some(name.as_str()),
+        );
         let depth = track.depth.unwrap_or(0.0);
         track.depth = Some(toward(depth, plan.role_depths[role as usize]));
         if resonance {
@@ -786,11 +854,37 @@ fn drape_essence(
                 &[("material", bridge.material)],
             ),
         );
-        form.apply(track, role, i);
+        let player = match (form.algo, role) {
+            (FormAlgo::Interlock, TrackRole::Lead) => {
+                interlocking_leads.push(name.clone());
+                interlocking_leads.len() - 1
+            }
+            (FormAlgo::Interlock, TrackRole::Bass) => 1,
+            _ => i,
+        };
+        form.apply(track, role, player);
+    }
+    if form.algo == FormAlgo::Interlock && (crafted.is_none() || out.order.len() == 1) {
+        let meeting = discipline::MEETING;
+        let mut cuts = vec![(0.0, 0.13, false)];
+        for i in 1..=(end / meeting).floor() as usize {
+            cuts.push((
+                i as f64 * meeting,
+                if i % 2 == 1 { 0.91 } else { 0.13 },
+                true,
+            ));
+        }
+        overlay_tide(&mut out, &cuts, strength, beat_per_frame);
+        out.warp = toward(out.warp, 0.24);
     }
     match form.algo {
-        FormAlgo::Handoff if crafted.is_none() => {
-            if let [from, to, ..] = out.order.as_slice() {
+        FormAlgo::Handoff | FormAlgo::Interlock if crafted.is_none() => {
+            let players = if interlocking_leads.len() >= 2 {
+                &interlocking_leads
+            } else {
+                &out.order
+            };
+            if let [from, to, ..] = players.as_slice() {
                 if let Some(link) = out
                     .links
                     .iter_mut()

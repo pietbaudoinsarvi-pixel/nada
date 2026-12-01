@@ -1293,6 +1293,9 @@ impl Studio {
         let mut deferred_export: Option<(String, Option<String>, Option<String>)> = None;
 
         for action in actions {
+            if let Some(masters) = &action.masters {
+                self.agent_nada.set_masters(masters);
+            }
             if let Some(plan) = &action.plan {
                 if let Some(doc) = self.doc.clone() {
                     if !turn_created_pending {
@@ -3226,6 +3229,7 @@ impl Studio {
             && !ctx.any_popup_open()
             && !self.settings
             && !self.agent_nada.focus
+            && !self.agent_nada.masters_open
             && !self.songkits_open
             && !(self.main_mode == MainMode::Studio && self.studio_sound_lab)
             && self.dialog.is_none()
@@ -3851,6 +3855,9 @@ impl eframe::App for Studio {
             workspace = start.inner.unwrap_or(egui::Rect::NOTHING);
             status_bar.response.rect.top()
         };
+        if self.master_picker_visible() {
+            self.master_lenses_popup(&ctx);
+        }
         self.dialogs(&ctx);
         self.show_info_view(&ctx, workspace, bottom_bar_top);
         let paste_notes = self.piano.paste_shortcut(&ctx);

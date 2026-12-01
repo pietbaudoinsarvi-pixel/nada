@@ -4,6 +4,7 @@ use nada_core::{
     devices::neural_amp::{RigEntry, find_rig},
     library::PreparedImport,
     measure::Measurements,
+    songkits::{SongKitId, blend_essences, drape_songkit_essence},
 };
 use nada_gen::{
     AnalysisHints, GeneratedSound, GenerationOptions, GenerationRequest, Provider, Shape,
@@ -24,6 +25,18 @@ pub(crate) struct Draft<'a> {
     session: Option<Session>,
     pub generated: Vec<PathBuf>,
     pub wrote_full_project: bool,
+}
+
+/// Prepare a whole-piece Soul drape while preserving the original TOML spelling where possible.
+pub fn drape_songkit_text(text: &str, id: SongKitId, strength: f64) -> Result<String> {
+    let before = Project::parse(text)?;
+    let plan = blend_essences(&[(id, 1.0)])?;
+    let after = drape_songkit_essence(&before, &plan, strength, &BTreeMap::new())?;
+    if after == before {
+        return Ok(text.to_owned());
+    }
+    crate::diff::merge_sequential(&before.to_text()?, &after.to_text()?, text)
+        .ok_or("Could not place the Soul drape in the draft.".into())
 }
 
 impl<'a> Draft<'a> {
@@ -53,6 +66,10 @@ impl<'a> Draft<'a> {
         self.set_text(text)?;
         self.wrote_full_project = true;
         Ok(())
+    }
+
+    pub fn drape_songkit(&mut self, id: SongKitId, strength: f64) -> Result<()> {
+        self.set_text(drape_songkit_text(&self.text, id, strength)?)
     }
 
     pub fn import_library(&mut self, before: &Project, import: &PreparedImport) -> Result<()> {
