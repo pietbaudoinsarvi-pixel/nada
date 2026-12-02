@@ -19,6 +19,9 @@ use crate::project::{
 use crate::{Assets, Project, SAMPLE_RATE};
 
 mod alive;
+mod ear;
+mod probe;
+use ear::EarGlimpse;
 mod edit;
 pub(crate) use edit::{Edit, EditLayout};
 
@@ -32,8 +35,8 @@ pub struct ChannelMeter {
     pub gr_db: f32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FxOwner {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FxOwner {
     Track(usize),
     Return(usize),
     Master,
@@ -377,6 +380,7 @@ impl TrackDepth {
 
 // One signal path for tracks, returns and the master. A bus simply has no sources.
 struct Strip {
+    tap: Option<probe::Tap>,
     instrument: Option<Processor<Instrument>>,
     tide_inst: TideInstKind,
     effects: Vec<Processor<Effect>>,
@@ -384,6 +388,7 @@ struct Strip {
     tide_fx_warp: Vec<TideFxWarp>,
     bypassed: Vec<(bool, Gate)>,
     bypass_delay: Vec<DelayLine>,
+    ear: EarGlimpse,
     /// `(track_index, post_level_mute)` · `true` for managed `kamerband_adem` so muting the lead stops ducking.
     detectors: Vec<Option<(usize, bool)>>,
     detector_pdc: Vec<DelayLine>,
@@ -419,6 +424,7 @@ struct Routing<'a> {
 
 impl Strip {
     fn clear_audio(&mut self) {
+        self.ear = EarGlimpse::default();
         if let Some(inst) = &mut self.instrument {
             inst.dsp.clear();
         }
@@ -681,6 +687,7 @@ impl Strip {
                 .map(|device| (device.bypass, Gate(None)))
                 .collect(),
             bypass_delay,
+            ear: EarGlimpse::default(),
             detectors,
             detector_pdc,
             post_fader_last,
@@ -695,6 +702,7 @@ impl Strip {
             chaos_ramp: Ramp::new(init_chaos),
             initialized: false,
             direct: Gate(None),
+            tap: None,
             solo_gate: Gate(None),
         })
     }
@@ -748,13 +756,16 @@ impl Strip {
                 Target::Mixer(i) => self.mixer.set(i, value, how),
                 Target::Effect(i, k) => self.effects[i].set(k, value, how),
                 Target::Send(i) => how.apply(&mut self.sends[i].gain, amplitude(value)),
-                Target::Instrument(i) => self.instrument.as_mut().unwrap().set(i, value, how),
-                Target::Pad(p, i) => self
-                    .instrument
-                    .as_mut()
-                    .unwrap()
-                    .dsp
-                    .set_pad(p, i, value, how),
+                Target::Instrument(i) => {
+                    if let Some(instrument) = &mut self.instrument {
+                        instrument.set(i, value, how);
+                    }
+                }
+                Target::Pad(p, i) => {
+                    if let Some(instrument) = &mut self.instrument {
+                        instrument.dsp.set_pad(p, i, value, how);
+                    }
+                }
             }
         }
     }
@@ -811,7 +822,7 @@ impl Strip {
         let dry_delay = &mut self.bypass_delay[idx];
 
         fx.tick();
-        let wet = gate.next(!*bypassed);
+        let wet = self.ear.wet(idx, gate.next(!*bypassed));
         let delayed_dry = dry_delay.process(frame);
         let aligned_det = detector.map(|(i, post_level_mute)| {
             let sig = if post_level_mute {
@@ -878,19 +889,20 @@ impl Strip {
         {
             *min_gr_db = (*min_gr_db).min(gr);
         }
-        debug_assert!(
-            processed.into_iter().all(f32::is_finite),
-            "{} produced a non-finite frame: {processed:?}",
-            fx.spec.name
-        );
         let processed = sanitize_frame(processed);
-        if wet == 1. {
+        let output = if wet == 1. {
             processed
         } else if wet != 0. {
             sanitize_frame(crate::dsp::mix(delayed_dry, processed, wet))
         } else {
             delayed_dry
+        };
+        if let Some(tap) = &mut self.tap
+            && tap.slot == Some(idx)
+        {
+            tap.observe(delayed_dry, output, wet);
         }
+        output
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1567,12 +1579,12 @@ impl Source {
                     }
                 }
             }
-            let frame = instrument.dsp.process(params, sounds, tempo, transport);
-            debug_assert!(
-                frame.into_iter().all(f32::is_finite),
-                "{} produced a non-finite frame: {frame:?}",
-                instrument.spec.name
-            );
+            let frame = sanitize_frame(instrument.dsp.process(params, sounds, tempo, transport));
+            if let Some(tap) = &mut self.strip.tap
+                && tap.slot.is_none()
+            {
+                tap.observe([0.0; 2], frame, 1.0);
+            }
             add(&mut sum, frame);
         }
         sum
@@ -1588,6 +1600,7 @@ fn add(to: &mut Frame, from: Frame) {
 /// Prepared transport. Call `render` repeatedly with any output buffer size.
 /// Move a fresh engine to the audio thread only after successful preparation.
 pub struct Engine {
+    probe_tag: u64,
     assets: Assets,
     shruti: ShrutiResolver,
     roots: Vec<u8>,
@@ -1641,6 +1654,14 @@ pub struct Engine {
 }
 
 impl Engine {
+    fn strip_for_owner_mut(&mut self, owner: FxOwner) -> Option<&mut Strip> {
+        match owner {
+            FxOwner::Track(i) => self.sources.get_mut(i).map(|s| &mut s.strip),
+            FxOwner::Return(i) => self.returns.get_mut(i),
+            FxOwner::Master => Some(&mut self.master),
+        }
+    }
+
     pub fn prepare(project: &Project, dir: &Path, track: Option<&str>) -> Result<Self, String> {
         project.validate()?;
         Self::with_assets(project, &Assets::load(project, dir)?, track)
@@ -1769,6 +1790,7 @@ impl Engine {
         let return_count = project.returns.len();
         let init_tide = project.tide_at_beat(0.0);
         let mut engine = Self {
+            probe_tag: 0,
             assets: assets.clone(),
             shruti: ShrutiResolver::from_project(project),
             roots,
@@ -2025,43 +2047,81 @@ impl Engine {
                 && self.stem.is_none_or(|stem| stem == i)
                 && (!solo || s.mixer.solo() || self.stem.is_some())
         };
-        let chosen = watch.filter(|&i| i < self.sources.len()).or_else(|| {
-            self.sources
-                .iter()
-                .enumerate()
-                .filter(|(i, source)| audible(*i, &source.strip))
-                .max_by_key(|(i, source)| {
-                    let physics = source
-                        .strip
-                        .effects
-                        .iter()
-                        .zip(&source.strip.bypassed)
-                        .filter(|(_, (off, _))| !off)
-                        .fold(0, |kinds, (fx, _)| kinds | fx.dsp.visual_kind());
-                    let signal = self.peaks[*i][0].max(self.peaks[*i][1]) > 1e-5;
-                    (
-                        signal && physics & crate::live::AUDIBLE_E8 != 0,
-                        signal && physics & crate::live::AUDIBLE_BRIDGE != 0,
-                        signal,
-                        physics != 0,
-                        std::cmp::Reverse(*i),
-                    )
-                })
-                .map(|(i, _)| i)
-        });
-        let Some(i) = chosen else {
-            return;
-        };
-        let strip = &self.sources[i].strip;
-        out.light_depth[1] = strip.depth.as_ref().map_or(0.0, |d| d.depth as f32);
-        if self.panic_idle || self.master.mixer.muted() || !audible(i, strip) {
+        let watched = watch.and_then(|i| self.sources.get(i).map(|s| (i, &s.strip)));
+        if let Some((_, strip)) = watched {
+            out.light_depth[1] = strip.depth.as_ref().map_or(0.0, |d| d.depth as f32);
+        }
+        if self.panic_idle || self.master.mixer.muted() {
             return;
         }
-        for (fx, (bypass, _)) in strip.effects.iter().zip(&strip.bypassed) {
-            let flag = fx.dsp.visual_kind();
-            if flag != 0 && !bypass && out.flags & flag == 0 && fx.dsp.fill_visual(out) {
-                out.flags |= flag;
+        // A probe may target a return, the master, or the second insert of the
+        // same kind. Keep the full-resolution fields paired with that exact insert.
+        if out.probe.flags & crate::live::PROBE_SIGNAL != 0
+            && out.probe.wet > 0.0
+            && let Some((owner, Some(slot))) = crate::live::decode_probe(out.probe.tag)
+        {
+            let strip = match owner {
+                FxOwner::Track(i) => self.sources.get(i).map(|s| &s.strip),
+                FxOwner::Return(i) => self.returns.get(i),
+                FxOwner::Master => Some(&self.master),
+            };
+            if let Some(fx) = strip.and_then(|s| s.effects.get(slot))
+                && fx.dsp.fill_visual(out)
+            {
+                let kind = fx.dsp.visual_kind();
+                out.flags |= kind;
+                if kind == crate::live::AUDIBLE_BRIDGE {
+                    out.bridge_tag = out.probe.tag;
+                }
             }
+        }
+        let both = crate::live::AUDIBLE_E8 | crate::live::AUDIBLE_BRIDGE;
+        let mut fill = |i: usize, strip: &Strip| {
+            if audible(i, strip) {
+                for (slot, fx) in strip.effects.iter().enumerate() {
+                    let flag = fx.dsp.visual_kind();
+                    if flag != 0
+                        && out.flags & flag == 0
+                        && strip.effective_wet(slot) > 0.0
+                        && fx.dsp.fill_visual(out)
+                    {
+                        out.flags |= flag;
+                        if flag == crate::live::AUDIBLE_BRIDGE {
+                            out.bridge_tag = crate::live::probe_tag(
+                                (out.watch_generation >> 32) as u32,
+                                FxOwner::Track(i),
+                                Some(slot),
+                            );
+                        }
+                    }
+                }
+            }
+            out.flags & both
+        };
+        if let Some((i, strip)) = watched
+            && fill(i, strip) == both
+        {
+            return;
+        }
+        let mut fallback = None;
+        for (i, source) in self.sources.iter().enumerate() {
+            if watch == Some(i) {
+                continue;
+            }
+            let flags = fill(i, &source.strip);
+            if watched.is_none()
+                && fallback.is_none()
+                && audible(i, &source.strip)
+                && (flags != 0 || self.peaks[i].iter().any(|p| *p > 1e-5))
+            {
+                fallback = Some(&source.strip);
+            }
+            if flags == both {
+                break;
+            }
+        }
+        if let Some(strip) = fallback {
+            out.light_depth[1] = strip.depth.as_ref().map_or(0.0, |d| d.depth as f32);
         }
     }
 
@@ -2372,6 +2432,9 @@ impl Engine {
                 self.stem.is_none_or(|s| s == i) && (!track_solo || source.strip.mixer.solo());
             let aud_gain = source.strip.solo_gate.next(audible);
             let signal = scale_frame(self.post_signals[i], aud_gain);
+            if let Some(tap) = &mut source.strip.tap {
+                tap.observe_channel(signal);
+            }
             if meter {
                 accumulate_peak(&mut self.peaks[i], signal);
                 accumulate_rms(&mut self.rms_sq[i], signal);
@@ -2403,6 +2466,9 @@ impl Engine {
                 self.warp,
             );
             let signal = pdc.process(raw_sig);
+            if let Some(tap) = &mut bus.tap {
+                tap.observe_channel(signal);
+            }
             if meter {
                 accumulate_peak(&mut self.return_peaks[i], signal);
                 accumulate_rms(&mut self.return_rms_sq[i], signal);
@@ -2420,6 +2486,9 @@ impl Engine {
             0.0,
         );
         let out = sanitize_frame(raw_out);
+        if let Some(tap) = &mut self.master.tap {
+            tap.observe_channel(out);
+        }
         // Feed the live finished mix into the self-listening 12-neuron Echo-State Attractor.
         if running {
             self.attractor.observe(out, self.tempo);

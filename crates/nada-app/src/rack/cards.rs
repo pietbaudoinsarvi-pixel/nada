@@ -24,11 +24,13 @@ impl Studio {
         d: &'a Device,
     ) -> Cow<'a, Device> {
         let shown = self.device_with_drag(channel, "instrument", d);
-        let energy = self.peak(channel).into_iter().fold(0., f32::max).sqrt();
-        let live = self.running || self.grondtoon_active() || energy > 0.01;
-        let now = ui.input(|i| i.time) as f32;
-        let cycle = param_value(&shown, "cycle_s") as f32;
-        let bridge = param_value(&shown, "jawari") as f32;
+        let probe = self
+            .device_probe(channel, None, "tanpura")
+            .copied()
+            .unwrap_or_default();
+        let [cycle, string, breath, bloom, ..] = probe.state;
+        let energy = probe.trace[15][1].max(0.).sqrt().min(1.);
+        let selected = (string * 3.).round() as usize;
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
         let p = ui.painter_at(rect);
@@ -45,21 +47,16 @@ impl Studio {
         let left = slot.left() + 17.;
         let right = slot.right() - 17.;
         for (i, onset) in [0., 0.22, 0.44, 0.68].into_iter().enumerate() {
-            let tint = if i == 0 { NEON_BRIGHT } else { GOLD };
+            let tint = if selected == i { NEON } else { MUTED };
             let y = slot.top() + 7. + i as f32 * (slot.height() - 14.) / 3.;
-            let age = (now / cycle - onset).rem_euclid(1.);
-            let pulse = if live {
-                (-5. * age).exp() * (0.25 + 0.75 * energy)
-            } else {
-                0.
-            };
+            let age = (cycle - onset).rem_euclid(1.);
+            let pulse = if selected == i { 1. } else { 0.38 } * (-6. * age).exp() * energy;
             let wave: Vec<_> = (0..=48)
                 .map(|step| {
                     let x = step as f32 / 48.;
                     let sin = |angle: f32| (angle * std::f32::consts::TAU).sin();
-                    let displacement = (sin(2. * x - now * (4. + i as f32))
-                        + bridge * 0.35 * sin(7. * x + 7. * now))
-                        * sin(0.5 * x);
+                    let displacement =
+                        (sin(2. * x - breath) + bloom * 0.35 * sin(7. * x + cycle)) * sin(0.5 * x);
                     pos2(egui::lerp(left..=right, x), y + displacement * 5.0 * pulse)
                 })
                 .collect();
@@ -85,12 +82,11 @@ impl Studio {
         p.circle_filled(
             glow,
             11.,
-            GOLD.gamma_multiply((0.08 + 0.32 * energy) * bridge),
+            NEON.gamma_multiply((0.08 + 0.32 * energy) * bloom),
         );
+        self.rack_lens_hover(&response, channel, None, "tanpura", "Grondtoon", true);
         response.on_hover_text("Vier snaren klinken om de beurt. Brug-glans opent de boventonen wanneer de snaar uitklinkt.");
-        if live {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
+
         shown
     }
 
@@ -121,10 +117,21 @@ impl Studio {
                 write_visual_param(shown.to_mut(), "morph_x", x);
                 write_visual_param(shown.to_mut(), "morph_y", y);
             };
-            if let Some((_, edit)) = self.graph_drag(&response) {
+            let start_id=response.id.with("morph anchor");
+            if response.drag_started() {
+                let base=field.min+vec2(param_value(d,"morph_x") as f32 *field.width(),param_value(d,"morph_y") as f32*field.height());
+                let anchor=ui.input(|i|if i.modifiers.shift {base} else{i.pointer.press_origin().unwrap_or(base)});
+                ui.data_mut(|data|data.insert_temp(start_id,anchor));
+            }
+            if let Some((delta, edit)) = self.graph_drag(&response) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                if let Some(p) = pointer {
-                    place(&mut shown, p);
+                if let Some(start)=ui.data(|data|data.get_temp::<Pos2>(start_id)) {
+                    place(&mut shown,start+delta);
+                    if ui.input(|i|i.modifiers.shift) {
+                        let dx=100.*(param_value(&shown,"morph_x")-param_value(d,"morph_x"));
+                        let dy=100.*(param_value(&shown,"morph_y")-param_value(d,"morph_y"));
+                        delta_at_cursor(ui,format!("{dx:+.1}% · {dy:+.1}%"));
+                    }
                 }
                 self.graph_edit(doc, channel, Slot::Instrument, &shown, edit);
             } else if response.clicked()
@@ -147,11 +154,16 @@ impl Studio {
             let response = response.on_hover_text(
                 "Sleep om tussen de hoeken te mengen. Sleep een klank naar een hoek om die te vullen.",
             );
+            self.rack_lens_hover(&response,channel,None,"chimera","Kruisklank",true);
+            let xy=self.device_probe(channel,None,"chimera").map(|p|[p.state[0],p.state[1]]);
+            let (base,after)=self.curve_devices(channel,None,d,&shown);
+            let reference=base.map(|d|[param_value(d,"morph_x") as f32,param_value(d,"morph_y") as f32]);
             paint_pad(
                 ui,
                 rect,
-                &shown,
+                after,
                 field,
+                (if base.is_some(){None}else{xy},reference),
                 response.hovered() || response.dragged(),
             );
 
@@ -164,12 +176,17 @@ impl Studio {
                 ui.label(small("Sleep een klank naar een hoek"));
             });
         });
-        let preview = chimera_preview(ui, doc, &corners, channel);
-        let spectrum = preview
-            .1
-            // The body of a note, after its attack, where every corner still sounds.
-            .preview_spectrum_at(&chimera_params(&values(&shown)), 0.25);
-        paint_spectrum(ui, &spectrum);
+        let (before, after) = self.curve_devices(channel, None, d, &shown);
+        let spectrum = |d: &Device, reference: bool| {
+            let corners = corner_names(d);
+            let preview = chimera_preview(ui, doc, &corners, channel, reference);
+            preview
+                .1
+                .preview_spectrum_at(&chimera_params(&values(d)), 0.25)
+        };
+        let ghost = before.map(|d| spectrum(d, true));
+        let spectrum = spectrum(after, false);
+        paint_spectrum(ui, &spectrum, ghost.as_ref());
         shown
     }
 
@@ -188,7 +205,7 @@ impl Studio {
                 ui.label(
                     egui::RichText::new(LETTERS[i])
                         .size(11.)
-                        .color(GOLD)
+                        .color(NEON_BRIGHT)
                         .strong(),
                 );
                 ComboBox::from_id_salt(("chimera_corner", channel, i))
@@ -220,7 +237,7 @@ impl Studio {
             .response;
         if dragging && r.contains_pointer() {
             ui.painter()
-                .rect_stroke(r.rect, 3., Stroke::new(1., GOLD), StrokeKind::Inside);
+                .rect_stroke(r.rect, 3., Stroke::new(1., NEON_BRIGHT), StrokeKind::Inside);
         }
         if let Some(sound) = r.dnd_release_payload::<SoundDrag>() {
             chosen = Some(sound.0.clone());
@@ -318,7 +335,7 @@ impl Studio {
                 ui.spacing_mut().item_spacing.y = 4.;
                 let words = [
                     (
-                        "Ronde",
+                        "Kringloop",
                         "Een ritmische ronde waarop drie herhaalde frases samen landen",
                     ),
                     (
@@ -326,7 +343,7 @@ impl Studio {
                         "Twee ritmes grijpen in elkaar, drie slagen tegen twee.",
                     ),
                     (
-                        "Vallende stenen",
+                        "Stuiterstenen",
                         "Stenen stuiteren steeds sneller tot je een toon hoort.",
                     ),
                     (
@@ -334,12 +351,17 @@ impl Studio {
                         "Zes slagen komen samen op de tel en drijven weer uiteen.",
                     ),
                     (
-                        "Vertakkingen",
+                        "Wortelnet",
                         "Elke slag reist wat trager langs de vertakkingen.",
                     ),
                 ];
                 let (name, line) = words[usize::from(law).min(4)];
-                ui.label(egui::RichText::new(name).size(13.).color(GOLD).strong());
+                ui.label(
+                    egui::RichText::new(name)
+                        .size(13.)
+                        .color(NEON_BRIGHT)
+                        .strong(),
+                );
                 ui.add(egui::Label::new(small(line)).wrap());
                 ui.add_space(2.);
                 ui.label(small("Tik in het water en hoor een slag."));
@@ -411,79 +433,17 @@ impl Studio {
                 self.edit(doc, project);
             }
         }
-        let amp = amp_preview(ui, doc, &models, channel, index);
-        let curve = amp
-            .1
-            .transfer_curve(&neural_amp_params(&values(&shown)), 97);
-        paint_transfer(ui, &curve, d.bypass);
+        let (reference, after) = self.curve_devices(channel, Some(index), d, &shown);
+        let transfer = |device: &Device, reference: bool| {
+            let amp = amp_preview(ui, doc, &amp_models(device), channel, index, reference);
+            amp.1
+                .transfer_curve(&neural_amp_params(&values(device)), 97)
+        };
+        let ghost = reference.map(|d| transfer(d, true));
+        let curve = transfer(after, false);
+        paint_transfer(ui, &curve, ghost.as_deref(), after.bypass);
         shown
     }
-}
-
-/// A small six-planet constellation that follows mass, orbit and doppler.
-pub(super) fn gravity_badge(ui: &mut Ui, d: &Device) {
-    let area = display(ui, 58.);
-    let painter = ui.painter_at(area);
-    let center = area.center();
-    let mass = param_value(d, "mass") as f32;
-    let orbit = param_value(d, "orbit") as f32;
-    let doppler = param_value(d, "doppler") as f32;
-    let damping = param_value(d, "damping") as f32;
-    painter.circle_filled(center, 4. + 7. * mass, GOLD.gamma_multiply(0.12));
-    painter.circle_filled(center, 2.5 + 3.5 * mass, GOLD);
-    for band in 0..6 {
-        let t = band as f32 / 5.;
-        // Low bands hug the sun as mass rises; the air drifts farthest out.
-        let reach = area.width() * 0.46;
-        let radius =
-            reach * (0.16 + 0.84 * t) * (1. - 0.35 * mass * (1. - t)) * (0.6 + 0.4 * orbit);
-        let angle = 0.6 + band as f32 * 2.4;
-        let squash = (area.height() * 0.42) / reach;
-        let ring: Vec<_> = (0..=48)
-            .map(|i| {
-                let a = i as f32 / 48. * std::f32::consts::TAU;
-                center + vec2(radius * a.cos(), radius * squash * a.sin())
-            })
-            .collect();
-        painter.add(egui::Shape::dashed_line(
-            &ring,
-            Stroke::new(0.8, SOFT_LINE),
-            2.,
-            3.,
-        ));
-        let at = center + vec2(radius * angle.cos(), radius * squash * angle.sin());
-        // A doppler tail trails each planet; damping shortens it.
-        let tail = doppler * (1. - 0.7 * damping) * 0.9;
-        let trail: Vec<_> = (0..=10)
-            .map(|i| {
-                let a = angle - tail * i as f32 / 10.;
-                center + vec2(radius * a.cos(), radius * squash * a.sin())
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            trail,
-            Stroke::new(1.4, SAFFRON.gamma_multiply(0.55)),
-        ));
-        painter.circle(
-            at,
-            2.2 + 1.3 * (1. - t),
-            PANEL,
-            Stroke::new(1.2, if band < 2 { GOLD } else { BONE }),
-        );
-    }
-}
-
-/// A one-line reading of what an experimental effect does, under its title.
-pub(super) fn caption(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "memory" => "Familiar sounds fade to haze, surprises return vivid",
-        "gravity" => "Bass pulls six bands into orbit",
-        "erosion" => "Rust · Frost · Wind · Moss",
-        "mirror" => "Every onset folds into a palindrome",
-        "symbiosis" => "Lives with its sidechain partner",
-        "neural_amp" => "Two amps, morphed and bent",
-        _ => return None,
-    })
 }
 
 fn corner_names(d: &Device) -> [String; 4] {
@@ -531,8 +491,9 @@ fn chimera_preview(
     doc: &Document,
     corners: &[String; 4],
     channel: &Channel,
+    before: bool,
 ) -> ChimeraPreview {
-    let id = Id::unique(("chimera_preview", channel));
+    let id = Id::unique(("chimera_preview", &doc.dir, channel, before));
     if let Some(cached) = ui.data(|d| d.get_temp::<ChimeraPreview>(id))
         && &cached.0 == corners
     {
@@ -554,8 +515,9 @@ fn amp_preview(
     models: &[String; 2],
     channel: &Channel,
     index: usize,
+    before: bool,
 ) -> AmpPreview {
-    let id = Id::unique(("amp_preview", channel, index));
+    let id = Id::unique(("amp_preview", &doc.dir, channel, index, before));
     if let Some(cached) = ui.data(|d| d.get_temp::<AmpPreview>(id))
         && &cached.0 == models
     {
@@ -572,7 +534,14 @@ fn amp_preview(
     preview
 }
 
-fn paint_pad(ui: &Ui, rect: Rect, d: &Device, field: Rect, active: bool) {
+fn paint_pad(
+    ui: &Ui,
+    rect: Rect,
+    d: &Device,
+    field: Rect,
+    positions: (Option<[f32; 2]>, Option<[f32; 2]>),
+    active: bool,
+) {
     let painter = ui.painter_at(rect.expand(1.));
     painter.rect(rect, 6., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
     // A recessed inner edge.
@@ -589,16 +558,29 @@ fn paint_pad(ui: &Ui, rect: Rect, d: &Device, field: Rect, active: bool) {
     }
     let x = param_value(d, "morph_x") as f32;
     let y = param_value(d, "morph_y") as f32;
-    let orb = field.min + field.size() * vec2(x, y);
+    let anchor = field.min + field.size() * vec2(x, y);
+    let [live_x, live_y] = positions.0.unwrap_or([x, y]);
+    let orb = field.min + field.size() * vec2(live_x, live_y);
+    if let Some([a, b]) = positions.1 {
+        let start = field.min + field.size() * vec2(a, b);
+        let ring = (0..=32)
+            .map(|i| {
+                let (sn, cs) = (i as f32 * std::f32::consts::TAU / 32.).sin_cos();
+                start + vec2(cs, sn) * 7.
+            })
+            .collect::<Vec<_>>();
+        paint_before(&painter, &ring);
+        paint_before(&painter, &[start, orb]);
+    }
     painter.vline(
         orb.x,
         rect.shrink(3.).y_range(),
-        Stroke::new(1., GOLD.gamma_multiply(0.18)),
+        Stroke::new(1., NEON.gamma_multiply(0.18)),
     );
     painter.hline(
         rect.shrink(3.).x_range(),
         orb.y,
-        Stroke::new(1., GOLD.gamma_multiply(0.18)),
+        Stroke::new(1., NEON.gamma_multiply(0.18)),
     );
 
     let depth = param_value(d, "orbit_depth") as f32;
@@ -606,9 +588,9 @@ fn paint_pad(ui: &Ui, rect: Rect, d: &Device, field: Rect, active: bool) {
     if depth > 0. && shape != 0 {
         let reach = vec2(rect.width(), rect.height()) * (0.5 * depth);
         for p in orbit_path(shape) {
-            let at = orb + vec2(p[0] * reach.x, p[1] * reach.y);
+            let at = anchor + vec2(p[0] * reach.x, p[1] * reach.y);
             if rect.shrink(2.).contains(at) {
-                painter.circle_filled(at, 0.9, SAFFRON.gamma_multiply(0.7));
+                painter.circle_filled(at, 0.9, NEON.gamma_multiply(0.7));
             }
         }
     }
@@ -624,12 +606,12 @@ fn paint_pad(ui: &Ui, rect: Rect, d: &Device, field: Rect, active: bool) {
     }
 
     for (radius, alpha) in [(20., 0.05), (13., 0.1), (8.5, 0.2)] {
-        painter.circle_filled(orb, radius, GOLD.gamma_multiply(alpha));
+        painter.circle_filled(orb, radius, NEON.gamma_multiply(alpha));
     }
     painter.circle(
         orb,
         if active { 6.5 } else { 5.5 },
-        GOLD,
+        NEON,
         Stroke::new(1.2, BONE),
     );
 }
@@ -682,11 +664,26 @@ fn orbit_path(shape: u8) -> Vec<[f32; 2]> {
     }
 }
 
-fn paint_spectrum(ui: &mut Ui, bands: &[f32; 32]) {
+fn paint_spectrum(ui: &mut Ui, bands: &[f32; 32], before: Option<&[f32; 32]>) {
     let area = display(ui, 34.);
     let painter = ui.painter_at(area);
     let plot = area.shrink2(vec2(6., 4.));
     let step = plot.width() / 32.;
+    if let Some(before) = before {
+        let ghost = before
+            .iter()
+            .enumerate()
+            .map(|(i, level)| {
+                let height =
+                    ((20. * level.max(1e-4).log10() + 48.) / 48.).clamp(0., 1.) * plot.height();
+                pos2(
+                    plot.left() + (i as f32 + 0.5) * step,
+                    plot.bottom() - height,
+                )
+            })
+            .collect::<Vec<_>>();
+        paint_before(&painter, &ghost);
+    }
     for (i, level) in bands.iter().enumerate() {
         // A gentle dB scale keeps quiet upper partials visible.
         let height = ((20. * level.max(1e-4).log10() + 48.) / 48.).clamp(0., 1.) * plot.height();
@@ -698,12 +695,12 @@ fn paint_spectrum(ui: &mut Ui, bands: &[f32; 32]) {
         painter.rect_filled(
             bar,
             1.,
-            if i < 16 { GOLD } else { SAFFRON }.gamma_multiply(0.35 + 0.65 * level.sqrt()),
+            if i < 16 { NEON_BRIGHT } else { NEON }.gamma_multiply(0.35 + 0.65 * level.sqrt()),
         );
     }
 }
 
-fn paint_transfer(ui: &mut Ui, curve: &[(f32, f32)], bypass: bool) {
+fn paint_transfer(ui: &mut Ui, curve: &[(f32, f32)], before: Option<&[(f32, f32)]>, bypass: bool) {
     let area = display(ui, 74.);
     let painter = ui.painter_at(area);
     let plot = Rect::from_center_size(
@@ -722,16 +719,23 @@ fn paint_transfer(ui: &mut Ui, curve: &[(f32, f32)], bypass: bool) {
     painter.text(
         area.left_top() + vec2(6., 4.),
         Align2::LEFT_TOP,
-        "in → out",
+        "in → uit",
         FontId::proportional(9.),
         FAINT,
     );
-    let points: Vec<_> = curve
-        .iter()
-        .map(|&(x, y)| to(x, y.clamp(-1.2, 1.2)))
-        .collect();
+    let plot_curve = |curve: &[(f32, f32)]| {
+        curve
+            .iter()
+            .map(|&(x, y)| to(x, y.clamp(-1.2, 1.2)))
+            .collect::<Vec<_>>()
+    };
+    if let Some(base) = before {
+        paint_before(&painter, &plot_curve(base));
+        compare_legend(&painter, area);
+    }
+    let points = plot_curve(curve);
     painter.add(egui::Shape::line(
         points,
-        Stroke::new(1.8, if bypass { FAINT } else { GOLD }),
+        Stroke::new(1.8, if bypass { FAINT } else { NEON }),
     ));
 }

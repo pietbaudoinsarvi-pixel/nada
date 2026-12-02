@@ -163,7 +163,7 @@ impl Studio {
                 );
                 self.craft_slider(
                     ui,
-                    "Bridge-contact",
+                    "Contact met de kam",
                     &mut spec.bridge_contact,
                     "Laat de brug meetrillen bij aanslag en loslaten.",
                 );
@@ -313,9 +313,9 @@ impl Studio {
             Substep::Layer => {
                 self.craft_choices(ui, &mut spec.organic_layer, &[
                     (OrganicLayer::None, "Geen extra laag", "Hoor de gevormde partij op zichzelf."),
-                    (OrganicLayer::WoodBridgeBody, "Hout & Bridge Body", "De aanslag voedt een fysieke houtresonantie in dezelfde partij."),
-                    (OrganicLayer::ChimeraFacesMist, "Chimera Faces Mist", "Een zachte tweede stem volgt de partij met eigen timbre en adem."),
-                    (OrganicLayer::NeuralSampleWeave, "Neurale Sample-Weef", "Weef de boventonen van een gekozen opname door de begeleidende partij."),
+                    (OrganicLayer::WoodBridgeBody, crate::display_nl::HOUTEN_KAM, "De aanslag voedt een fysieke houtresonantie in dezelfde partij."),
+                    (OrganicLayer::ChimeraFacesMist, "Stemnevel", "Een zachte tweede stem volgt de partij met eigen timbre en adem."),
+                    (OrganicLayer::NeuralSampleWeave, "Geweven opname", "Weef de boventonen van een gekozen opname door de begeleidende partij."),
                 ]);
                 self.craft_slider(
                     ui,
@@ -332,14 +332,14 @@ impl Studio {
             let map = glyphs::button(
                 ui,
                 Glyph::E8,
-                "E8 Resonantie-kaart",
+                crate::display_nl::STERRENKAART,
                 self.guide.crafter.resonance_open,
                 self.glyph_motion(Glyph::E8),
             );
             self.note_hover(
                 &map,
-                "E8 Resonantie-kaart",
-                "Geef de klank een eigen E8-wereld.",
+                crate::display_nl::STERRENKAART,
+                "Kies welke boventonen samen oplichten.",
                 None,
             );
             if map.clicked() {

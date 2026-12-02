@@ -61,6 +61,23 @@ impl TestUi {
         self.draw_at(events, None)
     }
 
+    pub fn acknowledge_original(&mut self) {
+        let tag = self
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                Command::ListenChange(None, _, _, Some(tag)) => Some(tag),
+                _ => None,
+            })
+            .expect("original playback requested");
+        assert!(!self.studio.can_keep_proef());
+        self.audio_events
+            .send(AudioEvent::OriginalHeard(tag))
+            .unwrap();
+        self.draw(vec![]);
+        assert!(self.studio.can_keep_proef());
+    }
+
     fn draw_at(&mut self, events: Vec<UiEvent>, time: Option<f64>) -> FullOutput {
         let mut output = self.ctx.run_ui(
             RawInput {
@@ -609,7 +626,7 @@ fn guide_compass_auditions_a_flute_hint_before_advancing() {
     Project::parse(&proposed).unwrap();
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(|command| {
-        matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
+        matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
     }));
     assert!(!ui.studio.can_keep_proef());
 
@@ -622,12 +639,7 @@ fn guide_compass_auditions_a_flute_hint_before_advancing() {
         proposed
     );
     ui.click(text_rect(&frame, "Mijn stuk").center());
-    assert!(
-        ui.commands
-            .try_iter()
-            .any(|command| { matches!(command, Command::ListenChange(None, 0., _)) })
-    );
-    assert!(ui.studio.can_keep_proef());
+    ui.acknowledge_original();
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Voorstel").center());
     assert!(ui.studio.hear_after);
@@ -771,7 +783,7 @@ fn guide_bandstand_kamerband_compares_and_keeps_in_one_undo() {
         .unwrap();
     ui.click(before.center());
     assert!(!ui.studio.hear_after);
-    assert!(ui.studio.can_keep_proef());
+    ui.acknowledge_original();
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Voorstel").center());
     assert!(ui.studio.hear_after);
@@ -1085,7 +1097,8 @@ fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
     };
     text_rect(&frame, "PROEF");
     ui.click(in_proef(&frame, "Mijn stuk").center());
-    assert!(!ui.studio.hear_after && ui.studio.can_keep_proef());
+    assert!(!ui.studio.hear_after);
+    ui.acknowledge_original();
     ui.click(after.center());
     assert!(ui.studio.hear_after);
     let frame = ui.draw(vec![]);
@@ -1282,7 +1295,7 @@ fn studio_rack_klanklab_updates_the_selected_spoor_in_place() {
     ui.click(text_rect(&frame, "Klanklab").center());
     let frame = ui.draw(vec![]);
     assert!(ui.studio.studio_sound_lab);
-    ui.click(text_rect(&frame, "Analoge Dual-Synth").center());
+    ui.click(text_rect(&frame, "Analoge dubbelklank").center());
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Bamboefluit").center());
     let frame = ui.draw(vec![]);
@@ -1715,4 +1728,34 @@ fn playing_grounds_the_switch_until_transport_pauses_in_guide_and_stilte() {
     ui.studio.play(false);
     ui.draw(vec![key_event(Key::D, true)]);
     assert!(ui.studio.grondtoon_active());
+}
+
+#[test]
+fn listening_whisper_opens_the_corresponding_lens_and_waits_during_live_play() {
+    let mut ui = kamerband_ui();
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio
+        .select(Channel::Track("bamboefluit".into()), Some(0));
+    ui.studio.running = true;
+    ui.studio.position.field.predictability = 0.8;
+    ui.studio.position.track_names = ["warme_bas".into(), "bamboefluit".into()].into();
+    ui.studio.position.rms = vec![[0.08; 2], [0.08; 2], [0.; 2]];
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "Herinnering").is_empty());
+    ui.studio.position.rms[2] = [0.08; 2];
+    let frame = ui.draw(vec![]);
+    let hint = text_rect(&frame, "Herinnering");
+    assert!(hint.width() <= 96. && hint.height() <= 24.);
+    ui.click(hint.center());
+    let frame = ui.draw(vec![]);
+    assert!(!text_rects(&frame, "Hoor het verschil").is_empty());
+    ui.studio.info_view = false;
+    ui.studio
+        .live_memory
+        .record_on_id(ui.studio.live_memory_now(), 60, 0., 0.8, 1);
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "Herinnering").is_empty());
+    ui.studio.running = false;
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "Herinnering").is_empty());
 }

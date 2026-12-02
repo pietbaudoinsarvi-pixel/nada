@@ -368,6 +368,7 @@ impl Studio {
                 }
             }
             self.voice_stop_button(ui);
+            self.listening_whisper(ui);
             let status = self.status.lines().next().unwrap_or_default();
             if !status.is_empty() {
                 ui.separator();
@@ -384,10 +385,72 @@ impl Studio {
         });
     }
 
+    fn listening_whisper(&mut self, ui: &mut Ui) {
+        use nada_core::listening_compass::{WhisperTarget, contextual_whisper};
+        if !self.running
+            || self.main_mode != MainMode::Studio
+            || self.stillness
+            || self.is_recording_any()
+            || self.pending
+            || self.pending_change.is_some()
+            || self.audition.owner().is_some()
+            || self.knob.is_some()
+            || self.rack_drag.is_some()
+            || ui.ctx().dragged_id().is_some()
+            || !self.held_keys.is_empty()
+            || self.live_memory.is_performing(self.live_memory_now())
+            || self.dialog.is_some()
+            || self.settings
+            || self.export.is_some()
+            || self.shortcuts_open
+        {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        let Some(Channel::Track(name)) = &self.track else {
+            return;
+        };
+        let field = self.position.field;
+        if !self.position.master_audible(&doc.project) || self.position.track_rms(name) <= 0.0003 {
+            return;
+        }
+        let clip = (self.editor == Editor::Notes)
+            .then_some(self.clip)
+            .flatten();
+        let Some(whisper) = contextual_whisper(&doc.project, name, clip, field) else {
+            return;
+        };
+        let id = ui.make_persistent_id("luistermoment");
+        let previous = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id));
+        let approaching = previous
+            .zip(ui.ctx().pointer_hover_pos())
+            .is_some_and(|(r, p)| r.contains(p));
+        if !approaching
+            && ui.input(|i| {
+                i.pointer.any_down()
+                    || i.pointer.time_since_last_click() < 0.8
+                    || i.pointer.time_since_last_movement() < 0.35
+            })
+        {
+            return;
+        }
+        let key = ui
+            .push_id(id, |ui| {
+                ui.add(Keycap::new(whisper.label).small().led(GOLD))
+            })
+            .inner;
+        ui.ctx().data_mut(|d| d.insert_temp(id, key.rect));
+        if key.on_hover_text(whisper.help).clicked() {
+            match whisper.target {
+                WhisperTarget::Lens(kind) => self.open_family_lens(kind),
+                WhisperTarget::Proef(action) => self.offer_compass(ui.ctx(), &doc, action),
+            }
+        }
+    }
+
     pub(super) fn atlas_shortcuts(&mut self, ctx: &Context) {
-        // egui 0.37 names its keyboard ownership query egui_wants_keyboard_input.
-        let accept_question = !ctx.egui_wants_keyboard_input();
-        let (mut close, mut toggle) = (false, false);
+        let accept_shortcuts = !ctx.text_edit_focused();
+        let (mut close, mut toggle, mut f1) = (false, false, false);
         ctx.input_mut(|input| {
             let question_key = input.key_pressed(Key::Questionmark);
             input.events.retain(|event| match event {
@@ -402,23 +465,26 @@ impl Studio {
                         // Holding the Atlas exit key must not reach the audio panic on the next frame.
                         !self.shortcuts_open && !repeat
                     }
-                    Key::F1 => {
-                        toggle |= !repeat;
+                    Key::F1 if accept_shortcuts => {
+                        f1 |= !repeat;
                         false
                     }
-                    Key::Questionmark if accept_question => {
+                    Key::Questionmark if accept_shortcuts => {
                         toggle |= !repeat;
                         false
                     }
                     _ => true,
                 },
-                egui::Event::Text(text) if accept_question && text == "?" => {
+                egui::Event::Text(text) if accept_shortcuts && text == "?" => {
                     toggle |= !question_key;
                     false
                 }
                 _ => true,
             });
         });
+        if f1 && !self.lens_f1(ctx) {
+            toggle = true;
+        }
         if close {
             self.set_shortcuts_open(ctx, false);
         } else if toggle {
@@ -734,7 +800,7 @@ impl Studio {
                         self.replace_document(Command::Example);
                         ui.close();
                     }
-                    if ui.keycap("Roep een Chimera op").clicked() {
+                    if ui.keycap("Roep een kruisklank op").clicked() {
                         self.replace_document(Command::SeedChimera(None));
                         ui.close();
                     }
@@ -1435,7 +1501,7 @@ impl Studio {
                                         remove = Some(name.clone());
                                     }
                                     ui.keycap_menu(small("Vorm om ↓"), |ui| {
-                                        if ui.keycap("Maak een speelbare Chimera").clicked() {
+                                        if ui.keycap("Maak een speelbare kruisklank").clicked() {
                                             chimera = Some(name.clone());
                                             ui.close();
                                         }
@@ -1508,7 +1574,7 @@ impl Studio {
                                 paint = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.keycap("Vervorm in Chimera").clicked() {
+                            if ui.keycap("Vervorm in Kruisklank").clicked() {
                                 chimera = Some(name.clone());
                                 ui.close();
                             }
@@ -3069,7 +3135,7 @@ mod tests {
                     shown.response.container_context_menu(|ui| {
                         saw_menu = true;
                         let _ = ui.keycap("Paint");
-                        let _ = ui.keycap("Morph in Chimera");
+                        let _ = ui.keycap("Vervorm in Kruisklank");
                     });
                 });
             });

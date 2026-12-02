@@ -186,6 +186,33 @@ pub(crate) struct Instrument {
 }
 
 impl Instrument {
+    pub(crate) fn probe_state(&self, p: &[f64], state: &mut [f32; 16]) -> crate::live::ProbeFamily {
+        use crate::live::ProbeFamily as F;
+        match &self.kind {
+            Kind::Chimera(e) => {
+                let (x, y) = e.sounding_xy(&chimera_params(p));
+                state[..2].copy_from_slice(&[x, y]);
+                F::Chimera
+            }
+            Kind::Tanpura(e) => {
+                state[..4].copy_from_slice(&e.geometry(&tanpura_params(p)));
+                F::Tanpura
+            }
+            Kind::Kit(e) => {
+                state[..7].copy_from_slice(&e.geometry());
+                F::Kit
+            }
+            Kind::Kala(e) => {
+                let s = e.snapshot();
+                state[..6].copy_from_slice(&s.node_glow);
+                state[6] = s.cycle_phase;
+                state[7] = s.sam_flash;
+                F::Kala
+            }
+            _ => F::Other,
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.voices.fill(Voice::default());
         self.sustain_down = false;

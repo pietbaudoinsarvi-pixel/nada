@@ -66,6 +66,10 @@ fn effective_corners(device: &Device) -> [&str; 4] {
 }
 
 impl EditLayout {
+    pub(crate) fn project(&self) -> &Project {
+        &self.project
+    }
+
     pub(super) fn new(
         project: &Project,
         assets: &Assets,
@@ -300,9 +304,9 @@ impl StripEdit {
         next.chaos_ramp.inherit(old.chaos_ramp);
         std::mem::swap(&mut next.direct, &mut old.direct);
         std::mem::swap(&mut next.solo_gate, &mut old.solo_gate);
-        if self.instrument {
-            let next = next.instrument.as_mut().unwrap();
-            let old = old.instrument.as_mut().unwrap();
+        if self.instrument
+            && let (Some(next), Some(old)) = (&mut next.instrument, &mut old.instrument)
+        {
             next.inherit_controls(old);
             next.dsp.inherit(&mut old.dsp);
         }
@@ -311,6 +315,10 @@ impl StripEdit {
                 && next.effects[index].dsp.latency_frames() == old.effects[*i].dsp.latency_frames()
             {
                 next.effects[index].inherit(&mut old.effects[*i]);
+                if old.ear.fx_index == *i as u64 && old.ear.remaining() != 0 {
+                    next.ear = old.ear;
+                    next.ear.fx_index = index as u64;
+                }
                 std::mem::swap(&mut next.bypassed[index].1, &mut old.bypassed[*i].1);
                 if next.bypass_delay[index].len() == old.bypass_delay[*i].len() {
                     std::mem::swap(&mut next.bypass_delay[index], &mut old.bypass_delay[*i]);
@@ -358,14 +366,13 @@ impl Engine {
                 }
                 if change.strip.instrument {
                     next.last_pitch = before.last_pitch;
-                    if let Some(notes) = &change.notes {
-                        next.strip.instrument.as_mut().unwrap().dsp.map_sequence(
-                            notes,
-                            |index, lap| {
-                                let (start, end) = next.notes[index].span(lap, self.tempo);
-                                (start <= position).then_some(end.saturating_sub(position))
-                            },
-                        );
+                    if let (Some(notes), Some(instrument)) =
+                        (&change.notes, &mut next.strip.instrument)
+                    {
+                        instrument.dsp.map_sequence(notes, |index, lap| {
+                            let (start, end) = next.notes[index].span(lap, self.tempo);
+                            (start <= position).then_some(end.saturating_sub(position))
+                        });
                         next.position_notes(
                             position,
                             self.tempo,

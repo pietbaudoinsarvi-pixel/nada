@@ -217,6 +217,11 @@ pub enum LaunchMode {
     Kweek,
 }
 
+pub enum EarCandidate {
+    Project(Box<Project>),
+    Balance,
+}
+
 pub enum Command {
     Open(PathBuf),
     Close,
@@ -232,18 +237,26 @@ pub enum Command {
     Edit(Arc<Document>, Box<Project>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
-    ListenChange(Option<String>, f64, u64),
+    ListenChange(Option<String>, f64, u64, Option<u64>),
     /// Move a staged take into sounds/ and add it to the project as one step.
     Keep(Staged),
     /// Copy WAV files into the project, optionally as clips on a track from a beat.
     Import(Vec<PathBuf>, Option<(String, f64)>),
     ImportCraft(PathBuf),
+    PrepareEar {
+        base: Arc<Document>,
+        reference: Option<Box<Project>>,
+        candidate: EarCandidate,
+        beat: f64,
+        tag: u64,
+    },
     Preview(Arc<Document>, Box<Project>),
     Restore,
     RestartAudio,
     Undo(bool),
     Refresh,
     Barrier(u64, Box<Command>),
+    EarBarrier(u64, Box<Command>),
     Record(Capture),
     RecordVoice(
         Arc<Document>,
@@ -266,6 +279,8 @@ pub struct Capture {
 }
 
 pub enum Event {
+    EarPrepared(u64, Result<Box<Project>, String>),
+    EarInstalled(u64, Result<(), String>),
     Loaded(Arc<Document>, bool, LaunchMode),
     Status(String),
     Failed(String),
@@ -455,14 +470,35 @@ impl Worker {
             .inspect_err(|_| self.rejected = Some(text))
     }
 
+    fn preview_graph(
+        &mut self,
+        base: &Document,
+        project: &Project,
+        report_rejection: bool,
+    ) -> Result<(), String> {
+        let engine = match self
+            .active(base)
+            .and_then(|session| session.preview(project))
+        {
+            Ok(engine) => engine,
+            Err(error) if report_rejection => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        self.audio
+            .send(AudioCommand::Engine(Box::new(engine), false))
+            .map_err(|e| e.to_string())?;
+        self.previewed = true;
+        Ok(())
+    }
+
     fn restore(&mut self) -> Result<(), String> {
         if self.previewed
             && let Some((_, session)) = &self.current
         {
-            self.previewed = false;
             self.audio
                 .send(AudioCommand::Engine(Box::new(session.engine(None)?), false))
                 .map_err(|e| e.to_string())?;
+            self.previewed = false;
         }
         Ok(())
     }
@@ -596,11 +632,22 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::ListenChange(draft, beat, generation) => {
-                self.run(draft.map_or(Command::Restore, Command::PreviewText), emit)?;
+            Command::ListenChange(draft, beat, generation, original_tag) => {
+                let (doc, original) = self.current.as_ref().ok_or("Open a project first.")?;
+                let engine = match &draft {
+                    Some(text) => Session::for_studio(&doc.dir, text)?.engine(None)?,
+                    None => original.engine(None)?,
+                };
                 self.audio
-                    .send(AudioCommand::ListenChange(beat, generation))
-                    .map_err(|e| e.to_string())
+                    .send(AudioCommand::ListenChange {
+                        engine: Box::new(engine),
+                        beat,
+                        generation,
+                        original_tag,
+                    })
+                    .map_err(|e| e.to_string())?;
+                self.previewed = draft.is_some();
+                Ok(())
             }
             Command::Keep(take) => self.keep(take, emit),
             Command::Import(files, place) => self.import(files, place, emit).map(|_| ()),
@@ -610,17 +657,48 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::Preview(base, project) => {
-                if let Ok(session) = self.active(&base)
-                    && let Ok(engine) = session.preview(&project)
-                {
-                    self.audio
-                        .send(AudioCommand::Engine(Box::new(engine), false))
-                        .map_err(|e| e.to_string())?;
-                    self.previewed = true;
-                }
+            Command::PrepareEar {
+                base,
+                reference,
+                candidate,
+                beat,
+                tag,
+            } => {
+                let result = (|| {
+                    let session = self.active(&base)?;
+                    let reference = reference.as_deref().unwrap_or(&base.project);
+                    let mut candidate = match candidate {
+                        EarCandidate::Project(candidate) => candidate,
+                        EarCandidate::Balance => {
+                            let mut candidate = Box::new(reference.clone());
+                            nada_core::mix_breath::apply_mix_breath(&mut candidate, &base.dir)?;
+                            candidate
+                        }
+                    };
+                    let level = |project: &Project| -> Result<f64, String> {
+                        let mut engine = session.preview(project)?;
+                        let at = (beat * 60.0 * f64::from(nada_core::SAMPLE_RATE)
+                            / project.tempo_bpm)
+                            .round() as u64;
+                        engine.seek_offline(at.saturating_sub(u64::from(nada_core::SAMPLE_RATE)));
+                        Ok(nada_core::measure::Measurements::analyze_range(
+                            &mut engine,
+                            at,
+                            at.saturating_add(u64::from(nada_core::SAMPLE_RATE) * 3 / 4),
+                        )
+                        .loudness_lufs)
+                    };
+                    let correction = level(reference)? - level(&candidate)?;
+                    if correction.is_finite() {
+                        candidate.master.gain_db =
+                            (candidate.master.gain_db + correction).clamp(-96.0, 24.0);
+                    }
+                    Ok(candidate)
+                })();
+                emit(Event::EarPrepared(tag, result));
                 Ok(())
             }
+            Command::Preview(base, project) => self.preview_graph(&base, &project, false),
             Command::Restore => self.restore(),
             Command::RestartAudio => {
                 if let Some((_, session)) = &self.current {
@@ -640,6 +718,14 @@ impl Worker {
                 self.refresh(emit)
             }
             Command::Refresh => self.refresh(emit),
+            Command::EarBarrier(tag, change) => {
+                let installed = match *change {
+                    Command::Preview(base, project) => self.preview_graph(&base, &project, true),
+                    change => self.run(change, emit),
+                };
+                emit(Event::EarInstalled(tag, installed));
+                Ok(())
+            }
             Command::Barrier(tag, inner) => {
                 let res = self.run(*inner, emit);
                 if res.is_err() {
@@ -1180,6 +1266,51 @@ fn write_wave(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ear_worker_matches_the_two_heard_phrases_without_saving_or_installing() {
+        let dir = PathBuf::from(".");
+        let text = "order=['keys']\n[master]\ngain_db=-6\n[tracks.keys.instrument]\nkind='synth'\n[[tracks.keys.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nnotes='0 G3 7 0.8'";
+        let session = Session::for_studio(&dir, text).unwrap();
+        let base = Arc::new(Document::new(dir.clone(), text.to_owned(), &session));
+        let mut candidate = base.project.clone();
+        candidate.master.gain_db = -18.0;
+        let (audio, pending_audio) = mpsc::channel();
+        let mut worker = Worker::with_project_root(audio, dir);
+        worker.current = Some((base.clone(), session));
+        let (events, rx) = mpsc::channel();
+        worker
+            .run(
+                Command::PrepareEar {
+                    base: base.clone(),
+                    reference: None,
+                    beat: 1.0,
+                    tag: 55,
+                    candidate: EarCandidate::Project(Box::new(candidate)),
+                },
+                &|event| events.send(event).unwrap(),
+            )
+            .unwrap();
+        let Event::EarPrepared(55, Ok(matched)) = rx.try_recv().unwrap() else {
+            panic!("no matched comparison")
+        };
+        assert!((matched.master.gain_db - base.project.master.gain_db).abs() < 0.05);
+        assert!(pending_audio.try_recv().is_err());
+        assert_eq!(base.text, text);
+        assert!(!worker.previewed);
+
+        // A later rejection belongs only to this ear. An unrelated edit
+        // barrier must never receive this failure or roll back the document.
+        worker.current = None;
+        worker
+            .run(
+                Command::EarBarrier(56, Box::new(Command::Preview(base.clone(), matched))),
+                &|event| events.send(event).unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::EarInstalled(56, Err(_)))));
+        assert!(pending_audio.try_recv().is_err());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -45,10 +45,7 @@ fn atlas_preserves_question_mark_typing_in_agent_nada() {
 
     ui.draw(tap(Key::F1, Modifiers::NONE));
     let frame = ui.draw(vec![]);
-    text_rect(&frame, "Sneltoetsen");
-    ui.draw(vec![UiEvent::Text("Open kaart".into())]);
-    assert_eq!(ui.studio.agent_nada.input, "Hoe klinkt dit?");
-    ui.draw(tap(Key::Escape, Modifiers::NONE));
+    assert!(text_rects(&frame, "Sneltoetsen").is_empty());
     assert!(ui.ctx.text_edit_focused());
     ui.draw(vec![UiEvent::Text(" En wat hoor ik?".into())]);
     assert_eq!(
@@ -202,22 +199,18 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     assert!(!ui.studio.can_keep_proef());
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
     ));
 
     let frame = ui.draw(vec![]);
     text_rect(&frame, "Luister eerst naar je huidige stuk");
     click_text(&mut ui, "Mijn stuk");
     assert!(!ui.studio.hear_after);
-    assert!(
-        ui.commands
-            .try_iter()
-            .any(|command| matches!(command, Command::ListenChange(None, 0., _)))
-    );
+    ui.acknowledge_original();
     click_text(&mut ui, "Voorstel");
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0., _) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     click_text(&mut ui, "Zet in mijn stuk");
@@ -260,6 +253,7 @@ fn opbouw_vormgever_stages_a_piece_with_a_drempel_and_keeps_in_one_undo() {
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     assert!(!ui.studio.can_keep_proef());
     click_text(&mut ui, "Mijn stuk");
+    ui.acknowledge_original();
     click_text(&mut ui, "Voorstel");
     click_text(&mut ui, "Zet in mijn stuk");
     assert_eq!(fs::read_to_string(&path).unwrap(), proposed);
@@ -363,7 +357,7 @@ fn bandstand_and_studio_mixer_share_the_klankbalans_preview_with_agent_nada() {
     );
     assert!(!ui.studio.can_keep_proef());
     ui.studio.hear_change(false);
-    assert!(ui.studio.can_keep_proef());
+    ui.acknowledge_original();
     let weave = nada_agent::StudioAction::parse_json(r#"{"field_auto_weave":true}"#).unwrap();
     ui.studio
         .apply_studio_actions_inner(&ui.ctx, &[weave], None);
@@ -1292,7 +1286,7 @@ fn proef_ai_master_requires_listening_to_the_original() {
         doc.text
     );
     click_text(&mut ui, "Mijn stuk");
-    assert!(ui.studio.can_keep_proef());
+    ui.acknowledge_original();
 }
 
 #[test]

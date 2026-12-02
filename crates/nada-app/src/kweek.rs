@@ -85,7 +85,7 @@ impl Ground {
             Self::Rhythm => {
                 "Laat slagen wegvallen, schuif inzetten uit elkaar of wissel het ritme van twee lijnen."
             }
-            Self::Tone => "Laat de E8-wereld, het hout en de stem samen één klank vormen.",
+            Self::Tone => "Laat boventonen, hout en stem samen één klank vormen.",
             Self::Melody => "Laat een lijn vertakken of hoor hoe hij tussen de tonen glijdt.",
             Self::Hook => "Vind een korte zin die kan terugkomen, gespeeld of uit een opname.",
             Self::Form => {
@@ -1725,7 +1725,7 @@ impl Studio {
         let (label, help) = if percussion {
             (
                 "Kleur de drums",
-                "Stuur de bestaande slagen door E8 en Bridge. Alle pads, samples en nootinzetten blijven intact.",
+                "Laat je slagen het hout en de boventonen meetrillen. Je ritme blijft intact.",
             )
         } else {
             (
@@ -1885,14 +1885,14 @@ impl Studio {
     fn kweek_tone(&mut self, ui: &mut Ui, action: &mut Option<SeedAction>) {
         let original = self.kweek.tone;
         ui.horizontal_wrapped(|ui| {
-            let faces = cockpit_button(ui, if self.kweek.tone.faces == 2 { "Faces A · 2 banden" } else { "Faces B · 8 banden" }, self.kweek.tone.faces == 8);
-            self.note_hover(&faces, "Chimera Faces", "Twee banden geven hout en ritme voorrang. Acht laten stemenveloppen beter doorkomen.", None);
+            let faces = cockpit_button(ui, if self.kweek.tone.faces == 2 { "Spreekmond · Hout" } else { "Spreekmond · Stem" }, self.kweek.tone.faces == 8);
+            self.note_hover(&faces, "Spreekmond", "Wissel tussen hout met een duidelijke aanslag en een klank waarin de stem naar voren komt.", None);
             if faces.clicked() {
                 self.kweek.tone.faces = if self.kweek.tone.faces == 2 { 8 } else { 2 };
             }
             let available = self.doc.as_ref().is_some_and(|doc| doc.project.sounds.keys().any(|name| doc.assets.sound_frames(name).is_some()));
-            let neural = ui.add_enabled(available, Keycap::selectable(self.kweek.tone.neural, "Neurale opname-laag").led(NEON_BRIGHT));
-            self.note_hover(&neural, "Neurale opname-laag", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Sounds om deze laag te gebruiken."));
+            let neural = ui.add_enabled(available, Keycap::selectable(self.kweek.tone.neural, "Geweven opname").led(NEON_BRIGHT));
+            self.note_hover(&neural, "Geweven opname", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Sounds om deze laag te gebruiken."));
             if neural.clicked() {
                 self.kweek.tone.neural = !self.kweek.tone.neural;
             }
@@ -1911,17 +1911,17 @@ impl Studio {
         let mut changed = false;
         for (label, value, help) in [
             (
-                "Bridge-contact",
+                "Contact met de kam",
                 &mut tone.contact,
                 "Meer aanraking brengt de houten resonantie naar voren.",
             ),
             (
-                "Depth",
+                "Diepte",
                 &mut tone.depth,
-                "Leg de klank dieper zodat hij in Night blijft dragen.",
+                "Geef de klank diepte zodat hij bij weinig licht blijft dragen.",
             ),
             (
-                "Light · Night ↔ Day",
+                "Licht · Nacht ↔ Dag",
                 &mut light,
                 "Dim de sporen aan het oppervlak en hoor de diepere partijen overblijven.",
             ),

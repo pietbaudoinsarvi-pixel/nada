@@ -2,6 +2,7 @@
 mod device;
 mod input;
 mod visuals;
+pub use crate::engine::FxOwner as ProbeOwner;
 use crate::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
@@ -25,8 +26,32 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub use visuals::{AUDIBLE_BRIDGE, AUDIBLE_E8, VISUAL_HOP, VISUAL_RUNNING, VisualTelemetry};
+pub(crate) use visuals::decode_probe;
+pub use visuals::{
+    AUDIBLE_BRIDGE, AUDIBLE_E8, CausalProbe, PROBE_SIGNAL, ProbeFamily, VISUAL_HOP, VISUAL_RUNNING,
+    VisualTelemetry, probe_tag,
+};
 use visuals::{VisualReader, VisualWriter, visual_buffer};
+
+/// Full comparison, including the return to the musician's bypass setting.
+pub const GLIMPSE_FRAMES: u32 = SAMPLE_RATE * 3 / 2;
+/// Control-thread device identity. A draft can move a named effect to another slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeviceIdentity {
+    Effect { name: String, kind: String },
+    Instrument { kind: String },
+}
+
+impl DeviceIdentity {
+    pub fn matches(&self, device: &crate::project::Device) -> bool {
+        match self {
+            Self::Effect { name, kind } => {
+                device.name.as_ref() == Some(name) && device.kind == *kind
+            }
+            Self::Instrument { kind } => device.kind == *kind,
+        }
+    }
+}
 
 const BLOCK: usize = 128;
 const COMMANDS: usize = 256;
@@ -306,7 +331,18 @@ impl Deck {
 }
 
 enum Command {
-    Running(bool),
+    Glimpse {
+        owner: FxOwner,
+        fx_index: usize,
+        duration_frames: u32,
+        hold: bool,
+    },
+    HoldGlimpse(bool),
+    CancelGlimpse,
+    Running {
+        on: bool,
+        listen: Option<(u64, u64)>,
+    },
     Panic,
     Seek(u64),
     Loop(Option<Range<u64>>),
@@ -363,7 +399,17 @@ impl AuditionVoice {
 const PREVIEW_LANE: usize = 0;
 const CONTACT_LANE: usize = 1;
 
+struct PlayingGlimpse {
+    owner: FxOwner,
+    ticket: usize,
+    return_to: Option<u64>,
+}
+
 struct Player {
+    glimpse: Option<PlayingGlimpse>,
+    glimpse_done: Arc<AtomicUsize>,
+    listen_tag: u64,
+    rendered_listen: Arc<AtomicU64>,
     current: Box<Deck>,
     cut: Declick,
     commands: Consumer<Command>,
@@ -387,7 +433,21 @@ struct Player {
     visuals: VisualWriter,
 }
 impl Player {
+    fn finish_glimpse(&mut self) {
+        if let Some(ear) = self.glimpse.take() {
+            self.current.engine.clear_ear(ear.owner);
+            if let Some(cue) = ear.return_to {
+                self.running = false;
+                self.current.engine.silence_sequence();
+                self.current.engine.seek(cue, false, TRANSITION);
+            }
+            self.glimpse_done.store(ear.ticket, Release);
+        }
+    }
+
     fn panic(&mut self) {
+        self.listen_tag = 0;
+        self.finish_glimpse();
         self.running = false;
         self.visuals.clear();
         self.current.engine.panic_silence();
@@ -412,6 +472,8 @@ impl Player {
         }
         let start = self.processed;
         for _ in 0..self.commands.slots() {
+            // This callback is the sole retirement producer. Once a free slot
+            // has been observed, the control thread can only make more room.
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
                 break;
             }
@@ -427,29 +489,93 @@ impl Player {
             {
                 break;
             }
-            match self.commands.pop().expect("peeked command") {
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            match command {
+                Command::Glimpse {
+                    owner,
+                    fx_index,
+                    duration_frames,
+                    hold,
+                } => {
+                    self.listen_tag = 0;
+                    if self.glimpse.is_some() {
+                        self.cut.start(TRANSITION);
+                    }
+                    self.finish_glimpse();
+                    let ticket = self.processed.wrapping_add(1);
+                    if self
+                        .current
+                        .engine
+                        .begin_ear(owner, fx_index, duration_frames, hold)
+                    {
+                        for voice in &mut self.auditions {
+                            voice.cut.start(EDGE);
+                            voice.cursor = usize::MAX;
+                        }
+                        let return_to = (!self.running).then(|| self.current.engine.position());
+                        if let Some(cue) = return_to {
+                            self.current.engine.seek(cue, true, TRANSITION);
+                            self.cut.start(TRANSITION);
+                            self.running = true;
+                        }
+                        self.glimpse = Some(PlayingGlimpse {
+                            owner,
+                            ticket,
+                            return_to,
+                        });
+                    } else {
+                        self.glimpse_done.store(ticket, Release);
+                    }
+                }
+                Command::HoldGlimpse(hold) => {
+                    if let Some(ear) = &self.glimpse {
+                        self.current.engine.hold_ear(ear.owner, hold);
+                    }
+                }
+                Command::CancelGlimpse => {
+                    if self.glimpse.is_some() {
+                        self.cut.start(TRANSITION);
+                        self.finish_glimpse();
+                    }
+                }
                 Command::Panic => {
                     // A request can arrive after the block's flag check.
                     if self.panic_pending.load(Relaxed) {
                         self.panic();
                     }
                 }
-                Command::Running(on) => {
+                Command::Running { on, listen } => {
+                    self.finish_glimpse();
+                    self.listen_tag = 0;
                     if !on && self.running {
                         self.current.engine.silence_sequence();
                     }
-                    if on && !self.running {
+                    if on && (!self.running || listen.is_some()) {
                         let preview = &mut self.auditions[PREVIEW_LANE];
                         if preview.repeat {
                             preview.cut.start(EDGE);
                             preview.cursor = usize::MAX;
                         }
-                        let pos = self.current.engine.position();
+                        let pos =
+                            listen.map_or_else(|| self.current.engine.position(), |(pos, _)| pos);
                         self.current.engine.seek(pos, true, TRANSITION);
                     }
                     self.running = on;
+                    if let Some((_, tag)) = listen {
+                        self.listen_tag = tag;
+                    }
                 }
-                Command::Seek(pos) => self.current.engine.seek(pos, self.running, TRANSITION),
+                Command::Seek(pos) => {
+                    self.listen_tag = 0;
+                    if let Some(ear) = &mut self.glimpse
+                        && ear.return_to.is_some()
+                    {
+                        ear.return_to = Some(pos);
+                    }
+                    self.current.engine.seek(pos, self.running, TRANSITION);
+                }
                 Command::Loop(range) => self.range = range,
                 Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
                 Command::Light(light) => self.current.engine.light(light),
@@ -468,9 +594,13 @@ impl Player {
                     sound,
                     repeat,
                 } => {
+                    if sound.is_some() && self.glimpse.is_some() {
+                        self.cut.start(TRANSITION);
+                        self.finish_glimpse();
+                    }
                     let voice = &mut self.auditions[lane];
                     if let Some(previous) = std::mem::replace(&mut voice.sound, sound) {
-                        self.retired_sounds.push(previous).expect("free sound slot");
+                        let _ = self.retired_sounds.push(previous);
                     }
                     voice.cut.start(EDGE);
                     voice.cursor = if repeat && self.running {
@@ -482,13 +612,12 @@ impl Player {
                 }
                 Command::Monitor(rx) => {
                     if let Some(previous) = self.monitor_rx.take() {
-                        self.retired_monitors
-                            .push(previous)
-                            .expect("free monitor slot");
+                        let _ = self.retired_monitors.push(previous);
                     }
                     self.monitor_rx = rx;
                 }
                 Command::Swap(mut next) => {
+                    self.listen_tag = 0;
                     let previous = &mut self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
                     let remap = |frame: u64| ((frame as f64 * ratio).round() as u64).min(MAX_FRAME);
@@ -497,19 +626,31 @@ impl Player {
                         range.start = remap(range.start).min(MAX_FRAME - 1);
                         range.end = remap(range.end).max(range.start + 1);
                     }
-                    let edit = next.edit.as_ref().expect("prepared edit");
-                    next.engine.apply_edit(previous, edit, target, self.running);
-                    next.engine.clear_peaks();
-                    if edit.discontinuity {
+                    if let Some(edit) = &next.edit {
+                        next.engine.apply_edit(previous, edit, target, self.running);
+                        if edit.discontinuity {
+                            self.cut.start(TRANSITION);
+                        }
+                    } else {
+                        next.engine.seek(target, self.running, TRANSITION);
                         self.cut.start(TRANSITION);
                     }
+                    next.engine.clear_peaks();
                     let old_gen = self.current.kala_gen;
                     let new_gen = next.kala_gen;
                     let old = std::mem::replace(&mut self.current, next);
                     if new_gen != old_gen {
                         self.kala.clear();
                     }
-                    self.retired.push(old).expect("free retirement slot");
+                    if let Some(ear) = &mut self.glimpse {
+                        ear.return_to = ear.return_to.map(remap);
+                        if let Some(owner) = self.current.engine.inherited_ear_owner() {
+                            ear.owner = owner;
+                        } else {
+                            self.finish_glimpse();
+                        }
+                    }
+                    let _ = self.retired.push(old);
                 }
             }
             self.processed = self.processed.wrapping_add(1);
@@ -530,6 +671,9 @@ impl Player {
             self.commands();
             let mut n = frames.len().min(BLOCK).min(self.visuals.until_publish());
             let engine = &mut self.current.engine;
+            if let Some(ear) = &self.glimpse {
+                n = n.min(engine.ear_remaining(ear.owner).max(1) as usize);
+            }
             if self.running
                 && let Some(range) = &self.range
             {
@@ -539,6 +683,7 @@ impl Player {
                 n = n.min((range.end - engine.position()).min(BLOCK as u64) as usize);
             }
             let (block, rest) = frames.split_at_mut(n);
+            self.visuals.arm(engine, self.current.visual_gen);
             engine.render_transport(block, self.running);
             let mon_on = self.monitor_enabled.load(Relaxed);
             let mon_gain = f32::from_bits(self.monitor_gain.load(Relaxed));
@@ -585,7 +730,7 @@ impl Player {
                 self.visuals.observe(out);
             }
             self.visuals.publish_if_due(
-                &self.current.engine,
+                &mut self.current.engine,
                 self.current.visual_gen,
                 self.running,
             );
@@ -627,7 +772,18 @@ impl Player {
                     },
                 );
             }
+            if self
+                .glimpse
+                .as_ref()
+                .is_some_and(|ear| self.current.engine.ear_remaining(ear.owner) == 0)
+            {
+                self.finish_glimpse();
+            }
             self.position.store(self.current.engine.position(), Relaxed);
+            if self.listen_tag != 0 {
+                self.rendered_listen
+                    .store(std::mem::take(&mut self.listen_tag), Release);
+            }
             frames = rest;
         }
     }
@@ -659,6 +815,8 @@ impl NullOutput {
 /// A device starts stopped. Positions and loop endpoints are 48 kHz project frames.
 /// Commands take effect at the next block (up to 128 engine frames plus device latency).
 pub struct Live {
+    glimpse_done: Arc<AtomicUsize>,
+    rendered_listen: Arc<AtomicU64>,
     commands: Producer<Command>,
     panic_pending: Arc<AtomicBool>,
     panic_through: Arc<AtomicUsize>,
@@ -687,13 +845,18 @@ pub struct Live {
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Live {
+    /// The project installed by the latest prepared swap, including an auditioned proposal.
+    pub fn project(&self) -> &crate::Project {
+        self.layout.project()
+    }
+
     pub fn null(mut engine: Engine) -> (Self, NullOutput) {
         engine.silence_sequence();
         engine.clear_peaks();
         let fx_gr_map: Vec<_> = engine
             .fx_gr_descriptors()
             .iter()
-            .map(|(o, n, _)| (o.clone(), n.clone()))
+            .map(|(o, n, _)| (*o, n.clone()))
             .collect();
         let deck = Deck::new(engine, 1, 1);
         let (visuals, visual_writer) = visual_buffer();
@@ -711,7 +874,11 @@ impl Live {
         let kala = Arc::new(KalaSlot::new());
         let field_telemetry: Arc<[AtomicU32; 6]> =
             Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let glimpse_done = Arc::new(AtomicUsize::new(0));
+        let rendered_listen = Arc::new(AtomicU64::new(0));
         let live = Self {
+            glimpse_done: glimpse_done.clone(),
+            rendered_listen: rendered_listen.clone(),
             commands,
             panic_pending: panic_pending.clone(),
             panic_through: panic_through.clone(),
@@ -740,6 +907,10 @@ impl Live {
             thread: None,
         };
         let player = Player {
+            glimpse_done,
+            rendered_listen,
+            listen_tag: 0,
+            glimpse: None,
             current: deck,
             cut: Default::default(),
             commands: rx,
@@ -873,11 +1044,63 @@ impl Live {
         f32::from_bits(self.monitor_gain.load(Relaxed))
     }
 
+    /// Compare a warm insert against its latency-matched dry path. If stopped,
+    /// temporarily run the arrangement and return to the cue on the audio clock.
+    pub fn glimpse(
+        &mut self,
+        owner: ProbeOwner,
+        fx_index: usize,
+        duration_frames: u32,
+        hold: bool,
+    ) -> Result<usize, String> {
+        self.send(Command::Glimpse {
+            owner,
+            fx_index,
+            duration_frames,
+            hold,
+        })?;
+        Ok(self.submitted)
+    }
+
+    pub fn hold_glimpse(&mut self, held: bool) -> Result<(), String> {
+        self.send(Command::HoldGlimpse(held))
+    }
+
+    pub fn cancel_glimpse(&mut self) -> Result<(), String> {
+        self.send(Command::CancelGlimpse)
+    }
+
+    pub fn glimpse_finished(&self, ticket: usize) -> bool {
+        self.glimpse_done.load(Acquire) == ticket
+    }
+
     pub fn play(&mut self) -> Result<(), String> {
-        self.send(Command::Running(true))
+        self.send(Command::Running {
+            on: true,
+            listen: None,
+        })
     }
     pub fn stop(&mut self) -> Result<(), String> {
-        self.send(Command::Running(false))
+        self.send(Command::Running {
+            on: false,
+            listen: None,
+        })
+    }
+
+    /// Start at the cue and acknowledge a nonzero tag after rendering the first block.
+    pub fn listen_from(&mut self, frame: u64, tag: u64) -> Result<(), String> {
+        if frame > MAX_FRAME {
+            return Err("seek must be below frame 2^53".into());
+        }
+        self.send(Command::Running {
+            on: true,
+            listen: Some((frame, tag)),
+        })
+    }
+
+    pub fn take_rendered_listen(&self) -> Option<u64> {
+        let tag = self.rendered_listen.swap(0, AcqRel);
+        (tag != 0).then_some(tag)
     }
     /// Stop transport, release every voice and discard all effect tails.
     pub fn panic(&mut self) -> Result<(), String> {
@@ -942,7 +1165,7 @@ impl Live {
         let fx_gr_map: Vec<_> = engine
             .fx_gr_descriptors()
             .iter()
-            .map(|(o, n, _)| (o.clone(), n.clone()))
+            .map(|(o, n, _)| (*o, n.clone()))
             .collect();
         let kala_layout_changed = tracks.len() != self.tracks.len()
             || tracks
@@ -1102,6 +1325,43 @@ impl Live {
             .map_or(0, |i| i as u32 + 1);
         self.visuals
             .watch(visuals::watch_tag(self.visual_gen, slot));
+    }
+
+    /// Match against the prepared layout actually installed on the output control.
+    /// The inner None denotes an instrument; the outer None denotes an absent device.
+    pub fn resolve_device(
+        &self,
+        owner: ProbeOwner,
+        device: &DeviceIdentity,
+    ) -> Option<Option<usize>> {
+        let project = self.project();
+        let (instrument, effects) = match owner {
+            ProbeOwner::Track(i) => {
+                let t = project.tracks.get(&self.tracks.get(i)?.0)?;
+                (t.instrument.as_ref(), &t.fx)
+            }
+            ProbeOwner::Return(i) => (None, &project.returns.get(self.returns.get(i)?)?.fx),
+            ProbeOwner::Master => (None, &project.master.fx),
+        };
+        match device {
+            DeviceIdentity::Instrument { .. } => {
+                instrument.filter(|d| device.matches(d)).map(|_| None)
+            }
+            DeviceIdentity::Effect { .. } => {
+                effects.iter().position(|d| device.matches(d)).map(Some)
+            }
+        }
+    }
+
+    /// Arm one instrument (None) or insert on the current deck. Echoed tags identify stale frames.
+    pub fn watch_probe(&self, owner: Option<ProbeOwner>, fx_index: Option<usize>) -> u64 {
+        let tag = owner.map_or(0, |owner| probe_tag(self.visual_gen, owner, fx_index));
+        self.visuals.watch_probe(tag);
+        tag
+    }
+
+    pub fn spectrum_enabled(&self, enabled: bool) {
+        self.visuals.spectrum_on(enabled);
     }
 
     /// Latest complete callback snapshot. Read on the control thread.

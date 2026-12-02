@@ -1,4 +1,6 @@
 use super::*;
+use nada_core::live::{CausalProbe, DeviceIdentity};
+pub(crate) mod glass;
 use egui::{Area, Order, Response, RichText, Stroke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +15,58 @@ pub(crate) struct HoverInfo {
     pub body: String,
     pub tip: Option<String>,
     side: CardSide,
+    target: Option<LensTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LensTarget {
+    kind: String,
+    channel: Option<Channel>,
+    insert: Option<DeviceIdentity>,
+    installed: bool,
+}
+
+impl HoverInfo {
+    fn device(
+        channel: Channel,
+        insert: Option<DeviceIdentity>,
+        kind: &str,
+        title: &str,
+        side_right: bool,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            body: glass::reading(kind)
+                .map(|r| r.beats.join(" · "))
+                .unwrap_or_default(),
+            tip: None,
+            side: if side_right {
+                CardSide::Right
+            } else {
+                CardSide::Left
+            },
+            target: Some(LensTarget {
+                channel: Some(channel),
+                insert,
+                kind: kind.into(),
+                installed: true,
+            }),
+        }
+    }
+}
+
+impl LensTarget {
+    fn slot(&self, project: &Project) -> Option<Option<usize>> {
+        let Some(insert) = &self.insert else {
+            return Some(None);
+        };
+        self.channel
+            .as_ref()?
+            .fx(project)
+            .iter()
+            .position(|device| insert.matches(device))
+            .map(Some)
+    }
 }
 
 impl HoverInfo {
@@ -43,6 +97,7 @@ fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Op
             title: display_nl::plain_text(title).into_owned(),
             body: display_nl::plain_text(body).into_owned(),
             tip: tip.map(|tip| display_nl::plain_text(tip).into_owned()),
+            target: None,
             side,
         }
     })
@@ -58,7 +113,468 @@ impl Studio {
     ) {
         if self.info_view {
             HoverInfo::record(&mut self.hover_info, resp, title, body, tip);
+            let family = match title {
+                "Reine klank" => "tuning",
+                "Kamerband" => "room",
+                "Klankbalans" => "balance",
+                "Vormgever" => "shape",
+                "Verbind sporen" | "Aantrekking" => "field",
+                _ => return,
+            };
+            self.tag_composition(resp, title, family);
         }
+    }
+
+    fn tag_composition(&mut self, response: &Response, title: &str, kind: &str) {
+        if (response.hovered() || response.has_focus())
+            && let Some(info) = self.hover_info.as_mut().filter(|info| info.title == title)
+        {
+            info.target = Some(LensTarget {
+                kind: kind.into(),
+                channel: self.track.clone(),
+                insert: None,
+                installed: false,
+            });
+        }
+    }
+
+    pub(crate) fn note_lens_family(
+        &mut self,
+        response: &Response,
+        title: &str,
+        help: &str,
+        kind: &str,
+    ) {
+        self.note_hover(response, title, help, None);
+        self.tag_composition(response, title, kind);
+    }
+
+    pub(crate) fn open_family_lens(&mut self, kind: &str) {
+        let Some(channel) = self.track.clone() else {
+            return;
+        };
+        let Some(reading) = glass::reading(kind) else {
+            return;
+        };
+        let slot = self
+            .doc
+            .as_ref()
+            .and_then(|doc| channel.fx(&doc.project).iter().position(|d| d.kind == kind));
+        let insert = slot.and_then(|i| self.lens_device(&channel, Some(i)));
+        let mut info = HoverInfo::device(channel, insert, kind, reading.name, false);
+        if let Some(target) = &mut info.target {
+            target.installed = slot.is_some();
+        }
+        self.info_view = true;
+        self.hover_info = Some(info.clone());
+        self.last_hover_info = Some(info);
+    }
+
+    fn displayed_device(
+        &self,
+        channel: &Channel,
+        slot: Option<usize>,
+    ) -> Option<&nada_core::project::Device> {
+        let project = &self.doc.as_ref()?.project;
+        match slot {
+            Some(i) => channel.fx(project).get(i),
+            None => channel.track(project)?.instrument.as_ref(),
+        }
+    }
+
+    pub(crate) fn lens_device(
+        &self,
+        channel: &Channel,
+        slot: Option<usize>,
+    ) -> Option<DeviceIdentity> {
+        let d = self.displayed_device(channel, slot)?;
+        Some(if slot.is_some() {
+            DeviceIdentity::Effect {
+                name: d.name.clone()?,
+                kind: d.kind.clone(),
+            }
+        } else {
+            DeviceIdentity::Instrument {
+                kind: d.kind.clone(),
+            }
+        })
+    }
+
+    pub(crate) fn device_probe(
+        &self,
+        channel: &Channel,
+        slot: Option<usize>,
+        kind: &str,
+    ) -> Option<&CausalProbe> {
+        use nada_core::live::ProbeFamily as F;
+        let family = match kind {
+            "memory" => F::Memory,
+            "gravity" => F::Gravity,
+            "erosion" => F::Erosion,
+            "mirror" => F::Mirror,
+            "symbiosis" => F::Symbiosis,
+            "bridge" => F::Bridge,
+            "e8" => F::E8,
+            "chimera" => F::Chimera,
+            "tanpura" => F::Tanpura,
+            "kit" => F::Kit,
+            "kala" => F::Kala,
+            "eq" => F::Eq,
+            "compressor" | "limiter" => F::Compressor,
+            "neural_amp" => F::NeuralAmp,
+            _ => F::Other,
+        };
+        let (requested, identity) = self.probe_requested.as_ref()?;
+        let displayed = self.displayed_device(channel, slot)?;
+        let v = &self.visuals.latest;
+        let tag = self.visuals.expected_probe;
+        (tag != 0
+            && channel == requested
+            && identity.matches(displayed)
+            && displayed.kind == kind
+            && v.probe.tag == tag
+            && v.probe.family == family as u8)
+            .then_some(&v.probe)
+    }
+
+    pub(crate) fn rack_probe(
+        &self,
+        channel: &Channel,
+        slot: Option<usize>,
+        kind: &str,
+    ) -> Option<CausalProbe> {
+        if let Some(p) = self.device_probe(channel, slot, kind) {
+            return Some(*p);
+        }
+        // A ringing bridge has its own full source address, even when the probe
+        // is following a different effect or physics on another track.
+        let v = &self.visuals.latest;
+        let device = self.displayed_device(channel, slot)?;
+        let name = device.name.as_ref()?;
+        if kind != "bridge"
+            || device.kind != kind
+            || slot.is_none()
+            || self
+                .probe_requested
+                .as_ref()
+                .is_none_or(|(ch, _)| ch != channel)
+            || v.flags & nada_core::live::AUDIBLE_BRIDGE == 0
+            || !self
+                .visuals
+                .bridges
+                .iter()
+                .any(|(source, tag)| source == name && *tag == v.bridge_tag)
+        {
+            return None;
+        }
+        let mut p = CausalProbe {
+            family: nada_core::live::ProbeFamily::Bridge as u8,
+            ..Default::default()
+        };
+        p.state[..2].copy_from_slice(&v.felt_damage_turing[..2]);
+        p.state[2..4].copy_from_slice(&v.body_energy);
+        Some(p)
+    }
+
+    fn listen_lens(&mut self, info: &HoverInfo) {
+        let Some(t) = &info.target else { return };
+        let Some(doc) = self.doc.clone() else { return };
+        if t.insert.is_some() {
+            if let (Some(channel), Some(Some(slot))) = (&t.channel, t.slot(&doc.project)) {
+                self.start_ear_glimpse(channel.clone(), slot, &info.title);
+            } else {
+                self.notice("Dit effect zit niet meer in het spoor.");
+            }
+            return;
+        }
+        let mut beat = if self.running {
+            self.position.beat
+        } else {
+            self.cue
+        };
+        let mut project = doc.project.clone();
+        if matches!(t.kind.as_str(), "samaveda" | "motif") {
+            let Some(candidate) = self.lens_line_project(&info.title) else {
+                return;
+            };
+            if let Some(Clip::Notes(c)) = self
+                .track
+                .as_ref()
+                .and_then(|ch| ch.track(&doc.project))
+                .and_then(|t| t.clips.get(self.clip?))
+            {
+                beat = c.start_beats
+                    + nada_core::project::parse_notes(&c.notes)
+                        .ok()
+                        .and_then(|n| n.iter().map(|n| n.start_beats).min_by(f64::total_cmp))
+                        .unwrap_or(0.);
+            }
+            project = candidate;
+        } else if t.kind == "balance" {
+            self.start_ear_candidate(&info.title, crate::project_io::EarCandidate::Balance, beat);
+            return;
+        } else if t.kind == "shape" {
+            use nada_core::arranger::{VormBoog, arrange_project};
+            let shape = VormBoog::ALL
+                .into_iter()
+                .find(|f| f.label_nl() == info.title)
+                .unwrap_or_default();
+            if let Err(e) = arrange_project(&mut project, shape) {
+                self.notice(e);
+                return;
+            }
+        } else if t.kind == "room" {
+            let feel = RoomFeel::ALL
+                .into_iter()
+                .find(|f| f.label_nl() == info.title)
+                .unwrap_or_default();
+            if let Err(e) = apply_kamerband(&mut project, feel, DEFAULT_AMOUNT) {
+                self.notice(e);
+                return;
+            }
+        } else if t.kind == "field" {
+            if !apply_weave(&mut project) {
+                self.notice("Kies twee sporen om hun wisselwerking te horen.");
+                return;
+            }
+        } else if t.kind == "tuning" {
+            project.tuning = (!reine_klank(&project)).then(|| TuningSystem::Shruti22.slug().into());
+        } else if !t.installed && nada_core::devices::spec(&t.kind).is_some_and(|s| s.is_effect()) {
+            let Some(channel) = &t.channel else { return };
+            if channel.track(&project).is_none() && channel.bus(&project).is_none() {
+                return;
+            }
+            let chain = channel.fx_mut(&mut project);
+            let name = model::unique(&t.kind, |n| {
+                chain.iter().any(|d| d.name.as_deref() == Some(n))
+            });
+            let mut effect = nada_core::project::Device {
+                kind: t.kind.clone(),
+                name: Some(name),
+                ..Default::default()
+            };
+            if t.kind == "erosion" {
+                effect.params.insert(
+                    "material".into(),
+                    nada_core::project::Setting::Choice("frost".into()),
+                );
+            }
+            chain.push(effect);
+        } else if t.installed {
+            let Some(instrument) = t
+                .channel
+                .as_ref()
+                .and_then(|c| c.track_mut(&mut project))
+                .and_then(|tr| tr.instrument.as_mut())
+                .filter(|d| d.kind == t.kind)
+            else {
+                return;
+            };
+            let (key, value) = match t.kind.as_str() {
+                "tanpura" => ("jawari", 0.9),
+                "chimera" => ("faces", 8.),
+                "kit" => ("neural_morph", 0.85),
+                "kala" => ("law", 3.),
+                _ => return,
+            };
+            let Some(param) = nada_core::devices::spec(&t.kind)
+                .and_then(|s| s.params.iter().find(|p| p.name == key))
+            else {
+                return;
+            };
+            let current = instrument
+                .params
+                .get(key)
+                .and_then(|v| v.value(param).ok())
+                .unwrap_or(param.default);
+            instrument.params.insert(
+                key.into(),
+                rack::setting(
+                    param,
+                    if (current - value).abs() < 0.05 {
+                        param.min
+                    } else {
+                        value
+                    },
+                ),
+            );
+        } else if let Some(candidate) = self
+            .pending_change
+            .as_ref()
+            .and_then(|p| Project::parse(&p.proposed_text).ok())
+        {
+            project = candidate;
+        } else {
+            return;
+        }
+        self.start_ear_preview(&info.title, project, beat);
+    }
+
+    pub(crate) fn rack_lens_hover(
+        &mut self,
+        r: &Response,
+        channel: &Channel,
+        slot: Option<usize>,
+        kind: &str,
+        title: &str,
+        installed: bool,
+    ) {
+        if !(r.hovered() || r.has_focus() || r.dragged()) {
+            return;
+        }
+        self.rack_probe_target = Some((channel.clone(), slot));
+        if let Some(reading) = glass::reading(kind) {
+            let mut info = HoverInfo::device(
+                channel.clone(),
+                slot.and_then(|i| self.lens_device(channel, Some(i))),
+                kind,
+                title,
+                r.rect.center().x < r.ctx.content_rect().center().x,
+            );
+            info.body = reading.beats.join(" · ");
+            if let Some(t) = &mut info.target {
+                t.installed = installed;
+            }
+            self.hover_info = Some(info);
+        }
+    }
+
+    pub(crate) fn rack_face_hover(
+        &mut self,
+        response: &Response,
+        channel: &Channel,
+        slot: Option<usize>,
+        kind: &str,
+    ) {
+        if !response.container_contains_pointer() {
+            return;
+        }
+        let Some(reading) = glass::reading(kind) else {
+            return;
+        };
+        self.rack_probe_target = Some((channel.clone(), slot));
+        let insert = slot.and_then(|i| self.lens_device(channel, Some(i)));
+        if self
+            .hover_info
+            .as_ref()
+            .and_then(|h| h.target.as_ref())
+            .is_some_and(|t| {
+                t.channel.as_ref() == Some(channel) && t.insert == insert && t.kind == kind
+            })
+        {
+            return;
+        }
+        let right = response
+            .ctx
+            .pointer_hover_pos()
+            .unwrap_or(response.rect.center())
+            .x
+            < response.ctx.content_rect().center().x;
+        self.hover_info = Some(HoverInfo::device(
+            channel.clone(),
+            insert,
+            kind,
+            reading.name,
+            right,
+        ));
+    }
+
+    fn sync_lens_probe(&mut self) {
+        let lens = self
+            .info_view
+            .then_some(self.last_hover_info.as_ref())
+            .flatten()
+            .and_then(|h| h.target.as_ref())
+            .filter(|t| t.installed && t.channel.as_ref() == self.track.as_ref())
+            .and_then(|t| Some((t.channel.clone()?, t.slot(&self.doc.as_ref()?.project)?)));
+        let selected = if self.main_mode == MainMode::Studio
+            && self.editor == Editor::Devices
+            && !self.stillness
+        {
+            self.rack_probe_target
+                .clone()
+                .filter(|(ch, _)| Some(ch) == self.track.as_ref())
+                .or_else(|| {
+                    let ch = self.track.as_ref()?;
+                    let doc = self.doc.as_ref()?;
+                    if ch
+                        .track(&doc.project)
+                        .is_some_and(|t| t.instrument.is_some())
+                    {
+                        Some((ch.clone(), None))
+                    } else {
+                        ch.fx(&doc.project).first().map(|_| (ch.clone(), Some(0)))
+                    }
+                })
+        } else {
+            None
+        };
+        let next = lens.or(selected);
+        let same = match (&next, &self.probe_requested) {
+            (Some((ch, slot)), Some((old, identity))) => {
+                ch == old
+                    && self
+                        .displayed_device(ch, *slot)
+                        .is_some_and(|d| identity.matches(d))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let target =
+                next.and_then(|(ch, slot)| Some((ch.clone(), self.lens_device(&ch, slot)?)));
+            if target != self.probe_requested {
+                let request = self.visuals.new_probe_request();
+                self.audio(AudioCommand::WatchProbe(request, target.clone()));
+                self.probe_requested = target;
+            }
+        }
+    }
+
+    pub(crate) fn lens_f1(&mut self, ctx: &Context) -> bool {
+        if self.stillness
+            || self.shortcuts_open
+            || self.dialog.is_some()
+            || self.export.is_some()
+            || self.settings
+        {
+            return false;
+        }
+        if !self.info_view {
+            let Some(info) = self.hover_info.clone().filter(|h| h.target.is_some()) else {
+                return false;
+            };
+            self.toggle_info_view();
+            self.last_hover_info = Some(info);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lens_details"), true));
+        } else {
+            if !self
+                .last_hover_info
+                .as_ref()
+                .is_some_and(|h| h.target.is_some())
+            {
+                return false;
+            }
+            let id = egui::Id::unique("lens_details");
+            ctx.data_mut(|d| {
+                let old = d.get_temp::<bool>(id).unwrap_or_default();
+                d.insert_temp(id, !old)
+            });
+        }
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("focus_lens_ear"), true));
+        true
+    }
+
+    pub(crate) fn lens_has_focus(&self, ctx: &Context) -> bool {
+        self.info_view
+            && self
+                .last_hover_info
+                .as_ref()
+                .is_some_and(|h| h.target.is_some())
+            && ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::unique("nada_info_view").with("focus"))
+                    .unwrap_or_default()
+            })
     }
 
     pub(super) fn toggle_info_view(&mut self) {
@@ -73,19 +589,43 @@ impl Studio {
         mut workspace: egui::Rect,
         bottom_bar_top: f32,
     ) {
+        if self.stillness {
+            self.last_hover_info = self.last_hover_info.take().filter(|h| h.target.is_none());
+            self.hover_info = self.hover_info.take().filter(|h| h.target.is_none());
+            self.rack_probe_target = None;
+        }
         if !self.info_view || self.dialog.is_some() || self.export.is_some() || self.settings {
             self.last_hover_info = None;
+            self.sync_lens_probe();
             return;
         }
-        if let Some(info) = &self.hover_info {
+        let area_id = egui::Id::unique("nada_info_view");
+        let over_lens = egui::AreaState::load(ctx, area_id).is_some_and(|area| {
+            ctx.pointer_hover_pos()
+                .is_some_and(|p| area.rect().contains(p))
+        });
+        let focused = ctx.data(|d| {
+            d.get_temp::<bool>(area_id.with("focus"))
+                .unwrap_or_default()
+        });
+        if (!over_lens && !focused || self.last_hover_info.is_none())
+            && let Some(info) = &self.hover_info
+        {
             self.last_hover_info = Some(info.clone());
         }
+        self.sync_lens_probe();
         let Some(info) = self.last_hover_info.clone() else {
             return;
         };
         workspace.max.y = workspace.max.y.min(bottom_bar_top);
         let workspace = workspace.shrink2(vec2(12., 7.));
         if workspace.width() < 160. || workspace.height() < 78. {
+            return;
+        }
+        if let Some(t) = &info.target
+            && let Some(reading) = glass::for_control(&t.kind, &info.title)
+        {
+            self.show_family_lens(ctx, workspace, &info, t, reading);
             return;
         }
         let start = self.on_start();
@@ -161,6 +701,187 @@ impl Studio {
             self.ask_agent_nada(ctx, question);
         }
     }
+    fn show_family_lens(
+        &mut self,
+        ctx: &Context,
+        workspace: egui::Rect,
+        info: &HoverInfo,
+        target: &LensTarget,
+        reading: glass::Reading,
+    ) {
+        use egui::{Align2, FontId, Rect, StrokeKind, pos2};
+        let width = 392_f32.min(workspace.width());
+        let height = 136_f32.min(workspace.height());
+        let x = if info.side == CardSide::Left {
+            workspace.left()
+        } else {
+            workspace.right() - width
+        };
+        let id = egui::Id::unique("nada_info_view");
+        let details = egui::Id::unique("lens_details");
+        let ear_hold = id.with("hold");
+        let probe = target
+            .channel
+            .as_ref()
+            .and_then(|ch| {
+                let slot = target.slot(&self.doc.as_ref()?.project)?;
+                self.device_probe(ch, slot, &target.kind)
+            })
+            .copied()
+            .filter(|_| target.installed);
+        let preview_phase = self.ear_preview_phase(&info.title);
+        let phase = probe.map_or(0., |p| p.ear_phase).max(preview_phase);
+        let (press, held, released, ask) = Area::new(id)
+            .fixed_pos(pos2(x, workspace.bottom() - height))
+            .default_size(vec2(width, height))
+            .movable(false)
+            .order(Order::Foreground)
+            .constrain_to(workspace)
+            .show(ctx, |ui| {
+                let (face, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+                let p = ui.painter().clone();
+                p.rect(face, 7., PANEL, Stroke::new(1., LINE), StrokeKind::Inside);
+                paint_brushed_surface(ui, face, 7., 0.8, false);
+                p.rect_stroke(
+                    face.shrink(2.),
+                    5.,
+                    Stroke::new(1., RAISED),
+                    StrokeKind::Inside,
+                );
+                let f = face.shrink2(vec2(10., 6.));
+                let title = if info.title == reading.name {
+                    reading.name.to_owned()
+                } else {
+                    format!("{} · {}", reading.name, info.title)
+                };
+                let head = Rect::from_min_size(f.min, vec2(f.width() - 69., 22.));
+                p.with_clip_rect(head).text(
+                    head.left_center(),
+                    Align2::LEFT_CENTER,
+                    title,
+                    FontId::proportional(14.),
+                    BONE,
+                );
+                let detail_on = ctx.data(|d| d.get_temp::<bool>(details).unwrap_or_default());
+                let pro = detail_on || ui.input(|i| i.modifiers.shift);
+                let detail_rect =
+                    Rect::from_min_size(pos2(f.right() - 62., f.top()), vec2(62., 21.));
+                let detail = ui
+                    .put(
+                        detail_rect,
+                        Keycap::selectable(pro, "Detail").small().truncate(),
+                    )
+                    .on_hover_text("Technische werking · Shift of F1");
+                if detail.clicked() {
+                    ctx.data_mut(|d| d.insert_temp(details, !detail_on));
+                }
+                let width = (f.width() * 0.3925).min(146.);
+                let glass_rect =
+                    Rect::from_min_size(pos2(f.left(), f.top() + 26.), vec2(width, 60.));
+                glass::paint(&p, glass_rect, &target.kind, probe.as_ref(), true);
+                if preview_phase > 0. {
+                    let pane = glass_rect.shrink(6.);
+                    p.vline(
+                        pane.left() + pane.width() * preview_phase,
+                        pane.top()..=pane.bottom() - 11.,
+                        Stroke::new(1.2, GOLD),
+                    );
+                }
+                let seal = Rect::from_min_max(
+                    pos2(glass_rect.right() + 9., glass_rect.top()),
+                    pos2(f.right(), glass_rect.bottom()),
+                );
+                if pro {
+                    let galley = p.layout(
+                        info.tip.as_deref().unwrap_or(reading.detail).to_string(),
+                        FontId::proportional(11.),
+                        BONE,
+                        seal.width() - 4.,
+                    );
+                    p.with_clip_rect(seal)
+                        .galley(seal.left_top() + vec2(2., 2.), galley, BONE);
+                } else {
+                    for (i, text) in reading.beats.into_iter().enumerate() {
+                        let y = seal.top() + 9. + 20. * i as f32;
+                        p.circle_filled(
+                            pos2(seal.left() + 2., y),
+                            1.6,
+                            if i == 2 { GOLD } else { MUTED },
+                        );
+                        p.with_clip_rect(seal).text(
+                            pos2(seal.left() + 10., y),
+                            Align2::LEFT_CENTER,
+                            text,
+                            FontId::proportional(12.),
+                            if i == 0 { BONE } else { MUTED },
+                        );
+                    }
+                }
+                let foot = Rect::from_min_size(pos2(f.left(), f.bottom() - 30.), vec2(width, 30.));
+                let ear = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| {
+                        ui.spacing_mut().interact_size = foot.size();
+                        crate::glyphs::ear_key(ui, foot.size(), phase)
+                    })
+                    .inner;
+                if ctx
+                    .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("focus_lens_ear")))
+                    .unwrap_or(false)
+                {
+                    ear.request_focus();
+                }
+                let down = ear.is_pointer_button_down_on();
+                let pressed = down && ui.input(|i| i.pointer.primary_pressed());
+                let hold = ctx.data(|d| d.get_temp::<bool>(ear_hold).unwrap_or_default());
+                let extend = down
+                    && !hold
+                    && ui.input(|i| {
+                        i.pointer
+                            .press_start_time()
+                            .is_some_and(|start| i.time - start > 0.38)
+                    });
+                if down && !hold {
+                    ctx.request_repaint_after(Duration::from_millis(32));
+                }
+                if extend || hold && !down {
+                    ctx.data_mut(|d| d.insert_temp(ear_hold, extend));
+                }
+                let ask_rect = Rect::from_min_max(
+                    pos2(seal.left(), foot.top()),
+                    pos2(seal.right(), foot.bottom()),
+                );
+                let ask = ui.put(ask_rect, Keycap::new("Vraag hierover").small());
+                let focused = detail.has_focus() || ear.has_focus() || ask.has_focus();
+                let pinned = focused && !ui.input(|i| i.pointer.is_moving());
+                ctx.data_mut(|d| d.insert_temp(id.with("focus"), pinned));
+                (
+                    pressed || ear.clicked() && !ui.input(|i| i.pointer.primary_released()),
+                    extend,
+                    hold && !down,
+                    ask.clicked() && !self.agent_nada.busy(),
+                )
+            })
+            .inner;
+        if press {
+            self.listen_lens(info);
+        }
+        if held {
+            self.hold_ear_glimpse(true);
+        }
+        if released {
+            self.hold_ear_glimpse(false);
+        }
+        if ask {
+            let track = target.channel.as_ref().map_or("het stuk", Channel::name);
+            let question = format!(
+                "Wat hoor ik bij {} op {} als ik {} gebruik? {}",
+                reading.name, track, info.title, reading.beats[2]
+            );
+            self.agent_nada.pinned_info = Some(info.clone());
+            self.open_agent_nada();
+            self.ask_agent_nada(ctx, question);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +889,206 @@ mod tests {
     use super::*;
     use crate::test_ui::{TestUi, text_rect, text_rects};
     use egui::{Event, RawInput, Rect};
+
+    #[test]
+    fn lens_ear_key_starts_the_selected_insert_without_writing_the_project() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        let base = ui.open_empty_project();
+        let mut project = base.project.clone();
+        let name = model::add_track(&mut project, "Snaren", None);
+        project
+            .tracks
+            .get_mut(&name)
+            .unwrap()
+            .fx
+            .push(nada_core::project::Device {
+                kind: "memory".into(),
+                name: Some("nabeeld".into()),
+                ..Default::default()
+            });
+        let doc = Arc::new(base.with_project(project.clone()));
+        ui.studio.doc = Some(doc.clone());
+        ui.studio.main_mode = MainMode::Studio;
+        ui.studio.agent_nada.open = false;
+        ui.studio.track = Some(Channel::Track(name.clone()));
+        ui.studio.info_view = false;
+        ui.draw(vec![]);
+        let frame = ui.draw(vec![]);
+        let title = text_rect(&frame, "Nabeeld").center();
+        ui.draw(vec![Event::PointerMoved(title)]);
+        let f1 = Event::Key {
+            key: Key::F1,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        ui.draw(vec![f1]);
+        assert!(ui.studio.info_view);
+        assert!(!ui.studio.shortcuts_open);
+        let frame = ui.draw(vec![]);
+        let ear = text_rect(&frame, "Hoor het verschil").center();
+        let area = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
+            .unwrap()
+            .rect();
+        assert_eq!(area.size(), vec2(392., 136.));
+        assert!(ui.ctx.egui_wants_keyboard_input());
+        assert!(!ui.ctx.text_edit_focused());
+        ui.draw(vec![Event::Text("?".into())]);
+        assert!(ui.studio.shortcuts_open);
+        ui.draw(vec![Event::Text("?".into())]);
+        assert!(!ui.studio.shortcuts_open);
+        ui.click(ear);
+        assert!(ui.audio.try_iter().any(|c|matches!(c,AudioCommand::Glimpse{channel:Channel::Track(n),fx_index:0,..} if n==name)));
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, project);
+        assert!(ui.studio.pending_change.is_none());
+    }
+
+    #[test]
+    fn pinned_lens_resolves_the_same_named_insert_after_reordering_and_undo() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        let base = ui.open_empty_project();
+        let mut project = base.project.clone();
+        let track = model::add_track(&mut project, "Snaren", None);
+        project.tracks.get_mut(&track).unwrap().fx = ["nabeeld", "naar_achter"]
+            .map(|name| nada_core::project::Device {
+                kind: "memory".into(),
+                name: Some(name.into()),
+                ..Default::default()
+            })
+            .into();
+        let doc = Arc::new(base.with_project(project.clone()));
+        ui.studio.doc = Some(doc.clone());
+        ui.studio.main_mode = MainMode::Studio;
+        ui.studio.agent_nada.open = false;
+        ui.studio.track = Some(Channel::Track(track.clone()));
+        ui.studio.open_family_lens("memory");
+        ui.draw(vec![]);
+        let frame = ui.draw(vec![]);
+        let ear = text_rect(&frame, "Hoor het verschil").center();
+        ui.draw(vec![Event::PointerMoved(ear)]);
+
+        project.tracks.get_mut(&track).unwrap().fx.swap(0, 1);
+        ui.studio.doc = Some(Arc::new(doc.with_project(project.clone())));
+        for expected_slot in [1, 0] {
+            ui.click(ear);
+            assert!(ui.audio.try_iter().any(|command| {
+                matches!(command, AudioCommand::Glimpse {
+                    channel: Channel::Track(name),
+                    fx_index,
+                    device: DeviceIdentity::Effect { name: insert, .. },
+                    ..
+                } if name == track && fx_index == expected_slot && insert == "nabeeld")
+            }));
+            ui.studio.doc = Some(doc.clone());
+        }
+
+        project.tracks.get_mut(&track).unwrap().fx.pop();
+        ui.studio.doc = Some(Arc::new(doc.with_project(project)));
+        ui.click(ear);
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::Glimpse { .. }))
+        );
+        assert_eq!(ui.studio.status, "Dit effect zit niet meer in het spoor.");
+    }
+
+    #[test]
+    fn rack_reads_the_named_gravity_and_ringing_bridge_from_the_acknowledged_deck() {
+        use nada_core::live::{
+            AUDIBLE_BRIDGE, ProbeFamily, ProbeOwner, VisualTelemetry, probe_tag,
+        };
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        let mut project = base.project.clone();
+        let track = model::add_track(&mut project, "Samenspel", None);
+        let channel = Channel::Track(track.clone());
+        project.tracks.get_mut(&track).unwrap().fx = ["gravity", "bridge"]
+            .map(|kind| nada_core::project::Device {
+                kind: kind.into(),
+                name: Some(kind.into()),
+                ..Default::default()
+            })
+            .into();
+        ui.studio.doc = Some(Arc::new(base.with_project(project)));
+        ui.studio.probe_requested = Some((
+            channel.clone(),
+            ui.studio.lens_device(&channel, Some(0)).unwrap(),
+        ));
+        let gravity = probe_tag(7, ProbeOwner::Track(1), Some(2));
+        let bridge = probe_tag(7, ProbeOwner::Track(1), Some(3));
+        let request = ui.studio.visuals.new_probe_request();
+        ui.studio
+            .visuals
+            .probe_armed(request, gravity, vec![("bridge".into(), bridge)]);
+        let mut snapshot = VisualTelemetry {
+            flags: AUDIBLE_BRIDGE,
+            bridge_tag: bridge,
+            felt_damage_turing: [0.6, 0.2, 0.],
+            body_energy: [0.3, 0.1],
+            probe: CausalProbe {
+                tag: gravity,
+                family: ProbeFamily::Gravity as u8,
+                state: [0.78; 16],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        ui.studio.visuals.ingest(snapshot);
+        assert_eq!(
+            ui.studio
+                .rack_probe(&channel, Some(0), "gravity")
+                .unwrap()
+                .state[1],
+            0.78
+        );
+        assert_eq!(
+            ui.studio
+                .rack_probe(&channel, Some(1), "bridge")
+                .unwrap()
+                .state[..4],
+            [0.6, 0.2, 0.3, 0.1]
+        );
+        snapshot.probe.tag = probe_tag(6, ProbeOwner::Track(1), Some(2));
+        snapshot.bridge_tag = probe_tag(7, ProbeOwner::Track(0), Some(3));
+        ui.studio.visuals.ingest(snapshot);
+        assert!(ui.studio.rack_probe(&channel, Some(0), "gravity").is_none());
+        assert!(ui.studio.rack_probe(&channel, Some(1), "bridge").is_none());
+    }
+
+    #[test]
+    fn glass_moves_with_gravity_and_bridge_samples_and_is_still_on_repaint() {
+        fn render(kind: &str, s: &[f32; 16]) -> Vec<egui::epaint::ClippedShape> {
+            let ctx = Context::default();
+            let probe = CausalProbe {
+                state: *s,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                glass::paint(
+                    ui.painter(),
+                    Rect::from_min_size(egui::pos2(14., 10.), vec2(146., 60.)),
+                    kind,
+                    Some(&probe),
+                    true,
+                )
+            });
+            out.textures_delta.clear();
+            out.shapes
+        }
+        let mut a = [0.35; 16];
+        let gravity = render("gravity", &a);
+        let bridge = render("bridge", &a);
+        assert_eq!(gravity, render("gravity", &a));
+        assert_eq!(bridge, render("bridge", &a));
+        a[0] = 0.79;
+        assert_ne!(gravity, render("gravity", &a));
+        assert_ne!(bridge, render("bridge", &a));
+        assert_ne!(gravity, bridge);
+    }
 
     #[test]
     fn info_card_stays_opposite_the_hover_and_can_be_clicked() {
@@ -253,6 +1174,7 @@ mod tests {
             body: "Read about the active control.".into(),
             tip: None,
             side: CardSide::Right,
+            target: None,
         });
         let card = |ctx: &Context| {
             egui::AreaState::load(ctx, egui::Id::unique("nada_info_view"))
@@ -314,7 +1236,7 @@ mod tests {
                     body: "Houd de streek vast om te luisteren. Laat los om een klank uit te laten waaieren. ".repeat(4),
                     tip: Some("Spatie".into()),
                     side,
-                });
+                    target: None,                });
                 ui.draw(vec![]);
                 let frame = ui.draw(vec![]);
                 let card = egui::AreaState::load(&ui.ctx, egui::Id::unique("nada_info_view"))
@@ -343,7 +1265,7 @@ mod tests {
                 let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
                 for label in [
                     "First Light (Fluit boven snaren)",
-                    "Chimera (Vier klanken vloeien samen)",
+                    "Kruisklank (vier klanken vloeien samen)",
                     "Adem-reis (Reine klank)",
                     "Discipline (6 tegen 7)",
                     "Avondtrio (Kamerband)",

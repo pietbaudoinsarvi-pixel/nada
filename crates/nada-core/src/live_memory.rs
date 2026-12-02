@@ -35,17 +35,20 @@ pub struct HarvestedPhrase {
 #[derive(Clone, Debug, Default)]
 pub struct LiveMemory {
     events: VecDeque<LiveNoteEvent>,
+    down: Vec<(u8, u64)>,
 }
 
 impl LiveMemory {
     pub fn new() -> Self {
         Self {
             events: VecDeque::with_capacity(MAX_EVENTS),
+            down: Vec::with_capacity(MAX_EVENTS),
         }
     }
 
     pub fn clear(&mut self) {
         self.events.clear();
+        self.release_keys();
     }
 
     pub fn prune(&mut self, now_s: f64) {
@@ -77,6 +80,10 @@ impl LiveMemory {
         if !time_s.is_finite() {
             return;
         }
+        let key = (pitch.min(127), note_id);
+        if !self.down.contains(&key) && self.down.len() < MAX_EVENTS {
+            self.down.push(key);
+        }
         self.prune(time_s);
         if self.events.len() >= MAX_EVENTS {
             self.events.pop_front();
@@ -107,6 +114,13 @@ impl LiveMemory {
         if !time_s.is_finite() {
             return;
         }
+        if let Some(i) = self
+            .down
+            .iter()
+            .position(|&(p, id)| p == pitch.min(127) && (note_id == 0 || note_id == id))
+        {
+            self.down.swap_remove(i);
+        }
         self.prune(time_s);
         if self.events.len() >= MAX_EVENTS {
             self.events.pop_front();
@@ -119,6 +133,16 @@ impl LiveMemory {
             is_on: false,
             note_id,
         });
+    }
+
+    /// Includes a brief gap between live notes, so contextual cues wait for the player.
+    pub fn is_performing(&self, now_s: f64) -> bool {
+        !self.down.is_empty() || self.events.back().is_some_and(|e| now_s - e.time_s < 1.5)
+    }
+
+    /// The panic key silences held notes while the recent phrase stays available.
+    pub fn release_keys(&mut self) {
+        self.down.clear();
     }
 
     /// Locate the first `note_on` index of the latest continuous phrase within `WINDOW_SECS`,

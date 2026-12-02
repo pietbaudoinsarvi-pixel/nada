@@ -123,6 +123,53 @@ impl Effect {
         }
     }
 
+    pub(crate) fn probe_state(&self, state: &mut [f32; 16]) -> crate::live::ProbeFamily {
+        use crate::live::ProbeFamily as F;
+        match &self.0 {
+            State::Memory(fx) => {
+                state[..4].copy_from_slice(&fx.geometry());
+                F::Memory
+            }
+            State::Gravity(fx) => {
+                for (pair, pos) in state
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(fx.planet_positions())
+                {
+                    pair.copy_from_slice(&pos.map(|x| (x + 1.6) / 3.2));
+                }
+                state[12] = fx.bass_energy();
+                F::Gravity
+            }
+            State::Erosion(fx) => {
+                state[..2].copy_from_slice(&[fx.wear(), fx.frost_pulse()]);
+                F::Erosion
+            }
+            State::Mirror(fx) => {
+                state[..5].copy_from_slice(&fx.geometry());
+                F::Mirror
+            }
+            State::Symbiosis(fx) => {
+                let (a, b) = fx.populations();
+                state[..2].copy_from_slice(&[a * 0.5, b * 0.5]);
+                F::Symbiosis
+            }
+            State::Bridge(fx) => {
+                state[..4].copy_from_slice(&fx.geometry());
+                F::Bridge
+            }
+            State::E8(fx) => {
+                fx.geometry(state);
+                F::E8
+            }
+            State::Compressor(_) | State::Limiter(_) => F::Compressor,
+            State::Eq(_) => F::Eq,
+            State::NeuralAmp(_) => F::NeuralAmp,
+            _ => F::Other,
+        }
+    }
+
     pub(crate) fn visual_kind(&self) -> u32 {
         match self.0 {
             State::E8(_) => crate::live::AUDIBLE_E8,

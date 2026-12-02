@@ -13,10 +13,76 @@ use nada_core::{
 
 use nada_core::samaveda::{SamavikaraOp, apply_samavikara_project};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LineShape {
     Motif(MotifOp),
     Voice(SamavikaraOp),
+}
+
+impl LineShape {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Motif(MotifOp::Mirror) => "Spiegel toonhoogte",
+            Self::Motif(MotifOp::Reverse) => "Speel achterstevoren",
+            Self::Motif(MotifOp::DoubleBreath) => "Dubbele adem",
+            Self::Motif(MotifOp::DoublePace) => "Dubbele vaart",
+            Self::Voice(op) => op.label_nl(),
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        if label == "Vorm lijn" {
+            return Some(Self::Motif(MotifOp::Mirror));
+        }
+        MotifOp::ALL
+            .into_iter()
+            .map(Self::Motif)
+            .chain(SamavikaraOp::ALL.into_iter().map(Self::Voice))
+            .find(|shape| shape.label() == label)
+    }
+
+    fn apply(self, project: &mut Project, track: &str, index: usize) -> Result<String, String> {
+        let op = match self {
+            Self::Voice(op) => return apply_samavikara_project(project, track, Some(index), op),
+            Self::Motif(op) => op,
+        };
+        let clips = &mut project
+            .tracks
+            .get_mut(track)
+            .ok_or("Kies een spoor.")?
+            .clips;
+        let Some(Clip::Notes(source)) = clips.get(index) else {
+            return Err("Kies een notenclip.".into());
+        };
+        let cap = clips
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, clip)| crate::model::clip_range(clip).0)
+            .filter(|start| *start >= source.start_beats)
+            .map(|start| start - source.start_beats)
+            .min_by(f64::total_cmp);
+        if op == MotifOp::DoubleBreath && cap.is_some_and(|cap| cap <= source.length_beats) {
+            return Err(
+                "Er is geen ruimte om de lijn te rekken. Schuif de volgende clip op.".into(),
+            );
+        }
+        let mut shaped = source.clone();
+        let summary = transform_clip_bounded(&mut shaped, op, cap)?;
+        clips[index] = Clip::Notes(shaped);
+        project.validate()?;
+        Ok(summary)
+    }
+}
+
+struct LineGhost {
+    source: std::sync::Weak<Document>,
+    track: String,
+    index: usize,
+    shape: LineShape,
+    notes: Vec<nada_core::TunedNote>,
+    pitch_range: [f32; 2],
+    end: f64,
 }
 
 const KEYBOARD: f32 = 68.;
@@ -109,6 +175,8 @@ pub struct Piano {
     selected: BTreeSet<usize>,
     selection_box: Option<Pos2>,
     gesture: Option<Gesture>,
+    hover_shape: Option<LineShape>,
+    line_ghost: Option<LineGhost>,
     key: Option<u8>,
 }
 impl Default for Piano {
@@ -128,6 +196,8 @@ impl Default for Piano {
             selected: BTreeSet::new(),
             selection_box: None,
             gesture: None,
+            hover_shape: None,
+            line_ghost: None,
             key: None,
         }
     }
@@ -261,6 +331,24 @@ impl Roll {
             ),
         )
     }
+
+    fn paint_cents(&self, painter: &egui::Painter, rect: Rect, cents: f32) {
+        if cents == 0. || rect.width() <= 26. {
+            return;
+        }
+        let label = if cents.abs() < 0.5 {
+            format!("{cents:+}c")
+        } else {
+            format!("{cents:+.0}c")
+        };
+        painter.with_clip_rect(rect.intersect(self.grid)).text(
+            pos2(rect.left() + 3., rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(self.row_height.clamp(8., 10.)),
+            INK,
+        );
+    }
 }
 
 impl Studio {
@@ -317,11 +405,25 @@ impl Studio {
                 self.voice_strip(ui, doc, track, index)
             });
         }
-        if let Some(LineShape::Voice(op)) = motif
-            && let Some((track, index, _, _)) = selection
+        if (feel || motif.is_some())
+            && let Some((track, index, clip, _)) = selection
         {
             let mut project = doc.project.clone();
-            match apply_samavikara_project(&mut project, track, Some(index), op) {
+            let result = if let Some(shape) = motif {
+                shape.apply(&mut project, track, index).map(Some)
+            } else {
+                let mut shaped = clip.clone();
+                humanize_clip(
+                    &mut shaped,
+                    doc.project.tempo_bpm,
+                    FeelPreset::NatuurlijkeHand,
+                )
+                .and_then(|_| {
+                    project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(shaped);
+                    project.validate().map(|_| None)
+                })
+            };
+            match result {
                 Ok(summary) => {
                     if project != doc.project {
                         self.piano.cancel();
@@ -329,65 +431,68 @@ impl Studio {
                         self.piano_focus = true;
                         self.edit(doc, project);
                     }
-                    self.notice(summary);
-                }
-                Err(error) => self.error(error),
-            }
-        }
-        let motif = motif.and_then(|shape| match shape {
-            LineShape::Motif(op) => Some(op),
-            LineShape::Voice(_) => None,
-        });
-        if (feel || motif.is_some())
-            && let Some((track, index, clip, _)) = selection
-        {
-            let mut shaped = clip.clone();
-            let result = match motif {
-                Some(op) => {
-                    let cap = doc.project.tracks[track]
-                        .clips
-                        .iter()
-                        .enumerate()
-                        .filter(|(other, _)| *other != index)
-                        .map(|(_, clip)| crate::model::clip_range(clip).0)
-                        .filter(|start| *start >= clip.start_beats)
-                        .map(|start| start - clip.start_beats)
-                        .min_by(f64::total_cmp);
-                    if op == MotifOp::DoubleBreath
-                        && cap.is_some_and(|cap| cap <= clip.length_beats)
-                    {
-                        Err(
-                            "Er is geen ruimte om de lijn te rekken. Schuif de volgende clip op."
-                                .into(),
-                        )
-                    } else {
-                        transform_clip_bounded(&mut shaped, op, cap).map(Some)
+                    if let Some(summary) = summary {
+                        self.notice(summary);
                     }
                 }
-                None => humanize_clip(
-                    &mut shaped,
-                    doc.project.tempo_bpm,
-                    FeelPreset::NatuurlijkeHand,
-                )
-                .map(|_| None),
-            };
-            match result.and_then(|msg| {
-                if shaped != *clip {
-                    let mut project = doc.project.clone();
-                    project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(shaped);
-                    project.validate()?;
-                    self.piano.cancel();
-                    self.piano.selected.clear();
-                    self.piano_focus = true;
-                    self.edit(doc, project);
-                }
-                Ok(msg)
-            }) {
-                Ok(Some(msg)) => self.notice(msg),
-                Ok(None) => {}
                 Err(error) => self.error(error),
             }
             ui.ctx().request_repaint();
+        }
+        if let (Some(shape), Some((track, index, clip, _))) = (self.piano.hover_shape, selection) {
+            let cached = self.piano.line_ghost.as_ref().is_some_and(|ghost| {
+                ghost.source.as_ptr() == Arc::as_ptr(doc)
+                    && ghost.shape == shape
+                    && ghost.track == track
+                    && ghost.index == index
+            });
+            if !cached {
+                let mut next = doc.project.clone();
+                let mut pitch_range = [f32::from(notes.low), f32::from(notes.high)];
+                let mut end = clip.loop_beats.unwrap_or(clip.length_beats);
+                let mut notes = Vec::new();
+                if shape.apply(&mut next, track, index).is_ok() {
+                    let collect = |line: &NoteClip, notes: &mut Vec<_>| {
+                        if let Ok(parsed) = nada_core::project::parse_tuned_notes(&line.notes) {
+                            notes.extend(parsed.into_iter().map(|mut n| {
+                                n.start_beats += line.start_beats - clip.start_beats;
+                                n
+                            }));
+                        }
+                    };
+                    if shape == LineShape::Voice(SamavikaraOp::Stobha) {
+                        if let Some(choir) = next.tracks.get("stem_brug") {
+                            for part in &choir.clips {
+                                if let Clip::Notes(line) = part
+                                    && line.start_beats >= clip.start_beats
+                                    && line.start_beats < clip.start_beats + clip.length_beats
+                                {
+                                    collect(line, &mut notes);
+                                }
+                            }
+                        }
+                    } else if let Clip::Notes(line) = &next.tracks[track].clips[index] {
+                        collect(line, &mut notes);
+                    }
+                }
+                for n in &notes {
+                    let pitch = f32::from(n.pitch);
+                    pitch_range[0] = pitch_range[0].min(pitch);
+                    pitch_range[1] = pitch_range[1].max(pitch);
+                    end = end.max(n.start_beats + n.length_beats);
+                }
+                self.piano.line_ghost = Some(LineGhost {
+                    pitch_range,
+                    end,
+                    source: Arc::downgrade(doc),
+                    track: track.into(),
+                    index,
+                    shape,
+                    notes,
+                });
+            }
+        } else {
+            self.piano.line_ghost = None;
         }
         let area = ui.available_rect_before_wrap();
         let key_width = if drums.is_some() { 130. } else { KEYBOARD };
@@ -490,7 +595,7 @@ impl Studio {
         let max_scroll = (length as f32 * zoom - grid.width()).max(0.);
         self.piano.scroll_x = self.piano.scroll_x.clamp(0., max_scroll);
         let zero = grid.left() - self.piano.scroll_x;
-        let roll = Roll {
+        let mut roll = Roll {
             grid,
             keys,
             velocity,
@@ -500,6 +605,20 @@ impl Studio {
             row_height,
             length,
         };
+        // Fit both phrases while the menu is open. Keep the musician's normal
+        // pan and zoom intact when the pointer leaves the option.
+        if let Some(ghost) = &self.piano.line_ghost {
+            let [low, high] = ghost.pitch_range;
+            if low < roll.highest - grid.height() / row_height + 1. || high > roll.highest {
+                roll.row_height = row_height.min(grid.height() / (high - low + 3.));
+                roll.highest = ((low + high + grid.height() / roll.row_height - 1.) * 0.5).floor();
+            }
+            if roll.x(ghost.end) > grid.right() || roll.zero < grid.left() {
+                roll.zero = grid.left();
+                roll.zoom = zoom.min(grid.width() / ghost.end.max(MIN_NOTE) as f32);
+            }
+            roll.length = ghost.end;
+        }
         let cursor_beat = self.position.beat - clip.start_beats;
         self.paint_roll(ui, doc, clip, &roll, area, cursor_beat, drums);
         if max_scroll > 0. {
@@ -626,7 +745,50 @@ impl Studio {
                 MUTED,
             );
         }
+        if let Some(ghost) = &self.piano.line_ghost {
+            let glass = ui.painter_at(roll.grid);
+            let school = nada_core::samaveda::ChantSchool::from_project(&doc.project);
+            for n in &ghost.notes {
+                let rect = roll.note_rect(Note {
+                    start_beats: n.start_beats,
+                    pitch: n.pitch,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                });
+                if !rect.intersects(roll.grid) {
+                    continue;
+                }
+                glass.rect_filled(rect, 2., NEON.gamma_multiply(0.45));
+                glass.rect_stroke(rect, 2., Stroke::new(1.25, NEON), StrokeKind::Inside);
+                if !n.ornament.is_none() {
+                    let duration = (60. * n.length_beats / doc.project.tempo_bpm) as f32;
+                    let points = (0..=24)
+                        .map(|i| {
+                            let t = i as f32 / 24.;
+                            let (bend, _, _) =
+                                n.ornament.eval_cents(t * duration, duration, school);
+                            pos2(
+                                rect.left() + t * rect.width(),
+                                rect.center().y - bend * roll.row_height / 100.,
+                            )
+                        })
+                        .collect();
+                    glass.add(egui::Shape::line(points, Stroke::new(1.1, NEON)));
+                }
+                roll.paint_cents(&glass, rect, n.cents);
+            }
+        }
         ui.allocate_rect(area, Sense::hover());
+    }
+
+    pub(crate) fn lens_line_project(&self, title: &str) -> Option<Project> {
+        let doc = self.doc.as_ref()?;
+        let (track, index, _, _) = self.selected_notes(doc)?;
+        let mut next = doc.project.clone();
+        LineShape::from_label(title)?
+            .apply(&mut next, track, index)
+            .ok()?;
+        Some(next)
     }
 
     fn selected_notes<'a>(
@@ -746,6 +908,7 @@ impl Studio {
     }
 
     fn piano_motif_menu(&mut self, ui: &mut Ui, enabled: bool, melodic: bool) -> Option<LineShape> {
+        self.piano.hover_shape = None;
         const LABEL: &str = "Vorm lijn";
         const HELP: &str = "Spiegel, keer om of rek je melodie uit met één klik. Behoudt exacte microtonen en is met Ctrl+Z direct omkeerbaar.";
         let menu = ui
@@ -754,14 +917,13 @@ impl Studio {
                 let response = ui.add(Keycap::selectable(active, LABEL).disclosure());
                 let selected = egui::Popup::menu(&response).gap(4.).show(|ui| {
                     for op in MotifOp::ALL {
-                        let label = match op {
-                            MotifOp::Mirror => "Spiegel toonhoogte",
-                            MotifOp::Reverse => "Speel achterstevoren",
-                            MotifOp::DoubleBreath => "Dubbele adem",
-                            MotifOp::DoublePace => "Dubbele vaart",
-                        };
+                        let shape = LineShape::Motif(op);
+                        let label = shape.label();
                         let key = ui.add(Keycap::new(label).left().min_size(vec2(145., 0.)));
-                        self.note_hover(&key, label, op.help_nl(), None);
+                        self.note_lens_family(&key, label, op.help_nl(), "motif");
+                        if key.hovered() || (self.piano.hover_shape.is_none() && key.has_focus()) {
+                            self.piano.hover_shape = Some(shape);
+                        }
                         if key.clicked() {
                             ui.close();
                             return Some(LineShape::Motif(op));
@@ -777,12 +939,12 @@ impl Studio {
                             let label = op.label_nl();
                             let key =
                                 ui.add(Keycap::new(label).small().left().min_size(vec2(145., 0.)));
-                            self.note_hover(
-                                &key,
-                                label,
-                                op.help_nl(),
-                                Some("Ctrl+Z maakt de stap ongedaan."),
-                            );
+                            self.note_lens_family(&key, label, op.help_nl(), "samaveda");
+                            if key.hovered()
+                                || (self.piano.hover_shape.is_none() && key.has_focus())
+                            {
+                                self.piano.hover_shape = Some(LineShape::Voice(op));
+                            }
                             if key.clicked() {
                                 ui.close();
                                 return Some(LineShape::Voice(op));
@@ -797,7 +959,7 @@ impl Studio {
                 egui::InnerResponse::new(selected.and_then(|selected| selected.inner), response)
             })
             .inner;
-        self.note_hover(&menu.response, LABEL, HELP, None);
+        self.note_lens_family(&menu.response, LABEL, HELP, "motif");
         if !self.info_view {
             menu.response.on_hover_text(HELP);
         }
@@ -1299,7 +1461,9 @@ impl Studio {
                 p.rect_filled(
                     rect,
                     2.,
-                    if selected {
+                    if self.piano.line_ghost.is_some() {
+                        MUTED.gamma_multiply(0.65)
+                    } else if selected {
                         GOLD
                     } else {
                         Color32::from_rgb(155, 119, 70)
@@ -1308,14 +1472,8 @@ impl Studio {
                 if selected {
                     p.rect_stroke(rect, 2., Stroke::new(1.0_f32, BONE), StrokeKind::Inside);
                 }
-                if cents != 0. && rect.width() > 26. {
-                    p.with_clip_rect(rect.intersect(roll.grid)).text(
-                        pos2(rect.left() + 3., rect.center().y),
-                        Align2::LEFT_CENTER,
-                        format!("{cents:+.0}c"),
-                        FontId::proportional(roll.row_height.clamp(8., 10.)),
-                        INK,
-                    );
+                if self.piano.line_ghost.is_none() {
+                    roll.paint_cents(&p, rect, cents);
                 }
             }
             let xy = velocity_xy(&note);
@@ -1892,5 +2050,91 @@ mod tests {
         assert_eq!(notes.map(|n| moved(n, change).length_beats), [1.5, 2.5]);
         let change = group_resize(&notes, &selected, 4., -2., 0.25);
         assert_eq!(notes.map(|n| moved(n, change).length_beats), [0.25, 1.25]);
+    }
+}
+
+#[cfg(test)]
+mod lens_tests {
+    use super::*;
+    use crate::test_ui::{TestUi, text_rect};
+    use egui::{Event, Shape};
+
+    #[test]
+    fn hovering_each_line_shape_draws_its_notes_without_editing() {
+        let mut app = TestUi::new();
+        app.size = vec2(1280., 760.);
+        let base = app.open_empty_project();
+        let mut project = Project::default();
+        let instrument = crate::model::device("synth", &project.sounds);
+        let name = crate::model::add_track(&mut project, "Melodie", Some(instrument));
+        project
+            .tracks
+            .get_mut(&name)
+            .unwrap()
+            .clips
+            .push(Clip::Notes(NoteClip {
+                start_beats: 0.,
+                length_beats: 8.,
+                loop_beats: None,
+                notes: "0 C4+23c 1.5 0.7\n2 E4+0.022c 0.7 0.8\n4 G4 1.3 0.8\n7 D4 0.7 0.65".into(),
+            }));
+        app.studio.doc = Some(Arc::new(base.with_project(project.clone())));
+        app.studio.switch_main_mode(MainMode::Studio);
+        app.studio.select(Channel::Track(name), Some(0));
+        app.studio.editor = Editor::Notes;
+        app.studio.info_view = false;
+
+        let frame = app.draw(vec![]);
+        app.click(text_rect(&frame, "Vorm lijn").center());
+        for shape in MotifOp::ALL
+            .into_iter()
+            .map(LineShape::Motif)
+            .chain(SamavikaraOp::ALL.into_iter().map(LineShape::Voice))
+        {
+            let frame = app.draw(vec![]);
+            let pos = text_rect(&frame, shape.label()).center();
+            let frame = app.draw(vec![Event::PointerMoved(pos)]);
+            let ghost = app.studio.piano.line_ghost.as_ref().unwrap();
+            assert!(
+                ghost.shape == shape && !ghost.notes.is_empty(),
+                "{}",
+                shape.label()
+            );
+            let visible = frame
+                .shapes
+                .iter()
+                .filter(|s| {
+                    matches!(&s.shape, Shape::Rect(r) if r.fill == NEON.gamma_multiply(0.45)
+                    && s.clip_rect.contains(r.rect.center()))
+                })
+                .count();
+            assert_eq!(visible, ghost.notes.len(), "{}", shape.label());
+            if shape == LineShape::Motif(MotifOp::DoubleBreath) {
+                let first_rect = |fill| {
+                    frame
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            Shape::Rect(r)
+                                if r.fill == fill && s.clip_rect.contains(r.rect.center()) =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .min_by(|a, b| a.left().total_cmp(&b.left()))
+                        .unwrap()
+                };
+                let original = first_rect(MUTED.gamma_multiply(0.65));
+                let preview = first_rect(NEON.gamma_multiply(0.45));
+                assert_eq!(preview.left(), original.left());
+                assert_eq!(preview.y_range(), original.y_range());
+                text_rect(&frame, "+23c");
+                text_rect(&frame, "+0.022c");
+            }
+            assert_eq!(app.studio.doc.as_ref().unwrap().project, project);
+        }
+        app.draw(vec![Event::PointerMoved(pos2(2., 2.))]);
+        assert!(app.studio.piano.line_ghost.is_none());
     }
 }

@@ -13,16 +13,52 @@ use nada_core::{
     project::{Device, Pad, Setting, parse_notes},
 };
 
+pub(super) struct RackComparison {
+    original_text: String,
+    proposed_text: String,
+    original: Project,
+    proposed: Project,
+}
+
+fn matching_device<'a>(
+    project: &'a Project,
+    channel: &Channel,
+    slot: Option<usize>,
+    source: &Device,
+) -> Option<&'a Device> {
+    match slot {
+        None => channel
+            .track(project)?
+            .instrument
+            .as_ref()
+            .filter(|d| d.kind == source.kind),
+        Some(i) => {
+            let effects = channel.fx(project);
+            if source.name.is_some() {
+                effects
+                    .iter()
+                    .find(|d| d.kind == source.kind && d.name == source.name)
+            } else {
+                effects
+                    .get(i)
+                    .filter(|d| d.kind == source.kind && d.name.is_none())
+            }
+        }
+    }
+}
+
 pub struct KnobDrag {
     id: Id,
     unit: f64,
     last_delta_y: f32,
     value: f64,
+    original: f64,
 }
 
 pub(super) struct RackDrag {
     id: Id,
-    origin: Pos2,
+    pointer: Pos2,
+    delta: Vec2,
     previewed: Vec2,
 }
 
@@ -186,8 +222,8 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "body_warp",
             "formant_shift",
             "orbit_depth",
-            "orbit_rate_hz",
-            "mutate",
+            "faces",
+            "attack_graft",
             "breath",
         ]),
         "kala" => Some(&["law", "matter", "cohesion", "tension", "body", "alive"]),
@@ -209,9 +245,9 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "tone",
             "snare_wire",
             "room",
-            "taiko_depth",
+            "neural_morph",
         ]),
-        "neural_amp" => Some(&["input_db", "morph", "route", "sag", "mutate", "cabinet"]),
+        "neural_amp" => Some(&["input_db", "morph", "feedback", "sag", "mutate", "cabinet"]),
         "eq" => Some(&[
             "low_db",
             "mid_db",
@@ -229,7 +265,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "mix",
         ]),
         "bridge" => Some(&["contact", "felt_release", "wear", "saturate_2to1", "mix"]),
-        "e8" => Some(&["root", "morph", "turing", "chimera", "mix"]),
+        "e8" => Some(&["root", "morph", "drift", "turing", "chimera", "mix"]),
         "delay" => {
             if param_value(device, "sync") != 0. {
                 Some(&[
@@ -285,7 +321,7 @@ fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
 /// Quiet disclosure pill with a vector chevron (Lato has no triangle glyphs).
 fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
     let text = if open { "   Minder" } else { "   Meer" };
-    let color = if open { GOLD } else { MUTED };
+    let color = if open { NEON_BRIGHT } else { MUTED };
     let response = ui.add(
         Keycap::new(strong(text, 10.5).color(color))
             .corner_radius(9)
@@ -304,7 +340,7 @@ fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
         ui.painter().circle_filled(
             pos2(response.rect.right() - 4., response.rect.top() + 4.),
             2.1,
-            GOLD,
+            NEON_BRIGHT,
         );
     }
     response.on_hover_text(if open {
@@ -383,6 +419,23 @@ impl Studio {
             });
             return;
         };
+        if let Some(change) = self.pending_change.as_ref().filter(|p| p.dir == doc.dir) {
+            if !self.rack_comparison.as_ref().is_some_and(|c| {
+                c.proposed_text == change.proposed_text && c.original_text == change.original_text
+            }) {
+                self.rack_comparison = Project::parse(&change.original_text)
+                    .ok()
+                    .zip(Project::parse(&change.proposed_text).ok())
+                    .map(|(original, proposed)| RackComparison {
+                        original,
+                        proposed,
+                        original_text: change.original_text.clone(),
+                        proposed_text: change.proposed_text.clone(),
+                    });
+            }
+        } else {
+            self.rack_comparison = None;
+        }
         let rack = frame(INK, 13, 6).show(ui, |ui| {
             ScrollArea::both()
                 .id_salt("device_chain")
@@ -435,10 +488,22 @@ impl Studio {
         let has_deep = instrument.is_some_and(|d| primary_params(d).is_some());
         let deep = has_deep && self.deep_open.contains(&key);
         let (columns, width) = instrument.map_or((3, 248.), |d| card_columns(d, deep));
-        card(ui, width, |ui| {
+        let face = card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
-                ui.label(label("INSTRUMENT"));
+                if let Some(reading) = info_view::glass::reading(kind) {
+                    let (r, response) = ui.allocate_exact_size(vec2(20., 14.), Sense::click());
+                    info_view::glass::paint(
+                        ui.painter(),
+                        r,
+                        kind,
+                        self.device_probe(channel, None, kind),
+                        false,
+                    );
+                    self.rack_lens_hover(&response, channel, None, kind, reading.name, true);
+                }
+                let title = ui.label(label("INSTRUMENT"));
+                self.rack_lens_hover(&title, channel, None, kind, &pretty(kind), true);
                 if let Channel::Track(name) = channel
                     && kind != "drums"
                     && crate::voice_mic::can_record_track(instrument.map(|d| d.kind.as_str()))
@@ -560,7 +625,7 @@ impl Studio {
                     self.drum_pads(ui, doc, channel, d);
                 }
             } else {
-                ui.label(small("Plays audio clips"));
+                ui.label(small("Speelt opnamen af"));
                 let r = ui.interact(
                     ui.max_rect(),
                     ui.scope_id().with("sampler_drop"),
@@ -571,6 +636,7 @@ impl Studio {
                 }
             }
         });
+        self.rack_face_hover(&face, channel, None, kind);
     }
 
     fn sound_selector(
@@ -652,7 +718,7 @@ impl Studio {
                                     },
                                 ))
                                 .selected(active)
-                                .led(if pad.is_some() { GOLD } else { NEON_BRIGHT })
+                                .led(if pad.is_some() { NEON_BRIGHT } else { MUTED })
                                 .truncate(),
                             );
                             if response.clicked() {
@@ -665,7 +731,7 @@ impl Studio {
                                 ui.painter().rect_stroke(
                                     response.rect,
                                     3.,
-                                    Stroke::new(1., GOLD),
+                                    Stroke::new(1., NEON_BRIGHT),
                                     StrokeKind::Inside,
                                 );
                             }
@@ -797,23 +863,44 @@ Click to audition · Drop a sound to replace"
         let primary = primary_params(effect);
         let deep = primary.is_some() && self.deep_open.contains(&key);
         let (cols, width) = card_columns(effect, deep);
-        card(ui, width, |ui| {
+        let face = card(ui, width, |ui| {
             ui.set_min_width(width);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
-                if effect.kind == "bridge" {
-                    use crate::glyphs::{self, Glyph, GlyphState};
-                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                    glyphs::paint_glyph(
-                        ui.painter(),
-                        rect,
-                        Glyph::Bridge,
-                        GlyphState::Idle,
-                        self.glyph_motion(Glyph::Bridge),
-                    );
+                let family = info_view::glass::reading(&effect.kind);
+                let label = if name == effect.kind {
+                    pretty(&effect.kind)
+                } else {
+                    pretty(name)
+                };
+                if family.is_some() {
+                    let (r, sig) = ui.allocate_exact_size(vec2(20., 14.), Sense::click());
+                    let probe = self.rack_probe(channel, Some(i), &effect.kind);
+                    if effect.kind == "bridge" {
+                        crate::glyphs::paint_glyph(
+                            ui.painter(),
+                            r,
+                            crate::glyphs::Glyph::Bridge,
+                            crate::glyphs::GlyphState::Idle,
+                            probe.map_or(0., |p| p.state[0]),
+                        );
+                    } else {
+                        info_view::glass::paint(
+                            ui.painter(),
+                            r,
+                            &effect.kind,
+                            probe.as_ref(),
+                            false,
+                        );
+                    }
+                    self.rack_lens_hover(&sig, channel, Some(i), &effect.kind, &label, true);
                 }
-                ui.add(egui::Label::new(strong(pretty(name), 15.)).truncate())
-                    .on_hover_text(pretty(name));
+                let header = ui.add(
+                    egui::Label::new(strong(&label, 15.))
+                        .sense(Sense::click())
+                        .truncate(),
+                );
+                self.rack_lens_hover(&header, channel, Some(i), &effect.kind, &label, true);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .small_keycap("×")
@@ -874,9 +961,7 @@ Click to audition · Drop a sound to replace"
                     }
                 });
             });
-            if let Some(text) = cards::caption(&effect.kind) {
-                ui.label(small(text));
-            }
+
             if spec(&effect.kind).is_some_and(|spec| spec.supports_sidechain()) {
                 self.sidechain(ui, doc, channel, i, effect.sidechain.as_deref());
             }
@@ -891,14 +976,25 @@ Click to audition · Drop a sound to replace"
                         .iter()
                         .find(|(effect, _)| effect == name)
                         .map(|(_, db)| *db);
-                    dynamics_display(ui, &shown, gr);
+                    let (before, after) = self.curve_devices(channel, Some(i), effect, &shown);
+                    dynamics_display(ui, after, before, gr);
                     shown
                 }
                 "neural_amp" => self.neural_amp_display(ui, doc, channel, i, effect, &path),
-                "gravity" => {
-                    let shown = self.device_with_drag(channel, &path, effect);
-                    cards::gravity_badge(ui, &shown);
-                    shown
+                "gravity" | "memory" | "erosion" | "mirror" | "symbiosis" | "bridge" => {
+                    let (r, g) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::click());
+                    let live = self.rack_probe(channel, Some(i), &effect.kind);
+                    info_view::glass::paint(ui.painter(), r, &effect.kind, live.as_ref(), true);
+                    self.rack_lens_hover(
+                        &g,
+                        channel,
+                        Some(i),
+                        &effect.kind,
+                        &pretty(&effect.kind),
+                        true,
+                    );
+                    self.device_with_drag(channel, &path, effect)
                 }
                 _ => std::borrow::Cow::Borrowed(effect),
             };
@@ -911,14 +1007,14 @@ Click to audition · Drop a sound to replace"
                 let link = crate::glyphs::button(
                     ui,
                     crate::glyphs::Glyph::E8,
-                    "E8 Resonantie-kaart",
+                    "Sterrenkaart",
                     open,
                     self.glyph_motion(crate::glyphs::Glyph::E8),
                 );
                 self.note_hover(
                     &link,
-                    "E8 Resonantie-kaart",
-                    "Kies de resonantiewortel van deze insert.",
+                    "Sterrenkaart",
+                    "Kies de boventoon die deze klank draagt.",
                     None,
                 );
                 if link.clicked() {
@@ -951,6 +1047,7 @@ Click to audition · Drop a sound to replace"
             }
             self.knobs(ui, doc, channel, slot, &shown, &path, cols, deep);
         });
+        self.rack_face_hover(&face, channel, Some(i), &effect.kind);
     }
 
     fn sidechain(
@@ -963,7 +1060,7 @@ Click to audition · Drop a sound to replace"
     ) {
         let mut next = current;
         ui.horizontal(|ui| {
-            ui.label(small("Sidechain"));
+            ui.label(small("Volg spoor"));
             ComboBox::from_id_salt((channel, index, "sidechain"))
                 .width(126.)
                 .truncate()
@@ -982,6 +1079,23 @@ Click to audition · Drop a sound to replace"
             channel.fx_mut(&mut project)[index].sidechain = next.map(str::to_owned);
             self.edit(doc, project);
         }
+    }
+
+    fn curve_devices<'a>(
+        &'a self,
+        channel: &Channel,
+        slot: Option<usize>,
+        source: &'a Device,
+        shown: &'a Device,
+    ) -> (Option<&'a Device>, &'a Device) {
+        if let Some(comparison) = &self.rack_comparison {
+            let before = matching_device(&comparison.original, channel, slot, source);
+            let after =
+                matching_device(&comparison.proposed, channel, slot, source).unwrap_or(shown);
+            return (before.filter(|before| *before != after), after);
+        }
+        let dragging = self.knob.is_some() || self.rack_drag.is_some();
+        (dragging.then_some(source), shown)
     }
 
     fn device_with_drag<'a>(
@@ -1015,7 +1129,8 @@ Click to audition · Drop a sound to replace"
         {
             self.rack_drag = Some(RackDrag {
                 id: r.id,
-                origin,
+                pointer: origin,
+                delta: Vec2::ZERO,
                 previewed: Vec2::ZERO,
             });
         }
@@ -1025,7 +1140,10 @@ Click to audition · Drop a sound to replace"
             .ctx
             .pointer_interact_pos()
             .or_else(|| r.ctx.pointer_latest_pos())?;
-        let delta = pointer - drag.origin;
+        let fine = r.ctx.input(|i| i.modifiers.shift);
+        drag.delta += (pointer - drag.pointer) * if fine { 0.1 } else { 1. };
+        drag.pointer = pointer;
+        let delta = drag.delta;
         let edit = if r.drag_stopped() {
             self.rack_drag = None;
             GraphEdit::Commit
@@ -1121,6 +1239,16 @@ Click to audition · Drop a sound to replace"
                         db - f64::from(delta.y / plot.height()) * 36. * gain_scale,
                     );
                 }
+                if ui.input(|i| i.modifiers.shift) {
+                    delta_at_cursor(
+                        ui,
+                        format!(
+                            "{:+.1} dB · {:+.0} Hz",
+                            param_value(next, gain) - db,
+                            param_value(next, hz) - frequency
+                        ),
+                    );
+                }
                 self.graph_edit(doc, channel, Slot::Effect(index), next, edit);
             } else if response.hovered() {
                 active = Some(i);
@@ -1128,7 +1256,8 @@ Click to audition · Drop a sound to replace"
         }
 
         let painter = ui.painter_at(area);
-        let eq = EqResponse::new(&shown);
+        let (before, after) = self.curve_devices(channel, Some(index), d, &shown);
+        let eq = EqResponse::new(after);
         for (hz, label) in [
             (20., "20 Hz"),
             (100., "100"),
@@ -1167,31 +1296,59 @@ Click to audition · Drop a sound to replace"
                 FAINT,
             );
         }
-        let curve = (0..=200)
-            .map(|i| {
-                let x = plot.left() + plot.width() * (i as f32 / 200.);
-                pos2(x, db_to_y(eq.db(x_to_hz(x))))
-            })
-            .collect();
+        let plot_eq = |eq: &EqResponse| {
+            (0..=200)
+                .map(|i| {
+                    let x = plot.left() + plot.width() * (i as f32 / 200.);
+                    pos2(x, db_to_y(eq.db(x_to_hz(x))))
+                })
+                .collect::<Vec<_>>()
+        };
+        if let Some(b) = before {
+            paint_before(&painter, &plot_eq(&EqResponse::new(b)));
+            if let Some(param) = spec("eq")
+                .into_iter()
+                .flat_map(|s| s.params)
+                .find(|p| param_value(b, p.name) != param_value(after, p.name))
+            {
+                let original = display_value(param, param_value(b, param.name));
+                let proposed = display_value(param, param_value(after, param.name));
+                let title = knob_label_nl("eq", param.name);
+                let label = format!("{title} · Voor {original} → Na {proposed}").replace('.', ",");
+                painter.text(
+                    area.left_top() + vec2(36., 3.),
+                    Align2::LEFT_TOP,
+                    label,
+                    FontId::proportional(10.),
+                    BONE,
+                );
+            } else {
+                compare_legend(&painter, area);
+            }
+        }
         painter.add(egui::Shape::line(
-            curve,
-            Stroke::new(1.7, if d.bypass { FAINT } else { GOLD }),
+            plot_eq(&eq),
+            Stroke::new(1.7, if after.bypass { FAINT } else { NEON }),
         ));
-        let actual = EQ_BANDS.map(|(_, hz, _)| hz_to_x(param_value(&shown, hz)));
+        let actual = EQ_BANDS.map(|(_, hz, _)| hz_to_x(param_value(after, hz)));
         let handles = eq_handle_x(plot, actual);
         for (i, x) in handles.into_iter().enumerate() {
             let at = pos2(x, db_to_y(eq.db(x_to_hz(x))));
             if (x - actual[i]).abs() > 1. {
                 painter.line_segment(
                     [at, pos2(actual[i], db_to_y(eq.db(x_to_hz(actual[i]))))],
-                    Stroke::new(1., SAFFRON),
+                    Stroke::new(1., NEON),
                 );
             }
             painter.circle(
                 at,
                 7.,
-                if active == Some(i) { GOLD } else { PANEL },
-                Stroke::new(1.2, GOLD),
+                if active == Some(i) {
+                    NEON_BRIGHT
+                } else {
+                    PANEL
+                },
+                Stroke::new(1.2, NEON_BRIGHT),
             );
             painter.text(
                 at,
@@ -1274,27 +1431,27 @@ Click to audition · Drop a sound to replace"
             painter.rect_filled(
                 region(markers[0], markers[1]),
                 0.,
-                SAFFRON.gamma_multiply(0.12),
+                NEON.gamma_multiply(0.12),
             );
             if looping {
                 painter.rect_filled(
                     region(markers[2], markers[3]),
                     0.,
-                    SAFFRON.gamma_multiply(0.19),
+                    NEON.gamma_multiply(0.19),
                 );
             }
         } else {
             let position = param_value(&shown, "position");
             let reach = 0.5 * (param_value(&shown, "randomness") + param_value(&shown, "drift"));
             let window = region((position - reach).max(0.), (position + reach).min(1.));
-            painter.rect_filled(window, 0., SAFFRON.gamma_multiply(0.14));
+            painter.rect_filled(window, 0., NEON.gamma_multiply(0.14));
             let spread = param_value(&shown, "spread") as f32 * plot.height() * 0.5;
             let stereo = Rect::from_x_y_ranges(
                 window.x_range(),
                 plot.center().y - spread..=plot.center().y + spread,
             );
-            painter.rect_filled(stereo, 0., SAFFRON.gamma_multiply(0.20));
-            painter.vline(x(position), plot.y_range(), Stroke::new(1.2, GOLD));
+            painter.rect_filled(stereo, 0., NEON.gamma_multiply(0.20));
+            painter.vline(x(position), plot.y_range(), Stroke::new(1.2, NEON_BRIGHT));
             ui.interact(
                 plot,
                 ui.make_persistent_id((channel, "grain_window")),
@@ -1318,7 +1475,7 @@ Inner tint · Stereo spread",
                 let at = x((i as f64 + 0.5) / columns as f64);
                 let lo = y(peak.min[0].min(peak.min[1]));
                 let hi = y(peak.max[0].max(peak.max[1]));
-                painter.vline(at, hi..=lo.max(hi + 1.), Stroke::new(1., SAFFRON));
+                painter.vline(at, hi..=lo.max(hi + 1.), Stroke::new(1., NEON));
             }
         }
         if sampler {
@@ -1329,9 +1486,9 @@ Inner tint · Stereo spread",
             {
                 let x = x(fraction);
                 let color = if active == Some(i) || i < 2 {
-                    GOLD
+                    NEON_BRIGHT
                 } else {
-                    SAFFRON
+                    NEON
                 };
                 let mark = if i < 2 { plot.top() } else { plot.bottom() };
                 painter.vline(x, plot.y_range(), Stroke::new(1.2, color));
@@ -1358,7 +1515,14 @@ Inner tint · Stereo spread",
                     }
                     _ => {}
                 }
-                if ui.keycap(pretty(s.name)).clicked() {
+                let key = ui.keycap(pretty(s.name));
+                if key.hovered()
+                    && self.info_view
+                    && let Some(base) = info_view::glass::reading(s.name)
+                {
+                    self.rack_lens_hover(&key, channel, None, s.name, base.name, false);
+                }
+                if key.clicked() {
                     let mut project = doc.project.clone();
                     let effects = channel.fx_mut(&mut project);
                     let name = unique(s.name, |name| {
@@ -1546,7 +1710,7 @@ Inner tint · Stereo spread",
                 ui.painter().circle_filled(
                     pos2(title_rect.right() - 3., title_rect.top() + 3.),
                     2.3,
-                    GOLD,
+                    NEON_BRIGHT,
                 );
             }
             let mut job = egui::text::LayoutJob::simple(
@@ -1567,6 +1731,30 @@ Inner tint · Stereo spread",
             );
             let info = |this: &mut Self, response: &egui::Response| {
                 if response.hovered() || response.has_focus() {
+                    let slot = match knob.slot {
+                        Slot::Instrument => None,
+                        Slot::Effect(i) => Some(i),
+                        _ => return,
+                    };
+                    if info_view::glass::reading(knob.kind).is_some() {
+                        this.rack_lens_hover(
+                            response,
+                            knob.channel,
+                            slot,
+                            knob.kind,
+                            &title_text,
+                            true,
+                        );
+                        if let Some(info) = this.hover_info.as_mut() {
+                            info.tip = Some(format!(
+                                "{} = {}. {}",
+                                knob.path,
+                                display_value(p, value),
+                                p.description
+                            ));
+                        }
+                        return;
+                    }
                     this.note_hover(
                         response,
                         &title_text,
@@ -1634,6 +1822,7 @@ Inner tint · Stereo spread",
                             unit: unit(p, value),
                             last_delta_y: 0.,
                             value,
+                            original: value,
                         });
                     }
                     if r.dragged()
@@ -1648,6 +1837,19 @@ Inner tint · Stereo spread",
                         drag.last_delta_y = delta.y;
                         drag.value = value_at(p, drag.unit);
                         let next = drag.value;
+                        if ui.input(|i| i.modifiers.shift) {
+                            delta_at_cursor(
+                                ui,
+                                format!(
+                                    "{:+.2} {}",
+                                    next - drag.original,
+                                    match p.unit {
+                                        "fraction" | "ratio" | "balance" => "",
+                                        u => u,
+                                    }
+                                ),
+                            );
+                        }
                         if next != previous {
                             self.preview(doc, || {
                                 let mut project = doc.project.clone();
@@ -1858,31 +2060,51 @@ fn sampler_markers(mut markers: [f64; 4], index: usize, next: f64, looping: bool
     markers
 }
 
-fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
+fn compare_legend(p: &egui::Painter, rect: Rect) {
+    let anchor = rect.right_top() + vec2(-62., 7.);
+    for (dx, label, ink) in [(0., "Voor", MUTED), (32., "Na", NEON)] {
+        let at = anchor + vec2(dx, 0.);
+        p.text(
+            at,
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(9.),
+            ink,
+        );
+    }
+}
+
+fn paint_before(p: &egui::Painter, points: &[Pos2]) {
+    p.add(egui::Shape::dashed_line(
+        points,
+        Stroke::new(1.25, MUTED),
+        4.,
+        3.,
+    ));
+}
+
+fn delta_at_cursor(ui: &Ui, text: String) {
+    if let Some(p) = ui.ctx().pointer_interact_pos() {
+        let text = text.replace('.', ",");
+        let g = ui
+            .painter()
+            .layout_no_wrap(text, FontId::proportional(11.), BONE);
+        let r = Rect::from_min_size(p + vec2(12., -28.), g.size() + vec2(10., 6.));
+        let p = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            Id::unique("rack_delta"),
+        ));
+        p.rect(r, 4., OBSIDIAN, Stroke::new(1., LINE), StrokeKind::Inside);
+        p.galley(r.min + vec2(5., 3.), g, BONE);
+    }
+}
+
+fn dynamics_display(ui: &mut Ui, d: &Device, before: Option<&Device>, gr_db: Option<f32>) {
     let area = display(ui, 101.);
     let plot = Rect::from_min_max(area.min + vec2(25., 9.), area.max - vec2(67., 19.));
     let painter = ui.painter_at(area);
     let x = |db: f64| plot.left() + (plot.width() * ((db + 60.) / 72.) as f32);
     let y = |db: f64| plot.bottom() - (plot.height() * ((db + 60.) / 72.) as f32);
-    let compressor = d.kind == "compressor";
-    let threshold = param_value(
-        d,
-        if compressor {
-            "threshold_db"
-        } else {
-            "ceiling_db"
-        },
-    );
-    let (ratio, knee, mix, makeup) = if compressor {
-        (
-            param_value(d, "ratio"),
-            param_value(d, "knee_db"),
-            param_value(d, "mix"),
-            param_value(d, "makeup_db"),
-        )
-    } else {
-        (f64::INFINITY, 0., 1., 0.)
-    };
     for db in [-60., -30., 0.] {
         painter.hline(plot.x_range(), y(db), Stroke::new(1., SOFT_LINE));
         painter.vline(x(db), plot.y_range(), Stroke::new(1., SOFT_LINE));
@@ -1898,35 +2120,62 @@ fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
         [plot.left_bottom(), plot.right_top()],
         Stroke::new(1., LINE),
     );
+    let transfer = |d: &Device| {
+        let compressor = d.kind == "compressor";
+        let threshold = param_value(
+            d,
+            if compressor {
+                "threshold_db"
+            } else {
+                "ceiling_db"
+            },
+        );
+        let (ratio, knee, mix, makeup) = if compressor {
+            (
+                param_value(d, "ratio"),
+                param_value(d, "knee_db"),
+                param_value(d, "mix"),
+                param_value(d, "makeup_db"),
+            )
+        } else {
+            (f64::INFINITY, 0., 1., 0.)
+        };
+        let points = (0..=144)
+            .map(|i| {
+                let input = -60. + i as f64 * 0.5;
+                let over = input - threshold;
+                let excess = if knee > 0. && over.abs() < knee * 0.5 {
+                    (over + knee * 0.5).powi(2) / (2. * knee)
+                } else {
+                    over.max(0.)
+                };
+                let wet = 10_f64.powf((excess * (ratio.recip() - 1.) + makeup) / 20.);
+                let out = input + 20. * (1. - mix + mix * wet).log10();
+                pos2(
+                    x(input),
+                    y(if d.bypass {
+                        input
+                    } else {
+                        out.clamp(-60., 12.)
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        (threshold, points)
+    };
+    let (threshold, points) = transfer(d);
+    if let Some(reference) = before {
+        paint_before(&painter, &transfer(reference).1);
+        compare_legend(&painter, area);
+    }
     painter.vline(
         x(threshold),
         plot.y_range(),
-        Stroke::new(1., SAFFRON.gamma_multiply(0.40)),
+        Stroke::new(1., MUTED.gamma_multiply(0.35)),
     );
-    let points = (0..=144)
-        .map(|i| {
-            let input = -60. + i as f64 * 0.5;
-            let over = input - threshold;
-            let excess = if knee > 0. && over.abs() < knee * 0.5 {
-                (over + knee * 0.5).powi(2) / (2. * knee)
-            } else {
-                over.max(0.)
-            };
-            let wet = 10_f64.powf((excess * (ratio.recip() - 1.) + makeup) / 20.);
-            let out = input + 20. * (1. - mix + mix * wet).log10();
-            pos2(
-                x(input),
-                y(if d.bypass {
-                    input
-                } else {
-                    out.clamp(-60., 12.)
-                }),
-            )
-        })
-        .collect();
     painter.add(egui::Shape::line(
         points,
-        Stroke::new(1.7, if d.bypass { FAINT } else { GOLD }),
+        Stroke::new(1.7, if d.bypass { FAINT } else { NEON }),
     ));
     painter.text(
         pos2(plot.left(), area.bottom() - 4.),
@@ -1953,7 +2202,7 @@ fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
             painter.rect_filled(
                 Rect::from_min_size(meter.min, vec2(meter.width(), height)),
                 2.,
-                GOLD,
+                NEON_BRIGHT,
             );
         }
     }
@@ -1970,7 +2219,7 @@ fn dynamics_display(ui: &mut Ui, d: &Device, gr_db: Option<f32>) {
     painter.text(
         pos2(meter.center().x, area.bottom() - 4.),
         Align2::CENTER_BOTTOM,
-        "GR",
+        "Demping",
         FontId::proportional(9.),
         MUTED,
     );
@@ -1992,21 +2241,21 @@ fn knob_menu(r: egui::Response, p: &Param, help: &str, lane: &mut bool, next: &m
     });
 }
 
-fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
+fn card(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) -> Response {
+    let face = Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0_f32, LINE))
         .corner_radius(7)
-        .inner_margin(egui::Margin::symmetric(9, 5))
-        .show(ui, |ui| {
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 3.;
-                contents(ui)
-            })
-            .inner
+        .inner_margin(egui::Margin::symmetric(9, 5));
+    brushed_frame(ui, face, 0.5, false, |ui| {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 3.;
+            contents(ui)
         })
         .inner
+    })
+    .response
 }
 
 pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
@@ -2017,13 +2266,44 @@ pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
     {
         return (*label).into();
     }
+    if kind == "kit" {
+        return match choice {
+            "midwest_emo" => "Droge band",
+            "imagine_lovers" => "Brede zaal",
+            "naruto_taiko" => "Lage trommen",
+            "indian_sacred" => "Vel en kruik",
+            "neural_ritual" => "Levende vellen",
+            "psy_shpongle" => "Glas en metaal",
+            _ => choice,
+        }
+        .into();
+    }
+    if kind == "symbiosis" {
+        return match choice {
+            "predator" => "Jager",
+            "mutual" => "Meezinger",
+            "parasite" => "Meelifter",
+            _ => choice,
+        }
+        .into();
+    }
+    if kind == "erosion" {
+        return match choice {
+            "rust" => "Roest",
+            "frost" => "Vorst",
+            "wind" => "Wind",
+            "moss" => "Mos",
+            _ => choice,
+        }
+        .into();
+    }
     if kind == "kala" {
         let word = match choice {
-            "cycle" => "Ronde",
+            "cycle" => "Kringloop",
             "weave" => "Vlechtwerk",
-            "drop" => "Vallende stenen",
+            "drop" => "Stuiterstenen",
             "swarm" => "Zwerm",
-            "mycelium" => "Vertakkingen",
+            "mycelium" => "Wortelnet",
             "skin" => "Vel",
             "wood" => "Hout",
             "bronze" => "Brons",
@@ -2040,13 +2320,13 @@ pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
 }
 
 pub(super) fn pretty(text: &str) -> String {
+    if let Some(r) = info_view::glass::reading(text) {
+        return r.name.to_owned();
+    }
     match text {
-        "tanpura" => return "Grondtoon".into(),
         "bansuri" => return crate::display_nl::BAMBOEFLUIT.into(),
         "shakuhachi" => return "Donkere fluit".into(),
-        "neural_amp" => return "Versterker".into(),
         "enhancer" => return "Klankverrijking".into(),
-        "e8" => return "Boventoonveld".into(),
         "sa_pa" => return "Kwint".into(),
         "sa_ma" => return "Kwart".into(),
         "sa_ni" => return "Septiem".into(),
@@ -2099,7 +2379,8 @@ fn display_value(param: &Param, value: f64) -> String {
         value.as_str()
     };
     match param.unit {
-        "fraction" | "ratio" | "balance" | "voices" | "group" => value.into(),
+        "fraction" | "ratio" | "balance" | "voices" | "group" | "bands" | "root ID" | "warp"
+        | "tone" | "Q" | "" => value.into(),
         "semitones" => format!("{value} st"),
         "octaves" => format!("{value} oct"),
         "beats" => format!("{value} tel"),

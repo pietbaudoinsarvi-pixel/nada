@@ -1,5 +1,14 @@
 use std::borrow::Cow;
 
+pub(crate) const KRUISKLANK: &str = "Kruisklank";
+pub(crate) const HERINNERING: &str = "Herinnering";
+pub(crate) const VERWERING: &str = "Verwering";
+pub(crate) const SPIEGELBEELD: &str = "Spiegelbeeld";
+pub(crate) const ZWAARTEKRACHT: &str = "Zwaartekracht";
+pub(crate) const SAMENLEVEN: &str = "Samenleven";
+pub(crate) const HOUTEN_KAM: &str = "Houten kam";
+pub(crate) const STERRENKAART: &str = "Sterrenkaart";
+pub(crate) const VERSTERKER: &str = "Versterker";
 pub(crate) const BAMBOEFLUIT: &str = "Bamboefluit";
 pub(crate) const FLUITTYPES: [(&str, &str); 2] = [("bansuri", "Open"), ("shakuhachi", "Donker")];
 
@@ -67,6 +76,7 @@ pub(crate) fn track_words_nl(text: &str) -> Cow<'_, str> {
             "tanpura" | "Tanpura" => "grondtoon",
             "tabla" | "Tabla" => "handtrom",
             "sitar" | "Sitar" => "rinkelende snaren",
+            "Chimera" | "chimera" => KRUISKLANK,
             _ => {
                 offset += part.len();
                 continue;
@@ -94,7 +104,7 @@ pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static st
         Some("bansuri") => "Fluit",
         Some("guitar") => "Gitaar",
         Some("tanpura") => "4 snaren",
-        Some("chimera") => "Chimera",
+        Some("chimera") => KRUISKLANK,
         Some("kala") => "Levend ritme",
         Some("kit" | "drums") => "Slagwerk",
         Some("synth") => "Synth",
@@ -121,6 +131,21 @@ pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
         ("bansuri", "meend_ms") => Some("Glijtijd"),
         ("bansuri", "vibrato_depth") => Some("Vibratodiepte"),
         ("bansuri", "warmth") => Some("Warmte"),
+        ("chimera", "faces") => Some("Spreekmond"),
+        ("chimera", "attack_graft") => Some("Geleende aanslag"),
+        ("kit", "neural_morph") => Some("Klank-evolutie"),
+        ("neural_amp", "feedback") => Some("Meeklinken"),
+        ("e8", "drift") => Some("Sterrenreis"),
+        ("memory", "span_ms") => Some("Geheugenduur"),
+        ("memory", "vividness") => Some("Helder spoor"),
+        ("erosion", "exposure") => Some("Blootstelling"),
+        ("erosion", "heal") => Some("Herstel"),
+        ("mirror", "sensitivity") => Some("Gevoeligheid"),
+        ("mirror", "glide") => Some("Glijden"),
+        ("gravity", "orbit") => Some("Omloop"),
+        ("gravity", "doppler") => Some("Toonbuiging"),
+        ("symbiosis", "appetite") => Some("Honger"),
+        ("symbiosis", "metabolism") => Some("Leefritme"),
         ("chimera", "morph_x") => Some("Klankkleur links/rechts"),
         ("chimera", "morph_y") => Some("Klankkleur hoog/laag"),
         ("chimera", "body_warp") => Some("Boventonen"),
@@ -249,7 +274,7 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("bansuri", "chiff") => "Voegt een zacht luchtstootje toe aan het begin van de toon.",
         ("bansuri", "overblow") => "Laat sterk aangeblazen tonen hoger en helderder meeklinken.",
         ("guitar", "style") => {
-            "Karakter van de gitaar: open Midwest Emo chime, agressieve Emo Drive bite, Shamisen of warme bas."
+            "Kies een open, rinkelende gitaar, een ruige aanslag, strakke snaren of een warme bas."
         }
         ("guitar", "voicing") => {
             "Laat elke noot uitwaaieren in een open akkoord of dicht op elkaar liggende tonen."
@@ -258,7 +283,9 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
             "Snelheid waarmee het plectrum fysiek over de snaren raakt (afwisselend neer- en opslag)."
         }
         ("guitar", "grit") => "Draai verder voor een ruigere klank bij elke aanslag.",
-        ("guitar", "twang") => "Heldere single-coil snijkracht en plectrum-attack.",
+        ("guitar", "twang") => {
+            "Geeft het plectrum een scherper randje zodat de aanslag door de band heen klinkt."
+        }
         ("guitar", "ring") => "Laat de open snaren zacht meeklinken.",
         ("bansuri", "style") => "Kies een warme open fluit of een donkere fluit met meer ademruis.",
         ("bansuri", "breath") => "Hoeveel houtige ademlucht door de fluittoon heen ruist.",
@@ -271,14 +298,25 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
         ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
         ("tanpura", "warmth") => "Breng de lage gloed van de klankkast naar voren.",
-        ("chimera", "morph_x") => {
-            "Beweegt het timbre horizontaal tussen de 4 spectrale DNA-hoeken (A/C ↔ B/D)."
+        ("kit", "neural_morph") => {
+            "Laat iedere slag een beetje van de vorige meenemen. Zo verandert ook een vaste slagzin."
         }
+        ("chimera", "faces") => {
+            "Kies hoe duidelijk de mond van de ene stem door het hout van de andere klinkt."
+        }
+        ("chimera", "attack_graft") => {
+            "Leen de aanslag van één hoek en laat je mengklank daarna uitklinken."
+        }
+        ("neural_amp", "feedback") => {
+            "Laat de luidspreker de snaar opnieuw aanstoten terwijl je haar laat zingen."
+        }
+        ("e8", "drift") => "Laat een aangehouden toon langs naburige boventonen dwalen.",
+        ("chimera", "morph_x") => "Schuif naar rechts om de twee rechterklanken sterker te horen.",
         ("chimera", "morph_y") => {
-            "Beweegt het timbre verticaal tussen de boven- en onderhoeken (A/B ↔ C/D)."
+            "Schuif naar de bovenste of onderste klanken en hoor welke naar voren komen."
         }
         ("chimera", "body_warp") => {
-            "Buigt boventonen uit de harmonische reeks: negatief = gong, positief = glazen bel."
+            "Draai naar links voor een gong of naar rechts voor het rinkelen van glas."
         }
         ("chimera", "orbit_depth") => {
             "Hoe ver het klankpunt zelfstandig ronddwaalt over de vier hoeken."
@@ -286,7 +324,7 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("chimera", "mutate") => {
             "Laat elke boventoon subtiel eigen leven leiden zodat geen twee noten identiek klinken."
         }
-        ("chimera", "breath") => "Mengt gefilterde adem en organische ruis door de hybride klank.",
+        ("chimera", "breath") => "Meng ademlucht door de klank, alsof iemand hem aanblaast.",
         ("kala", "law") => {
             "Kies een ronde of verweven ritme, stuiterende stenen, een zwerm of een vertakkend netwerk."
         }
@@ -301,50 +339,46 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
             "Laat elke aanslag organisch verschuiven in timing, plek en materiaal."
         }
         ("neural_amp", "morph") => {
-            "Vloeit traploos tussen amp-model A en amp-model B in de neurale keten."
+            "Meng de twee versterkers tot de snaar precies genoeg rand krijgt."
         }
         ("neural_amp", "input_db") => {
-            "Duwt het signaal harder de amp in voor meer bijt en compressie."
+            "Laat de snaren harder tegen de versterker duwen voor een ruiger randje."
         }
         ("neural_amp", "mutate") => {
             "Buigt het virtuele versterkercircuit voor gebroken, levende randjes."
         }
         ("neural_amp", "cabinet") => {
-            "Speakerkast: van Open 1x12 / Vintage 4x12 tot Cathedral Horn en Glass Resonator."
+            "Kies waar de klank uit komt, van een open kast tot een holle hoorn."
         }
         ("memory", "forgetting") => {
             "Laat herhaalde frasen wegzakken in warme mist, terwijl nieuwe noten helder oplichten."
         }
         ("memory", "drift_cents") => "Laat herinneringen langzaam in toonhoogte wegdrijven.",
         ("erosion", "material") => {
-            "Verwering: rust (knetter), frost (kristal), wind (hol) of moss (zacht organisch)."
+            "Roest knettert, vorst laat stilte glinsteren, wind holt uit en mos verzacht."
         }
         ("erosion", "age") => "Hoeveel verwering het geluid standaard meedraagt.",
         ("mirror", "antimatter") => {
-            "Voegt een frequentieverschoven schaduw toe die voorspelbare grondtonen wegtrekt."
+            "Legt een verschoven schaduw tegen de toon. Aangehouden noten worden holler."
         }
-        ("mirror", "fold_ms") => {
-            "Lengte van de achteruit-gevouwen palindroom-reflecties bij elke aanslag."
-        }
-        ("gravity", "mass") => {
-            "Hoe sterk diepe bas de zes frequentiebanden in omloopbanen slingeren laat."
-        }
+        ("mirror", "fold_ms") => "Bepaalt hoe ver je elke aanslag achterstevoren hoort terugkomen.",
+        ("gravity", "mass") => "Bepaalt hoe ver de bas de zes klanklagen uit hun baan trekt.",
         ("symbiosis", "bond") => {
-            "Ecologische band met partner-spoor: predator (jaagt), mutual (resoneert) of parasite (voedt zich)."
+            "Kies hoe beide sporen elkaar volgen. De jager wijkt uit, de meezinger trilt mee, de meelifter pakt elke inzet."
         }
         ("reverb", "shimmer") => "Mengt een octaaf-hoge glinsterende laag in de nagalmstaart.",
         ("reverb", "decay_s") => "Hoe lang de ruimte doorklinkt.",
-        ("filter", "cutoff_hz") => {
-            "Opent of sluit de helderheid · ideaal voor automatische opbouw-sweeps."
-        }
+        ("filter", "cutoff_hz") => "Draai de klank langzaam open naar het refrein.",
         ("compressor", "threshold_db") => {
-            "Vanaf welk niveau pieken worden opgevangen (of weggedrukt door sidechain)."
+            "Bepaalt hoe hard een piek mag worden voordat hij zachter wordt."
         }
-        ("saturation", "drive_db") => "Warme tape/tube verzadiging of agressieve wavefold.",
-        ("modulation", "mode") => "Chorus, flanger, phaser, ring_mod of buitenaardse freq_shift.",
-        ("width", "width") => {
-            "Stereobreedte (0 = mono, >1 = extra wijd) met strakke mono-bas eronder."
+        ("saturation", "drive_db") => {
+            "Laat harde aanslagen korrelig worden, van een zachte rand tot een scherpe breuk."
         }
+        ("modulation", "mode") => {
+            "Kies hoe de toon beweegt, van zacht wiegen tot metaalachtig rinkelen."
+        }
+        ("width", "width") => "Schuif de hoge klanken uit elkaar. De bas blijft in het midden.",
         ("compressor", "attack_ms") => "Bepaalt hoe snel de compressor een piek opvangt.",
         ("compressor" | "limiter", "release_ms") => {
             "Bepaalt hoe snel het niveau na een piek terugkomt."

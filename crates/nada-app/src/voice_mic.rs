@@ -790,7 +790,7 @@ impl Studio {
             }
             VoiceTarget::SongkitsVoiceDna => {
                 self.songkits.own_sound_dna = Some(name);
-                "Je stem klinkt mee als Chimera-laag."
+                "Je stem klinkt mee als laag in Kruisklank."
             }
             VoiceTarget::PaintCanvas => {
                 self.paint_sound(&doc, &name);

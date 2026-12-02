@@ -506,6 +506,36 @@ impl E8 {
         self.visual_mix = 0.0;
     }
 
+    /// Resonating band energy, amplitude-weighted circular coherence, followed by
+    /// the current pole pair and twelve spatial samples of the complete Turing field.
+    pub(crate) fn geometry(&self, out: &mut [f32; 16]) {
+        let (mut total, mut re, mut im) = (0.0_f32, 0.0, 0.0);
+        for b in &self.bands {
+            total += b.slow;
+            let (s, c) = b.theta.sin_cos();
+            re += b.slow * c;
+            im += b.slow * s;
+        }
+        out[0] = self
+            .bands
+            .iter()
+            .map(|b| b.slow * b.gain)
+            .fold(0.0, f32::max);
+        out[1] = if total > 1e-8 {
+            re.hypot(im) / total
+        } else {
+            0.0
+        };
+        if let Some([a, b]) = self.roots {
+            out[2] = f32::from(a.id.get()) / 239.0;
+            out[3] = f32::from(b.id.get()) / 239.0;
+        }
+        for (i, level) in out[4..].iter_mut().enumerate() {
+            let cells = &self.field.cells[i * 32 / 12..(i + 1) * 32 / 12];
+            *level = cells.iter().map(|c| c[1]).sum::<f32>() / cells.len() as f32;
+        }
+    }
+
     pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
         if self.visual_mix <= 0.0 || !self.bands.iter().any(|band| band.slow > 1e-5) {
             return false;

@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, UnsafeCell},
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*},
     },
 };
 
@@ -13,6 +13,80 @@ pub const AUDIBLE_E8: u32 = 1;
 pub const AUDIBLE_BRIDGE: u32 = 2;
 pub const VISUAL_RUNNING: u32 = 4;
 
+/// Layout of the family-specific geometry in a single watched device.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeFamily {
+    Other,
+    Memory,
+    Gravity,
+    Erosion,
+    Mirror,
+    Symbiosis,
+    Bridge,
+    E8,
+    Chimera,
+    Tanpura,
+    Kit,
+    Kala,
+    Eq,
+    Compressor,
+    NeuralAmp,
+}
+
+/// A full address includes the deck generation. Zero is reserved for an unarmed probe.
+pub fn probe_tag(generation: u32, owner: super::ProbeOwner, fx_index: Option<usize>) -> u64 {
+    use super::ProbeOwner::*;
+    let (kind, index) = match owner {
+        Track(i) => (1, i),
+        Return(i) => (2, i),
+        Master => (3, 0),
+    };
+    let slot = fx_index.map_or(0, |i| i.saturating_add(1));
+    if index > 0xffff || slot > 0x3fff {
+        return 0;
+    }
+    (u64::from(generation) << 32) | (kind << 30) | ((index as u64) << 14) | slot as u64
+}
+
+pub(crate) fn decode_probe(tag: u64) -> Option<(super::ProbeOwner, Option<usize>)> {
+    use super::ProbeOwner::*;
+    let index = ((tag >> 14) & 0xffff) as usize;
+    let owner = match (tag >> 30) & 3 {
+        1 => Track(index),
+        2 => Return(index),
+        3 => Master,
+        _ => return None,
+    };
+    Some((owner, ((tag & 0x3fff) as usize).checked_sub(1)))
+}
+
+pub const PROBE_SIGNAL: u8 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct CausalProbe {
+    pub tag: u64,
+    /// Oldest hop first. Stereo RMS before/after, then first-difference RMS divided by signal RMS.
+    pub trace: [[f32; 4]; 16],
+    /// Family geometry in 0..=1; omitted lanes are zero.
+    /// Memory: novelty, haze, bright, span crossfade. Gravity: six XY pairs (±1.6), bass.
+    /// Erosion: wear, frost gate. Mirror: fold count / 4 and four cycle phases.
+    /// Symbiosis: prey and predator / 2. Bridge: wedge, damage and both body energies.
+    /// E8: resonance, phase coherence, both root IDs / 239 and twelve field cells
+    /// averaged over spatial bins (all 32 raw cells are available in VisualTelemetry.v).
+    /// Chimera: sounding XY. Tanpura: cycle, string / 3, breath phase, bridge bloom.
+    /// Kit: six bipolar reservoir cells mapped to 0..=1, normalized last piece index.
+    /// Kala: six node glows, cycle phase and downbeat flash.
+    pub state: [f32; 16],
+    pub wet: f32,
+    pub gr_db: f32,
+    pub ear_phase: f32,
+    pub family: u8,
+    pub flags: u8,
+}
+const _: () = assert!(size_of::<CausalProbe>() == 344);
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VisualTelemetry {
@@ -20,7 +94,11 @@ pub struct VisualTelemetry {
     pub frame: u64,
     pub watch_generation: u64,
     pub release_frame: u64,
+    /// Address responsible for the two bridge energies and felt/damage lanes.
+    pub bridge_tag: u64,
     pub flags: u32,
+    pub probe: CausalProbe,
+    pub current_tide: f32,
     /// Oldest to newest. Each entry is one 256-frame stereo master RMS.
     pub rms_history: [f32; 64],
     /// RMS energy, L-minus-R phase in radians, and magnitude coherence.
@@ -43,7 +121,10 @@ impl Default for VisualTelemetry {
             frame: 0,
             watch_generation: 0,
             release_frame: u64::MAX,
+            bridge_tag: 0,
             flags: 0,
+            probe: CausalProbe::default(),
+            current_tide: 0.0,
             rms_history: [0.0; 64],
             master: [[0.0; 3]; 16],
             slow: [0.0; 16],
@@ -63,6 +144,8 @@ struct Triple {
     slots: [UnsafeCell<VisualTelemetry>; 3],
     middle: AtomicU8,
     watch: AtomicU64,
+    probe_watch: AtomicU64,
+    spectrum_on: AtomicBool,
 }
 
 // SAFETY: the endpoints are private, non-cloneable, and not shared by reference
@@ -88,6 +171,14 @@ impl VisualReader {
         self.shared.watch.store(tag, Release);
     }
 
+    pub(super) fn watch_probe(&self, tag: u64) {
+        self.shared.probe_watch.store(tag, Release);
+    }
+
+    pub(super) fn spectrum_on(&self, on: bool) {
+        self.shared.spectrum_on.store(on, Release);
+    }
+
     pub(super) fn watched_slot(&self) -> u32 {
         self.shared.watch.load(Relaxed) as u32
     }
@@ -97,6 +188,9 @@ pub(super) struct VisualWriter {
     shared: Arc<Triple>,
     back: u8,
     spectrum: MasterBands,
+    measured: [[f32; 3]; 16],
+    probe: CausalProbe,
+    trace: [[f32; 4]; 16],
     frame: u64,
     rms: [f32; 64],
     sum_sq: f32,
@@ -111,6 +205,8 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
         slots: std::array::from_fn(|_| UnsafeCell::new(VisualTelemetry::default())),
         middle: AtomicU8::new(1),
         watch: AtomicU64::new(watch_tag(1, 0)),
+        probe_watch: AtomicU64::new(0),
+        spectrum_on: AtomicBool::new(true),
     });
     (
         VisualReader {
@@ -121,6 +217,9 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
             shared,
             back: 2,
             spectrum: MasterBands::new(),
+            measured: [[0.0; 3]; 16],
+            probe: CausalProbe::default(),
+            trace: [[0.0; 4]; 16],
             frame: 0,
             rms: [0.0; 64],
             sum_sq: 0.0,
@@ -129,6 +228,15 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
 }
 
 impl VisualWriter {
+    pub(super) fn arm(&self, engine: &mut Engine, generation: u32) {
+        let tag = self.shared.probe_watch.load(Acquire);
+        engine.arm_probe(if (tag >> 32) as u32 == generation {
+            tag
+        } else {
+            0
+        });
+    }
+
     fn publish(&mut self, value: VisualTelemetry) {
         // SAFETY: this slot belongs exclusively to the writer until this swap.
         unsafe { *self.shared.slots[self.back as usize].get() = value };
@@ -143,6 +251,10 @@ impl VisualWriter {
         self.rms.fill(0.0);
         self.sum_sq = 0.0;
         self.spectrum.clear();
+        self.measured = [[0.0; 3]; 16];
+        self.trace.fill([0.0; 4]);
+        self.probe.flags = 0;
+        self.probe.ear_phase = 0.0;
     }
 
     #[inline]
@@ -152,7 +264,7 @@ impl VisualWriter {
         self.frame += 1;
     }
 
-    pub(super) fn publish_if_due(&mut self, engine: &Engine, generation: u32, running: bool) {
+    pub(super) fn publish_if_due(&mut self, engine: &mut Engine, generation: u32, running: bool) {
         if self.until_publish() != VISUAL_HOP {
             return;
         }
@@ -164,12 +276,20 @@ impl VisualWriter {
         } else {
             0
         };
+        if !self.shared.spectrum_on.load(Acquire) {
+            self.measured = [[0.0; 3]; 16];
+        } else if (self.frame / VISUAL_HOP as u64).is_multiple_of(3) {
+            self.measured = self.spectrum.measure(self.frame as usize % WINDOW);
+        }
+        engine.sample_probe(&mut self.probe, &mut self.trace, self.rms[63] > 1e-6);
         let mut snapshot = VisualTelemetry {
             frame: self.frame,
             watch_generation: watch_tag(generation, slot),
             flags: if running { VISUAL_RUNNING } else { 0 },
             rms_history: self.rms,
-            master: self.spectrum.measure(self.frame as usize % WINDOW),
+            master: self.measured,
+            probe: self.probe,
+            current_tide: engine.current_tide(),
             ..VisualTelemetry::default()
         };
         engine.fill_visual_telemetry(slot.checked_sub(1).map(|i| i as usize), &mut snapshot);
@@ -243,7 +363,7 @@ impl MasterBands {
         }
         std::array::from_fn(|i| {
             for (avg, now) in self.average[i].iter_mut().zip(bands[i]) {
-                *avg = crate::dsp::zap(*avg + 0.18 * (now - *avg));
+                *avg = crate::dsp::zap(*avg + (1.0 - 0.82 * 0.82 * 0.82) * (now - *avg));
             }
             let [l, r, re, im] = self.average[i];
             let energy = (l + r).sqrt();

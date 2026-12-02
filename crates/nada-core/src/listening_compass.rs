@@ -46,8 +46,111 @@ pub struct CompassHint {
     pub action: CompassAction,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListeningMoment {
+    Repetition,
+    Release,
+}
+
+impl ListeningMoment {
+    pub fn from_field(field: crate::field_warp::FieldTelemetry) -> Option<Self> {
+        if field.pause_depth > 0.65 {
+            Some(Self::Release)
+        } else if field.predictability > 0.72 {
+            Some(Self::Repetition)
+        } else {
+            None
+        }
+    }
+
+    /// Prefer a matching processor that is already sounding on this channel.
+    pub fn family(self, effects: &[Device]) -> (&'static str, &'static str) {
+        let options = match self {
+            Self::Repetition => [("memory", "Herinnering"), ("mirror", "Spiegelbeeld")],
+            Self::Release => [("erosion", "Vorst"), ("bridge", "Houten kam")],
+        };
+        options
+            .into_iter()
+            .find(|(kind, _)| effects.iter().any(|d| d.kind == *kind))
+            .unwrap_or(options[0])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhisperTarget {
+    Lens(&'static str),
+    Proef(CompassAction),
+}
+
+pub struct Whisper {
+    pub label: &'static str,
+    pub help: &'static str,
+    pub target: WhisperTarget,
+}
+
+/// Pick a single invitation for the channel and phrase the musician is hearing.
+pub fn contextual_whisper(
+    project: &Project,
+    track: &str,
+    note_clip: Option<usize>,
+    field: crate::field_warp::FieldTelemetry,
+) -> Option<Whisper> {
+    let source = project.tracks.get(track).filter(|t| !t.mute)?;
+    if let Some(moment) = ListeningMoment::from_field(field) {
+        let (family, label) = moment.family(&source.fx);
+        let help = match moment {
+            ListeningMoment::Repetition => "Je lus herhaalt zich. Beluister een andere uitklank.",
+            ListeningMoment::Release => "Hoor wat er in de stilte blijft hangen.",
+        };
+        return Some(Whisper {
+            label,
+            help,
+            target: WhisperTarget::Lens(family),
+        });
+    }
+    if let Some(Clip::Notes(line)) = note_clip.and_then(|i| source.clips.get(i))
+        && line.length_beats <= 16.
+        && line.notes.lines().take(2).count() >= 2
+    {
+        return Some(Whisper {
+            label: "Spiegel je lijn",
+            help: "Hoor je melodie terug als antwoord op de eerste zin.",
+            target: WhisperTarget::Lens("motif"),
+        });
+    }
+    if source
+        .instrument
+        .as_ref()
+        .is_some_and(|d| matches!(d.kind.as_str(), "bansuri" | "tanpura"))
+        && !project
+            .tuning
+            .as_deref()
+            .and_then(TuningSystem::from_slug)
+            .is_some_and(TuningSystem::is_pure)
+    {
+        return Some(Whisper {
+            label: "Reine klank",
+            help: "Hoor hoe de zweving in een aangehouden terts wegvalt.",
+            target: WhisperTarget::Lens("tuning"),
+        });
+    }
+    let mut audible = project
+        .tracks
+        .values()
+        .filter(|t| !t.mute && !t.clips.is_empty());
+    if audible.clone().take(2).count() == 2 && audible.all(|t| t.sends.is_empty()) {
+        return Some(Whisper {
+            label: "Eén kamer",
+            help: "Beluister de partijen samen in één houten kamer.",
+            target: WhisperTarget::Proef(CompassAction::PlaceInRoom),
+        });
+    }
+    None
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompassReport {
+    pub moment: Option<ListeningMoment>,
     pub hints: Vec<CompassHint>,
     pub headline_nl: String,
 }
@@ -66,6 +169,13 @@ fn project_span_beats(project: &Project) -> f64 {
 
 /// Inspect a project instantaneously and return up to 3 high-leverage musical suggestions.
 pub fn inspect_compass(project: &Project) -> CompassReport {
+    inspect_compass_with_field(project, crate::field_warp::FieldTelemetry::default())
+}
+
+pub fn inspect_compass_with_field(
+    project: &Project,
+    field: crate::field_warp::FieldTelemetry,
+) -> CompassReport {
     let active_tracks: Vec<(&String, &Track, TrackMixRole)> = project
         .order
         .iter()
@@ -80,6 +190,7 @@ pub fn inspect_compass(project: &Project) -> CompassReport {
 
     if active_tracks.is_empty() {
         return CompassReport {
+            moment: None,
             hints: Vec::new(),
             headline_nl: "Voeg eerst een eerste klank of melodie toe; het kompas luistert mee."
                 .into(),
@@ -190,7 +301,11 @@ pub fn inspect_compass(project: &Project) -> CompassReport {
         )
     };
 
-    CompassReport { hints, headline_nl }
+    CompassReport {
+        hints,
+        headline_nl,
+        moment: ListeningMoment::from_field(field),
+    }
 }
 
 /// Apply one `CompassAction` deterministically to `project`, ready for `PROEF`.
@@ -308,6 +423,49 @@ mod tests {
         );
         p.order = vec!["bamboefluit".into()];
         p
+    }
+
+    #[test]
+    fn listening_moment_prefers_an_installed_effect_and_the_release_after_repetition() {
+        let mut project = starter_flute_loop();
+        let track = project.tracks.get_mut("bamboefluit").unwrap();
+        for kind in ["bridge", "mirror"] {
+            track.fx.push(Device {
+                kind: kind.into(),
+                ..Default::default()
+            });
+        }
+        let mut field = crate::field_warp::FieldTelemetry {
+            predictability: 0.73,
+            ..Default::default()
+        };
+        assert_eq!(
+            inspect_compass_with_field(&project, field).moment,
+            Some(ListeningMoment::Repetition)
+        );
+        assert_eq!(
+            contextual_whisper(&project, "bamboefluit", Some(0), field)
+                .unwrap()
+                .target,
+            WhisperTarget::Lens("mirror")
+        );
+        field.pause_depth = 0.66;
+        assert_eq!(
+            contextual_whisper(&project, "bamboefluit", Some(0), field)
+                .unwrap()
+                .target,
+            WhisperTarget::Lens("bridge")
+        );
+        field.predictability = 0.72;
+        field.pause_depth = 0.65;
+        assert_eq!(
+            contextual_whisper(&project, "bamboefluit", Some(0), field)
+                .unwrap()
+                .target,
+            WhisperTarget::Lens("motif")
+        );
+        project.tracks.get_mut("bamboefluit").unwrap().mute = true;
+        assert!(contextual_whisper(&project, "bamboefluit", Some(0), field).is_none());
     }
 
     #[test]

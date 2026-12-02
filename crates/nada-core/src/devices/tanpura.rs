@@ -256,6 +256,7 @@ pub struct AdharaShadjaEngine {
     next_pluck_idx: usize,
     next_jitter_s: f32,
     breath_phase: f32,
+    throat_bloom: f32,
     rng: u32,
     // Tumba gourd formants & silk roll-off.
     tumba_helmholtz: SvfMono,
@@ -275,6 +276,16 @@ impl Default for AdharaShadjaEngine {
 }
 
 impl AdharaShadjaEngine {
+    /// Cycle progress, last plucked string, breath phase, high bridge resonance.
+    pub(crate) fn geometry(&self, params: &TanpuraParams) -> [f32; 4] {
+        [
+            self.cycle_pos_s / params.cycle_s.clamp(2.8, 10.0),
+            ((self.next_pluck_idx + STRINGS - 1) % STRINGS) as f32 / (STRINGS - 1) as f32,
+            self.breath_phase,
+            self.throat_bloom,
+        ]
+    }
+
     pub fn new() -> Self {
         let ratios = TanpuraTuning::SaPa.ratios();
         Self {
@@ -291,6 +302,7 @@ impl AdharaShadjaEngine {
             next_pluck_idx: 0,
             next_jitter_s: 0.0,
             breath_phase: 0.0,
+            throat_bloom: 0.0,
             rng: 0x5A04_1081,
             tumba_helmholtz: SvfMono::default(),
             tumba_chest: SvfMono::default(),
@@ -323,6 +335,7 @@ impl AdharaShadjaEngine {
         self.next_pluck_idx = 0;
         self.next_jitter_s = 0.0;
         self.breath_phase = 0.0;
+        self.throat_bloom = 0.0;
         for s in &mut self.strings {
             s.clear();
         }
@@ -515,6 +528,7 @@ impl AdharaShadjaEngine {
         let (_, body_low, _) = self.tumba_helmholtz.process(mono, 115.0, 1.35);
         let (_, body_mid, _) = self.tumba_chest.process(mono, 340.0, 1.15);
         let (_, throat, _) = self.jawari_throat.process(mono, 1350.0, 1.05);
+        self.throat_bloom = throat.abs() * self.gate_env;
         let shaped = mono
             + body_low * (0.28 + 0.42 * warmth)
             + body_mid * (0.16 + 0.22 * warmth)

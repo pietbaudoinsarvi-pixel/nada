@@ -252,7 +252,7 @@ impl Studio {
 
         self.voice_mic_button(
             ui, crate::voice_mic::VoiceTarget::SongkitsVoiceDna, "Eigen stem-DNA", "Eigen stem-DNA",
-            "Neem je stem op. Chimera weeft haar klank door je stuk en neemt haar mee in de combinatie.",
+            "Neem je stem op. Kruisklank weeft haar klank door je stuk en neemt haar mee in de combinatie.",
         );
 
         if let Some(name) = self.audition.guide_card() {

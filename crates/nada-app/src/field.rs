@@ -92,6 +92,19 @@ mod tests {
     }
 
     #[test]
+    fn link_pulse_needs_a_sounding_recipient_and_freezes_without_audio() {
+        let mut pulse = LinkPulse::default();
+        assert_eq!(pulse.sample(0., [0.2, 0.], true, false), None);
+        assert_eq!(pulse.sample(0.1, [0., 0.1], true, false), None);
+        assert_eq!(pulse.sample(0.2, [0.2, 0.1], true, false), Some(0.));
+        let phase = pulse.sample(0.3, [0.15, 0.09], true, false);
+        assert!(phase.is_some_and(|p| p > 0. && p < 1.));
+        assert_eq!(pulse.sample(0.4, [0.; 2], true, false), phase);
+        assert_eq!(pulse.sample(0.5, [0.; 2], false, false), phase);
+        assert_eq!(pulse.sample(0.6, [0.01, 0.2], true, true), Some(1.));
+    }
+
+    #[test]
     fn live_slider_leaves_odd_warp_bars_untouched_on_passive_render() {
         assert_eq!(
             warp_bars_frame(&egui::Context::default(), vec![]),
@@ -169,22 +182,55 @@ mod tests {
     }
 }
 
+/// Onsets come from the donor's unsmoothed RMS meter. Travel follows audible
+/// transport beats while the receiving track is sounding, including during loops.
+#[derive(Default)]
+struct LinkPulse {
+    from: String,
+    to: String,
+    last_beat: Option<f64>,
+    levels: [f32; 2],
+    phase: Option<f32>,
+    reverse: bool,
+}
+
+impl LinkPulse {
+    fn sample(&mut self, beat: f64, levels: [f32; 2], running: bool, both: bool) -> Option<f32> {
+        if !running {
+            self.last_beat = None;
+            self.levels = [0.; 2];
+            return self.phase.map(|p| if self.reverse { 1. - p } else { p });
+        }
+        let delta = self.last_beat.replace(beat).map_or(0., |prev| beat - prev);
+        if !(0. ..=1.).contains(&delta) {
+            self.phase = None;
+            self.levels = [0.; 2];
+        }
+        let rises = [levels[0] - self.levels[0], levels[1] - self.levels[1]];
+        self.levels = levels;
+        let donor = usize::from(both && rises[1] > rises[0]);
+        if levels[1 - donor] > 0.0003 && rises[donor] > 0.0015_f32.max(levels[donor] * 0.28) {
+            self.reverse = donor == 1;
+            self.phase = Some(0.);
+        } else if let Some(phase) = self.phase
+            && levels[usize::from(!self.reverse)] > 0.0003
+        {
+            let next = phase + 2. * delta.clamp(0., 1.) as f32;
+            self.phase = (next <= 1.).then_some(next);
+        }
+        self.phase.map(|p| if self.reverse { 1. - p } else { p })
+    }
+}
+
 #[derive(Default)]
 pub struct FieldState {
+    pulses: Vec<LinkPulse>,
+    sounding_orbit: Option<(f64, f64, f64)>,
     pub link_mode: bool,
     pub selected_link: Option<usize>,
     pub drag_node: Option<String>,
     pub drag_link_from: Option<String>,
     pub mutate_salt: u64,
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    Color32::from_rgb(
-        (a.r() as f32 * (1.0 - t) + b.r() as f32 * t) as u8,
-        (a.g() as f32 * (1.0 - t) + b.g() as f32 * t) as u8,
-        (a.b() as f32 * (1.0 - t) + b.b() as f32 * t) as u8,
-    )
 }
 
 fn quad_bezier(a: Pos2, c: Pos2, b: Pos2, t: f32) -> Pos2 {
@@ -264,7 +310,7 @@ impl Studio {
                     let grav = held.map_or(doc.project.field_gravity, |(_, _, now)| now);
                     let gpct = (grav * 100.0).round() as u32;
                     let (gtext, gcol) = if gpct > 0 {
-                        (format!("Aantrekking {gpct}%"), CYAN)
+                        (format!("Aantrekking {gpct}%"), NEON_BRIGHT)
                     } else {
                         ("Aantrekking".into(), FAINT)
                     };
@@ -315,7 +361,7 @@ impl Studio {
                     // Autonomous Orbit toggle across tracks
                     let any_orbit = doc.project.tracks.values().any(|t| t.field_orbit > 0.01);
                     if action(ui, if any_orbit { "Omloop aan" } else { "Omloop" }, any_orbit)
-                        .on_hover_text("Let tracks drift on neural-attractor orbits so they organically meet, fuse and separate")
+                        .on_hover_text("Laat sporen om elkaar bewegen. Dicht bij elkaar delen ze meer klank.")
                         .clicked()
                     {
                         let mut p = doc.project.clone();
@@ -333,7 +379,7 @@ impl Studio {
                     if doc.project.order.len() >= 2
                         && doc.project.links.is_empty()
                         && ui
-                            .keycap(strong("Verweef", 11.5).color(GOLD))
+                            .keycap(strong("Verweef", 11.5).color(BONE))
                             .on_hover_text(
                                 "Verbind twee sporen en hoor hoe ze elkaars klank en ritme beïnvloeden terwijl ze om elkaar bewegen.",
                             )
@@ -368,7 +414,7 @@ impl Studio {
                     // One-click reversible Parallel Universe mutation (preserves notes & tracks)
                     if !doc.project.order.is_empty()
                         && ui
-                            .keycap(strong("Verander", 11.5).color(CYAN))
+                            .keycap(strong("Verander", 11.5).color(NEON_BRIGHT))
                             .on_hover_text(
                                 "Maak een variant van je stuk. Klankkleur, slagwerk en verbindingen veranderen. Je kunt in één stap terug.",
                             )
@@ -413,7 +459,7 @@ impl Studio {
                                 RichText::new("STILTE")
                                     .size(10.5)
                                     .strong()
-                                    .color(GOLD),
+                                    .color(BONE),
                             );
                         }
                         ui.label(
@@ -455,18 +501,18 @@ impl Studio {
             p.circle_stroke(
                 center,
                 max_r * frac,
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 24)),
+                Stroke::new(1.0, LINE.gamma_multiply(0.52)),
             );
         }
         p.hline(
             inner.x_range(),
             center.y,
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 28)),
+            Stroke::new(1.0, LINE.gamma_multiply(0.64)),
         );
         p.vline(
             center.x,
             inner.y_range(),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 132, 160, 28)),
+            Stroke::new(1.0, LINE.gamma_multiply(0.64)),
         );
         // Quadrant axis labels
         let axis_font = FontId::proportional(10.5);
@@ -475,33 +521,44 @@ impl Studio {
             Align2::LEFT_CENTER,
             "STRUCTUUR",
             axis_font.clone(),
-            Color32::from_rgba_unmultiplied(SAFFRON.r(), SAFFRON.g(), SAFFRON.b(), 155),
+            MUTED,
         );
         p.text(
             pos2(canvas.right() - 14.0, center.y),
             Align2::RIGHT_CENTER,
             "CHAOS",
             axis_font.clone(),
-            Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 165),
+            NEON_BRIGHT,
         );
         p.text(
             pos2(center.x, canvas.top() + 14.0),
             Align2::CENTER_TOP,
             "LUCHT · STEM",
             axis_font.clone(),
-            Color32::from_rgba_unmultiplied(200, 210, 225, 110),
+            MUTED.gamma_multiply(0.72),
         );
         p.text(
             pos2(center.x, canvas.bottom() - 14.0),
             Align2::CENTER_BOTTOM,
             "BODEM · RITME",
             axis_font,
-            Color32::from_rgba_unmultiplied(200, 210, 225, 110),
+            MUTED.gamma_multiply(0.72),
         );
 
         // Compute live node positions for every track
         let ft = self.position.field;
         let beat = self.position.beat;
+        if self.running
+            && self
+                .position
+                .rms
+                .first()
+                .is_some_and(|r| r[0].max(r[1]) > 0.0003)
+        {
+            self.field.sounding_orbit = Some((beat, f64::from(ft.phase_x), f64::from(ft.phase_y)));
+        }
+        let (orbit_beat, orbit_x, orbit_y) =
+            self.field.sounding_orbit.unwrap_or((self.cue, 0., 0.));
         let drag_ptr = ui.ctx().pointer_latest_pos();
         let nodes: Vec<(String, (f64, f64), Pos2, f32)> = doc
             .project
@@ -515,13 +572,8 @@ impl Studio {
                 {
                     from_screen(ptr)
                 } else {
-                    doc.project.track_field_pos(
-                        i,
-                        track,
-                        beat,
-                        f64::from(ft.phase_x),
-                        f64::from(ft.phase_y),
-                    )
+                    doc.project
+                        .track_field_pos(i, track, orbit_beat, orbit_x, orbit_y)
                 };
                 let pos = to_screen(norm.0, norm.1);
                 let peak = self
@@ -547,7 +599,7 @@ impl Studio {
                         let t = (1.0 - dist / GRAVITY_RADIUS).clamp(0.0, 1.0);
                         let strength = (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) * g;
                         let alpha = (strength * 145.0).round() as u8;
-                        let col = Color32::from_rgba_unmultiplied(150, 220, 238, alpha);
+                        let col = NEON_BRIGHT.gamma_multiply_u8(alpha);
                         p.line_segment(
                             [nodes[i].2, nodes[j].2],
                             Stroke::new(1.0 + (strength * 2.5) as f32, col),
@@ -558,7 +610,10 @@ impl Studio {
         }
 
         // Draw explicit [[links]] as glowing curved Bezier warp threads with directional flow pulses
-        let time_s = ui.ctx().input(|i| i.time) as f32;
+        self.field
+            .pulses
+            .resize_with(doc.project.links.len(), LinkPulse::default);
+        let master_audible = self.position.master_audible(&doc.project);
         let mut link_geoms: Vec<(usize, Pos2, Pos2, Pos2)> = Vec::new();
         for (li, link) in doc.project.links.iter().enumerate() {
             let Some((_, _, a, _)) = nodes.iter().find(|n| n.0 == link.from) else {
@@ -572,7 +627,7 @@ impl Studio {
             let s = link.sound_warp as f32;
             let c = link.cadence_warp as f32;
             let total = (s + c).max(0.01);
-            let tint = lerp_color(GOLD, CYAN, c / total);
+            let tint = NEON_BRIGHT.lerp_to_gamma(NEON, c / total);
             let selected = self.field.selected_link == Some(li);
             let width = if selected {
                 3.4
@@ -580,9 +635,9 @@ impl Studio {
                 1.5 + (s.max(c)) * 2.4
             };
             let stroke_col = if selected {
-                Color32::WHITE
+                NEON_BRIGHT
             } else {
-                Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 210)
+                tint.gamma_multiply(0.84)
             };
             let mut prev = *a;
             for step in 1..=20 {
@@ -590,31 +645,48 @@ impl Studio {
                 p.line_segment([prev, pt], Stroke::new(width, stroke_col));
                 prev = pt;
             }
-            // Flowing pulse beads showing warp direction
-            for k in 0..3 {
-                let phase = (time_s * 0.42 + k as f32 / 3.0).fract();
+            let pulse = &mut self.field.pulses[li];
+            if pulse.from != link.from || pulse.to != link.to {
+                *pulse = LinkPulse {
+                    from: link.from.clone(),
+                    to: link.to.clone(),
+                    ..Default::default()
+                };
+            }
+            if !master_audible {
+                pulse.sample(beat, [0.; 2], false, link.bidirectional);
+            }
+            if s.max(c) > 0.
+                && master_audible
+                && let Some(phase) = pulse.sample(
+                    beat,
+                    [
+                        self.position.track_rms(&link.from),
+                        self.position.track_rms(&link.to),
+                    ],
+                    self.running,
+                    link.bidirectional,
+                )
+            {
                 let bead = quad_bezier(*a, ctrl, *b, phase);
-                p.circle_filled(bead, if selected { 4.2 } else { 3.2 }, tint);
-                if link.bidirectional {
-                    let rev = quad_bezier(*a, ctrl, *b, 1.0 - phase);
-                    p.circle_filled(rev, 2.8, tint);
+                p.circle_filled(bead, 6., GOLD.gamma_multiply(0.19));
+                p.circle_filled(bead, 2.9, GOLD);
+            }
+            // The selected connection already has its two values in the inspector.
+            if !selected {
+                let apex = quad_bezier(*a, ctrl, *b, 0.5);
+                let tag = format!(
+                    "{}Kleur {}% · Ritme {}%",
+                    if link.bidirectional { "↔ " } else { "" },
+                    (s * 100.).round() as u32,
+                    (c * 100.).round() as u32
+                );
+                let layout = p.layout_no_wrap(tag, FontId::proportional(10.), MUTED);
+                let label = Align2::CENTER_BOTTOM.anchor_size(apex - vec2(0., 8.), layout.size());
+                if nodes.iter().all(|n| label.distance_to_pos(n.2) > 36.) {
+                    p.galley(label.min, layout, MUTED);
                 }
             }
-            // Label at curve apex
-            let apex = quad_bezier(*a, ctrl, *b, 0.5);
-            let tag = format!(
-                "{}S{} · C{}",
-                if link.bidirectional { "↔ " } else { "" },
-                (s * 100.0).round() as u32,
-                (c * 100.0).round() as u32
-            );
-            p.text(
-                pos2(apex.x, apex.y - 10.0),
-                Align2::CENTER_BOTTOM,
-                tag,
-                FontId::proportional(10.0),
-                if selected { BONE } else { tint },
-            );
         }
 
         // Draw active drag-link preview line if drawing a thread
@@ -627,7 +699,7 @@ impl Studio {
             let mut prev = *a;
             for step in 1..=16 {
                 let pt = quad_bezier(*a, ctrl, ptr, step as f32 / 16.0);
-                p.line_segment([prev, pt], Stroke::new(2.2, GOLD));
+                p.line_segment([prev, pt], Stroke::new(2.2, NEON_BRIGHT));
                 prev = pt;
             }
         }
@@ -645,52 +717,47 @@ impl Studio {
                 continue;
             };
             let selected = self.track.as_ref() == Some(&Channel::Track(name.clone()));
-            let radius = 28.0 + peak.clamp(0.0, 1.0) * 8.0;
-            let base_col = lerp_color(SAFFRON, CYAN, norm.0 as f32);
+            let name_label = display_nl::human_label(name);
+            let name_width = p
+                .layout_no_wrap(name_label.clone(), FontId::proportional(9.5), BONE)
+                .size()
+                .x;
+            let radius = (name_width * 0.5 + 7.).clamp(28., 40.) + peak.clamp(0., 1.) * 6.;
+            let base_col = NEON_BRIGHT.lerp_to_gamma(NEON, norm.0 as f32);
 
             // Orbit halo ring when autonomous orbit is enabled
             if track.field_orbit > 0.01 {
                 p.circle_stroke(
                     *pos,
                     radius + 9.0,
-                    Stroke::new(
-                        1.2,
-                        Color32::from_rgba_unmultiplied(CYAN.r(), CYAN.g(), CYAN.b(), 110),
-                    ),
+                    Stroke::new(1.2, base_col.gamma_multiply(0.46)),
                 );
             }
-            // Live audio breathing outer glow
-            let glow_r = radius + 6.0 + peak.clamp(0.0, 1.0) * 18.0;
+            let level = peak.clamp(0., 1.);
             p.circle_filled(
                 *pos,
-                glow_r,
-                Color32::from_rgba_unmultiplied(
-                    base_col.r(),
-                    base_col.g(),
-                    base_col.b(),
-                    (28.0 + peak.clamp(0.0, 1.0) * 95.0) as u8,
-                ),
+                radius + 5. + 14. * level,
+                base_col.gamma_multiply(0.06 + 0.21 * level),
             );
-            // Core orb
-            p.circle_filled(
-                *pos,
-                radius,
-                Color32::from_rgb(
-                    (20 + (base_col.r() as u16 / 5)) as u8,
-                    (22 + (base_col.g() as u16 / 5)) as u8,
-                    (28 + (base_col.b() as u16 / 5)) as u8,
-                ),
-            );
+            p.circle_filled(*pos + vec2(0., 3.), radius + 1., OBSIDIAN);
+            p.circle_filled(*pos, radius, LINE);
+            let metal = PANEL.lerp_to_gamma(base_col, 0.17);
+            for layer in 0..10 {
+                let t = layer as f32 / 10.;
+                let offset = vec2(-0.15, -0.3) * radius * t;
+                p.circle_filled(
+                    *pos + offset,
+                    (radius - 2.) * (1. - t * 0.80),
+                    metal.lerp_to_gamma(RAISED.lerp_to_gamma(base_col, 0.36), t),
+                );
+            }
             p.circle_stroke(
                 *pos,
                 radius,
-                Stroke::new(
-                    if selected { 2.5 } else { 1.6 },
-                    if selected { BONE } else { base_col },
-                ),
+                Stroke::new(if selected { 1.8 } else { 1.1 }, base_col),
             );
             for (label, y, size, color) in [
-                (name.as_str(), -5.0_f32, 9.5, BONE),
+                (name_label.as_str(), -5.0_f32, 9.5, BONE),
                 (display_nl::instrument_badge(track), 8.0, 9.0, MUTED),
             ] {
                 let mut job = egui::text::LayoutJob::simple_singleline(
@@ -782,7 +849,7 @@ impl Studio {
             }
 
             r.context_menu(|ui| {
-                ui.label(label(format!("WARP FROM {name}")));
+                ui.label(label(format!("VERBIND {name}")));
                 for (other, _, _, _) in &nodes {
                     if other == name {
                         continue;
@@ -800,7 +867,7 @@ impl Studio {
                     }
                 }
                 ui.separator();
-                ui.label(label("AUTONOMOUS ORBIT"));
+                ui.label(label("OMLOOP"));
                 for (lbl, orb) in [
                     ("Omloop uit", 0.0),
                     ("Kleine omloop (35%)", 0.35),
@@ -901,12 +968,12 @@ impl Studio {
                                 ),
                                 12.5,
                             )
-                            .color(GOLD),
+                            .color(BONE),
                         );
                         ui.label(
                             RichText::new("Deel klankkleur")
                                 .size(11.5)
-                                .color(GOLD),
+                                .color(BONE),
                         );
                         ui.spacing_mut().slider_width = if narrow_bot { 72.0 } else { 110.0 };
                         let sw_act = live_slider(
@@ -922,7 +989,7 @@ impl Studio {
                         ui.label(
                             RichText::new("Deel ritme")
                                 .size(11.5)
-                                .color(CYAN),
+                                .color(NEON_BRIGHT),
                         );
                         let cw_act = live_slider(
                             ui,
@@ -988,7 +1055,7 @@ impl Studio {
                     {
                         let name = name.clone();
                         ui.label(strong(&name, 12.5).color(BONE));
-                        ui.label(RichText::new("Omloop").size(11.5).color(CYAN));
+                        ui.label(RichText::new("Omloop").size(11.5).color(NEON_BRIGHT));
                         ui.spacing_mut().slider_width = if narrow_bot { 76.0 } else { 100.0 };
                         let orb_act = live_slider(
                             ui,

@@ -289,6 +289,9 @@ struct Studio {
     pub info_view: bool,
     hover_info: Option<info_view::HoverInfo>,
     last_hover_info: Option<info_view::HoverInfo>,
+    rack_comparison: Option<rack::RackComparison>,
+    rack_probe_target: Option<(Channel, Option<usize>)>,
+    probe_requested: Option<(Channel, nada_core::live::DeviceIdentity)>,
     pub organism_keys: bool,
     wheel_light: Option<(f64, Instant)>,
     live_memory: LiveMemory,
@@ -429,6 +432,9 @@ impl Studio {
             info_view: true,
             hover_info: None,
             last_hover_info: None,
+            rack_comparison: None,
+            rack_probe_target: None,
+            probe_requested: None,
             organism_keys: false,
             wheel_light: None,
             live_memory: LiveMemory::new(),
@@ -497,6 +503,9 @@ impl Studio {
     }
 
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
+        self.probe_requested = None;
+        let request = self.visuals.new_probe_request();
+        self.audio(AudioCommand::WatchProbe(request, None));
         self.saved = Some(doc.clone());
         if reset
             || self.track.as_ref().is_some_and(|track| {
@@ -537,6 +546,7 @@ impl Studio {
             self.reset_start_audio();
             self.wheel_light = None;
             self.last_hover_info = None;
+            self.rack_probe_target = None;
             self.pending_refreshes = 0;
             self.pending_record = None;
             if self
@@ -609,7 +619,7 @@ impl Studio {
                     self.snap = false;
                     self.editor = Editor::Devices;
                     self.notice(
-                        "Chimera staat klaar · luister met Spatie en schuif over het klankveld om de klank te vormen",
+                        "Kruisklank staat klaar · luister met Spatie en schuif over het klankveld om de klank te vormen",
                     );
                 }
                 LaunchMode::Showcase => {
@@ -729,6 +739,8 @@ impl Studio {
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
+                Event::EarPrepared(token, result) => self.ear_prepared(token, result),
+                Event::EarInstalled(token, result) => self.ear_installed(token, result),
                 Event::Loaded(doc, reset, mode) if reset || self.doc.is_some() => {
                     self.loaded(doc, reset, mode);
                 }
@@ -944,6 +956,27 @@ impl Studio {
         while let Ok(event) = self.playback.try_recv() {
             match event {
                 AudioEvent::Position(position) => self.position = position,
+                AudioEvent::OriginalHeard(tag) => {
+                    if let Some((proof, change)) =
+                        self.guide.proef.as_mut().zip(self.pending_change.as_ref())
+                        && proof.text == change.proposed_text
+                        && proof.listening_before == Some((tag, self.panic_generation))
+                    {
+                        proof.heard_before = true;
+                        proof.listening_before = None;
+                    }
+                }
+                AudioEvent::GlimpseFinished(token) => self.ear_finished(token),
+                AudioEvent::GlimpseMissing {
+                    token,
+                    channel,
+                    fx_index,
+                    device,
+                    heard,
+                } => self.ear_missing(token, channel, fx_index, device, heard),
+                AudioEvent::ProbeArmed(request, tag, bridges) => {
+                    self.visuals.probe_armed(request, tag, bridges)
+                }
                 AudioEvent::Visual(visual) => self.visuals.ingest(*visual),
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
@@ -1043,7 +1076,7 @@ impl Studio {
                                 self.edit(&doc, project);
                                 self.library_for_project_sounds();
                                 self.notice(format!(
-                                    "Naklank bewaard als {name} voor Paint of Chimera"
+                                    "Naklank bewaard als {name} voor Paint of Kruisklank"
                                 ));
                             }
                             Err(error) => self.error(error),
@@ -1952,26 +1985,6 @@ impl Studio {
             if action.field_auto_weave == Some(true)
                 && let Some(doc) = self.doc.clone()
             {
-                let apply_weave = |p: &mut Project| -> bool {
-                    if p.order.len() < 2 {
-                        return false;
-                    }
-                    if p.links.is_empty() {
-                        p.links.push(nada_core::project::WarpLink {
-                            from: p.order[0].clone(),
-                            to: p.order[1].clone(),
-                            sound_warp: 0.62,
-                            cadence_warp: 0.48,
-                            bidirectional: true,
-                        });
-                    }
-                    p.field_gravity = p.field_gravity.max(0.58);
-                    p.warp = p.warp.max(0.65);
-                    for t in p.tracks.values_mut() {
-                        t.field_orbit = t.field_orbit.max(0.45);
-                    }
-                    true
-                };
                 if self.pending_change.is_some() {
                     let mut updated = false;
                     if let Some(change) = &mut self.pending_change
@@ -3255,6 +3268,7 @@ impl Studio {
                 text: change.proposed_text.clone(),
                 beat,
                 heard_before: false,
+                listening_before: None,
                 module,
                 summary,
             });
@@ -3277,6 +3291,7 @@ impl Studio {
         {
             proof.text = revised.to_owned();
             proof.heard_before = false;
+            proof.listening_before = None;
             proof.summary = None;
         }
     }
@@ -3289,6 +3304,9 @@ impl Studio {
 
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
     fn hear_change(&mut self, after: bool) {
+        if matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_))) {
+            self.stop_all_auditions();
+        }
         self.hear_after = after;
         if let Some((change, proof)) = self
             .pending_change
@@ -3296,14 +3314,22 @@ impl Studio {
             .zip(self.guide.proef.as_mut())
             .filter(|(change, proof)| change.proposed_text == proof.text)
         {
-            proof.heard_before |= !after;
             let beat = proof.beat;
             let draft = after.then(|| change.proposed_text.clone());
+            let original_tag = (!after).then(next_barrier_tag);
+            if let Some(tag) = original_tag {
+                proof.listening_before = Some((tag, self.panic_generation));
+            }
             self.stop_all_auditions();
             self.running = true;
             self.follow_suspended = false;
             self.position.beat = beat;
-            self.send(Command::ListenChange(draft, beat, self.panic_generation));
+            self.send(Command::ListenChange(
+                draft,
+                beat,
+                self.panic_generation,
+                original_tag,
+            ));
         } else if self.audition.guide_card().is_some() {
             self.stop_all_auditions();
         } else {
@@ -3767,6 +3793,8 @@ impl Studio {
             self.clips_selected.insert((name.clone(), index));
         }
         if self.track.as_ref() != Some(&track) || self.clip != clip {
+            self.last_hover_info = None;
+            self.rack_probe_target = None;
             if let Some(pitch) = self.piano.pressed_key() {
                 self.audio(AudioCommand::Key(pitch, None));
             }
@@ -3802,7 +3830,9 @@ impl Studio {
     fn play(&mut self, on: bool) {
         if on {
             self.stop_all_auditions();
-        } else if self.audition.guide_card().is_some() {
+        } else if self.audition.guide_card().is_some()
+            || matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_)))
+        {
             self.stop_all_auditions();
             if !self.running {
                 return;
@@ -3818,6 +3848,7 @@ impl Studio {
         self.running = on;
         if !on {
             self.panic_generation += 1;
+            self.live_memory.release_keys();
             self.audio(AudioCommand::CancelListen(self.panic_generation));
         }
         self.audio(AudioCommand::Play(on));
@@ -4339,12 +4370,13 @@ impl Studio {
         self.piano_focus = false;
         self.edit(doc, project);
         self.notice(format!(
-            "Loaded {sound} into {track} Chimera corner {letter} · one undo step"
+            "{sound} staat in hoek {letter} van Kruisklank op {track}. Eén stap terug maakt dit ongedaan."
         ));
     }
 
     fn cancel_gestures(&mut self) {
-        let restoring_card = self.audition.guide_card().is_some();
+        let restoring_audition =
+            self.audition.guide_card().is_some() || self.ear_restores_project();
         self.stop_all_auditions();
         self.arrange_gesture = None;
         self.ruler_zoom = None;
@@ -4361,7 +4393,7 @@ impl Studio {
         }
         self.piano.cancel();
         self.preview_at = None;
-        if !restoring_card {
+        if !restoring_audition {
             self.restore_heard_project();
         }
     }
@@ -4732,6 +4764,27 @@ impl Drop for Studio {
     }
 }
 
+fn apply_weave(p: &mut Project) -> bool {
+    if p.order.len() < 2 {
+        return false;
+    }
+    if p.links.is_empty() {
+        p.links.push(nada_core::project::WarpLink {
+            from: p.order[0].clone(),
+            to: p.order[1].clone(),
+            sound_warp: 0.62,
+            cadence_warp: 0.48,
+            bidirectional: true,
+        });
+    }
+    p.field_gravity = p.field_gravity.max(0.58);
+    p.warp = p.warp.max(0.65);
+    for t in p.tracks.values_mut() {
+        t.field_orbit = t.field_orbit.max(0.45);
+    }
+    true
+}
+
 fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
     project.plan = Some(plan.clone());
     if let Some(key) = &plan.key {
@@ -4786,6 +4839,7 @@ impl Studio {
                 self.panic_silence();
             }
             if !library_keys
+                && !self.lens_has_focus(&ctx)
                 && self.doc.is_some()
                 && !self.voice_mic.busy()
                 && ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Tab))

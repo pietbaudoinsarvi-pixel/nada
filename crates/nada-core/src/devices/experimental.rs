@@ -370,6 +370,17 @@ impl MemoryProcessor {
         }
     }
 
+    /// Surprise, the actual smoothed haze and brightness, and span crossfade position.
+    pub(crate) fn geometry(&self) -> [f32; 4] {
+        let [forgetting, vividness, ..] = self.controls.current.unwrap_or_default();
+        [
+            self.novelty(),
+            (1.0 - self.novelty) * forgetting,
+            self.novelty * vividness,
+            self.span_progress,
+        ]
+    }
+
     pub fn novelty(&self) -> f32 {
         self.novelty
     }
@@ -610,6 +621,10 @@ impl GravityProcessor {
     /// Current positions in band order, from sub through air.
     pub fn planet_positions(&self) -> [[f32; 2]; 6] {
         from_fn(|i| self.planets[i].position)
+    }
+
+    pub(crate) fn bass_energy(&self) -> f32 {
+        self.planets[0].energy
     }
 
     fn bands(&mut self, x: Frame) -> [Frame; PLANETS] {
@@ -870,6 +885,14 @@ impl ErosionProcessor {
             octave: OctaveDivider::new(sample_rate),
             tick: 0,
         }
+    }
+
+    pub(crate) fn frost_pulse(&self) -> f32 {
+        self.crystal_gate
+            * self
+                .materials
+                .weights
+                .map_or(0.0, |w| w[ErosionMaterial::Frost as usize])
     }
 
     pub fn wear(&self) -> f32 {
@@ -1156,6 +1179,17 @@ pub struct MirrorProcessor {
 }
 
 impl MirrorProcessor {
+    pub(crate) fn geometry(&self) -> [f32; 5] {
+        let mut state = [0.0; 5];
+        for (i, fold) in self.folds.iter().enumerate() {
+            if fold.length > 1 {
+                state[0] += 0.25;
+                state[i + 1] = fold.age as f32 / (2 * (fold.length - 1)) as f32;
+            }
+        }
+        state
+    }
+
     pub(crate) fn clear(&mut self) {
         self.ring.clear();
         for fold in &mut self.folds {

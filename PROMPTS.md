@@ -1856,3 +1856,114 @@ Obey brushed titanium (`theme.rs`), `#A855F7` (`NEON`), `GOLD` (`#EEC26E`), ZERO
    - `03-bandstand-ruimtes.png` (Bandstand showing `Dichtbij in huis` & `Open bosruimte`)
    - `04-kweek-uha.png` (Kweek showing `Volg dit ritme`)
 4. Verify zero em-dashes, zero Sanskrit on default UI, zero forbidden name, `git diff --quiet -- songs`!
+
+## 2026-12-02
+
+# Astra 6.2 One-Shot #2 · Neon's "Het Gedeelde Zenuwstelsel" & De Levende Lens
+
+You are **Astra 6.2** one-shotting **Neon's Tri-Modal Human-Mind Bandwidth architecture** in `/home/piet/nada` (branch `main`).
+Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/audiovisueel_brein_architectuur.md`.
+
+## Non-Negotiable Engineering & Design Rules
+1. **ZERO audio-thread heap allocations**, **ZERO locks**, **ZERO panics/unwraps** in callback code.
+2. **Silence Means Stillness**: Never run fake wall-clock animations when audio isn't playing (`rack/cards.rs` `gravity_badge` & `tanpura_display` MUST reflect REAL DSP telemetry, freezing cleanly in stillness!).
+3. **ZERO em-dashes (`—`, `U+2014`)** anywhere in Dutch UI strings, tooltips, or significance lines.
+4. **ZERO Sanskrit or tech jargon** on Layer 0 / Layer 1 default surfaces (Layer 3 `Shift`/`F1` carries exact technical truth for pros!).
+5. **Palette strictly `theme.rs`**: brushed titanium (`OBSIDIAN`, `PANEL`, `RAISED`, `LINE`), `MUTED` dashed for `Voor`, `#A855F7` (`NEON`) solid for `Na`, and `GOLD` (`#EEC26E`) exclusively for the decisive listening moment & harmonic lock.
+6. **NEVER touch `songs/`** (`git diff --quiet -- songs`) and **NEVER mention any painter's personal name** (`(! rg -il "lars" crates)`).
+
+---
+
+## Part 1 · Zero-Alloc Lock-Free `CausalProbe` & `Command::Glimpse` (`crates/nada-core`)
+
+### 1.1 `CausalProbe` Inside Existing `VisualTelemetry` (`crates/nada-core/src/live/visuals.rs`, `engine.rs`, `live.rs`)
+- Embed `#[repr(C)] #[derive(Clone, Copy, Default)] pub struct CausalProbe` (`344 B`) directly inside `VisualTelemetry` (keep `size_of::<VisualTelemetry>() <= 2048` static assert green!):
+  - `pub tag: u64` (echoes watched `(generation | owner_kind | owner_idx | fx_slot)` so UI drops stale snapshots)
+  - `pub trace: [[f32; 4]; 16]` (`[pre_rms, post_rms, pre_bright, post_bright]` per 256-frame hop; exact 12-flop RMS brightness `sqrt(sum((dx)^2) / sum(x^2))`, zero FFT!)
+  - `pub state: [f32; 16]` (normalized `0..1` headline telemetry + family geometry)
+  - `pub wet: f32`, `pub gr_db: f32`, `pub ear_phase: f32` (`0..1` during active Glimpse, else `0.0`), `pub family: u8`, `pub flags: u8`
+- Add a second lock-free `AtomicU64` (`probe_watch`) beside `Triple.watch` in `live.rs` + `AudioCommand::WatchProbe` in `audio.rs` so the UI arms the hovered/selected device/effect cleanly without locks.
+- Also push `current_tide: f32` into `VisualTelemetry` so Timeline `Stijgboog` reflects live `NeuralAttractor` shifts!
+- **Wire ALL 7+ ALREADY-COMPUTED Hidden DSP Signals** into `CausalProbe.state` (plus `Bridge::felt_damage_turing` already in `VisualTelemetry`!):
+  1. `Memory`: `novelty()` (`experimental.rs:373`), haze/bright, span progress
+  2. `Gravity`: `planet_positions()` (`experimental.rs:611`, 12 floats!) + bass energy — **replaces fake static `gravity_badge`!**
+  3. `Erosion`: `wear()` (`experimental.rs:875`) + `crystal_gate` active pulse
+  4. `Mirror`: active fold count & fold cursor phases (`experimental.rs`)
+  5. `Symbiosis`: `populations()` `(prey, predator)` (`experimental.rs:1438`)
+  6. `Bridge`: `felt_damage_turing[0..2]` (`wedge`, `damage`) + `body_energy[0..2]`
+  7. `E8`: `v[32]` / active root resonance / `theta` coherence
+  8. `Chimera`: `active_xy()` (`chimera.rs:2087`) — **live moving XY dot during Chaos/Lissajous/Tide orbit!**
+  9. `Tanpura`: real `cycle_pos_s / cycle_s`, active plucked string `idx`, `0.1 Hz` `breath_phase`, `jawari` bloom — **replaces fake wall-clock `tanpura_display`!**
+  10. `Kit`: `NeuralPercReservoir.state[0..6]` + last hit piece — so `neural_morph` is alive at a glance!
+- Gate the 2048-point FFT in `live/visuals.rs` cleanly when visuals are off or every 3rd hop (cutting net CPU even below baseline!).
+- Fix `Engine::fill_visual_telemetry` (`engine.rs:1959-1996`) so `AUDIBLE_E8` on another track never starves `AUDIBLE_BRIDGE` on the watched track!
+
+### 1.2 Live Zero-Alloc `Command::Glimpse` (`engine.rs`, `engine/edit.rs`, `live.rs`, `audition.rs`, `audio.rs`)
+- Add `AuditionOwner::EarGlimpse(String)` in `audition.rs` (exclusive with other auditions, cleared cleanly on `panic_silence`!).
+- Add `Copy` `Command::Glimpse { owner, fx_index, duration_frames, hold }` handled on `Strip` via a 32-byte `EarGlimpse` state inside `Strip::run_effect_at`:
+  - Computes smooth `wet = base + (s(t) - base) * h(t)` using the EXISTING latency-aligned `bypass_delay` and warm DSP state (`0.6s Dry -> 150ms smoothstep -> 0.6s Wet`, `30ms` fade-in, `150ms` fade-out; hold extends wet safely up to 8s cap).
+  - Self-expires on the audio clock; carries across `StripEdit.fx` swap; clears immediately on `panic_silence`!
+  - Publishes live `wet` and `ear_phase` into `CausalProbe` so the playhead inside De Levende Lens moves in exact sample-sync with the sound!
+- If transport is stopped when the musician presses **`Hoor het verschil`**, start playback gently from the cue (or decisive moment) and stop/restore cleanly when the glimpse finishes; if the effect isn't yet on the track (or for compositional previews like `Motief-Spiegel` / `Samaveda`), route through `Command::Preview` / `restore_heard_project()` cleanly!
+
+---
+
+## Part 2 · De Levende Lens (`392×136 px`) & Tri-Modal Hardware Surface (`crates/nada-app`)
+
+### 2.1 Upgrade `info_view.rs` -> **De Levende Lens (`392×136 px`)**
+- Keep `Info` / `F1` toggle working AND make the card a **Tri-Modal Hardware Lens** (`392×136 px`, anchored cleanly in the free corner opposite the hovered control, avoiding `agent_nada_drawer` and `PROEF` strip; stays pinned while pointer is over the lens or focused via keyboard!):
+  - **Left (`146×60 px` Oorzakelijk Glas on `OBSIDIAN` recess)**:
+    - Unique causal miniature diagram per DSP family (`Memory`, `Gravity`, `Erosion`, `Mirror`, `Symbiosis`, `E8`, `Bridge`, `Chimera`, `Kala`, `Tanpura`, `Kit`, `EQ`, `Compressor`, `NeuralAmp`, `FieldWarp`, `22-Shruti`, `Samaveda`, `MotifMirror`, `Kamerband`, `Klankbalans`, `Vormgever`):
+      - `MUTED` dashed = **`Voor`** (dry/reference)
+      - `#A855F7` (`NEON`) solid = **`Na`** (active transformation driven by real `CausalProbe`!)
+      - `GOLD` (`#EEC26E`) notch = **the decisive listening moment** + synchronized playhead needle during `ear_phase > 0`!
+  - **Right (`216×60 px` Significantie-Zegel, `<= 18` plain Dutch words, zero jargon, zero em-dash)**:
+    - Strict 3-beat format (`Wat het doet · Waarom het werkt · Voor welk moment`), using Opus/Neon's one-metaphor Dutch names (`Herinnering`, `Zwaartekracht`, `Verwering`, `Spiegelbeeld`, `Samenleven` [`Jager`/`Meezinger`/`Meelifter`], `Sterrenkaart`, `Houten kam`, `Kruisklank`, `Spreekmond`, `Kringloop/Vlechtwerk/Stuiterstenen/Zwerm/Wortelnet`).
+    - Holding `Shift` (or toggling detail) shows **Laag 3 (Pro-waarheid)** with exact technical details for experienced producers!
+  - **Footer (`30 px`)**:
+    - Left (`146×30 px`): recessed titanium **`Hoor het verschil`** ear keycap (`Glyph::Ear` + tap for `Voor -> Na` glimpse, hold for longer `Na`, synced with `CausalProbe.ear_phase`!).
+    - Right: **`Vraag hierover`** -> sends track + control + context straight to Agent Nada.
+
+### 2.2 Live Causal Rack Cards, `Voor` Ghost Curves & Unburying Hidden Superpowers (`rack.rs`, `rack/cards.rs`, `visuals.rs`, `piano.rs`, `field.rs`)
+1. **Replace Fake Static Visuals with Live `CausalProbe` Geometry**:
+   - `gravity_badge` (`rack/cards.rs:409`): draw REAL `planet_positions()` from `CausalProbe` (freezing cleanly in stillness!).
+   - `tanpura_display` (`rack/cards.rs:20`): draw REAL plucked string & `0.1 Hz` breath wave from `CausalProbe`!
+   - `chimera_display` (`rack/cards.rs:99`): draw REAL live orbiting `active_xy()` dot!
+   - Add compact live causal micro-badges (`20×14 px` header signature + mini glass) for `Memory` (novelty fog->spark), `Erosion` (wear/frost crystal), `Mirror` (palindrome fold), `Symbiosis` (prey/predator rings), and `Bridge` (reading `felt_damage_turing` wedge & damage finally!).
+2. **`Voor` Ghost Curve on Drag / `PROEF`**:
+   - While dragging any knob/handle (`self.knob.is_some()` / `self.rack_drag.is_some()`), draw the pre-drag baseline as dashed `MUTED` (`Voor`) behind the `#A855F7`/`GOLD` `Nu` curve (`eq_display`, `dynamics_display`, `neural_amp_display`, `chimera_display`), with `Shift`-fine delta readout right beside the cursor!
+3. **Unbury High-Impact Controls out of `Meer` (`rack.rs:158-249`)**:
+   - Promote `kit.neural_morph` ("Klank-evolutie"), `chimera.faces` ("Spreekmond") & `attack_graft`, `neural_amp.feedback`, and `e8.drift` into primary visibility!
+4. **Live `#A855F7` Ghost Notes in `Noten` (`piano.rs`)**:
+   - While hovering ANY option in `Vorm lijn ▾` (`Spiegel toonhoogte`, `Speel achterstevoren`, `Dubbele adem`, `Dubbele vaart`, plus the 6 Samaveda *Stemvormen* & `Vrije adem-maat`), paint translucent `#A855F7` preview notes directly on `paint_roll` over the `Voor` notes BEFORE clicking!
+5. **Real Causal Pulses in `Klankveld` (`field.rs:585`)**:
+   - Replace arbitrary clock-driven beads on Field links with real signal-driven `GOLD` pulses triggered by live `FieldTelemetry` / track energy, freezing cleanly in stillness!
+6. **Kairos Contextual Whisper (`listening_compass.rs` + `panels.rs` / `rack.rs`)**:
+   - Extend `inspect_compass` with `FieldTelemetry` awareness (`predictability > 0.72` -> `Herinnering / Spiegelbeeld`, `pause_depth > 0.65` -> `Vorst / Houten kam`) and surface at most ONE subtle `GOLD` whisper pill (`<= 96×24 px`) only when idle/not recording/not dragging; clicking opens De Levende Lens or `PROEF`!
+
+---
+
+## Verification & Fresh `1280×760` Screenshots
+1. Add counting-allocator zero-alloc test + `Command::Glimpse` continuity & panic-clear tests in `nada-core`, plus headless UI tests for De Levende Lens (`Hoor het verschil`, `Vorm lijn` hover ghost notes, `Gravity`/`Bridge` live probe rendering) in `nada-app`!
+2. Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core -p nada-app -p nada-cli`.
+3. Capture fresh `1280×760` EGL screenshots in `/tmp/nada-lens-visual/`:
+   - `01-studio-levende-lens-memory.png` (Rack + De Levende Lens open with causal glass, 3-beat text & `Hoor het verschil` ear button)
+   - `02-studio-gravity-bridge-live.png` (Rack showing live causal badges & `Voor`/`Na` ghost curve)
+   - `03-studio-noten-ghost-preview.png` (Noten showing translucent `#A855F7` ghost preview notes on hover of `Vorm lijn`)
+   - `04-studio-klankveld-causaal.png` (Klankveld with Dutch `Deel klankkleur`/`Deel ritme` + causal pulse)
+4. Verify zero em-dashes, zero Sanskrit on default UI, zero forbidden name, `git diff --quiet -- songs`!
+
+
+## 2 December 2026
+
+### 215
+
+> ja doe even tussendoor een sparronde met allevier de grote modellen laat ze het niet minder mooi maken dan het is fable - astra- sol - opus
+
+### 216
+
+> ja doe drie rondes per model tussen jou en het model telkens
+
+### 217
+
+> werk maar lekker door vanacht bedenk maar nieuwe dingen om te doen. perfectioneer verder hou het elegant volgens mijn definitie gebruik sparrondes goed ga zo door! bedenk gewoon nieuwe manieren om sounds te maken en nieuwe effecten en nieuwe engines/ritmemakers/ OJA nu weet ik het weer ik wil dat je ook Uitvind hoe je simuleerd dat een geluid ergens vandaan komt precies in een stereo beeld/koptelefoon. En dan zorgen we dat er van allerlei directionality instellingen zijn waarmee je uiteindelijk allerlei sporen ergens anders vandaan kan laten komen enzo (volgens mij had het ermee te maken dat er een miniscule vertraging zat tussen geluid aan de ene kant en aan de andere) Werk gewoon door verzin zelf ook helemaal nieuwe dingen en keep it elegant ;)

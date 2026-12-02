@@ -131,13 +131,39 @@ fn knee(samples: &[(f64, f64)]) -> Option<usize> {
 pub(crate) struct Visuals {
     pub open: bool,
     pub listening: bool,
-    latest: VisualTelemetry,
+    pub(crate) latest: VisualTelemetry,
+    pub(crate) expected_probe: u64,
+    pub(crate) bridges: Vec<(String, u64)>,
+    probe_request: u64,
     seals: Vec<Seal>,
 }
 
 impl Visuals {
-    pub(crate) fn ingest(&mut self, latest: VisualTelemetry) {
+    /// Probes must be acknowledged independently of the snapshot they authenticate.
+    pub(crate) fn new_probe_request(&mut self) -> u64 {
+        self.probe_request = self.probe_request.wrapping_add(1);
+        self.expected_probe = 0;
+        self.bridges.clear();
+        self.latest.bridge_tag = 0;
+        self.latest.probe = Default::default();
+        self.probe_request
+    }
+
+    pub(crate) fn probe_armed(&mut self, request: u64, tag: u64, bridges: Vec<(String, u64)>) {
+        if request == self.probe_request {
+            self.expected_probe = tag;
+            self.bridges = bridges;
+            self.latest.bridge_tag = 0;
+            self.latest.probe = Default::default();
+        }
+    }
+
+    pub(crate) fn ingest(&mut self, mut latest: VisualTelemetry) {
+        if latest.probe.tag != self.expected_probe {
+            latest.probe = Default::default();
+        }
         if !self.listening {
+            self.latest = latest;
             return;
         }
         if latest.frame < self.latest.frame
@@ -354,9 +380,9 @@ impl Studio {
                 let mut cells = [Rect::NOTHING; 3];
                 ui.columns(3, |columns| {
                     for (i, (name, takeaway, body, tip)) in [
-                        ("Naklank", "Hoor hoe lang je noot blijft klinken.", "Volg het verval na het loslaten van Bridge, in dB en over vier seconden. De punt markeert waar een snellere uitdoving aantoonbaar overgaat in een langer naklinkende staart.", "Laat een noot met Bridge los en luister na de inzet."),
-                        ("Samenhang", "Hoor hoe je klanken samen bewegen.", "De lichte kern probeert in fase te komen. De asgrijze ring blijft drijven. De naald toont de gezamenlijke orde. Zonder hoorbare E8 zie je het faseverschil en de samenhang van links en rechts in zestien masterbanden.", "Kies een spoor met E8 en speel een akkoord."),
-                        ("Diepte & ruimte", "Hoor wat dichtbij en ver weg klinkt.", "De lijn volgt de versterkingswet van Depth en Day/Night. Daarboven zie je de werkelijke Turing-cellen gewogen door zestien E8-enveloppen, of de masterbanden. Onder de lijn zie je de energie van de twee Bridge-lichamen.", "Beweeg Day/Night met het modwiel. Alleen verzadigde Turing-cellen kleuren ember."),
+                        ("Naklank", "Hoor hoe lang je noot blijft klinken.", "Volg je noot vier seconden na het loslaten. De punt laat zien waar de snelle afname overgaat in een lange uitklank.", "Laat een noot met Houten kam los en luister naar de staart."),
+                        ("Samenhang", "Hoor hoe je klanken samen bewegen.", "De naald laat zien hoe sterk de boventonen samen bewegen. Bij andere klanken zie je hoe links en rechts zich tot elkaar verhouden.", "Kies een spoor met Sterrenkaart en speel een akkoord."),
+                        ("Diepte & ruimte", "Hoor wat dichtbij en ver weg klinkt.", "Boven de lijn zie je welke klanklagen oplichten. Onder de lijn zie je de twee houtlichamen meetrillen.", "Beweeg het wiel van dag naar nacht en luister welke laag naar voren komt."),
                     ].into_iter().enumerate() {
                         let col = &mut columns[i];
                         let label = col.label(egui::RichText::new(name).size(11.0).color(ASH));
@@ -380,6 +406,34 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_deck_and_delayed_watch_ack_cannot_repopulate_the_lens() {
+        use nada_core::live::{CausalProbe, ProbeOwner, probe_tag};
+        let mut visuals = Visuals::default();
+        let snapshot = |tag| VisualTelemetry {
+            probe: CausalProbe {
+                tag,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let old = probe_tag(1, ProbeOwner::Track(0), Some(0));
+        let new = probe_tag(2, ProbeOwner::Track(0), Some(0));
+        let first = visuals.new_probe_request();
+        visuals.probe_armed(first, old, Vec::new());
+        visuals.ingest(snapshot(old));
+        assert_eq!(visuals.latest.probe.tag, old);
+        let second = visuals.new_probe_request();
+        visuals.probe_armed(first, old, Vec::new());
+        visuals.ingest(snapshot(old));
+        assert_eq!(visuals.latest.probe.tag, 0);
+        visuals.probe_armed(second, new, Vec::new());
+        visuals.ingest(snapshot(old));
+        assert_eq!(visuals.latest.probe.tag, 0);
+        visuals.ingest(snapshot(new));
+        assert_eq!(visuals.latest.probe.tag, new);
+    }
 
     #[test]
     fn six_full_release_strokes_fit_the_painter_budget() {

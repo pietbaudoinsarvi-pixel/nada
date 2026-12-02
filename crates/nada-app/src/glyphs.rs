@@ -381,6 +381,27 @@ fn widget(
     response
 }
 
+pub(crate) fn ear_key(ui: &mut Ui, size: egui::Vec2, phase: f32) -> egui::Response {
+    let id = egui::IdSalt::new("listening ear");
+    let atom = egui::Atom::custom(id, vec2(16., 16.));
+    let out = Keycap::selectable(phase > 0., (atom, "Hoor het verschil"))
+        .small()
+        .min_size(size)
+        .atom_ui(ui);
+    if let Some(rect) = out.rect(id) {
+        let state = if phase > 0. {
+            GlyphState::Active
+        } else if out.response.hovered() {
+            GlyphState::Hover
+        } else {
+            GlyphState::Idle
+        };
+        paint_glyph(ui.painter(), rect, Glyph::Ear, state, phase);
+    }
+    out.response
+        .on_hover_text("Tik om te vergelijken. Houd vast om langer te luisteren.")
+}
+
 pub(crate) fn library_star(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     use crate::theme::GOLD;
     let id = egui::IdSalt::new("library star");

@@ -4,7 +4,7 @@ use egui::pos2;
 use nada_agent::GuideModule;
 use nada_core::{
     GuidePlan, PartRole, PlanStep, PlanWorkform,
-    listening_compass::{CompassReport, inspect_compass},
+    listening_compass::{CompassReport, inspect_compass_with_field},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, SoundCraftSpec,
         build_crafted_track,
@@ -199,7 +199,7 @@ impl Studio {
 
     pub(crate) fn guide_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) -> f32 {
         self.guide_header(ui, doc);
-        let compass = inspect_compass(&doc.project);
+        let compass = inspect_compass_with_field(&doc.project, self.position.field);
         self.guide_resonantieboog(ui, doc, !compass.hints.is_empty());
         if self.guide.compass_open {
             self.guide_compass_card(ui, doc, &compass);
@@ -1127,7 +1127,7 @@ mod tests {
         let bottom = ui.draw(vec![]);
         assert_eq!(text_rect(&bottom, "Sluit module"), module_close);
         assert_eq!(text_rect(&bottom, "Gebruik voor Bas"), apply);
-        for fx in ["Memory", "Erosion", "Mirror", "Gravity"] {
+        for fx in ["Herinnering", "Verwering", "Spiegelbeeld", "Zwaartekracht"] {
             let rect = text_rect(&bottom, fx);
             assert!(rect.top() > module_close.bottom() && rect.bottom() < composer.top());
         }

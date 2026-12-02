@@ -751,10 +751,10 @@ impl Studio {
                     }
                     if ui
                         .add(
-                            Keycap::new(strong("→ Chimera", 12.).color(GOLD)).accent(GOLD).selected(true),
+                            Keycap::new(strong("→ Kruisklank", 12.).color(GOLD)).accent(GOLD).selected(true),
                         )
                         .on_hover_text(
-                            "Bewaar de klank en laad die in een hoek van Chimera om te spelen en te vervormen",
+                            "Bewaar de klank en laad die in een hoek van Kruisklank om te spelen en te vervormen",
                         )
                         .clicked()
                     {

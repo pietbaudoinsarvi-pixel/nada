@@ -2099,6 +2099,12 @@ impl ChimeraEngine {
         frame
     }
 
+    /// Actual smoothed, tide-modulated point consumed by the hybridizer.
+    pub(crate) fn sounding_xy(&self, params: &ChimeraParams) -> (f32, f32) {
+        self.smooth
+            .map_or_else(|| self.active_xy(params), |s| (s[0], s[1]))
+    }
+
     /// Where the morph point is right now, orbit included. For drawing the XY pad.
     pub fn active_xy(&self, params: &ChimeraParams) -> (f32, f32) {
         let depth = match params.orbit_shape {

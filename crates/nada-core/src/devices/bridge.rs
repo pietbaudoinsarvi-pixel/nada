@@ -205,17 +205,26 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
-        if self.values[Slot::mix as usize] <= 1e-6 {
-            return false;
-        }
-        let energy = std::array::from_fn(|body| {
+    fn body_energy(&self) -> [f32; 2] {
+        std::array::from_fn(|body| {
             self.channels
                 .iter()
                 .flat_map(|channel| channel.bodies[body])
                 .map(Mode::energy)
                 .sum::<f32>()
-        });
+        })
+    }
+
+    pub(crate) fn geometry(&self) -> [f32; 4] {
+        let [a, b] = self.body_energy();
+        [self.wedge, self.damage, a, b]
+    }
+
+    pub(crate) fn fill_visual(&self, out: &mut crate::live::VisualTelemetry) -> bool {
+        if self.values[Slot::mix as usize] <= 1e-6 {
+            return false;
+        }
+        let energy = self.body_energy();
         if let Some(age) = self.release_age
             && age <= 4 * u64::from(crate::SAMPLE_RATE)
         {

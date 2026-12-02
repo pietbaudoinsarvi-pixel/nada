@@ -260,7 +260,7 @@ impl Studio {
                     for feel in RoomFeel::ALL {
                         let key =
                             ui.add(Keycap::new(feel.label_nl()).left().min_size(vec2(145., 0.)));
-                        self.note_hover(&key, feel.label_nl(), feel.help_nl(), None);
+                        self.note_lens_family(&key, feel.label_nl(), feel.help_nl(), "room");
                         if key.clicked() {
                             self.offer_kamerband(ui.ctx(), feel);
                             ui.close();
@@ -379,7 +379,7 @@ impl Studio {
                         let add = ui.keycap_menu("+ Spoor", |ui| {
                             for (label, base, instrument) in [
                                 (
-                                    "Guitar (Midwest Emo / Shamisen)",
+                                    "Gitaar (Midwest Emo of tokkelsnaren)",
                                     "guitar",
                                     Some(device("guitar", &doc.project.sounds)),
                                 ),
@@ -389,12 +389,12 @@ impl Studio {
                                     Some(device("bansuri", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Drum Kit (Emo / Imagine / Taiko)",
+                                    "Slagwerk (emo, pop of diepe trommen)",
                                     "kit",
                                     Some(device("kit", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Chimera (Timbre Hybrid)",
+                                    crate::display_nl::KRUISKLANK,
                                     "chimera",
                                     Some(device("chimera", &doc.project.sounds)),
                                 ),
@@ -404,11 +404,11 @@ impl Studio {
                                     Some(device("kala", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Synth (Supersaw / Pad)",
+                                    "Brede, gelaagde toetsen",
                                     "keys",
                                     Some(device("synth", &doc.project.sounds)),
                                 ),
-                                ("Audio track", "audio", None),
+                                ("Opnamespoor", "audio", None),
                             ] {
                                 if ui.keycap(label).clicked() {
                                     let mut project = doc.project.clone();
@@ -419,21 +419,21 @@ impl Studio {
                                 }
                             }
                             ui.separator();
-                            ui.keycap_menu("Math Rock / Midwest Emo Rigs", |ui| {
+                            ui.keycap_menu("Mathrock en Midwest Emo", |ui| {
                                 for (lbl, tip, style) in [
                                     (
-                                        "Emo Cluster Wall (FACGCE Bite → Neural Amp)",
-                                        "Aggressive biting maj7/min2 Midwest Emo open-tuning voicings through Neural Amp + Rust",
+                                        "Bijtende muur van gitaarakkoorden",
+                                        "Open gitaarsnaren schuren tegen het akkoord. De versterker en een randje roest geven de aanslag beet.",
                                         nada_core::rigs::EmoRigStyle::MidwestEmoWall,
                                     ),
                                     (
-                                        "FACGCE Twinkle Chords (Maj9 → Tube Amp)",
-                                        "Sparkling open-tuning Midwest Emo maj9 voicings through boutique tube amp + Memory",
+                                        "Fonkelende open akkoorden",
+                                        "Een warme buizenklank laat de open negens fonkelen. Herinnering verzacht de herhaling.",
                                         nada_core::rigs::EmoRigStyle::FacgceTwinkle,
                                     ),
                                     (
-                                        "Analog Overtone Wall (Sub+Saw → Neural Amp)",
-                                        "Stacked analog upper & lower harmonic maj9/m11 voicings slammed into Neural Amp + Mirror",
+                                        "Muur van boventonen",
+                                        "Een diepe ondertoon draagt de boventonen van een breed akkoord. Spiegelbeeld keert de aanslag om.",
                                         nada_core::rigs::EmoRigStyle::AnalogOvertoneNeural,
                                     ),
                                 ] {
@@ -526,9 +526,9 @@ impl Studio {
                             });
                             ui.keycap_menu("Organische onderlagen", |ui| {
                                 if ui
-                                    .keycap("Organic Bed (Chimera + Moss + Resonator)")
+                                    .keycap("Zachte onderlaag met mos en meeklinkend hout")
                                     .on_hover_text(
-                                        "Living organic harmonic bed (chaos 58%) that keeps structured sections alive and unique",
+                                        "Vier klanken veranderen langzaam van verhouding, met mos langs de randen en hout dat meeklinkt.",
                                     )
                                     .clicked()
                                 {
@@ -629,7 +629,7 @@ impl Studio {
                                 }
                             });
                             ui.separator();
-                            if ui.keycap("Return track").clicked() {
+                            if ui.keycap("Gedeeld effectspoor").clicked() {
                                 let mut project = doc.project.clone();
                                 let name = unique("return", |n| project.returns.contains_key(n));
                                 project.returns.insert(name.clone(), Bus::default());
@@ -647,9 +647,11 @@ impl Studio {
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
                         ui.add_enabled_ui(self.can_offer_vormgever(doc), |ui| {
-                            ui.keycap_menu(strong("Vormgever", 12.).color(GOLD), |ui| {
+                            let menu=ui.keycap_menu(strong("Vormgever", 12.).color(GOLD), |ui| {
                                 for shape in nada_core::arranger::VormBoog::ALL {
-                                    if ui.keycap(shape.label_nl()).on_hover_text(shape.help_nl()).clicked() {
+                                    let key=ui.keycap(shape.label_nl());
+                                    self.note_lens_family(&key,shape.label_nl(),shape.help_nl(),"shape");
+                                    if key.on_hover_text(shape.help_nl()).clicked() {
                                         self.offer_vormgever(ui.ctx(), shape);
                                         self.show_tide = true;
                                         ui.close();
@@ -658,6 +660,7 @@ impl Studio {
                             })
                             .response
                             .on_hover_text("Maak van je partijen een heel stuk en beluister de vorm in PROEF.");
+                            self.note_lens_family(&menu,"Vormgever","Geef je partijen samen een spanningsboog.","shape");
                         });
                     });
                 }
@@ -769,7 +772,12 @@ impl Studio {
             FAINT
         };
         let label = if active {
-            let cur = (doc.project.tide_at_beat(self.position.beat) * 100.).round() as u32;
+            let tide = if self.running && self.visuals.latest.frame != 0 {
+                f64::from(self.visuals.latest.current_tide)
+            } else {
+                doc.project.tide_at_beat(self.position.beat)
+            };
+            let cur = (tide * 100.).round() as u32;
             format!("Stijgboog {cur}%")
         } else {
             "Stijgboog".into()
@@ -920,6 +928,14 @@ impl Studio {
                     p.line_segment([a, pt], Stroke::new(2.0_f32, c));
                 }
                 prev = Some((pt, val));
+            }
+            if self.running && self.visuals.latest.frame != 0 {
+                let x = chart.x(self.position.beat);
+                if lane.x_range().contains(x) {
+                    let at = pos2(x, y_for(f64::from(self.visuals.latest.current_tide)));
+                    p.circle_filled(at, 6., NEON.gamma_multiply(0.25));
+                    p.circle_filled(at, 2.8, NEON);
+                }
             }
             // Highlight hard threshold snaps with crisp vertical lines.
             for pt in pts.iter().filter(|pt| pt.snap) {
@@ -2817,7 +2833,7 @@ impl Studio {
                     self.paint_sound(doc, &audio.sound);
                     ui.close();
                 }
-                if ui.keycap("Morph in Chimera").clicked() {
+                if ui.keycap("Vervorm in Kruisklank").clicked() {
                     self.assign_to_chimera(doc, doc.project.clone(), &audio.sound);
                     ui.close();
                 }

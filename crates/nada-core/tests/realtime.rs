@@ -730,8 +730,8 @@ kind = "synth"
     }
     let fallback = live.visual_telemetry();
     assert_ne!(fallback.watch_generation, released.watch_generation);
-    assert_eq!(fallback.flags, VISUAL_RUNNING);
-    assert_eq!(fallback.release_frame, u64::MAX);
+    assert_eq!(fallback.flags, VISUAL_RUNNING | AUDIBLE_E8 | AUDIBLE_BRIDGE);
+    assert_eq!(fallback.release_frame, released.release_frame);
 }
 
 #[test]
@@ -868,4 +868,392 @@ notes = "0 A4 4 0.75"
         let hz = crossings as f32 * 48_000. / (frames.len() - 480) as f32;
         assert!((200.0..240.).contains(&hz), "{hz}");
     }
+}
+
+#[test]
+fn addressed_causal_probes_follow_warm_inserts_and_freeze_without_allocating() {
+    use nada_core::live::{Live, PROBE_SIGNAL, ProbeFamily, ProbeOwner, VISUAL_HOP};
+    let project = Project::parse(
+        r#"
+order = ["bed"]
+[tracks.bed.instrument]
+kind = "tanpura"
+params = { autonomous = false, cycle_s = 2.8 }
+[[tracks.bed.fx]]
+kind = "memory"
+name = "memory"
+[[tracks.bed.fx]]
+kind = "gravity"
+name = "gravity"
+[[tracks.bed.fx]]
+kind = "erosion"
+name = "erosion"
+[[tracks.bed.fx]]
+kind = "mirror"
+name = "mirror"
+[[tracks.bed.fx]]
+kind = "symbiosis"
+name = "symbiosis"
+[[tracks.bed.fx]]
+kind = "bridge"
+name = "bridge"
+[[tracks.bed.fx]]
+kind = "e8"
+name = "e8"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut output) = Live::null(engine);
+    live.spectrum_enabled(false);
+    live.note_on("bed", 50, 0.9).unwrap();
+    let mut frames = [[0.0; 2]; VISUAL_HOP];
+    for _ in 0..24 {
+        callback(&mut output, &mut frames);
+    }
+    let families = [
+        ProbeFamily::Tanpura,
+        ProbeFamily::Memory,
+        ProbeFamily::Gravity,
+        ProbeFamily::Erosion,
+        ProbeFamily::Mirror,
+        ProbeFamily::Symbiosis,
+        ProbeFamily::Bridge,
+        ProbeFamily::E8,
+    ];
+    for (i, family) in families.into_iter().enumerate() {
+        let tag = live.watch_probe(Some(ProbeOwner::Track(0)), i.checked_sub(1));
+        callback(&mut output, &mut frames);
+        let snap = live.visual_telemetry();
+        let p = snap.probe;
+        assert_eq!(p.tag, tag);
+        assert_eq!(p.family, family as u8);
+        assert_eq!(p.flags & PROBE_SIGNAL, PROBE_SIGNAL);
+        assert!(p.trace[..15].iter().flatten().all(|&x| x == 0.0));
+        assert!(p.trace[15][1] > 0.0);
+        assert!(p.trace[15][3] > 0.0);
+        assert!(p.state.iter().all(|x| (0.0..=1.0).contains(x)));
+        assert_eq!(snap.master, [[0.; 3]; 16]);
+    }
+    live.watch_probe(Some(ProbeOwner::Track(0)), None);
+    live.panic().unwrap();
+    callback(&mut output, &mut frames);
+    let stopped = live.visual_telemetry().probe;
+    callback(&mut output, &mut frames);
+    assert_eq!(live.visual_telemetry().probe, stopped);
+    assert_eq!(stopped.flags, 0);
+    live.watch_probe(None, None);
+    callback(&mut output, &mut frames);
+    assert_eq!(live.visual_telemetry().probe.tag, 0);
+}
+
+#[test]
+fn causal_probe_keeps_an_early_hop_attack_and_freezes_during_a_silent_glimpse() {
+    use nada_core::live::{GLIMPSE_FRAMES, Live, PROBE_SIGNAL, ProbeOwner, VISUAL_HOP};
+    let project = Project::parse(
+        r#"
+order = ["pulse"]
+[sounds.attack]
+file = "attack.wav"
+[[tracks.pulse.clips]]
+kind = "audio"
+sound = "attack"
+start_beats = 0
+length_beats = 1
+[[tracks.pulse.fx]]
+kind = "eq"
+name = "tone"
+"#,
+    )
+    .unwrap();
+    let mut samples = vec![[0.; 2]; VISUAL_HOP * 8];
+    samples[VISUAL_HOP + 16..VISUAL_HOP + 112].fill([0.25; 2]);
+    let assets = nada_core::Assets::from_recording("attack", "attack.wav", samples.into()).unwrap();
+    let engine = Engine::with_assets(&project, &assets, None).unwrap();
+    let (mut live, mut output) = Live::null(engine);
+    let owner = ProbeOwner::Track(0);
+    live.watch_probe(Some(owner), Some(0));
+    live.play().unwrap();
+    live.glimpse(owner, 0, GLIMPSE_FRAMES, false).unwrap();
+    let mut block = [[0.; 2]; VISUAL_HOP];
+    callback(&mut output, &mut block);
+    callback(&mut output, &mut block);
+    assert!(level(&block[..128]) > 0.1);
+    assert_eq!(level(&block[128..]), 0.);
+    let attack = live.visual_telemetry().probe;
+    assert_ne!(attack.flags & PROBE_SIGNAL, 0);
+    assert!(attack.trace[15][0] > 0.01);
+    callback(&mut output, &mut block);
+    let silent = live.visual_telemetry().probe;
+    assert!(silent.ear_phase > attack.ear_phase);
+    assert_eq!(silent.flags & PROBE_SIGNAL, 0);
+    assert_eq!(silent.trace, attack.trace);
+}
+
+#[test]
+fn audible_lattice_and_bridge_on_separate_tracks_publish_in_one_hop() {
+    use nada_core::live::{AUDIBLE_BRIDGE, AUDIBLE_E8, GLIMPSE_FRAMES, Live, ProbeOwner};
+    let project = Project::parse(
+        r#"
+order = ["stars", "wood", "plain"]
+[tracks.stars.instrument]
+kind = "synth"
+[[tracks.stars.fx]]
+kind = "e8"
+name = "e8"
+[tracks.wood.instrument]
+kind = "synth"
+[[tracks.wood.fx]]
+kind = "bridge"
+name = "bridge"
+[tracks.plain.instrument]
+kind = "synth"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut output) = Live::null(engine);
+    live.note_on("stars", 60, 0.9).unwrap();
+    live.note_on("wood", 45, 0.9).unwrap();
+    let mut block = [[0.0; 2]; 256];
+    for _ in 0..12 {
+        callback(&mut output, &mut block);
+    }
+    let flags = live.visual_telemetry().flags;
+    assert_eq!(
+        flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE),
+        AUDIBLE_E8 | AUDIBLE_BRIDGE
+    );
+    live.watch_visual_track(Some("wood"));
+    callback(&mut output, &mut block);
+    assert_eq!(
+        live.visual_telemetry().flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE),
+        AUDIBLE_E8 | AUDIBLE_BRIDGE
+    );
+    live.note_on("plain", 52, 0.9).unwrap();
+    live.watch_visual_track(Some("plain"));
+    callback(&mut output, &mut block);
+    assert_eq!(
+        live.visual_telemetry().flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE),
+        AUDIBLE_E8 | AUDIBLE_BRIDGE
+    );
+    live.glimpse(ProbeOwner::Track(1), 0, GLIMPSE_FRAMES, false)
+        .unwrap();
+    for _ in 0..10 {
+        callback(&mut output, &mut block);
+    }
+    assert_eq!(
+        live.visual_telemetry().flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE),
+        AUDIBLE_E8
+    );
+}
+
+#[test]
+fn replacing_a_running_glimpse_bounds_the_sample_step() {
+    use nada_core::live::{GLIMPSE_FRAMES, Live, ProbeOwner};
+    let project = Project::parse(
+        r#"
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, cutoff_hz = 20000 }
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 A1 4 0.8"
+[[tracks.lead.fx]]
+kind = "eq"
+name = "bass"
+params = { low_db = -24 }
+"#,
+    )
+    .unwrap();
+    let (mut live, mut output) =
+        Live::null(Engine::prepare(&project, Path::new("."), None).unwrap());
+    let owner = ProbeOwner::Track(0);
+    live.watch_probe(Some(owner), Some(0));
+    live.play().unwrap();
+    let mut block = [[0.; 2]; 256];
+    callback(&mut output, &mut block);
+    let outgoing = live.glimpse(owner, 0, GLIMPSE_FRAMES, false).unwrap();
+    for _ in 0..10 {
+        callback(&mut output, &mut block);
+    }
+    assert_eq!(live.visual_telemetry().probe.wet, 0.0);
+    let mut last = block[255];
+    for _ in 0..512 {
+        if last[0].abs() > 0.16 {
+            break;
+        }
+        callback(&mut output, std::slice::from_mut(&mut last));
+    }
+    assert!(last[0].abs() > 0.16, "{last:?}");
+    let position = live.position();
+    live.glimpse(owner, 0, GLIMPSE_FRAMES, false).unwrap();
+    callback(&mut output, &mut block);
+    let max_step = std::iter::once(last)
+        .chain(block)
+        .zip(block)
+        .flat_map(|(a, b)| a.into_iter().zip(b).map(|(x, y)| (x - y).abs()))
+        .fold(0.0, f32::max);
+    assert!(max_step < 0.01, "replacement sample step: {max_step}");
+    assert!(live.glimpse_finished(outgoing));
+    assert_eq!(live.position(), position + 256);
+}
+
+#[test]
+fn glimpse_follows_a_moved_warm_insert_returns_to_cue_and_clears_on_panic() {
+    use nada_core::live::{GLIMPSE_FRAMES, Live, ProbeOwner};
+
+    let engine = |insert_first: bool| {
+        let mut p = Project::parse(
+            r#"
+order = ['lead']
+[tracks.lead.instrument]
+kind = 'synth'
+[[tracks.lead.clips]]
+kind = 'notes'
+start_beats = 0
+length_beats = 8
+notes = '0 A3 7 0.75'
+[[tracks.lead.fx]]
+kind = 'memory'
+name = 'echo'
+"#,
+        )
+        .unwrap();
+        if insert_first {
+            p.tracks.get_mut("lead").unwrap().fx.insert(
+                0,
+                nada_core::project::Device {
+                    kind: "eq".into(),
+                    name: Some("tone".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        Engine::prepare(&p, Path::new("."), None).unwrap()
+    };
+    let (mut live, mut out) = Live::null(engine(false));
+    let owner = ProbeOwner::Track(0);
+    live.watch_probe(Some(owner), Some(0));
+    let cue = 1403;
+    live.seek(cue).unwrap();
+    let ticket = live.glimpse(owner, 0, GLIMPSE_FRAMES, false).unwrap();
+    let mut frames = [[0.; 2]; 256];
+    for _ in 0..10 {
+        callback(&mut out, &mut frames);
+    }
+    let dry = live.visual_telemetry().probe;
+    assert!(dry.ear_phase > 0.0 && dry.ear_phase < 0.1);
+    assert_eq!(dry.wet, 0.0);
+
+    live.hold_glimpse(true).unwrap();
+    live.swap(engine(true)).unwrap();
+    live.watch_probe(Some(owner), Some(1));
+    callback(&mut out, &mut frames);
+    let moved = live.visual_telemetry().probe;
+    assert!(moved.ear_phase > dry.ear_phase && moved.ear_phase < 0.1);
+    for _ in 0..300 {
+        callback(&mut out, &mut frames);
+    }
+    assert_eq!(live.visual_telemetry().probe.wet, 1.0);
+    assert!(!live.glimpse_finished(ticket));
+    live.hold_glimpse(false).unwrap();
+    for _ in 0..30 {
+        callback(&mut out, &mut frames);
+    }
+    assert!(live.glimpse_finished(ticket));
+    assert_eq!(live.position(), cue);
+    assert_eq!(live.visual_telemetry().probe.ear_phase, 0.0);
+
+    live.play().unwrap();
+    let ticket = live.glimpse(owner, 1, 960, false).unwrap();
+    for _ in 0..4 {
+        callback(&mut out, &mut frames);
+    }
+    assert!(live.glimpse_finished(ticket));
+    assert_eq!(live.position(), cue + 1024);
+    let ticket = live.glimpse(owner, 1, GLIMPSE_FRAMES, true).unwrap();
+    callback(&mut out, &mut frames);
+    live.panic().unwrap();
+    callback(&mut out, &mut frames);
+    assert!(live.glimpse_finished(ticket));
+    assert_eq!(live.visual_telemetry().probe.ear_phase, 0.0);
+    assert_eq!(level(&frames), 0.0);
+}
+
+#[test]
+fn instrument_probes_read_the_sounding_orbit_and_struck_reservoir() {
+    use nada_core::live::{Live, ProbeFamily, ProbeOwner};
+    let project = Project::parse(
+        r#"
+order = ["hybrid","drum"]
+[tracks.hybrid.instrument]
+kind = "chimera"
+params = {orbit_rate_hz = 1.7, orbit_depth = 0.9}
+[tracks.drum.instrument]
+kind = "kit"
+params = {neural_morph = 0.9}
+"#,
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut output) = Live::null(engine);
+    let mut block = [[0.0; 2]; 256];
+    live.watch_probe(Some(ProbeOwner::Track(0)), None);
+    live.note_on("hybrid", 57, 0.9).unwrap();
+    for _ in 0..10 {
+        callback(&mut output, &mut block);
+    }
+    let hybrid = live.visual_telemetry().probe;
+    assert_eq!(hybrid.family, ProbeFamily::Chimera as u8);
+    for _ in 0..10 {
+        callback(&mut output, &mut block);
+    }
+    assert_ne!(hybrid.state[..2], live.visual_telemetry().probe.state[..2]);
+    live.watch_probe(Some(ProbeOwner::Track(1)), None);
+    live.note_on("drum", 36, 0.85).unwrap();
+    callback(&mut output, &mut block);
+    let kick = live.visual_telemetry().probe;
+    assert_eq!(kick.family, ProbeFamily::Kit as u8);
+    live.note_on("drum", 38, 0.75).unwrap();
+    callback(&mut output, &mut block);
+    let snare = live.visual_telemetry().probe;
+    assert_ne!(kick.state[6], snare.state[6]);
+    assert_ne!(kick.state[..6], snare.state[..6]);
+}
+
+#[test]
+fn replacing_a_glimpse_preserves_the_latest_cue_and_exclusive_audio() {
+    use nada_core::live::{GLIMPSE_FRAMES, Live, ProbeOwner};
+
+    let p = Project::parse("tempo_bpm=120\n[[master.fx]]\nname='shape'\nkind='eq'").unwrap();
+    let (mut live, mut out) = Live::null(Engine::prepare(&p, Path::new("."), None).unwrap());
+    live.audition_loop(vec![[0.25; 2]; 256].into()).unwrap();
+    let mut frames = [[0.; 2]; 1024];
+    callback(&mut out, &mut frames);
+    assert!(level(&frames) > 0.1);
+    live.seek(96000).unwrap();
+    let ticket = live
+        .glimpse(ProbeOwner::Master, 0, GLIMPSE_FRAMES, false)
+        .unwrap();
+    callback(&mut out, &mut frames);
+    assert_eq!(level(&frames[512..]), 0.0);
+    live.seek(72000).unwrap();
+    callback(&mut out, &mut frames);
+    let next = Project {
+        tempo_bpm: 60.,
+        ..Default::default()
+    };
+    live.swap(Engine::prepare(&next, Path::new("."), None).unwrap())
+        .unwrap();
+    callback(&mut out, &mut frames);
+    assert!(live.glimpse_finished(ticket));
+    assert_eq!(
+        live.position(),
+        144000,
+        "keep the chosen beat in the new tempo"
+    );
 }

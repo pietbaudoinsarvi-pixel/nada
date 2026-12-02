@@ -501,7 +501,7 @@ impl Studio {
                 ui.spacing_mut().button_padding.x = 12.;
                 for (label, command) in [
                     ("First Light (Fluit boven snaren)", Command::Example),
-                    ("Chimera (Vier klanken vloeien samen)", Command::SeedChimera(None)),
+                    ("Kruisklank (vier klanken vloeien samen)", Command::SeedChimera(None)),
                     ("Adem-reis (Reine klank)", Command::Showcase(ShowcaseKind::AdemReis)),
                     ("Discipline (6 tegen 7)", Command::Showcase(ShowcaseKind::Discipline)),
                     ("Avondtrio (Kamerband)", Command::Showcase(ShowcaseKind::Avondtrio)),
@@ -793,12 +793,12 @@ mod tests {
         click_text(&mut ui, "Voorbeelden");
         let frame = ui.draw(vec![]);
         text_rect(&frame, "First Light (Fluit boven snaren)");
-        text_rect(&frame, "Chimera (Vier klanken vloeien samen)");
+        text_rect(&frame, "Kruisklank (vier klanken vloeien samen)");
         click_text(&mut ui, "First Light (Fluit boven snaren)");
         assert!(matches!(ui.commands.try_recv(), Ok(Command::Example)));
         ui.studio.start_create_failed();
         click_text(&mut ui, "Voorbeelden");
-        click_text(&mut ui, "Chimera (Vier klanken vloeien samen)");
+        click_text(&mut ui, "Kruisklank (vier klanken vloeien samen)");
         assert!(matches!(
             ui.commands.try_recv(),
             Ok(Command::SeedChimera(None))
@@ -816,7 +816,7 @@ mod tests {
         let mut worker = Worker::with_project_root(send_engine, root_dir.clone());
         let examples = [
             ("First Light (Fluit boven snaren)", None),
-            ("Chimera (Vier klanken vloeien samen)", None),
+            ("Kruisklank (vier klanken vloeien samen)", None),
             ("Adem-reis (Reine klank)", Some(ShowcaseKind::AdemReis)),
             ("Discipline (6 tegen 7)", Some(ShowcaseKind::Discipline)),
             ("Avondtrio (Kamerband)", Some(ShowcaseKind::Avondtrio)),

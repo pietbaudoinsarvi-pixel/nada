@@ -1,5 +1,5 @@
 //! Ownership of temporary sound and arrangement previews.
-use super::{AudioCommand, Instant, Studio};
+use super::{AudioCommand, Channel, Command, Document, Instant, Project, Studio};
 use nada_core::{Frame, SAMPLE_RATE};
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -9,6 +9,7 @@ pub(crate) enum AuditionOwner {
     SoundLab,
     AgentVoice(usize),
     GuideCard(String),
+    EarGlimpse(String),
     GuideCrafter,
     Kweek,
     Paint,
@@ -25,9 +26,51 @@ impl AuditionOwner {
     }
 }
 
+const EAR_PHRASE: u64 = 3 * SAMPLE_RATE as u64 / 4;
+
+enum EarBaseline {
+    Saved,
+    Heard,
+    Prepared(Box<Project>),
+}
+
+enum EarStage {
+    Insert,
+    Preparing(EarBaseline),
+    Before {
+        candidate: Box<Project>,
+        start: Option<u64>,
+    },
+    Installing,
+    After {
+        start: u64,
+    },
+}
+
+struct EarAudition {
+    token: u64,
+    beat: f64,
+    started_transport: bool,
+    held: bool,
+    changed_project: bool,
+    base: Option<Arc<Document>>,
+    stage: EarStage,
+}
+
+impl EarAudition {
+    fn after_frames(&self) -> u64 {
+        if self.held {
+            8 * u64::from(SAMPLE_RATE) - EAR_PHRASE
+        } else {
+            EAR_PHRASE
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AuditionCoordinator {
     owner: Option<AuditionOwner>,
+    ear: Option<EarAudition>,
     started: Option<Instant>,
     deadline: Option<Instant>,
     guide_started_play: bool,
@@ -123,6 +166,27 @@ impl Studio {
             return;
         };
         match owner {
+            AuditionOwner::EarGlimpse(_) => {
+                let Some(ear) = old.ear else { return };
+                if matches!(ear.stage, EarStage::Insert) {
+                    if end != AuditionEnd::Finished {
+                        self.audio(AudioCommand::CancelGlimpse);
+                    }
+                    if ear.started_transport {
+                        // The callback returns to this cue on the final sample.
+                        self.running = false;
+                        self.position.beat = self.cue;
+                    }
+                } else if end != AuditionEnd::ProjectReplacement {
+                    if ear.changed_project {
+                        self.restore_heard_project();
+                    }
+                    if ear.started_transport && self.running {
+                        self.set_transport(false);
+                    }
+                }
+                return;
+            }
             AuditionOwner::GuideCard(_) => {
                 if end == AuditionEnd::ProjectReplacement {
                     // The project being installed takes over the temporary arrangement.
@@ -153,6 +217,7 @@ impl Studio {
     }
 
     pub(crate) fn finish_audition(&mut self, ctx: &eframe::egui::Context) {
+        self.advance_ear_preview();
         if let Some(deadline) = self.audition.deadline() {
             let now = Instant::now();
             if now >= deadline {
@@ -161,6 +226,323 @@ impl Studio {
             } else {
                 ctx.request_repaint_after(deadline - now);
             }
+        }
+    }
+
+    fn claim_ear(&mut self, title: &str, beat: f64, stage: EarStage) -> u64 {
+        // A second tap restarts even when its label is identical.
+        self.stop_all_auditions();
+        self.claim_audition(AuditionOwner::EarGlimpse(title.to_owned()));
+        self.audition.begin(None);
+        let token = super::next_barrier_tag();
+        self.audition.ear = Some(EarAudition {
+            token,
+            beat,
+            started_transport: !self.running,
+            held: false,
+            changed_project: false,
+            base: self.doc.clone(),
+            stage,
+        });
+        token
+    }
+
+    pub(crate) fn start_ear_glimpse(&mut self, channel: Channel, fx_index: usize, title: &str) {
+        if self.is_recording_any() || self.doc.is_none() {
+            return;
+        }
+        let Some(device) = self.lens_device(&channel, Some(fx_index)) else {
+            return;
+        };
+        let token = self.claim_ear(title, self.cue, EarStage::Insert);
+        let cue = (!self.running).then_some(self.cue);
+        self.running = true;
+        self.audio(AudioCommand::Glimpse {
+            channel,
+            fx_index,
+            device,
+            token,
+            cue,
+        });
+    }
+
+    pub(crate) fn start_ear_preview(&mut self, title: &str, candidate: Project, beat: f64) {
+        self.start_ear_candidate(
+            title,
+            crate::project_io::EarCandidate::Project(Box::new(candidate)),
+            beat,
+        );
+    }
+
+    pub(crate) fn start_ear_candidate(
+        &mut self,
+        title: &str,
+        candidate: crate::project_io::EarCandidate,
+        beat: f64,
+    ) {
+        if self.is_recording_any() {
+            return;
+        }
+        let Some(base) = self.doc.clone() else { return };
+        let token = self.claim_ear(title, beat, EarStage::Preparing(EarBaseline::Saved));
+        self.send(Command::PrepareEar {
+            base,
+            reference: None,
+            candidate,
+            beat,
+            tag: token,
+        });
+    }
+
+    /// The heard proposal may omit or replace the insert selected on the saved rack.
+    /// Compare a temporary copy of that actual graph, retaining the control's
+    /// configured DSP parameters and the previous audition owner.
+    pub(crate) fn ear_missing(
+        &mut self,
+        token: u64,
+        channel: Channel,
+        fx_index: usize,
+        device: nada_core::live::DeviceIdentity,
+        heard: Box<Project>,
+    ) {
+        if !self.ear_matches(token) {
+            return;
+        }
+        let Some(ear) = &mut self.audition.ear else {
+            return;
+        };
+        let Some(base) = ear
+            .base
+            .clone()
+            .filter(|base| self.doc.as_ref().is_some_and(|doc| Arc::ptr_eq(doc, base)))
+        else {
+            self.stop_all_auditions();
+            return;
+        };
+        let Some(original) = channel.fx(&base.project).get(fx_index) else {
+            self.stop_all_auditions();
+            return;
+        };
+        if !device.matches(original) {
+            self.stop_all_auditions();
+            return;
+        }
+        let Some(name) = &original.name else {
+            self.stop_all_auditions();
+            return;
+        };
+
+        // The audio thread never started this missing target.
+        self.running = !ear.started_transport;
+        let beat = if self.running {
+            self.position.beat
+        } else {
+            self.cue
+        };
+        ear.beat = beat;
+        let (reference, candidate) =
+            if channel.track(&heard).is_some() || channel.bus(&heard).is_some() {
+                let mut project = heard.clone();
+                let chain = channel.fx_mut(&mut project);
+                let mut added = original.clone();
+                added.bypass = false;
+                added.name = Some(crate::model::unique(name, |s| {
+                    chain.iter().any(|d| d.name.as_deref() == Some(s))
+                }));
+                chain.insert(fx_index.min(chain.len()), added);
+                ear.stage = EarStage::Preparing(EarBaseline::Heard);
+                (heard, project)
+            } else {
+                // The whole channel is absent in the proposal. Isolate the same
+                // insert on the saved rack so that only this effect changes.
+                let mut before = Box::new(base.project.clone());
+                let mut after = before.clone();
+                channel.fx_mut(&mut before)[fx_index].bypass = true;
+                channel.fx_mut(&mut after)[fx_index].bypass = false;
+                ear.stage = EarStage::Preparing(EarBaseline::Prepared(before.clone()));
+                (before, after)
+            };
+        self.send(Command::PrepareEar {
+            base,
+            reference: Some(reference),
+            candidate: crate::project_io::EarCandidate::Project(candidate),
+            beat,
+            tag: token,
+        });
+    }
+
+    pub(crate) fn hold_ear_glimpse(&mut self, held: bool) {
+        let Some(ear) = &mut self.audition.ear else {
+            return;
+        };
+        ear.held = held;
+        if matches!(ear.stage, EarStage::Insert) {
+            self.audio(AudioCommand::HoldGlimpse(held));
+        } else if !held {
+            self.advance_ear_preview();
+        }
+    }
+
+    pub(crate) fn ear_restores_project(&self) -> bool {
+        self.audition
+            .ear
+            .as_ref()
+            .is_some_and(|ear| ear.changed_project)
+    }
+
+    pub(crate) fn ear_matches(&self, token: u64) -> bool {
+        self.audition
+            .ear
+            .as_ref()
+            .is_some_and(|ear| ear.token == token)
+    }
+
+    pub(crate) fn ear_finished(&mut self, token: u64) {
+        if self.ear_matches(token) {
+            self.end_audition(AuditionEnd::Finished);
+        }
+    }
+
+    pub(crate) fn ear_preview_phase(&self, title: &str) -> f32 {
+        if !matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(owner)) if owner == title)
+        {
+            return 0.0;
+        }
+        let Some(ear) = &self.audition.ear else {
+            return 0.0;
+        };
+        let progress = |start: u64, length: u64| {
+            (self.position.output_frame.saturating_sub(start) as f32 / length as f32).min(1.0)
+        };
+        match &ear.stage {
+            EarStage::Before {
+                start: Some(start), ..
+            } => 0.5 * progress(*start, EAR_PHRASE),
+            EarStage::Installing => 0.5,
+            EarStage::After { start } => {
+                let length = ear.after_frames();
+                0.5 + 0.5 * progress(*start, length)
+            }
+            _ => 0.0,
+        }
+    }
+
+    pub(crate) fn ear_prepared(&mut self, token: u64, result: Result<Box<Project>, String>) {
+        if !self.ear_matches(token) {
+            return;
+        }
+        let candidate = match result {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.stop_all_auditions();
+                self.error(error);
+                return;
+            }
+        };
+        let Some(ear) = &mut self.audition.ear else {
+            return;
+        };
+        let stage = std::mem::replace(
+            &mut ear.stage,
+            EarStage::Before {
+                candidate,
+                start: None,
+            },
+        );
+        let EarStage::Preparing(baseline) = stage else {
+            ear.stage = stage;
+            return;
+        };
+        let change = match baseline {
+            EarBaseline::Saved if self.hear_after && self.pending_change.is_some() => {
+                Some(Command::Restore)
+            }
+            EarBaseline::Prepared(reference) => ear
+                .base
+                .as_ref()
+                .map(|base| Command::Preview(base.clone(), reference)),
+            _ => None,
+        };
+        if let Some(change) = change {
+            ear.changed_project = true;
+            self.send(Command::EarBarrier(token, Box::new(change)));
+        } else {
+            self.ear_installed(token, Ok(()));
+        }
+    }
+
+    pub(crate) fn ear_installed(&mut self, token: u64, result: Result<(), String>) {
+        if !self.ear_matches(token) {
+            return;
+        }
+        if let Err(error) = result {
+            self.stop_all_auditions();
+            self.error(error);
+            return;
+        }
+        if self.ear_base_changed() {
+            self.stop_all_auditions();
+            return;
+        }
+        let Some(ear) = &mut self.audition.ear else {
+            return;
+        };
+        match &mut ear.stage {
+            EarStage::Before { start, .. } if start.is_none() => {
+                *start = Some(self.position.output_frame)
+            }
+            EarStage::Installing => {
+                ear.stage = EarStage::After {
+                    start: self.position.output_frame,
+                }
+            }
+            _ => return,
+        }
+        let beat = ear.beat;
+        self.seek(beat);
+        if !self.running {
+            self.set_transport(true);
+        }
+    }
+
+    fn ear_base_changed(&self) -> bool {
+        self.audition
+            .ear
+            .as_ref()
+            .filter(|ear| !matches!(ear.stage, EarStage::Insert))
+            .and_then(|ear| ear.base.as_ref())
+            .is_some_and(|base| self.doc.as_ref().is_none_or(|doc| !Arc::ptr_eq(doc, base)))
+    }
+
+    fn advance_ear_preview(&mut self) {
+        if self.ear_base_changed() {
+            self.stop_all_auditions();
+            return;
+        }
+        let Some(ear) = &mut self.audition.ear else {
+            return;
+        };
+        match &ear.stage {
+            EarStage::Before {
+                start: Some(start), ..
+            } if self.position.output_frame.saturating_sub(*start) >= EAR_PHRASE => {
+                let token = ear.token;
+                if let EarStage::Before { candidate, .. } =
+                    std::mem::replace(&mut ear.stage, EarStage::Installing)
+                    && let Some(base) = &ear.base
+                {
+                    ear.changed_project = true;
+                    let preview = Command::Preview(base.clone(), candidate);
+                    self.send(Command::EarBarrier(token, Box::new(preview)));
+                }
+            }
+            EarStage::After { start } => {
+                let length = ear.after_frames();
+                if self.position.output_frame.saturating_sub(*start) >= length {
+                    self.end_audition(AuditionEnd::Finished);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -188,6 +570,115 @@ mod tests {
 
     fn frames() -> Arc<[Frame]> {
         Arc::from([[0.25; 2]; 480])
+    }
+
+    #[test]
+    fn lens_ear_owns_transport_and_rejects_late_comparison_results() {
+        let mut ui = TestUi::new();
+        drop(ui.open_empty_project());
+        Arc::get_mut(ui.studio.doc.as_mut().unwrap())
+            .unwrap()
+            .project
+            .master
+            .fx
+            .push(nada_core::project::Device {
+                name: Some("herinner".into()),
+                kind: "memory".into(),
+                ..Default::default()
+            });
+        let base = ui.studio.doc.clone().unwrap();
+        ui.studio.cue = 4.0;
+        ui.studio
+            .start_ear_glimpse(Channel::Master, 0, "Herinnering");
+        let AudioCommand::Glimpse { token, cue, .. } = ui.audio.try_recv().unwrap() else {
+            panic!("missing insert comparison")
+        };
+        assert_eq!(cue, Some(4.0));
+        assert!(ui.studio.running);
+        ui.studio.ear_finished(token);
+        assert!(!ui.studio.running);
+        assert_eq!(ui.studio.position.beat, 4.0);
+
+        ui.studio
+            .start_ear_preview("Spiegelbeeld", base.project.clone(), 2.0);
+        let tag = ui.studio.audition.ear.as_ref().unwrap().token;
+        ui.studio.panic_silence();
+        ui.studio
+            .ear_prepared(tag, Ok(Box::new(base.project.clone())));
+        assert!(ui.studio.audition.owner().is_none());
+        assert!(!ui.studio.running);
+        assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &base));
+    }
+
+    #[test]
+    fn compositional_ear_plays_the_same_cue_before_and_after_then_restores() {
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        ui.studio.cue = 3.0;
+        let mut candidate = base.project.clone();
+        candidate.master.gain_db = -3.;
+        ui.studio
+            .start_ear_preview("Spiegelbeeld", candidate.clone(), 6.0);
+        let tag = ui.studio.audition.ear.as_ref().unwrap().token;
+        ui.studio.ear_prepared(tag, Ok(Box::new(candidate.clone())));
+        assert!(ui.studio.running);
+        assert_eq!(ui.studio.position.beat, 6.0);
+        ui.studio.position.output_frame += u64::from(SAMPLE_RATE) * 3 / 4;
+        ui.studio.advance_ear_preview();
+        assert!(ui.commands.try_iter().any(|cmd| matches!(cmd, Command::EarBarrier(t, c) if t == tag && matches!(*c, Command::Preview(ref d, ref p) if Arc::ptr_eq(d, &base) && **p == candidate))));
+        ui.studio.ear_installed(tag, Ok(()));
+        assert_eq!(ui.studio.position.beat, 6.0);
+        ui.studio.position.output_frame += u64::from(SAMPLE_RATE) * 3 / 4;
+        ui.studio.advance_ear_preview();
+        assert!(
+            ui.commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, Command::Restore))
+        );
+        assert!(!ui.studio.running);
+        assert_eq!(ui.studio.position.beat, 3.0);
+        assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &base));
+    }
+
+    #[test]
+    fn compositional_ear_on_a_playing_proof_restores_its_heard_side() {
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        let proposed = "tempo_bpm = 136";
+        ui.studio.pending_change = Some(Box::new(PendingChange {
+            dir: base.dir.clone(),
+            original_text: base.text.clone(),
+            proposed_text: proposed.into(),
+            generated_files: vec![],
+            diff: nada_agent::ProjectDiff::between(&base.text, proposed),
+            wrote_full_project: false,
+        }));
+        ui.studio.hear_after = true;
+        ui.studio.running = true;
+        ui.studio
+            .start_ear_preview("Vlechtwerk", base.project.clone(), 2.);
+        let token = ui.studio.audition.ear.as_ref().unwrap().token;
+        ui.studio
+            .ear_prepared(token, Ok(Box::new(base.project.clone())));
+        assert!(ui.commands.try_iter().any(|cmd| matches!(cmd, Command::EarBarrier(t, c) if t == token && matches!(*c, Command::Restore))));
+        ui.studio.ear_installed(token, Ok(()));
+        ui.studio.position.output_frame += EAR_PHRASE / 2;
+        assert_eq!(ui.studio.ear_preview_phase("Vlechtwerk"), 0.25);
+        assert_eq!(ui.studio.ear_preview_phase("Spiegelbeeld"), 0.0);
+        ui.studio.position.output_frame += EAR_PHRASE / 2;
+        ui.studio.advance_ear_preview();
+        ui.studio.ear_installed(token, Ok(()));
+        ui.studio.position.output_frame += EAR_PHRASE / 2;
+        assert_eq!(ui.studio.ear_preview_phase("Vlechtwerk"), 0.75);
+        ui.studio.stop_all_auditions();
+        assert!(ui.studio.running && ui.studio.hear_after);
+        assert!(
+            ui.commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, Command::PreviewText(ref text) if text == proposed))
+        );
+        assert_eq!(ui.studio.ear_preview_phase("Vlechtwerk"), 0.);
+        assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &base));
     }
 
     #[test]

@@ -183,6 +183,7 @@ pub(crate) struct GuideProef {
     pub(crate) text: String,
     pub(crate) beat: f64,
     pub(crate) heard_before: bool,
+    pub(crate) listening_before: Option<(u64, u64)>,
     pub(crate) module: Option<nada_agent::GuideModule>,
     pub(crate) summary: Option<ProefSummary>,
 }
@@ -331,40 +332,47 @@ pub fn route_tweak_request(
         (
             "neural_amp",
             &["amp", "neural", "buizen", "overdrive", "cabinet", "grit"][..],
-            "Effect: Neural Amp",
-            "Morph twee versterkers (Boutique Tube, Tweed Grit, High-Gain WaveNet, Broken Silicon of eigen .nam-rigs) door Open 1x12, Vintage 4x12, Cathedral Horn of Glass Resonator.",
+            crate::display_nl::VERSTERKER,
+            "Meng twee versterkers. Luister hoe de luidsprekerkast de ruwe rand van je aanslag kleurt.",
         ),
         (
             "mirror",
             &["mirror", "spiegel", "antimatter", "palindroom"][..],
-            "Effect: Mirror",
-            "Vouwt elke aanslag om in een palindroom. Met 'Antimatter' trek je de voorspelbare grondtoon weg voor een krachtig Wekker-drempelmoment.",
+            crate::display_nl::SPIEGELBEELD,
+            "Vouw de aanslag om. In de ruimte tussen twee noten hoor je de staart achterstevoren terug.",
         ),
         (
             "erosion",
             &[
                 "erosion", "roest", "rust", "frost", "vorst", "moss", "mos", "wind", "verwer",
             ][..],
-            "Effect: Erosion",
-            "Vier organische verweringen: Moss (zachte onderlaag), Rust (gruizig emo/punk randje), Frost (kristallen in stilte) en Wind (holle adem).",
+            crate::display_nl::VERWERING,
+            "Mos verzacht, roest schuurt, vorst laat kristallen groeien in de stilte en wind blaast de toon hol.",
         ),
         (
             "memory",
             &["memory", "geheugen", "herinnering", "mist"][..],
-            "Effect: Memory",
-            "Herhalingen zakken weg in warme, licht ontstemde mist ('Forgetting' + 'Drift'), terwijl verrassende nieuwe noten helder en wijd opbloeien.",
+            crate::display_nl::HERINNERING,
+            "Herhalingen zakken weg in warme mist. Een nieuwe noot bloeit helder en breed op.",
         ),
         (
             "gravity",
             &["gravity", "zwaartekracht", "doppler"][..],
-            "Effect: Gravity",
-            "Bas-energie slingert zes frequentiebanden in omloopbanen door het stereobeeld met subtiele Doppler-pitchbeweging.",
+            crate::display_nl::ZWAARTEKRACHT,
+            "Bij een lage slag wijken zes klanklagen uit. Je hoort ze om je heen draaien.",
         ),
         (
             "symbiosis",
-            &["symbiosis", "ecosysteem", "predator", "parasiet", "mutual"][..],
-            "Effect: Symbiosis",
-            "Koppelt twee sporen ecologisch via sidechain: laat dit spoor jagen op (predator), meeresoneren met (mutual) of zich voeden aan (parasite) een ander spoor.",
+            &[
+                "symbiosis",
+                "samenleven",
+                "ecosysteem",
+                "predator",
+                "parasiet",
+                "mutual",
+            ][..],
+            crate::display_nl::SAMENLEVEN,
+            "Verbind twee sporen. De jager wijkt voor de ander, de meezinger kleurt mee en de meelifter voedt zich met elke slag.",
         ),
         (
             "reverb",
@@ -454,8 +462,8 @@ pub fn route_tweak_request(
         ),
         (
             "chimera",
-            &["chimera", "onderlaag", "bed", "drone", "pad"][..],
-            "chimera",
+            &["chimera", "kruisklank", "onderlaag", "bed", "drone", "pad"][..],
+            crate::display_nl::KRUISKLANK,
         ),
         (
             "kala",
@@ -1245,32 +1253,38 @@ impl Studio {
 
                         // Proactive "Ook mogelijk (buiten het plan)" DSP Discovery Strip!
                         ui.separator();
-                        ui.label(label(
-                            "OOK MOGELIJK OP DIT SPOOR (EXTRA EFFECTEN & DSP'S BUITEN HET PLAN)",
-                        ));
+                        ui.label(label("OOK MOGELIJK OP DIT SPOOR"));
                         ui.horizontal_wrapped(|ui| {
                             let track_ref = doc.project.tracks.get(&name);
                             for (kind, title, tip) in [
                                 (
                                     "neural_amp",
-                                    "Neural Amp",
-                                    "Buizen/WaveNet morph + Glass Resonator / 4x12",
+                                    crate::display_nl::VERSTERKER,
+                                    "Meng twee versterkers en kies een kast.",
                                 ),
                                 (
                                     "memory",
-                                    "Memory",
+                                    crate::display_nl::HERINNERING,
                                     "Herhaling vervaagt in mist, verrassing glanst",
                                 ),
-                                ("erosion", "Erosion", "Moss, Rust, Frost of Wind verwering"),
+                                (
+                                    "erosion",
+                                    crate::display_nl::VERWERING,
+                                    "Laat mos, roest, vorst of wind aan de klank werken.",
+                                ),
                                 (
                                     "mirror",
-                                    "Mirror",
-                                    "Palindroom-reflecties & Antimatter drempel",
+                                    crate::display_nl::SPIEGELBEELD,
+                                    "Keer de staart van een aanslag om.",
                                 ),
-                                ("gravity", "Gravity", "Bas-gestuurde omloopbanen & Doppler"),
+                                (
+                                    "gravity",
+                                    crate::display_nl::ZWAARTEKRACHT,
+                                    "Laat de bas je klank om je heen trekken.",
+                                ),
                                 (
                                     "symbiosis",
-                                    "Symbiosis",
+                                    crate::display_nl::SAMENLEVEN,
                                     "Ecologische band met een ander spoor",
                                 ),
                                 (
@@ -1338,12 +1352,14 @@ impl Studio {
                     .inner_margin(16.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        let shown_effect = crate::rack::pretty(&fx_kind);
+                        let shown_track = display_nl::human_label(&name);
                         let fx_idx = doc.project.tracks[&name]
                             .fx
                             .iter()
                             .position(|f| f.kind == fx_kind);
                         ui.horizontal(|ui| {
-                            ui.label(strong(format!("{fx_kind} op '{name}'"), 14.5).color(CYAN));
+                            ui.label(strong(format!("{shown_effect} op '{shown_track}'"), 14.5).color(CYAN));
                             ui.with_layout(
                                 Layout::right_to_left(Align::Center),
                                 |ui| match fx_idx {
@@ -1363,10 +1379,10 @@ impl Studio {
                                             }
                                             self.edit(doc, p);
                                             self.guide.last_applied =
-                                                Some(format!("{fx_kind} verwijderd van '{name}'"));
+                                                Some(format!("{shown_effect} verwijderd van '{shown_track}'"));
                                         }
                                         let on = !doc.project.tracks[&name].fx[i].bypass;
-                                        if action(ui, if on { "Aan" } else { "Bypassed" }, on)
+                                        if action(ui, if on { "Aan" } else { "Uit" }, on)
                                             .clicked()
                                         {
                                             let mut p = doc.project.clone();
@@ -1383,7 +1399,7 @@ impl Studio {
                                             .add(
                                                 Keycap::new(
                                                     strong(
-                                                        format!("+ Zet {fx_kind} op '{name}'"),
+                                                        format!("+ Zet {shown_effect} op '{shown_track}'"),
                                                         12.0,
                                                     )
                                                     .color(GOLD),
@@ -1427,7 +1443,7 @@ impl Studio {
                                     Control::Choice(words) => {
                                         ui.horizontal_wrapped(|ui| {
                                             for (wi, &word) in words.iter().enumerate() {
-                                                if action(ui, word, cur.round() as usize == wi)
+                                                if action(ui, &crate::rack::knob_choice(&fx_kind, word), cur.round() as usize == wi)
                                                     .clicked()
                                                 {
                                                     let mut p = doc.project.clone();
@@ -1577,7 +1593,7 @@ impl Studio {
                     doc.project.field_gravity,
                     |v| {
                         egui::Slider::new(v, 0.0..=1.0)
-                            .text("Field Gravity (nabijheids-magnetisme)")
+                            .text("Aantrekking tussen sporen")
                             .custom_formatter(|x, _| format!("{}%", (x * 100.0).round() as u32))
                     },
                 );

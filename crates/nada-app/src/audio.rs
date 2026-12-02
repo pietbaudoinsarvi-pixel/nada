@@ -29,8 +29,22 @@ pub(crate) const NO_SOUND: &str =
 pub enum AudioCommand {
     Engine(Box<Engine>, bool),
     Play(bool),
+    Glimpse {
+        channel: Channel,
+        fx_index: usize,
+        device: live::DeviceIdentity,
+        token: u64,
+        cue: Option<f64>,
+    },
+    HoldGlimpse(bool),
+    CancelGlimpse,
     Panic(u64),
-    ListenChange(f64, u64),
+    ListenChange {
+        engine: Box<Engine>,
+        beat: f64,
+        generation: u64,
+        original_tag: Option<u64>,
+    },
     CancelListen(u64),
     Seek(f64),
     Loop(Option<Range<f64>>),
@@ -61,6 +75,7 @@ pub enum AudioCommand {
     Metronome(Option<f64>),
     /// Read gain reduction for these named effects on this channel.
     Watch(Option<Channel>, Vec<String>),
+    WatchProbe(u64, Option<(Channel, live::DeviceIdentity)>),
     Visuals(bool),
     /// Capture the last few seconds of master output (Shesha remainder).
     CaptureRemainder(f32),
@@ -71,6 +86,7 @@ pub enum AudioCommand {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Position {
+    pub output_frame: u64,
     pub beat: f64,
     pub master: Frame,
     pub tracks: Vec<Frame>,
@@ -91,9 +107,33 @@ pub struct Position {
     pub glyph_motion: [u8; 3],
 }
 
+impl Position {
+    pub(crate) fn master_audible(&self, project: &nada_core::Project) -> bool {
+        !project.master.mute && self.rms.first().is_some_and(|r| r[0].max(r[1]) > 0.0003)
+    }
+
+    pub(crate) fn track_rms(&self, name: &str) -> f32 {
+        self.track_names
+            .iter()
+            .position(|n| n == name)
+            .and_then(|i| self.rms.get(i + 1))
+            .map_or(0., |r| r[0].max(r[1]))
+    }
+}
+
 pub enum Event {
     Position(Position),
+    OriginalHeard(u64),
+    GlimpseFinished(u64),
+    GlimpseMissing {
+        token: u64,
+        channel: Channel,
+        fx_index: usize,
+        device: live::DeviceIdentity,
+        heard: Box<nada_core::Project>,
+    },
     Visual(Box<VisualTelemetry>),
+    ProbeArmed(u64, u64, Vec<(String, u64)>),
     Note(String, Pitch, Option<f64>, f64),
     LiveNote(Instant, Pitch, Option<f32>, u64),
     Light(std::path::PathBuf, f64),
@@ -193,6 +233,8 @@ struct Audio {
     returns: Arc<[String]>,
     tempo: f64,
     playing: bool,
+    glimpse: Option<(usize, u64, bool)>,
+    cancel_glimpse_pending: bool,
     panic_generation: u64,
     selected: Option<String>,
     held: BTreeMap<(u16, u8), HeldNote>,
@@ -208,17 +250,34 @@ struct Audio {
     midi: Vec<midir::MidiInputConnection<()>>,
     take: Option<Take>,
     published: Position,
+    last_output_clock: u64,
     monitor: bool,
     monitor_input: Option<Input>,
     metronome: Option<Metronome>,
     watch: Option<(Channel, Vec<String>)>,
     scratch: Vec<Frame>,
     visual_on: bool,
+    probe_watch: Option<(Channel, live::DeviceIdentity)>,
+    probe_request: u64,
     visual_previous: Option<VisualTelemetry>,
     visual_sent: Option<Instant>,
 }
 
 impl Audio {
+    fn cancel_glimpse(&mut self) -> Result<Option<u64>, String> {
+        let Some((_, token, was_playing)) = self.glimpse else {
+            return Ok(None);
+        };
+        self.cancel_glimpse_pending = true;
+        if let Some(live) = &mut self.live {
+            live.cancel_glimpse()?;
+        }
+        self.cancel_glimpse_pending = false;
+        self.glimpse = None;
+        self.playing = was_playing;
+        Ok(Some(token))
+    }
+
     fn command(
         &mut self,
         command: AudioCommand,
@@ -227,6 +286,11 @@ impl Audio {
     ) -> Result<(), String> {
         match command {
             AudioCommand::Engine(engine, reset) => {
+                if (reset || self.reopen)
+                    && let Some(token) = self.cancel_glimpse()?
+                {
+                    emit(Event::GlimpseFinished(token));
+                }
                 if reset {
                     self.release_keys(|_| true, emit);
                 }
@@ -272,7 +336,10 @@ impl Audio {
                     }
                 }
                 if reset || self.tracks != tracks || self.returns != returns {
-                    self.published = Position::default();
+                    self.published = Position {
+                        output_frame: self.published.output_frame,
+                        ..Position::default()
+                    };
                 }
                 self.tempo = tempo;
                 self.tracks = tracks;
@@ -305,6 +372,10 @@ impl Audio {
                     .watch_visual_track(self.selected.as_deref());
                 if reset {
                     self.visual_previous = None;
+                }
+                emit(self.arm_probe());
+                if let Some(live) = &self.live {
+                    live.spectrum_enabled(self.visual_on);
                 }
                 self.set_loop()?;
             }
@@ -385,7 +456,16 @@ impl Audio {
                     live.watch_visual_track(self.selected.as_deref());
                 }
             }
+            AudioCommand::WatchProbe(request, target) => {
+                self.probe_request = request;
+                self.probe_watch = target;
+                emit(self.arm_probe());
+                self.visual_previous = None;
+            }
             AudioCommand::Visuals(on) => {
+                if let Some(live) = &self.live {
+                    live.spectrum_enabled(on);
+                }
                 self.visual_on = on;
                 self.visual_previous = None;
                 self.visual_sent = None;
@@ -448,6 +528,61 @@ impl Audio {
                 self.loop_range = range;
                 self.set_loop()?;
             }
+            AudioCommand::Glimpse {
+                channel,
+                fx_index,
+                device,
+                token,
+                cue,
+            } => {
+                let owner = self.probe_owner(&channel);
+                if let Some(live) = &mut self.live {
+                    let Some((owner, resolved)) = owner.and_then(|owner| {
+                        live.resolve_device(owner, &device)
+                            .flatten()
+                            .map(|slot| (owner, slot))
+                    }) else {
+                        emit(Event::GlimpseMissing {
+                            token,
+                            channel,
+                            fx_index,
+                            device,
+                            heard: Box::new(live.project().clone()),
+                        });
+                        return Ok(());
+                    };
+                    let result = (|| {
+                        if let Some(beat) = cue {
+                            live.seek(frame_at(beat, self.tempo))?;
+                        }
+                        live.glimpse(owner, resolved, live::GLIMPSE_FRAMES, false)
+                    })();
+                    match result {
+                        Ok(ticket) => {
+                            let was_playing = self.glimpse.map_or(self.playing, |ear| ear.2);
+                            self.glimpse = Some((ticket, token, was_playing));
+                            self.cancel_glimpse_pending = false;
+                            self.playing = true;
+                        }
+                        Err(error) => {
+                            emit(Event::GlimpseFinished(token));
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    emit(Event::GlimpseFinished(token));
+                }
+            }
+            AudioCommand::HoldGlimpse(hold) => {
+                if let Some(live) = &mut self.live {
+                    live.hold_glimpse(hold)?;
+                }
+            }
+            AudioCommand::CancelGlimpse => {
+                if let Some(token) = self.cancel_glimpse()? {
+                    emit(Event::GlimpseFinished(token));
+                }
+            }
             AudioCommand::Play(play) => {
                 if let Some(live) = &mut self.live {
                     if play {
@@ -456,14 +591,24 @@ impl Audio {
                         live.stop()?;
                     }
                     self.playing = play;
+                    self.cancel_glimpse_pending = false;
+                    if let Some((_, token, _)) = self.glimpse.take() {
+                        emit(Event::GlimpseFinished(token));
+                    }
                 }
             }
-            AudioCommand::ListenChange(beat, generation) => {
-                if generation >= self.panic_generation
-                    && let Some(live) = &mut self.live
-                {
-                    live.seek(frame_at(beat, self.tempo))?;
-                    live.play()?;
+            AudioCommand::ListenChange {
+                engine,
+                beat,
+                generation,
+                original_tag,
+            } => {
+                if generation < self.panic_generation {
+                    return Ok(());
+                }
+                self.command(AudioCommand::Engine(engine, false), midi, emit)?;
+                if let Some(live) = &mut self.live {
+                    live.listen_from(frame_at(beat, self.tempo), original_tag.unwrap_or(0))?;
                     self.playing = true;
                 }
             }
@@ -471,6 +616,8 @@ impl Audio {
                 self.panic_generation = self.panic_generation.max(generation);
             }
             AudioCommand::Panic(generation) => {
+                self.glimpse = None;
+                self.cancel_glimpse_pending = false;
                 self.panic_generation = self.panic_generation.max(generation);
                 if let Some(live) = &mut self.live {
                     live.panic()?;
@@ -546,6 +693,51 @@ impl Audio {
             AudioCommand::Shutdown => (),
         }
         Ok(())
+    }
+
+    fn probe_owner(&self, ch: &Channel) -> Option<live::ProbeOwner> {
+        use live::ProbeOwner;
+        match ch {
+            Channel::Track(name) => self
+                .tracks
+                .iter()
+                .position(|n| n == name)
+                .map(ProbeOwner::Track),
+            Channel::Return(name) => self
+                .returns
+                .iter()
+                .position(|n| n == name)
+                .map(ProbeOwner::Return),
+            Channel::Master => Some(ProbeOwner::Master),
+        }
+    }
+
+    fn arm_probe(&self) -> Event {
+        let Some(live) = &self.live else {
+            return Event::ProbeArmed(self.probe_request, 0, Vec::new());
+        };
+        let target = self.probe_watch.as_ref().and_then(|(ch, device)| {
+            let owner = self.probe_owner(ch)?;
+            Some((ch, owner, live.resolve_device(owner, device)?))
+        });
+        let tag = live.watch_probe(
+            target.map(|(_, owner, _)| owner),
+            target.and_then(|(_, _, slot)| slot),
+        );
+        let bridges = target.map_or_else(Vec::new, |(ch, owner, _)| {
+            ch.fx(live.project())
+                .iter()
+                .enumerate()
+                .filter(|(_, device)| device.kind == "bridge")
+                .filter_map(|(slot, device)| {
+                    Some((
+                        device.name.clone()?,
+                        live::probe_tag((tag >> 32) as u32, owner, Some(slot)),
+                    ))
+                })
+                .collect()
+        });
+        Event::ProbeArmed(self.probe_request, tag, bridges)
     }
 
     fn position(&self) -> f64 {
@@ -912,7 +1104,7 @@ impl Audio {
         let (Some(live), Some(metronome)) = (&mut self.live, &mut self.metronome) else {
             return Ok(());
         };
-        if !self.playing {
+        if !self.playing || self.glimpse.is_some() {
             metronome.last = None;
             return Ok(());
         }
@@ -935,6 +1127,25 @@ impl Audio {
     }
 
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+        if let Some(tag) = self.live.as_ref().and_then(Live::take_rendered_listen) {
+            emit(Event::OriginalHeard(tag));
+        }
+        if let Some((ticket, token, was_playing)) = self.glimpse
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.glimpse_finished(ticket))
+        {
+            self.glimpse = None;
+            self.cancel_glimpse_pending = false;
+            self.playing = was_playing;
+            emit(Event::GlimpseFinished(token));
+        }
+        if self.cancel_glimpse_pending
+            && let Ok(Some(token)) = self.cancel_glimpse()
+        {
+            emit(Event::GlimpseFinished(token));
+        }
         self.check_capture(emit);
         self.metronome_tick()?;
         if let Some(input) = &mut self.monitor_input {
@@ -953,10 +1164,9 @@ impl Audio {
         if let Some(live) = &self.live {
             let visual = live.visual_telemetry();
             let rms = visual.rms_history[63];
-            if self.visual_on
-                && self
-                    .visual_sent
-                    .is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0 / 60.0)
+            if self
+                .visual_sent
+                .is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0 / 60.0)
             {
                 let active = |v: &VisualTelemetry| {
                     v.flags & (AUDIBLE_E8 | AUDIBLE_BRIDGE) != 0
@@ -968,8 +1178,9 @@ impl Audio {
                 };
                 if self.visual_previous.as_ref().is_none_or(|old| {
                     visual.frame != old.frame
-                        && (active(&visual)
-                            || active(old)
+                        && ((self.visual_on && (active(&visual) || active(old)))
+                            || visual.probe != old.probe
+                            || visual.current_tide != old.current_tide
                             || visual.watch_generation != old.watch_generation
                             || visual.light_depth != old.light_depth
                             || visual.flags != old.flags)
@@ -1007,7 +1218,14 @@ impl Audio {
                         })
                         .collect()
                 });
+            let elapsed = visual.frame.saturating_sub(self.last_output_clock);
+            self.last_output_clock = visual.frame;
             let mut next = Position {
+                output_frame: self.published.output_frame.saturating_add(if self.playing {
+                    elapsed
+                } else {
+                    0
+                }),
                 beat: self.position(),
                 master: master.peak,
                 track_names: self.tracks.clone(),
@@ -1271,27 +1489,242 @@ params = { release_ms = 10 }
     }
 
     #[test]
-    fn a_listen_command_already_in_flight_cannot_restart_after_panic() {
-        let engine = Engine::prepare(
-            &nada_core::Project::default(),
-            std::path::Path::new("."),
-            None,
-        )
-        .unwrap();
-        let (live, _output) = Live::null(engine);
+    fn a_full_callback_queue_retains_the_glimpse_ticket_until_cancellation_is_accepted() {
+        let project =
+            nada_core::Project::parse("[[master.fx]]\nname='echo'\nkind='memory'").unwrap();
+        let engine = Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+        let (mut live, mut output) = Live::null(engine);
+        let owner = live::ProbeOwner::Master;
+        live.watch_probe(Some(owner), Some(0));
+        let ticket = live.glimpse(owner, 0, live::GLIMPSE_FRAMES, true).unwrap();
+        output.render(&mut [[0.; 2]; 256]);
+        assert!(live.visual_telemetry().probe.ear_phase > 0.);
+        while live.hold_glimpse(true).is_ok() {}
+
         let mut audio = Audio {
             live: Some(live),
-            ..Audio::default()
+            tempo: 120.,
+            playing: true,
+            glimpse: Some((ticket, 42, false)),
+            ..Default::default()
         };
         let (commands, _) = mpsc::channel();
-        for command in [AudioCommand::Panic(1), AudioCommand::ListenChange(0., 0)] {
+        assert!(
+            audio
+                .command(AudioCommand::CancelGlimpse, &commands, &|_| {})
+                .is_err()
+        );
+        assert_eq!(audio.glimpse, Some((ticket, 42, false)));
+        assert!(audio.playing);
+        output.render(&mut [[0.; 2]; 256]);
+        audio.tick(&|_| {}).unwrap();
+        assert!(audio.glimpse.is_none());
+        assert!(!audio.playing);
+        output.render(&mut [[0.; 2]; 256]);
+        let live = audio.live.as_ref().unwrap();
+        assert!(live.glimpse_finished(ticket));
+        assert_eq!(live.visual_telemetry().probe.ear_phase, 0.);
+    }
+
+    #[test]
+    fn ear_selects_the_named_insert_on_a_reordered_proof_and_previews_a_missing_one() {
+        let project = nada_core::Project::parse("[[master.fx]]\nname='heavy'\nkind='gravity'\n[[master.fx]]\nname='echo'\nkind='memory'").unwrap();
+        let engine = Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+        let (live, mut output) = Live::null(engine);
+        let owner = live::ProbeOwner::Master;
+        live.watch_probe(Some(owner), Some(1));
+        let mut audio = Audio {
+            live: Some(live),
+            tempo: 120.,
+            ..Default::default()
+        };
+        let (commands, _) = mpsc::channel();
+        audio
+            .command(
+                AudioCommand::Glimpse {
+                    channel: Channel::Master,
+                    fx_index: 0,
+                    device: live::DeviceIdentity::Effect {
+                        name: "echo".into(),
+                        kind: "memory".into(),
+                    },
+                    token: 1,
+                    cue: Some(0.0),
+                },
+                &commands,
+                &|_| {},
+            )
+            .unwrap();
+        output.render(&mut [[0.0; 2]; 2048]);
+        let probe = audio.live.as_ref().unwrap().visual_telemetry().probe;
+        assert!(probe.ear_phase > 0.0);
+        assert_eq!(probe.family, live::ProbeFamily::Memory as u8);
+        audio
+            .command(AudioCommand::CancelGlimpse, &commands, &|_| {})
+            .unwrap();
+        output.render(&mut [[0.; 2]; 256]);
+
+        let mut ui = crate::test_ui::TestUi::new();
+        drop(ui.open_empty_project());
+        Arc::get_mut(ui.studio.doc.as_mut().unwrap())
+            .unwrap()
+            .project
+            .master
+            .fx
+            .push(nada_core::project::Device {
+                name: Some("heavy".into()),
+                kind: "memory".into(),
+                ..Default::default()
+            });
+        ui.studio
+            .start_ear_glimpse(Channel::Master, 0, "Herinnering");
+        let (events, rx) = mpsc::channel();
+        audio
+            .command(ui.audio.try_recv().unwrap(), &commands, &|e| {
+                events.send(e).unwrap()
+            })
+            .unwrap();
+        assert!(!audio.playing);
+        let Event::GlimpseMissing {
+            token,
+            channel,
+            fx_index,
+            device,
+            heard,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("missing-effect fallback")
+        };
+        ui.studio
+            .ear_missing(token, channel, fx_index, device, heard);
+        let crate::Command::PrepareEar {
+            reference: Some(reference),
+            candidate: crate::project_io::EarCandidate::Project(candidate),
+            ..
+        } = ui.commands.try_recv().unwrap()
+        else {
+            panic!("no temporary comparison")
+        };
+        assert_eq!(*reference, project);
+        assert_eq!(candidate.master.fx.len(), 3);
+        assert_eq!(&candidate.master.fx[1..], project.master.fx.as_slice());
+        assert_eq!(candidate.master.fx[0].kind, "memory");
+        assert_ne!(candidate.master.fx[0].name, project.master.fx[0].name);
+        assert!(!ui.studio.running);
+    }
+
+    #[test]
+    fn inserted_ear_completion_reaches_the_studio_from_the_audio_clock() {
+        let project = nada_core::Project::parse("[[master.fx]]\nname='tone'\nkind='eq'").unwrap();
+        let engine = Engine::prepare(&project, std::path::Path::new("."), None).unwrap();
+        let (live, mut output) = Live::null(engine);
+        let mut audio = Audio {
+            live: Some(live),
+            tempo: 120.0,
+            ..Default::default()
+        };
+        let (commands, _) = mpsc::channel();
+        audio
+            .command(
+                AudioCommand::Glimpse {
+                    channel: Channel::Master,
+                    fx_index: 0,
+                    device: live::DeviceIdentity::Effect {
+                        name: "tone".into(),
+                        kind: "eq".into(),
+                    },
+                    token: 42,
+                    cue: Some(4.0),
+                },
+                &commands,
+                &|_| {},
+            )
+            .unwrap();
+        assert!(audio.playing);
+        let done = std::cell::Cell::new(false);
+        let emit = |event| {
+            if matches!(event, Event::GlimpseFinished(42)) {
+                done.set(true)
+            }
+        };
+        let mut frames = vec![[0.0; 2]; live::GLIMPSE_FRAMES as usize - 1];
+        output.render(&mut frames);
+        audio.tick(&emit).unwrap();
+        assert!(!done.get());
+        output.render(&mut frames[..1]);
+        audio.tick(&emit).unwrap();
+        assert!(done.get());
+        assert!(!audio.playing);
+        assert_eq!(audio.position(), 4.);
+    }
+
+    #[test]
+    fn a_listen_command_already_in_flight_cannot_restart_after_panic() {
+        let engine = |project: &nada_core::Project| {
+            Engine::prepare(project, std::path::Path::new("."), None).unwrap()
+        };
+        let original = nada_core::Project::parse(
+            r#"
+order = ["lead"]
+[tracks.lead.instrument]
+kind = "synth"
+[[tracks.lead.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 2
+notes = "0 D4 1 0.7"
+"#,
+        )
+        .unwrap();
+        let (live, mut output) = Live::null(engine(&nada_core::Project::default()));
+        let mut audio = Audio {
+            live: Some(live),
+            tempo: 120.,
+            ..Audio::default()
+        };
+        let listen = |generation| AudioCommand::ListenChange {
+            engine: Box::new(engine(&original)),
+            beat: 0.,
+            generation,
+            original_tag: Some(12),
+        };
+        let (commands, _) = mpsc::channel();
+        for command in [AudioCommand::Panic(1), listen(0)] {
             audio.command(command, &commands, &|_| {}).unwrap();
         }
         assert!(!audio.playing);
-        audio
-            .command(AudioCommand::ListenChange(0., 1), &commands, &|_| {})
-            .unwrap();
+        audio.command(listen(1), &commands, &|_| {}).unwrap();
         assert!(audio.playing);
+        let (send, events) = mpsc::channel();
+        let emit = |event| send.send(event).unwrap();
+        audio.tick(&emit).unwrap();
+        assert!(
+            !events
+                .try_iter()
+                .any(|e| matches!(e, Event::OriginalHeard(_)))
+        );
+        let mut frames = [[0.; 2]; 256];
+        output.render(&mut frames);
+        assert!(frames.iter().flatten().any(|sample| sample.abs() > 0.01));
+        audio
+            .command(
+                AudioCommand::ListenChange {
+                    engine: Box::new(engine(&nada_core::Project::default())),
+                    beat: 0.,
+                    generation: 1,
+                    original_tag: None,
+                },
+                &commands,
+                &emit,
+            )
+            .unwrap();
+        output.render(&mut frames);
+        audio.tick(&emit).unwrap();
+        assert!(
+            events
+                .try_iter()
+                .any(|e| matches!(e, Event::OriginalHeard(12)))
+        );
     }
 
     #[test]
@@ -1453,5 +1886,55 @@ notes = "0 66-13.686286c 1 0.8"
             assert!(!audio.held[&(1, right)].overlap);
             audio.key(1, right, None, &|_| {});
         }
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use live::{DeviceIdentity, ProbeOwner, probe_tag};
+
+    #[test]
+    fn probe_follows_named_insert_and_bridge_addresses_in_the_heard_draft() {
+        let base = nada_core::Project::parse(
+            "[[master.fx]]\nname='echo'\nkind='memory'\n[[master.fx]]\nname='body'\nkind='bridge'\n[[master.fx]]\nname='other'\nkind='memory'",
+        ).unwrap();
+        let prepare =
+            |p: &nada_core::Project| Engine::prepare(p, std::path::Path::new("."), None).unwrap();
+        let (live, mut callback) = Live::null(prepare(&base));
+        let identity = DeviceIdentity::Effect {
+            name: "echo".into(),
+            kind: "memory".into(),
+        };
+        let mut audio = Audio {
+            live: Some(live),
+            probe_watch: Some((Channel::Master, identity)),
+            probe_request: 17,
+            ..Default::default()
+        };
+        assert!(
+            matches!(audio.arm_probe(),Event::ProbeArmed(17,tag,_) if tag == probe_tag(1,ProbeOwner::Master,Some(0)))
+        );
+        let mut draft = base.clone();
+        draft.master.fx.rotate_left(1);
+        audio.live.as_mut().unwrap().swap(prepare(&draft)).unwrap();
+        let Event::ProbeArmed(17, tag, bridges) = audio.arm_probe() else {
+            panic!("no watch acknowledgment")
+        };
+        assert_eq!(tag, probe_tag(2, ProbeOwner::Master, Some(2)));
+        assert_eq!(
+            bridges,
+            vec![("body".into(), probe_tag(2, ProbeOwner::Master, Some(0)))]
+        );
+        callback.render(&mut [[0.0; 2]; 256]);
+        assert_eq!(
+            audio.live.as_ref().unwrap().visual_telemetry().probe.tag,
+            tag
+        );
+        draft.master.fx.pop();
+        audio.live.as_mut().unwrap().swap(prepare(&draft)).unwrap();
+        assert!(matches!(audio.arm_probe(), Event::ProbeArmed(17, 0, _)));
+        callback.render(&mut [[0.0; 2]; 256]);
+        assert_eq!(audio.live.as_ref().unwrap().visual_telemetry().probe.tag, 0);
     }
 }

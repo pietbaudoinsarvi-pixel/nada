@@ -584,6 +584,7 @@ mod tests {
         assert_eq!(ui.studio.doc.as_ref().unwrap().text, base.text);
         assert!(!ui.studio.can_keep_proef());
         click(&mut ui, "Mijn stuk", 0. ..1280.);
+        ui.acknowledge_original();
         click(&mut ui, "Voorstel", 0. ..1280.);
         click(&mut ui, "Zet in mijn stuk", 0. ..1280.);
         assert_eq!(ui.studio.doc.as_ref().unwrap().project, proposed);
@@ -650,7 +651,7 @@ mod tests {
         assert!(ui.studio.pending_change.is_some());
         assert!(!ui.studio.can_keep_proef());
         click(&mut ui, "Mijn stuk");
-        assert!(ui.studio.can_keep_proef());
+        ui.acknowledge_original();
         assert!(!ui.studio.hear_after);
         click(&mut ui, "Voorstel");
         assert!(ui.studio.hear_after);

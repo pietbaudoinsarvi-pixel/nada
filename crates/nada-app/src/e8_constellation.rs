@@ -86,6 +86,18 @@ fn taxonomy(root: RootId) -> String {
     }
 }
 
+/// The short name is the audible gesture. Shift exposes the exact lattice identity.
+pub(crate) fn star_label(root: RootId, detail: bool) -> String {
+    if detail {
+        return format!("E8 #{} · {}", root.get(), taxonomy(root));
+    }
+    let shell = match h4_shell(root) {
+        H4Shell::Speaking => "directe klank",
+        H4Shell::Haunting => "lange nasleep",
+    };
+    format!("Ster {} · {shell}", u16::from(root.get()) + 1)
+}
+
 impl Studio {
     pub(crate) fn constellation_rhythm(
         &mut self,
@@ -137,13 +149,13 @@ impl Studio {
             });
         self.note_hover(
             &map,
-            "E8 Resonantie-kaart",
-            "Acht ringen van dertig sterren. De lichtdraden volgen de 56 naaste buren van de gekozen ster.",
+            crate::display_nl::STERRENKAART,
+            "Kies een ster. De lichtdraden verbinden klanken met verwante boventonen.",
             Some("Klik op een ster. Gebruik de pijltoetsen op de kaart om te stappen."),
         );
         let mut choice = None;
         let map = if let Some(root) = hovered {
-            map.on_hover_text(format!("E8 #{} · {}", root.get(), taxonomy(root)))
+            map.on_hover_text(star_label(root, ui.input(|i| i.modifiers.shift)))
         } else {
             map
         };
@@ -279,13 +291,31 @@ impl Studio {
             return choice;
         }
         if let Some(r) = state.selected {
-            ui.label(egui::RichText::new(taxonomy(r)).color(BONE));
+            ui.label(
+                egui::RichText::new(star_label(r, ui.input(|i| i.modifiers.shift))).color(BONE),
+            );
             ui.horizontal_wrapped(|ui| {
                 for (gesture, label, help) in [
-                    (Gesture::Neighbor, "Stap naar buur (+1)", "Glijd naar een wortel die twee assen dicht bij de huidige klank houdt."),
-                    (Gesture::Cadence, "Bots & Los op (α+β)", "Laat een −1-partner botsen. De som α + β wordt de volgende exacte wortel."),
-                    (Gesture::Mirror, "Spiegel (−r)", "Ga via neutraal naar de exacte tegenpool."),
-                    (Gesture::Clock, "Klok verder (c)", "Draai één positie verder op dezelfde ring van dertig."),
+                    (
+                        Gesture::Neighbor,
+                        "Naar de buurster",
+                        "Glijd naar een ster die verwant klinkt.",
+                    ),
+                    (
+                        Gesture::Cadence,
+                        "Bots en los op",
+                        "Laat twee kleuren botsen en hoor hoe ze samen oplossen.",
+                    ),
+                    (
+                        Gesture::Mirror,
+                        "Spiegel de klank",
+                        "Hoor hoe de klank omslaat naar zijn tegenpool.",
+                    ),
+                    (
+                        Gesture::Clock,
+                        "Volg de ring",
+                        "Draai één positie verder op dezelfde ring van dertig.",
+                    ),
                 ] {
                     let link = ui.small_keycap(label);
                     self.note_hover(&link, label, help, None);
@@ -293,9 +323,14 @@ impl Studio {
                         choice = Some(Choice::Root(state.step(r, gesture, now)));
                     }
                 }
-                let label = "Quasikristal-ritme";
+                let label = "Vlecht een ritme";
                 let link = ui.add_enabled(rhythm, Keycap::new(label).small());
-                self.note_hover(&link, label, "Schrijf een bewerkbare frase met twee exacte tussenruimtes op het gekozen spoor.", None);
+                self.note_hover(
+                    &link,
+                    label,
+                    "Schrijf een ritme met afwisselend korte en lange tussenruimtes op dit spoor.",
+                    None,
+                );
                 if link.clicked() {
                     choice = Some(Choice::Rhythm(r));
                 }

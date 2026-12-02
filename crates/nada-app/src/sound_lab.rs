@@ -664,12 +664,12 @@ impl Studio {
         project.tracks.get_mut(&track).unwrap().gain_db += body_trim(&lab.spec);
         let tracks = project.order.clone();
         let detail = project.tracks[&track].instrument.as_ref().map_or_else(
-            || lab.spec.engine.label_nl().to_owned(),
+            || lab_engine_name(lab.spec.engine).to_owned(),
             |device| {
                 if lab.spec.engine == CraftEngine::Auto {
                     crate::rack::pretty(&device.kind)
                 } else {
-                    lab.spec.engine.label_nl().to_owned()
+                    lab_engine_name(lab.spec.engine).to_owned()
                 }
             },
         );
@@ -782,14 +782,22 @@ impl Studio {
 }
 
 const ENGINES: [(CraftEngine, &str); 7] = [
-    (CraftEngine::Chimera, "Chimera · 4-Hoek Morph (24)"),
-    (CraftEngine::GuitarNeural, "Neural Midwest Emo Gitaar"),
+    (CraftEngine::Chimera, "Kruisklank · vier klanken mengen"),
+    (CraftEngine::GuitarNeural, "Midwest Emo-gitaar"),
     (CraftEngine::Kala, "Levend slagwerk"),
     (CraftEngine::Bansuri, crate::display_nl::BAMBOEFLUIT),
-    (CraftEngine::Synth, "Analoge Dual-Synth"),
-    (CraftEngine::Kit, "Percussie-Wereld Kit (6)"),
-    (CraftEngine::Auto, "Snelle presets (18)"),
+    (CraftEngine::Synth, "Analoge dubbelklank"),
+    (CraftEngine::Kit, "Slagwerk uit zes werelden"),
+    (CraftEngine::Auto, "Kies een klank"),
 ];
+
+fn lab_engine_name(engine: CraftEngine) -> &'static str {
+    match engine {
+        CraftEngine::Chimera => crate::display_nl::KRUISKLANK,
+        CraftEngine::GuitarNeural => "Gitaar met versterker",
+        _ => engine.label_nl(),
+    }
+}
 
 const KEYS: &[&str] = &[
     "C major",
@@ -1077,7 +1085,7 @@ fn machine_controls(
                 "Aanzethoek",
                 &mut spec.chimera_attack_corner,
                 &[
-                    ("morph", "Morph"),
+                    ("morph", "Mengpunt"),
                     ("a", "A"),
                     ("b", "B"),
                     ("c", "C"),
@@ -1091,9 +1099,9 @@ fn machine_controls(
                 &mut spec.chimera_orbit_shape,
                 &[
                     ("off", "Uit"),
-                    ("lissajous", "Lissajous"),
+                    ("lissajous", "Lus"),
                     ("figure8", "Acht"),
-                    ("drift", "Drift"),
+                    ("drift", "Dwalen"),
                     ("chaos", "Chaos"),
                 ],
                 76.,
@@ -1127,7 +1135,7 @@ fn machine_controls(
                 102.,
             );
             ui.vertical(|ui| {
-                ui.label(small("Neural Amp"));
+                ui.label(small(crate::display_nl::VERSTERKER));
                 if ui
                     .add(
                         Keycap::selectable(
@@ -1141,8 +1149,8 @@ fn machine_controls(
                     spec.amp_enabled = !spec.amp_enabled;
                 }
             });
-            amp_menu(ui, "Amp A", &mut spec.amp_a);
-            amp_menu(ui, "Amp B", &mut spec.amp_b);
+            amp_menu(ui, "Versterker A", &mut spec.amp_a);
+            amp_menu(ui, "Versterker B", &mut spec.amp_b);
             string_menu(
                 ui,
                 "Luidsprekerkast",
@@ -1180,11 +1188,11 @@ fn machine_controls(
                 "Tijdswet",
                 &mut spec.kala_law,
                 &[
-                    ("cycle", "Cyclus"),
+                    ("cycle", "Kringloop"),
                     ("weave", "Vlechtwerk"),
-                    ("drop", "Val"),
+                    ("drop", "Stuiterstenen"),
                     ("swarm", "Zwerm"),
-                    ("mycelium", "Mycelium"),
+                    ("mycelium", "Wortelnet"),
                 ],
                 112.,
             );
@@ -1210,7 +1218,7 @@ fn machine_controls(
             string_menu(ui, "Golf B", &mut spec.synth_wave_b, waves, 102.);
             string_menu(
                 ui,
-                "Filter-type",
+                "Klankkleur",
                 &mut spec.synth_filter_mode,
                 &[
                     ("low_pass", "Laagdoorlaat 12"),
@@ -1220,7 +1228,7 @@ fn machine_controls(
                 ],
                 132.,
             );
-            numeric_choice(ui, "Unison", &mut spec.synth_unison, 1..=8);
+            numeric_choice(ui, "Samenklank", &mut spec.synth_unison, 1..=8);
         }
         CraftEngine::Kit => {
             string_menu(
@@ -1318,7 +1326,7 @@ const LAYERS: [(OrganicLayer, &str, &str); 4] = [
     (
         OrganicLayer::None,
         "Geen laag",
-        "Hoor de gekozen motor zonder extra laag.",
+        "Hoor het instrument op zichzelf.",
     ),
     (
         OrganicLayer::WoodBridgeBody,
@@ -1327,12 +1335,12 @@ const LAYERS: [(OrganicLayer, &str, &str); 4] = [
     ),
     (
         OrganicLayer::ChimeraFacesMist,
-        "Chimera-mist",
-        "Een tweede timbre hangt als een zachte schaduw achter de toon.",
+        "Stemnevel",
+        "Een tweede stem hangt als een zachte schaduw achter de toon.",
     ),
     (
         OrganicLayer::NeuralSampleWeave,
-        "Neuraal weefsel",
+        "Klankweefsel",
         "Een opname of synthetische schaduw verweeft zich met de toon.",
     ),
 ];
@@ -1605,12 +1613,21 @@ fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec) {
 }
 
 fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
+    let detail = ui.input(|input| input.modifiers.shift);
     ui.columns(5, |columns| {
         let [scope, field, filter, envelope, morph] = columns else {
             unreachable!()
         };
         klanklichaam(field, &mut lab.spec);
-        let (_, plot, painter) = graph(scope, "Oscilloscoop", false);
+        let (_, plot, painter) = graph(
+            scope,
+            if detail {
+                "Oscilloscoop"
+            } else {
+                "Geluidsgolf"
+            },
+            false,
+        );
         let middle = plot.center().y;
         for (bin, amplitude) in lab.waveform.iter().enumerate() {
             let x = egui::lerp(plot.x_range(), bin as f32 / (WAVEFORM_BINS - 1) as f32);
@@ -1628,7 +1645,15 @@ fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
         }
 
         let spec = &mut lab.spec;
-        let (response, plot, painter) = graph(filter, "Filter & Spectrum", true);
+        let (response, plot, painter) = graph(
+            filter,
+            if detail {
+                "Filter & spectrum"
+            } else {
+                "Lage en hoge tonen"
+            },
+            true,
+        );
         for (bin, magnitude) in lab.spectrum.iter().enumerate() {
             let width = plot.width() / lab.spectrum.len() as f32;
             let left = plot.left() + bin as f32 * width;
@@ -1675,7 +1700,15 @@ fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
         );
         painter.circle_filled(graph_point(plot, cutoff, spec.filter_resonance), 2.5, GOLD);
 
-        let (response, plot, painter) = graph(envelope, "Envelope · ADSR", true);
+        let (response, plot, painter) = graph(
+            envelope,
+            if detail {
+                "Envelope · ADSR"
+            } else {
+                "Aanzet en uitklank"
+            },
+            true,
+        );
         graph_input(&response, plot, &mut spec.attack, &mut spec.feel_release);
         response.on_hover_text(
             "Sleep naar rechts voor een trager begin en omhoog voor langer uitklinken.",
@@ -1697,8 +1730,13 @@ fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
         );
         painter.circle_filled(graph_point(plot, attack, 0.96), 2.5, GOLD);
 
-        let (response, plot, painter) = graph(morph, "XY Morph", true);
         let chimera = spec.engine == CraftEngine::Chimera;
+        let title = match (detail, chimera) {
+            (true, _) => "XY Morph",
+            (_, true) => "Vier klankkleuren",
+            (_, false) => "Warmte en ruwheid",
+        };
+        let (response, plot, painter) = graph(morph, title, true);
         let (x, y) = if chimera {
             (&mut spec.chimera_morph_x, &mut spec.chimera_morph_y)
         } else {
@@ -1836,9 +1874,9 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             for (ui, dial) in columns.iter_mut().zip([
                 dial("Warmte", &mut spec.warmth, home.warmth),
                 dial("Ruwheid", &mut spec.grit, home.grit),
-                dial("Filter", &mut spec.filter_cutoff, home.filter_cutoff),
+                dial("Helderheid", &mut spec.filter_cutoff, home.filter_cutoff),
                 dial(
-                    "Resonantie",
+                    "Scherpte",
                     &mut spec.filter_resonance,
                     home.filter_resonance,
                 ),
@@ -1870,7 +1908,7 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
                 )
                 .scale(-1., 1., ""),
                 dial(
-                    "Formant",
+                    "Stemkleur",
                     &mut spec.chimera_formant_shift,
                     home.chimera_formant_shift,
                 )
@@ -1882,14 +1920,19 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
                 ),
             ],
             CraftEngine::GuitarNeural => [
-                dial("Strum", &mut spec.guitar_strum_ms, home.guitar_strum_ms).scale(0., 80., "ms"),
+                dial(
+                    "Aanslagspreiding",
+                    &mut spec.guitar_strum_ms,
+                    home.guitar_strum_ms,
+                )
+                .scale(0., 80., "ms"),
                 dial("Versterkermix", &mut spec.amp_morph, home.amp_morph),
-                dial("Mutatie", &mut spec.mutation, home.mutation),
+                dial("Afwisseling", &mut spec.mutation, home.mutation),
                 dial("Diepte", &mut spec.depth, home.depth),
             ],
             CraftEngine::Kit => [
                 dial(
-                    "Neurale Morph",
+                    "Klank-evolutie",
                     &mut spec.kit_neural_morph,
                     home.kit_neural_morph,
                 ),
@@ -1900,7 +1943,7 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             _ => [
                 dial("Dichtheid", &mut spec.density, home.density),
                 dial("Spanning", &mut spec.tension, home.tension),
-                dial("Mutatie", &mut spec.mutation, home.mutation),
+                dial("Afwisseling", &mut spec.mutation, home.mutation),
                 dial("Diepte", &mut spec.depth, home.depth),
             ],
         };
@@ -1911,7 +1954,7 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             }
             if chimera {
                 columns[4].with_layout(Layout::top_down(Align::Center), |ui| {
-                    let label = ui.label(small("Stem-lagen"));
+                    let label = ui.label(small("Spreekmond"));
                     ui.add(
                         egui::DragValue::new(&mut spec.chimera_faces)
                             .range(0..=64)
@@ -1951,28 +1994,28 @@ struct Effect<'a> {
 fn effects(ui: &mut Ui, spec: &mut SoundCraftSpec, initial: &SoundCraftSpec) {
     let effects = [
         Effect {
-            name: "Memory",
+            name: crate::display_nl::HERINNERING,
             description: "Laat een vervagende afdruk van eerdere tonen achter.",
             enabled: &mut spec.fx_memory,
             mix: &mut spec.fx_memory_mix,
             home: initial.fx_memory_mix,
         },
         Effect {
-            name: "Erosion",
+            name: crate::display_nl::VERWERING,
             description: "Laat roest, rijp, wind of mos aan de klank schuren.",
             enabled: &mut spec.fx_erosion,
             mix: &mut spec.fx_erosion_mix,
             home: initial.fx_erosion_mix,
         },
         Effect {
-            name: "Mirror",
+            name: crate::display_nl::SPIEGELBEELD,
             description: "Vouw stukjes geluid als een bewegende spiegel terug.",
             enabled: &mut spec.fx_mirror,
             mix: &mut spec.fx_mirror_mix,
             home: initial.fx_mirror_mix,
         },
         Effect {
-            name: "Gravity",
+            name: crate::display_nl::ZWAARTEKRACHT,
             description: "Laat de klank om je heen draaien en in toonhoogte buigen.",
             enabled: &mut spec.fx_gravity,
             mix: &mut spec.fx_gravity_mix,
@@ -2005,21 +2048,21 @@ fn effects(ui: &mut Ui, spec: &mut SoundCraftSpec, initial: &SoundCraftSpec) {
                     {
                         *enabled = !*enabled;
                     }
-                    if name == "Erosion" {
+                    if name == crate::display_nl::VERWERING {
                         string_menu(
                             switch,
                             "Textuur",
                             &mut spec.fx_erosion_material,
                             &[
                                 ("rust", "Roest"),
-                                ("frost", "Rijp"),
+                                ("frost", "Vorst"),
                                 ("wind", "Wind"),
                                 ("moss", "Mos"),
                             ],
                             64.,
                         );
                     }
-                    Dial::percent("Mix", mix, home).ui(dial);
+                    Dial::percent("Aandeel", mix, home).ui(dial);
                 });
             });
         }
@@ -2295,8 +2338,8 @@ impl Studio {
         let previous_tab = state.tab;
         ui.horizontal(|ui| {
             for (tab, name) in [
-                (LabTab::Effects, "4 Levende FX"),
-                (LabTab::Stars, "E8 Sterrenkaart"),
+                (LabTab::Effects, "Vier klankeffecten"),
+                (LabTab::Stars, crate::display_nl::STERRENKAART),
                 (LabTab::Phrase, "Frase en laag"),
             ] {
                 if ui
@@ -2359,7 +2402,10 @@ impl Studio {
                 ui.vertical(|ui| {
                     if let Some(root) = spec.e8_root.and_then(RootId::new) {
                         ui.label(strong(
-                            format!("E8 #{} · {}", root.get(), root.label()),
+                            crate::e8_constellation::star_label(
+                                root,
+                                ui.input(|i| i.modifiers.shift),
+                            ),
                             13.,
                         ));
                     } else {
@@ -2370,7 +2416,7 @@ impl Studio {
                     ));
                     if ui
                         .add(Keycap::selectable(spec.e8_root.is_none(), "Vrij").small())
-                        .on_hover_text("Luister zonder E8-wortel.")
+                        .on_hover_text("Hoor de klank zonder extra boventonen.")
                         .clicked()
                     {
                         spec.e8_root = None;
@@ -2613,8 +2659,8 @@ mod tests {
     #[test]
     fn motor_menus_expose_chimera_materials_and_neural_amps() {
         let mut ui = studio_lab();
-        click(&mut ui, "Snelle presets (18)");
-        click(&mut ui, "Chimera · 4-Hoek Morph (24)");
+        click(&mut ui, "Kies een klank");
+        click(&mut ui, "Kruisklank · vier klanken mengen");
         assert_eq!(ui.studio.sound_lab.spec.engine, CraftEngine::Chimera);
         let frame = ui.draw(vec![]);
         for corner in CORNER_LABELS {
@@ -2638,11 +2684,11 @@ mod tests {
         }
         assert_eq!(exposed.len(), Archetype::ALL.len());
         click(&mut ui, "Motor");
-        click(&mut ui, "Chimera · 4-Hoek Morph (24)");
-        click(&mut ui, "Neural Midwest Emo Gitaar");
+        click(&mut ui, "Kruisklank · vier klanken mengen");
+        click(&mut ui, "Midwest Emo-gitaar");
         assert_eq!(ui.studio.sound_lab.spec.guitar_voicing, "facgce_maj9");
         let frame = ui.draw(vec![]);
-        text_rect(&frame, "Neural Amp");
+        text_rect(&frame, crate::display_nl::VERSTERKER);
         text_rect(&frame, "Open zwevend akkoord");
         click(&mut ui, "Boutique Tube");
         let frame = ui.draw(vec![]);

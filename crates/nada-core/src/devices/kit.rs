@@ -948,10 +948,18 @@ pub struct KitEngine {
     reservoir: NeuralPercReservoir,
     bus_glue: [AdAaTanh; 2],
     last_style: KitStyle,
+    last_piece: Piece,
     last_morph: f32,
 }
 
 impl KitEngine {
+    pub(crate) fn geometry(&self) -> [f32; 7] {
+        let mut state = [0.0; 7];
+        state[..6].copy_from_slice(&self.reservoir.state.map(|v| 0.5 + 0.5 * v));
+        state[6] = self.last_piece as usize as f32 / Piece::BreathGongHalo as usize as f32;
+        state
+    }
+
     pub(crate) fn clear(&mut self) {
         for voice in &mut self.voices {
             *voice = HitVoice::new(voice.rng);
@@ -974,6 +982,7 @@ impl KitEngine {
             reservoir: NeuralPercReservoir::new(),
             bus_glue: [AdAaTanh::default(); 2],
             last_style: KitStyle::MidwestEmo,
+            last_piece: Piece::Kick,
             last_morph: 0.25,
         }
     }
@@ -999,6 +1008,7 @@ impl KitEngine {
         }
         self.last_style = style;
         let piece = map_piece(pitch, style);
+        self.last_piece = piece;
         if matches!(piece, Piece::ClosedHat | Piece::PedalHat) {
             for v in &mut self.voices {
                 if v.active && v.piece == Piece::OpenHat {
