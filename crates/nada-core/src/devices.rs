@@ -12,6 +12,7 @@ pub mod kala;
 pub mod kit;
 pub mod neural_amp;
 mod prism;
+pub mod sacred;
 mod scanned;
 mod sinc;
 pub mod tanpura;
@@ -295,6 +296,69 @@ devices! {
         sustain("fraction", 0., 1., 0.78, "Sets the pickup level of a held note."),
         release_ms("ms", 0., 4000., 560., "Sets how long the pickup hears the unbowed string.", log),
         glide_ms("ms", 0., 1600., 0., "Glides to the next pickup pitch in this time.", log),
+    }
+    Instrument kielwater "Sla het brons aan met de terugkerende watergolf." {
+        waterline("fraction", 0., 1., 0.62, "Meer water buigt de bovenrand mee met de terugkerende golf."),
+        slosh_hz("Hz", 0.35, 1.4, 0.72, "Laat de golf sneller of trager terugrollen."),
+        beat_scale("ratio", 0., 2., 1., "Versnel de zweving tussen de twee helften van elke schaaltoon."),
+        release_ms("ms", 300., 9000., 3200., "Laat het brons langer zingen na je aanslag.", log),
+        tuning("mode", 0., 3., 1., "Kies de toonladder en het bijbehorende frequentieanker.", ["eigen_toon","nada_yoga","kosmisch_octaaf","klankschaal_cb"]),
+        root("root", 0., 239., 0., "Kies de beginster voor het klanklichaam.", integer),
+        target_root("root", 0., 239., 147., "Kies de ster waar de klank naartoe glijdt.", integer),
+        morph("fraction", 0., 1., 0., "Glijd tussen twee sterren terwijl de klank doorzingt."),
+        mirror("switch", 0., 1., 0., "Laat de klank midden tussen spiegelsterren verstillen.", switch),
+        strike_position("fraction", 0., 1., 0.35, "Raak de warme buik of de heldere rand."),
+        rub_drive("fraction", 0., 1., 0., "Strijk in een kring langs de rand."),
+        damp("fraction", 0., 1., 0., "Leg je hand op de trillende schaal."),
+        side("position", -1., 1., 1., "Raak de linker- of rechterkant van het water."),
+        profile("material", 0., 3., 0., "Kies de gemeten bronzen schaal, zachte gong of gesynthetiseerd kristal.", ["tibetan_large_bronze","tibetan_bright_bronze","soft_bronze_gong","synthetic_crystal_halo"]),
+        natural_beat_scale("switch", 0., 1., 0., "Laat de zwevingssnelheid meestijgen met de speeltoon.", switch),
+    }
+    Instrument kantelglas "Kantel een akkoord tussen twee glanzende glasranden." {
+        tilt_deg("degrees", 0., 360., 18., "Draai de glasrand door het stereobeeld."),
+        double_edge("fraction", 0., 1., 0.55, "Trek de twee glastonen van elke rand uit elkaar."),
+        pickup("fraction", 0., 1., 0.65, "Luister onder een andere hoek naar het trillende glas."),
+        release_ms("ms", 250., 4000., 1600., "Laat de glans langer naklinken.", log),
+        tuning("mode", 0., 3., 1., "Kies de toonladder en het bijbehorende frequentieanker.", ["eigen_toon","nada_yoga","kosmisch_octaaf","klankschaal_cb"]),
+        root("root", 0., 239., 0., "Kies de beginster voor het klanklichaam.", integer),
+        target_root("root", 0., 239., 147., "Kies de ster waar de klank naartoe glijdt.", integer),
+        morph("fraction", 0., 1., 0., "Glijd tussen twee sterren terwijl de klank doorzingt."),
+        mirror("switch", 0., 1., 0., "Laat de klank midden tussen spiegelsterren verstillen.", switch),
+        strike_position("fraction", 0., 1., 0.35, "Raak de warme buik of de heldere rand."),
+        rub_drive("fraction", 0., 1., 0., "Strijk in een kring langs de rand."),
+        damp("fraction", 0., 1., 0., "Leg je hand op de trillende schaal."),
+        side("position", -1., 1., 1., "Raak de linker- of rechterkant van het water."),
+    }
+    Instrument mondzijde "Strijk een klinker en laat je lippen sluiten op de uitklank." {
+        mouth("fraction", 0., 1., 0.4, "Vorm met je mond een vloeiende oe, oo, aa, ee of ie."),
+        bow_point("fraction", 0.12, 0.42, 0.22, "Verschuif de strijkplek en hoor andere boventonen oplichten."),
+        lips_ms("ms", 35., 180., 95., "Sluit je lippen van klinker naar een zachte m."),
+        breath("fraction", 0., 0.25, 0.055, "Meng adem langs de gestreken snaar."),
+        tuning("mode", 0., 3., 1., "Kies de toonladder en het bijbehorende frequentieanker.", ["eigen_toon","nada_yoga","kosmisch_octaaf","klankschaal_cb"]),
+        root("root", 0., 239., 0., "Kies de beginster voor het klanklichaam.", integer),
+        target_root("root", 0., 239., 147., "Kies de ster waar de klank naartoe glijdt.", integer),
+        morph("fraction", 0., 1., 0., "Glijd tussen twee sterren terwijl de klank doorzingt."),
+        mirror("switch", 0., 1., 0., "Laat de klank midden tussen spiegelsterren verstillen.", switch),
+        strike_position("fraction", 0., 1., 0.35, "Raak de warme buik of de heldere rand."),
+        rub_drive("fraction", 0., 1., 0., "Strijk in een kring langs de rand."),
+        damp("fraction", 0., 1., 0., "Leg je hand op de trillende schaal."),
+        side("position", -1., 1., 1., "Raak de linker- of rechterkant van het water."),
+        articulation("shape", 0., 5., 0., "Kies het aanzetten en openen van de gezongen klinker.", ["lam","vam","ram","yam","ham","om"]),
+    }
+    Instrument na_je_hand "Til je hand op en hoor de grondtoon in de boventonen doorzingen." {
+        transfer_s("s", 0.12, 2.8, 0.65, "Geef bij het vasthouden meer klank aan de boventonen.", log),
+        lift_ms("ms", 35., 240., 90., "Laat de grondtoon wegglijden zodra je je hand licht."),
+        release_ms("ms", 600., 9000., 3600., "Laat het hoge nabeeld langer hangen.", log),
+        silk("fraction", 0., 1., 0.52, "Vouw de hoogste boventonen zacht in elkaar."),
+        tuning("mode", 0., 3., 1., "Kies de toonladder en het bijbehorende frequentieanker.", ["eigen_toon","nada_yoga","kosmisch_octaaf","klankschaal_cb"]),
+        root("root", 0., 239., 0., "Kies de beginster voor het klanklichaam.", integer),
+        target_root("root", 0., 239., 147., "Kies de ster waar de klank naartoe glijdt.", integer),
+        morph("fraction", 0., 1., 0., "Glijd tussen twee sterren terwijl de klank doorzingt."),
+        mirror("switch", 0., 1., 0., "Laat de klank midden tussen spiegelsterren verstillen.", switch),
+        strike_position("fraction", 0., 1., 0.35, "Raak de warme buik of de heldere rand."),
+        rub_drive("fraction", 0., 1., 0., "Strijk in een kring langs de rand."),
+        damp("fraction", 0., 1., 0., "Leg je hand op de trillende schaal."),
+        side("position", -1., 1., 1., "Raak de linker- of rechterkant van het water."),
     }
     Instrument tanpura "Physical-model four-string living ground tone with warm bridge shimmer." {
         tuning("choice", 0., 2., 0., "Tunes the first string to the low fifth, fourth or leading tone just below the two middle ground-tone strings.", ["sa_pa", "sa_ma", "sa_ni"]),

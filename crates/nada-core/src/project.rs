@@ -52,7 +52,7 @@ fn is_default_warp_bars(x: &f64) -> bool {
 }
 
 /// File and editor representation of a single knob setting.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Setting {
     Number(f64),
@@ -347,6 +347,20 @@ record!(Track {
     clips: Vec<Clip> = Vec::new(), false;
     automation: Automation = BTreeMap::new(), false;
 });
+
+impl Track {
+    /// Amount of project-scale intonation applied in addition to the note's own cents.
+    /// Bowl instruments carry an independent tuning. Percussion has a native response.
+    pub fn effective_shruti_follow(&self) -> f64 {
+        self.shruti_follow.unwrap_or_else(|| {
+            let native = self.instrument.as_ref().is_some_and(|device| {
+                matches!(device.kind.as_str(), "kit" | "drums" | "kala")
+                    || crate::devices::sacred::SacredKind::from_id(&device.kind).is_some()
+            });
+            if native { 0. } else { 1. }
+        })
+    }
+}
 
 impl Project {
     /// Quarter-note beats in one bar according to `time_signature`.

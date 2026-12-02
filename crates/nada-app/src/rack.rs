@@ -218,6 +218,10 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "randomness",
             "freeze",
         ]),
+        "kielwater" => Some(&["waterline", "slosh_hz", "beat_scale", "release_ms"]),
+        "kantelglas" => Some(&["tilt_deg", "double_edge", "pickup", "release_ms"]),
+        "mondzijde" => Some(&["mouth", "bow_point", "lips_ms", "breath"]),
+        "na_je_hand" => Some(&["transfer_s", "lift_ms", "release_ms", "silk"]),
         "scanned" => Some(&["tension", "damping", "excite", "gravity"]),
         "chimera" => Some(&[
             "body_warp",
@@ -293,7 +297,7 @@ fn deep_key(channel: &Channel, path: &str) -> String {
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
-        "scanned" | "prism" => (4, 296.),
+        "scanned" | "prism" | "kielwater" | "kantelglas" | "mondzijde" | "na_je_hand" => (4, 296.),
         "chimera" | "kala" | "bansuri" | "tanpura" | "sampler" | "texture" | "eq"
         | "compressor" | "neural_amp" => (6, 444.),
         "synth" => {

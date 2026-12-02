@@ -1703,10 +1703,6 @@ impl Source {
             }
         }
         audio.sort_by_key(|c| c.start);
-        let is_percussion = track
-            .instrument
-            .as_ref()
-            .is_some_and(|d| matches!(d.kind.as_str(), "kit" | "drums" | "kala"));
         Ok(Self {
             strip: Strip::track(track, index, routing)?,
             spatial_pad: DelayLine::new(half_delay(SAMPLE_RATE as f32)),
@@ -1717,9 +1713,7 @@ impl Source {
             next_clip: 0,
             clip_cut: Default::default(),
             last_pitch: None,
-            shruti_follow: track
-                .shruti_follow
-                .unwrap_or(if is_percussion { 0.0 } else { 1.0 }) as f32,
+            shruti_follow: track.effective_shruti_follow() as f32,
         })
     }
 

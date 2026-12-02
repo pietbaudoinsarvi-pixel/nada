@@ -10,6 +10,8 @@ use nada_core::{
 };
 use std::{collections::HashMap, fs, path::Path, time::SystemTime};
 
+use nada_core::rigs::sacred::BOWL_PRESETS;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SoundsDrawerTab {
     #[default]
@@ -35,6 +37,7 @@ pub(super) struct LibraryState {
     library: Option<Library>,
     frames: HashMap<LibraryId, Arc<[Frame]>>,
     recent_frames: HashMap<LibraryId, Arc<[Frame]>>,
+    pub(super) preset_job: Option<(usize, creative_preview::SketchJob)>,
     focus: Option<egui::Id>,
     delete: Option<LibraryId>,
     load_into_lab: bool,
@@ -59,6 +62,7 @@ impl Default for LibraryState {
             library: None,
             frames: HashMap::new(),
             recent_frames: HashMap::new(),
+            preset_job: None,
             focus: None,
             delete: None,
             load_into_lab: false,
@@ -413,6 +417,7 @@ impl Studio {
     }
 
     pub(super) fn play_library_entry(&mut self, id: &LibraryId, recent: bool) {
+        self.library.preset_job = None;
         if self.library_playing(id, recent) {
             self.release_audition(&AuditionOwner::SoundLibrary);
             return;
@@ -645,14 +650,21 @@ impl Studio {
             ui.label(small("Een deel van de bibliotheek is niet leesbaar."))
                 .on_hover_text(self.library.warnings.join("\n"));
         }
-        if self.library.entries.is_empty() && self.library.warnings.is_empty() {
-            ui.label(small(
-                "Hier komt wat je bewaart. Tik op de ster bij een kweek, een klank of een opname.",
-            ));
-            return;
-        }
+        self.poll_bowl_preset();
         let entries: Vec<_> = self.library.visible().cloned().collect();
-        if entries.is_empty() && !self.library.entries.is_empty() {
+        let query = self.library.query.to_lowercase();
+        let presets = BOWL_PRESETS
+            .iter()
+            .enumerate()
+            .filter(|(_, preset)| {
+                !self.library.favorites_only
+                    && query
+                        .split_whitespace()
+                        .all(|word| preset.name.to_lowercase().contains(word))
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        if entries.is_empty() && presets.is_empty() {
             ui.label(small("Geen klanken gevonden."));
         }
         ScrollArea::vertical()
@@ -662,7 +674,80 @@ impl Studio {
                 for entry in &entries {
                     ui.push_id(entry.id.as_str(), |ui| self.library_card(ui, entry));
                 }
+                for index in presets {
+                    ui.push_id(("bowl preset", index), |ui| {
+                        self.bowl_preset_card(ui, index)
+                    });
+                }
             });
+    }
+
+    fn poll_bowl_preset(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some((index, job)) = &self.library.preset_job else {
+            return;
+        };
+        let index = *index;
+        match job.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(frames)) => self.audition_library(BOWL_PRESETS[index].name, frames),
+            Ok(Err(err)) => self.error(err),
+            Err(TryRecvError::Disconnected) => {
+                self.error("Het beluisteren van deze klank is onderbroken.")
+            }
+        }
+        self.library.preset_job = None;
+    }
+
+    fn bowl_preset_card(&mut self, ui: &mut Ui, index: usize) {
+        let preset = &BOWL_PRESETS[index];
+        let playing = self.audition.sound_name() == Some(preset.name)
+            || self
+                .library
+                .preset_job
+                .as_ref()
+                .is_some_and(|(i, _)| *i == index);
+        theme::library_plate(ui, vec2(ui.available_width(), 60.), playing, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.;
+            ui.horizontal(|ui| {
+                let play = crate::glyphs::library_play(ui, playing, preset.name);
+                if play.clicked() {
+                    if playing {
+                        self.release_audition(&AuditionOwner::SoundLibrary);
+                    } else if self.is_recording_any() {
+                        self.notice("Stop de opname om de klank te beluisteren.");
+                    } else {
+                        if self.running {
+                            self.set_transport(false);
+                        }
+                        self.stop_all_auditions();
+                        self.claim_audition(AuditionOwner::SoundLibrary);
+                        self.library.preset_job = Some((
+                            index,
+                            creative_preview::audition_render(
+                                ui.ctx(),
+                                None,
+                                preset.preview(),
+                                false,
+                            ),
+                        ));
+                    }
+                }
+                ui.add(egui::Label::new(strong(preset.name, 14.)).truncate())
+                    .on_hover_text(preset.gesture);
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(34.);
+                ui.keycap_menu("Detail", |ui| {
+                    ui.set_max_width(240.);
+                    ui.label(preset.gesture);
+                    ui.label(small(preset.source));
+                });
+                if self.doc.is_some() && ui.small_keycap("Klanklab").clicked() {
+                    self.load_sacred_preset(preset.spec());
+                }
+            });
+        });
     }
 
     fn library_card(&mut self, ui: &mut Ui, entry: &LibraryEntry) {

@@ -35,6 +35,7 @@ pub enum ProbeFamily {
     Spatial,
     Scanned,
     Prism,
+    Sacred,
 }
 
 /// A full address includes the deck generation. Zero is reserved for an unarmed probe.
@@ -80,7 +81,9 @@ pub struct CausalProbe {
     pub tag: u64,
     /// Oldest hop first. Stereo RMS before/after, then first-difference RMS divided by signal RMS.
     pub trace: [[f32; 4]; 16],
-    /// Family geometry in 0..=1; omitted lanes are zero.
+    /// Family geometry, normally normalized. Omitted lanes are zero.
+    /// Sacred uses physical units: peak, complex wave (real, imaginary), rim drive,
+    /// eight modal energies, body gesture, frequency in Hz, release flag and voice count.
     /// Memory: novelty, haze, bright, span crossfade. Gravity: six XY pairs (±1.6), bass.
     /// Erosion: wear, frost gate. Mirror: fold count / 4 and four cycle phases.
     /// Symbiosis: prey and predator / 2. Bridge: wedge, damage and both body energies.
@@ -137,6 +140,8 @@ pub struct VisualTelemetry {
     pub rms_history: [f32; 64],
     /// Sounding preview and contact envelopes, measured independently of the mix.
     pub audition_energy: [f32; 2],
+    /// Physical state of the instrument being played in Klanklab.
+    pub bowl_preview: [f32; 16],
     /// RMS energy, L-minus-R phase in radians, and magnitude coherence.
     pub master: [[f32; 3]; 16],
     pub slow: [f32; 16],
@@ -166,6 +171,7 @@ impl Default for VisualTelemetry {
             current_tide: 0.0,
             rms_history: [0.0; 64],
             audition_energy: [0.; 2],
+            bowl_preview: [0.; 16],
             master: [[0.0; 3]; 16],
             slow: [0.0; 16],
             theta: [0.0; 16],
@@ -329,6 +335,7 @@ impl VisualWriter {
         generation: u32,
         running: bool,
         arrangement_audible: bool,
+        bowl_probe: impl FnOnce(&mut [f32; 16]),
     ) {
         // The pair can finish halfway through a block or a visual hop. Only
         // publish arrangement measurements from an entirely audible hop.
@@ -379,6 +386,7 @@ impl VisualWriter {
             current_tide: engine.current_tide(),
             ..VisualTelemetry::default()
         };
+        bowl_probe(&mut snapshot.bowl_preview);
         if arrangement_audible {
             let link = self.shared.link_watch.load(Acquire);
             let selected =

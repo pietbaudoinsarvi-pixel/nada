@@ -59,6 +59,8 @@ pub enum AudioCommand {
     ProjectLight(f64),
     SetListenMode(nada_core::project::ListenMode),
     Audition(Option<Arc<[Frame]>>),
+    AuditionBowl(nada_core::devices::sacred::SacredKind, Vec<f64>),
+    Bowl(live::BowlEvent),
     AuditionPair(u64, Arc<live::PreparedTake>),
     CancelPair(u64),
     AuditionLoop(Arc<[Frame]>),
@@ -675,7 +677,13 @@ impl Audio {
                     live.cancel_pair(tag);
                 }
             }
+            AudioCommand::Bowl(event) => {
+                if let Some(live) = &mut self.live {
+                    live.play_bowl(event)?;
+                }
+            }
             cmd @ (AudioCommand::Audition(_)
+            | AudioCommand::AuditionBowl(..)
             | AudioCommand::AuditionPair(..)
             | AudioCommand::GroundLoop(_)
             | AudioCommand::AuditionLoop(_)
@@ -699,6 +707,9 @@ impl Audio {
                 }
                 if let Some(live) = &mut self.live {
                     match cmd {
+                        AudioCommand::AuditionBowl(kind, values) => {
+                            live.audition_bowl(kind, &values)?
+                        }
                         AudioCommand::AuditionPair(tag, sound) => {
                             if let Err(e) = live.audition_pair(tag, sound) {
                                 self.pair_active = false;
@@ -883,7 +894,7 @@ impl Audio {
                     && let Some(part) = doc.project.tracks.get(track)
                 {
                     let cents =
-                        pitch.static_shruti_cents(&doc.project, organism_keys::track_follow(part));
+                        pitch.static_shruti_cents(&doc.project, part.effective_shruti_follow());
                     if resolved.is_some() {
                         clip_pitch.cents = (clip_pitch.cents - cents).clamp(-1200., 1200.);
                     } else {
@@ -1238,6 +1249,7 @@ impl Audio {
                     visual.frame != old.frame
                         && ((self.visual_on && (active(&visual) || active(old)))
                             || visual.audition_energy != old.audition_energy
+                            || visual.bowl_preview != old.bowl_preview
                             || visual.links != old.links
                             || visual.link_count != old.link_count
                             || visual.probe != old.probe

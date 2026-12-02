@@ -4412,7 +4412,7 @@ impl Studio {
         });
         let resolver = ShrutiResolver::from_project(&project);
         let track = project.tracks.get_mut(&track_name).unwrap();
-        let follow = organism_keys::track_follow(track) as f32;
+        let follow = track.effective_shruti_follow() as f32;
         if resolver.is_active() && follow > 0. {
             use std::fmt::Write as _;
             if let Ok(mut notes) = nada_core::project::parse_tuned_notes(&phrase.clip.notes) {

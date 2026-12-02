@@ -1,0 +1,112 @@
+version = 1
+sample_rate_hz = 48000
+recordist = "Joseph Sardin"
+publisher = "BigSoundBank / La Sonothèque"
+recording_license = "CC0-1.0"
+license_url = "https://creativecommons.org/publicdomain/zero/1.0/"
+
+[[specimens]]
+id = "tibetan_large_bronze"
+label = "Grote bronzen schaal"
+provenance = "measured_cc0"
+ref_hz = 303.535
+modes = [
+  { order = [2, 0], f_lo = 302.08, f_hi = 304.99, ratio = 1.0, split_hz = 2.91, gain_db = -1.5, t60_s = 44.3 },
+  { order = [3, 0], f_lo = 865.8, f_hi = 875.36, ratio = 2.868, split_hz = 9.56, gain_db = -1.2, t60_s = 39.3 },
+  { order = [4, 0], f_lo = 1628.61, f_hi = 1644.45, ratio = 5.391, split_hz = 15.84, gain_db = 0.0, t60_s = 25.5 },
+  { order = [5, 0], f_lo = 2572.08, f_hi = 2572.34, ratio = 8.474, split_hz = 0.26, gain_db = -8.5, t60_s = 14.4 },
+  { order = [6, 0], f_lo = 3614.41, f_hi = 3626.05, ratio = 11.927, split_hz = 11.64, gain_db = -28.8, t60_s = 5.8 },
+]
+
+[[specimens.recordings]]
+catalog_id = "bsb_1110"
+role = "struck"
+url = "https://bigsoundbank.com/tibetan-bowl-struck-s1110.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/1110.wav"
+filename = "1110_struck.wav"
+sha256 = "77bd1f1d355a1108e34df6b3ae00428f3d9f5871ea43f7a1c3a1d9606160d242"
+sha256_prefix = "77bd1f1d355a1108"
+
+[[specimens.recordings]]
+catalog_id = "bsb_1109"
+role = "rim_friction"
+url = "https://bigsoundbank.com/tibetan-bowl-singing-s1109.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/1109.wav"
+filename = "1109_rim.wav"
+sha256 = "a193c64a769eb48454a837bd77c2ee3d9e4c3f057c72296e490d6b16c4507115"
+sha256_prefix = "a193c64a769eb484"
+
+[[specimens]]
+id = "tibetan_bright_bronze"
+label = "Heldere bronzen schaal"
+provenance = "measured_cc0"
+ref_hz = 473.81
+modes = [
+  { order = [2, 0], f_lo = 473.16, f_hi = 474.46, ratio = 1.0, split_hz = 1.3, gain_db = -7.0, t60_s = 21.0 },
+  { order = [2, 1], f_lo = 946.32, f_hi = 948.82, ratio = 2.0, split_hz = 2.5, gain_db = -22.8, t60_s = 15.0 },
+  { order = [3, 0], f_lo = 1304.31, f_hi = 1314.07, ratio = 2.763, split_hz = 9.76, gain_db = 0.0, t60_s = 18.9 },
+  { order = [4, 0], f_lo = 2379.58, f_hi = 2392.09, ratio = 5.035, split_hz = 12.51, gain_db = -3.7, t60_s = 11.9 },
+  { order = [5, 0], f_lo = 3645.75, f_hi = 3674.89, ratio = 7.725, split_hz = 29.14, gain_db = -20.3, t60_s = 6.7 },
+]
+
+[[specimens.recordings]]
+catalog_id = "bsb_2553"
+role = "struck_2"
+url = "https://lasonotheque.org/bol-tibetain-frappe-2-s2553.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/2553.wav"
+filename = "2553_struck2.wav"
+sha256 = "73b2aa78457b36194431325b4fe07476c93415b4b8d67f96f94a778fbcfd8cd5"
+sha256_prefix = "73b2aa78457b3619"
+
+[[specimens.recordings]]
+catalog_id = "bsb_2554"
+role = "struck_3"
+url = "https://lasonotheque.org/bol-tibetain-frappe-3-s2554.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/2554.wav"
+filename = "2554_struck3.wav"
+sha256 = "6f122359549cfa8d91735f99da0423f4167e6dcfed62f44cf45ab81ec8d62b58"
+sha256_prefix = "6f122359549cfa8d"
+
+[[specimens.recordings]]
+catalog_id = "bsb_2555"
+role = "struck_4"
+url = "https://lasonotheque.org/bol-tibetain-frappe-4-s2555.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/2555.wav"
+filename = "2555_struck4.wav"
+sha256 = "547ab16046e659240a17900cb4bba5889c812b4466bb2e7ca207b6361e174d57"
+sha256_prefix = "547ab16046e65924"
+
+[[specimens]]
+id = "soft_bronze_gong"
+label = "Zachte bronzen gong"
+provenance = "measured_cc0"
+ref_hz = 560.59
+modes = [
+  { order = [2, 0], f_lo = 560.59, f_hi = 560.59, ratio = 1.0, split_hz = 0.0, gain_db = 0.0, t60_s = 10.1 },
+  { order = [2, 1], f_lo = 785.22, f_hi = 786.85, ratio = 1.402, split_hz = 1.63, gain_db = -23.7, t60_s = 11.9 },
+  { order = [3, 0], f_lo = 1118.39, f_hi = 1118.39, ratio = 1.995, split_hz = 0.0, gain_db = -16.8, t60_s = 8.3 },
+  { order = [5, 0], f_lo = 1465.81, f_hi = 1465.81, ratio = 2.615, split_hz = 0.0, gain_db = -42.3, t60_s = 6.2 },
+  { order = [4, 0], f_lo = 1568.33, f_hi = 1570.44, ratio = 2.799, split_hz = 2.11, gain_db = -40.6, t60_s = 6.6 },
+]
+
+[[specimens.recordings]]
+catalog_id = "bsb_1482"
+role = "struck_soft"
+url = "https://bigsoundbank.com/gong-sweet-s1482.html"
+wav_url = "https://bigsoundbank.com/UPLOAD/bwf-en/1482.wav"
+filename = "1482_gong_soft.wav"
+sha256 = "e3fe381682cb8a8d004084839cda391d219236145eefb94bd4fe5054941c4162"
+sha256_prefix = "e3fe381682cb8a8d"
+
+[[specimens]]
+id = "synthetic_crystal_halo"
+label = "Kristalschaal · synthese"
+provenance = "synthetic"
+ref_hz = 261.626
+modes = [
+  { ratio = 1.0, split_hz = 0.65, gain_db = 0.0, t60_s = 24.0 },
+  { ratio = 2.0, split_hz = 0.65, gain_db = -7.0, t60_s = 21.0 },
+  { ratio = 2.998, split_hz = 0.65, gain_db = -12.0, t60_s = 16.0 },
+  { ratio = 4.01, split_hz = 0.65, gain_db = -16.0, t60_s = 13.0 },
+  { ratio = 5.04, split_hz = 0.65, gain_db = -21.0, t60_s = 9.0 },
+]

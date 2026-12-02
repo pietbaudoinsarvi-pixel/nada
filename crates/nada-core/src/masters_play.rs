@@ -542,7 +542,7 @@ pub fn build_second_voice(
     apply_validated(project, |p| {
         let shruti = ShrutiResolver::from_project(p);
         let lead = source_track(p, source_track_name)?;
-        let follow = lead.and_then(|track| track.shruti_follow).unwrap_or(1.0) as f32;
+        let follow = lead.map_or(1., Track::effective_shruti_follow) as f32;
         let mut melody = lead.map(track_notes).transpose()?.unwrap_or_default();
         if melody.is_empty() {
             melody = fallback_melody(p.key_at(0.0)).to_vec();

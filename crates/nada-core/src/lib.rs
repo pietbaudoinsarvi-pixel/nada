@@ -1,6 +1,7 @@
 //! Nada's public project, revision and playback interfaces.
 pub mod arranger;
 mod audio;
+pub mod bowl_latent;
 pub mod cadence;
 pub mod devices;
 mod dsp;

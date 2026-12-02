@@ -12,6 +12,42 @@ pub(crate) struct Reading<'a> {
 
 pub(crate) fn reading(kind: &str) -> Option<Reading<'static>> {
     let (name, beats, detail) = match kind {
+        "kielwater" => (
+            "Kielwater",
+            [
+                "Je slag zet het water in gang",
+                "De golf keert terug",
+                "Sla mee of tegen de golf in",
+            ],
+            "De gouden stip volgt het water. Raak de rand opnieuw als de golf terugkeert en hoor de hoge tonen buigen.",
+        ),
+        "kantelglas" => (
+            "Kantelglas",
+            [
+                "Eén toon blijft op zijn plek",
+                "De rand klinkt dubbel",
+                "Kantel het glas in stereo",
+            ],
+            "Houd een akkoord vast. Als je het glas draait, verhuizen de hoge deeltonen van de ene kant naar de andere.",
+        ),
+        "mondzijde" => (
+            "Mondzijde",
+            [
+                "Je strijkt de snaar aan",
+                "De mond kleurt de toon",
+                "Je lippen sluiten op de staart",
+            ],
+            "Open je mond tijdens de streek. Laat los en luister hoe de klinker sluit tot een zachte m.",
+        ),
+        "na_je_hand" => (
+            "Na je hand",
+            [
+                "De grondtoon draagt",
+                "De boventonen groeien",
+                "Licht je hand en luister verder",
+            ],
+            "Hoe langer je vasthoudt, hoe meer klank de hoge tonen overnemen. Je oor kan de verdwenen grondtoon blijven horen.",
+        ),
         "scanned" => (
             "Vloeibare snaar",
             [
@@ -957,6 +993,21 @@ pub(crate) fn paint_plot(
     };
     let mut moment = 0.52;
     match kind {
+        "kielwater" | "kantelglas" | "mondzijde" | "na_je_hand" => {
+            for (i, &energy) in s[4..12].iter().enumerate() {
+                let x = (i as f32 + 0.5) / 8.;
+                axis(&[(x, 0.16), (x, 0.82)], true);
+                if live {
+                    let top = 0.16 + 0.66 * energy.clamp(0., 1.).sqrt();
+                    p.line_segment([at(x, 0.16), at(x, top)], (1.7, GOLD));
+                    dot(x, top, 1.5);
+                }
+            }
+            if kind == "kielwater" && live {
+                p.circle_filled(at(0.5 + 0.43 * s[1], 0.5 + 0.35 * s[2]), 2.4, BONE);
+            }
+            moment = s[12].clamp(0., 1.);
+        }
         "gravity" => {
             for i in 0..3 {
                 orbit(

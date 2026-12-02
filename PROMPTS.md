@@ -2029,3 +2029,11 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 
 > en go
 > En kijk uitgebreid de tutorials nog een keer na met verschillende modellen niet grok alleen astra en fable
+
+### 232
+
+> JA en blijf uitgebreide feedbackrondes draaien met alle modellen
+
+### 233
+
+> waarom gaat het ineens zo traag? KAn je niet meer parallel aanzetten

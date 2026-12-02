@@ -424,7 +424,14 @@ fn load_or_reuse(
 }
 
 pub(crate) fn decode_wav(path: &Path, file: &str) -> Result<Vec<Frame>, String> {
-    let mut reader = WavReader::open(path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
+    let reader = WavReader::open(path).map_err(|e| format!("{file:?}: expected WAV: {e}"))?;
+    decode_wav_reader(reader, file)
+}
+
+pub(crate) fn decode_wav_reader<R: std::io::Read>(
+    mut reader: WavReader<R>,
+    file: &str,
+) -> Result<Vec<Frame>, String> {
     let spec = reader.spec();
     if !(1..=2).contains(&spec.channels) || !(1_000..=768_000).contains(&spec.sample_rate) {
         return Err(format!(

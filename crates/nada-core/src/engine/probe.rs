@@ -128,8 +128,10 @@ impl Engine {
         } else if let Some(inst) = &strip.instrument {
             out.family = inst.dsp.probe_state(&inst.values, &mut out.state) as u8;
         }
-        for x in &mut out.state {
-            *x = x.clamp(0.0, 1.0);
+        if out.family != crate::live::ProbeFamily::Sacred as u8 {
+            for x in &mut out.state {
+                *x = x.clamp(0.0, 1.0);
+            }
         }
     }
 }

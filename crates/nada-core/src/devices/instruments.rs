@@ -3,6 +3,7 @@ use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, Tim
 use super::guitar::{GuitarEngine, GuitarParams, GuitarStyle};
 use super::kala::{KalaEngine, KalaLaw, KalaMatter, KalaParams, KalaSnapshot};
 use super::kit::{KitEngine, KitParams, KitStyle};
+use super::sacred::{SacredEngine, SacredKind};
 use super::scanned::{POLYPHONY, Ring};
 use super::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
@@ -105,6 +106,7 @@ enum Kind {
     /// Multi-world built-in drum & Taiko percussion kit.
     Kit(Box<KitEngine>),
     Tanpura(Box<AdharaShadjaEngine>),
+    Sacred(Box<SacredEngine>),
 }
 impl Kind {
     /// The engine that renders its own voices, when this instrument has one.
@@ -116,6 +118,7 @@ impl Kind {
             Kind::Bansuri(e) => Some(e.as_mut()),
             Kind::Kit(e) => Some(e.as_mut()),
             Kind::Tanpura(e) => Some(e.as_mut()),
+            Kind::Sacred(e) => Some(e.as_mut()),
             _ => None,
         }
     }
@@ -123,6 +126,14 @@ impl Kind {
 trait Engine {
     fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32);
     fn note_off(&mut self, pitch: u8);
+}
+impl Engine for SacredEngine {
+    fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        SacredEngine::note_on(self, pitch, cents, velocity, &[]);
+    }
+    fn note_off(&mut self, pitch: u8) {
+        SacredEngine::note_off(self, pitch);
+    }
 }
 impl Engine for ChimeraEngine {
     fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
@@ -207,6 +218,10 @@ impl Instrument {
                 }
                 F::Scanned
             }
+            Kind::Sacred(e) => {
+                e.probe(state);
+                F::Sacred
+            }
             Kind::Chimera(e) => {
                 let (x, y) = e.sounding_xy(&chimera_params(p));
                 state[..2].copy_from_slice(&[x, y]);
@@ -245,6 +260,7 @@ impl Instrument {
             Kind::Bansuri(engine) => engine.clear(),
             Kind::Kit(engine) => engine.clear(),
             Kind::Tanpura(engine) => engine.clear(),
+            Kind::Sacred(engine) => engine.clear(),
             Kind::Sampler(..) | Kind::Drums(..) | Kind::Synth => {}
         }
     }
@@ -263,6 +279,7 @@ impl Instrument {
             "synth" => 16,
             "scanned" => POLYPHONY,
             "kit" => KitEngine::VOICES,
+            id if SacredKind::from_id(id).is_some() => super::sacred::VOICES,
             _ => 32,
         };
         let corners = corners.filter(|_| kind == "chimera");
@@ -283,7 +300,10 @@ impl Instrument {
             "bansuri" => Kind::Bansuri(Box::default()),
             "kit" => Kind::Kit(Box::default()),
             "tanpura" => Kind::Tanpura(Box::default()),
-            _ => unreachable!("validated instrument {kind}"),
+            id => match SacredKind::from_id(id) {
+                Some(k) => Kind::Sacred(Box::new(SacredEngine::new(k))),
+                None => unreachable!("validated instrument {kind}"),
+            },
         };
         Self {
             kind,
@@ -394,6 +414,28 @@ impl Instrument {
         contour: OrnamentGate,
     ) {
         if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
+            return;
+        }
+        if let Kind::Sacred(engine) = &mut self.kind {
+            // The tracking slot follows the physical voice, including chords struck on
+            // exactly one frame. A stolen gate can never turn off its replacement.
+            for v in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && v.pitch == pitch)
+            {
+                v.active = false;
+            }
+            let index = engine.note_on(pitch, cents, velocity as f32, p);
+            self.voices[index] = Voice {
+                active: true,
+                pitch,
+                cents,
+                velocity,
+                gate: duration,
+                event,
+                ..Default::default()
+            };
             return;
         }
         let replaces_gate = matches!(self.kind, Kind::Tanpura(_));
@@ -614,6 +656,7 @@ impl Instrument {
             Kind::Bansuri(engine) => engine.sounding(),
             Kind::Kit(engine) => engine.sounding(),
             Kind::Tanpura(engine) => engine.sounding(),
+            Kind::Sacred(engine) => engine.sounding(),
             _ => self.voices.iter().any(|v| v.active || v.cut_left != 0),
         }
     }
@@ -642,6 +685,7 @@ impl Instrument {
             (Kind::Bansuri(a), Kind::Bansuri(b)) => std::mem::swap(a, b),
             (Kind::Kit(a), Kind::Kit(b)) => std::mem::swap(a, b),
             (Kind::Tanpura(a), Kind::Tanpura(b)) => std::mem::swap(a, b),
+            (Kind::Sacred(a), Kind::Sacred(b)) => std::mem::swap(a, b),
             _ => {}
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
@@ -698,7 +742,7 @@ impl Instrument {
         transport: bool,
     ) -> Frame {
         if let Some(engine) = self.kind.engine() {
-            self.pitch_bend.next();
+            let bend = self.pitch_bend.next();
             for v in self.voices.iter_mut().filter(|v| v.active) {
                 v.age += 1;
                 if v.age >= v.gate {
@@ -712,6 +756,10 @@ impl Instrument {
                     .render_frame(&chimera_params(p))
                     .map(|x| x * CHIMERA_TRIM),
                 Kind::Guitar(engine) => engine.render_frame(&guitar_params(p)),
+                Kind::Sacred(engine) => {
+                    engine.set_bend(bend as f32);
+                    engine.sample(p)
+                }
                 Kind::Bansuri(engine) => {
                     engine.render_with_glide(&bansuri_params(p), self.pure_tuning)
                 }
@@ -801,7 +849,8 @@ impl Instrument {
                     | Kind::Guitar(_)
                     | Kind::Bansuri(_)
                     | Kind::Kit(_)
-                    | Kind::Tanpura(_) => unreachable!("engines render above"),
+                    | Kind::Tanpura(_)
+                    | Kind::Sacred(_) => unreachable!("engines render above"),
                 };
                 if slot.active {
                     let velocity = if matches!(self.kind, Kind::Sampler(..)) {

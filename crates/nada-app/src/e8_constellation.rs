@@ -14,6 +14,8 @@ pub(crate) enum Choice {
 #[derive(Clone, Copy)]
 enum Gesture {
     Neighbor,
+    LowerNeighbor,
+    ClockBack,
     Cadence,
     Mirror,
     Clock,
@@ -22,7 +24,26 @@ enum Gesture {
 impl Gesture {
     fn destination(self, root: RootId) -> (RootId, Option<RootId>) {
         match self {
-            Self::Neighbor => (neighbors(root)[usize::from(coxeter_ring(root).1)], None),
+            Self::Neighbor | Self::LowerNeighbor => {
+                let [x, y] = coxeter_xy(root);
+                let direction = if matches!(self, Self::Neighbor) {
+                    1.
+                } else {
+                    -1.
+                };
+                // Prefer a nearby star in the requested vertical direction.
+                let cost = |r| {
+                    let [nx, ny] = coxeter_xy(r);
+                    let dy = (ny - y) * direction;
+                    (nx - x).abs() * 2. + dy.abs() + if dy <= 0.0001 { 4. } else { 0. }
+                };
+                let adjacent = neighbors(root);
+                let next = adjacent
+                    .iter()
+                    .min_by(|&&a, &&b| cost(a).total_cmp(&cost(b)));
+                (next.copied().unwrap_or(root), None)
+            }
+            Self::ClockBack => ((0..29).fold(root, |r, _| coxeter_next(r)), None),
             Self::Cadence => {
                 // A summand of −α has inner product −1 with α.
                 let opposite = antipode(root);
@@ -38,10 +59,26 @@ impl Gesture {
 
 #[derive(Clone, Copy)]
 struct Move {
-    from: RootId,
+    start: egui::Vec2,
     to: RootId,
     partner: Option<RootId>,
     at: f64,
+}
+
+fn projection(root: RootId) -> egui::Vec2 {
+    let [x, y] = coxeter_xy(root);
+    vec2(x, -y)
+}
+
+impl Move {
+    fn progress(self, now: f64) -> f32 {
+        let t = ((now - self.at) / 0.55).clamp(0., 1.) as f32;
+        t * t * (3. - 2. * t)
+    }
+
+    fn position(self, now: f64) -> egui::Vec2 {
+        self.start + (projection(self.to) - self.start) * self.progress(now)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -55,15 +92,24 @@ struct Constellation {
 impl Constellation {
     fn step(&mut self, from: RootId, gesture: Gesture, at: f64) -> RootId {
         let (to, partner) = gesture.destination(from);
-        self.previous = Some(from);
+        self.glide(Some(from), to, partner, at);
+        to
+    }
+
+    fn glide(&mut self, from: Option<RootId>, to: RootId, partner: Option<RootId>, at: f64) {
+        let start = self
+            .motion
+            .map(|m| m.position(at))
+            .or_else(|| from.map(projection))
+            .unwrap_or_default();
+        self.previous = from;
         self.selected = Some(to);
         self.motion = Some(Move {
-            from,
+            start,
             to,
             partner,
             at,
         });
-        to
     }
 }
 
@@ -95,7 +141,13 @@ pub(crate) fn star_label(root: RootId, detail: bool) -> String {
         H4Shell::Speaking => "directe klank",
         H4Shell::Haunting => "lange nasleep",
     };
-    format!("Ster {} · {shell}", u16::from(root.get()) + 1)
+    let family = match root.family() {
+        RootFamily::FaceDyad => "Aanslag",
+        RootFamily::AnswerDyad => "Weerklank",
+        RootFamily::Crossing => "Kruising",
+        RootFamily::Spinor => "Zweving",
+    };
+    format!("{family} · {shell}")
 }
 
 impl Studio {
@@ -124,12 +176,17 @@ impl Studio {
         rhythm: bool,
     ) -> Option<Choice> {
         let mut state: Constellation = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
+        let now = ui.input(|i| i.time);
         if state.input != root {
             state.input = root;
             if state.selected != root {
-                state.previous = state.selected;
-                state.selected = root;
-                state.motion = None;
+                if let Some(to) = root {
+                    state.glide(state.selected, to, None, now);
+                } else {
+                    state.previous = state.selected;
+                    state.selected = None;
+                    state.motion = None;
+                }
             }
         }
         let compact = ui.layout().is_horizontal();
@@ -165,13 +222,10 @@ impl Studio {
         if map.clicked() {
             map.request_focus();
             if let Some(r) = hovered {
-                state.previous = state.selected.filter(|previous| *previous != r);
-                state.selected = Some(r);
-                state.motion = None;
+                state.glide(state.selected, r, None, now);
                 choice = Some(Choice::Root(r));
             }
         }
-        let now = ui.input(|i| i.time);
         if map.has_focus() {
             ui.memory_mut(|mem| {
                 mem.set_focus_lock_filter(
@@ -185,6 +239,8 @@ impl Studio {
             });
             for (key, gesture) in [
                 (egui::Key::ArrowRight, Gesture::Clock),
+                (egui::Key::ArrowLeft, Gesture::ClockBack),
+                (egui::Key::ArrowDown, Gesture::LowerNeighbor),
                 (egui::Key::ArrowUp, Gesture::Neighbor),
             ] {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
@@ -259,14 +315,9 @@ impl Studio {
         if let Some(r) = state.selected {
             let mut p = points(r);
             if let Some(motion) = state.motion {
-                let t = ((now - motion.at) / 0.55).clamp(0., 1.) as f32;
-                let t = t * t * (3. - 2. * t);
-                p = if motion.to == antipode(motion.from) {
-                    let side = 2. * t - 1.;
-                    rect.center() + (points(motion.to) - rect.center()) * side
-                } else {
-                    points(motion.from).lerp(points(motion.to), t)
-                };
+                let t = motion.progress(now);
+                p = rect.center()
+                    + motion.position(now) * (side * if compact { 0.44 } else { 0.47 });
                 if let Some(partner) = motion.partner {
                     let approach = points(partner).lerp(p, t);
                     painter
@@ -440,9 +491,33 @@ mod tests {
             Some(Choice::Root(next))
         );
         assert_eq!(
-            render(vec![key(egui::Key::ArrowUp)]),
-            Some(Choice::Root(Gesture::Neighbor.destination(next).0))
+            render(vec![key(egui::Key::ArrowLeft)]),
+            Some(Choice::Root(root))
         );
+        let upper = Gesture::Neighbor.destination(root).0;
+        assert_eq!(
+            render(vec![key(egui::Key::ArrowUp)]),
+            Some(Choice::Root(upper))
+        );
+        assert_eq!(
+            render(vec![key(egui::Key::ArrowDown)]),
+            Some(Choice::Root(Gesture::LowerNeighbor.destination(upper).0))
+        );
+    }
+
+    #[test]
+    fn a_second_star_takes_over_at_the_current_light_position() {
+        let from = RootId::default();
+        let to = coxeter_next(from);
+        let mut state = Constellation::default();
+        state.glide(Some(from), to, None, 2.);
+        let halfway = state.motion.unwrap().position(2.275);
+        assert!((halfway - (projection(from) + projection(to)) * 0.5).length() < 1e-5);
+        let back = antipode(to);
+        state.glide(Some(to), back, None, 2.275);
+        let motion = state.motion.unwrap();
+        assert_eq!(motion.position(2.275), halfway);
+        assert!((motion.position(2.826) - projection(back)).length() < 1e-5);
     }
 
     #[test]
@@ -451,6 +526,8 @@ mod tests {
             let mut state = Constellation::default();
             for gesture in [
                 Gesture::Neighbor,
+                Gesture::LowerNeighbor,
+                Gesture::ClockBack,
                 Gesture::Cadence,
                 Gesture::Mirror,
                 Gesture::Clock,
@@ -458,15 +535,16 @@ mod tests {
                 let to = state.step(r, gesture, 1.);
                 assert_eq!(state.selected, Some(to));
                 let motion = state.motion.unwrap();
-                assert_eq!(motion.from, r);
+                assert_eq!(motion.start, projection(r));
                 match gesture {
-                    Gesture::Neighbor => assert_eq!(dot(r, to), 1),
+                    Gesture::Neighbor | Gesture::LowerNeighbor => assert_eq!(dot(r, to), 1),
                     Gesture::Cadence => {
                         let partner = motion.partner.unwrap();
                         assert_eq!(dot(r, partner), -1);
                         assert_eq!(cadence_resolve(r, partner), Some(to));
                     }
                     Gesture::Mirror => assert_eq!(dot(r, to), -2),
+                    Gesture::ClockBack => assert_eq!(coxeter_next(to), r),
                     Gesture::Clock => assert_eq!(to, coxeter_next(r)),
                 }
             }

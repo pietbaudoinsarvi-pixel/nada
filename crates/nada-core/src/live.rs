@@ -5,7 +5,10 @@ mod visuals;
 pub use crate::engine::FxOwner as ProbeOwner;
 use crate::{
     Engine, Frame, SAMPLE_RATE,
-    devices::kala::KalaSnapshot,
+    devices::{
+        kala::KalaSnapshot,
+        sacred::{SacredEngine, SacredKind},
+    },
     dsp::{Declick, EDGE, TRANSITION, fade},
     engine::{ChannelMeter, Edit, EditLayout, FxOwner, LiveNoteTuning, LoopPlan},
     field_warp::FieldTelemetry,
@@ -414,7 +417,61 @@ impl PreparedTake {
     }
 }
 
+/// Copy-only gestures for the instrument currently on the preview bus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BowlEvent {
+    Parameter {
+        slot: usize,
+        value: f64,
+    },
+    Strike {
+        contact: BowlContact,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+    },
+    Lift(BowlContact),
+}
+
+pub use crate::devices::sacred::BowlContact;
+
+struct BowlVoice {
+    instrument: SacredEngine,
+    params: Box<[f64]>,
+    spec: &'static crate::devices::Spec,
+}
+impl BowlVoice {
+    fn gesture(&mut self, event: BowlEvent) {
+        match event {
+            BowlEvent::Parameter { slot, value } => {
+                if self.spec.params.get(slot).is_some_and(|p| p.accepts(value))
+                    && let Some(knob) = self.params.get_mut(slot)
+                {
+                    *knob = value;
+                }
+            }
+            BowlEvent::Strike {
+                contact,
+                pitch,
+                cents,
+                velocity,
+            } if pitch < 128 && cents.is_finite() && velocity.is_finite() => {
+                self.instrument.contact_on(
+                    contact,
+                    pitch,
+                    cents.clamp(-1200., 1200.),
+                    velocity.clamp(0., 1.),
+                    &self.params,
+                );
+            }
+            BowlEvent::Lift(contact) => self.instrument.contact_off(contact),
+            _ => {}
+        }
+    }
+}
+
 enum AuditionSound {
+    Bowl(Box<BowlVoice>),
     Wave(Arc<[Frame]>),
     Take(Arc<PreparedTake>),
     Seamless(Arc<[Frame]>),
@@ -425,11 +482,13 @@ impl AuditionSound {
         match self {
             Self::Wave(w) | Self::Seamless(w) => w.len(),
             Self::Take(t) => t.len(),
+            Self::Bowl(_) => usize::MAX,
         }
     }
 }
 
 enum Command {
+    Bowl(BowlEvent),
     SetListenMode(crate::ListenMode),
     Glimpse {
         owner: FxOwner,
@@ -487,7 +546,7 @@ struct AuditionVoice {
 
 impl AuditionVoice {
     fn next(&mut self) -> Frame {
-        let sample = self.sound.as_ref().map_or([0.; 2], |frames| {
+        let sample = self.sound.as_mut().map_or([0.; 2], |frames| {
             if self.cursor >= frames.len() {
                 return [0.; 2];
             }
@@ -495,6 +554,7 @@ impl AuditionVoice {
                 AuditionSound::Wave(w) | AuditionSound::Seamless(w) => {
                     w.get(self.cursor).copied().unwrap_or_default()
                 }
+                AuditionSound::Bowl(b) => b.instrument.sample(&b.params),
                 AuditionSound::Take(t) => t.sample(self.cursor, &mut self.span),
             };
             let edge = if matches!(frames, AuditionSound::Seamless(_)) {
@@ -611,7 +671,6 @@ impl Player {
         self.cut = Declick::default();
         for voice in &mut self.auditions {
             voice.cut.start(EDGE);
-            // Keep ownership until the next sound retires it off the callback.
             voice.cursor = usize::MAX;
             voice.pair_tag = 0;
         }
@@ -748,6 +807,14 @@ impl Player {
                         let _ = self.retired_loops.push(old);
                     }
                 }
+                Command::Bowl(event) => {
+                    let voice = &mut self.auditions[PREVIEW_LANE];
+                    if voice.cursor != usize::MAX
+                        && let Some(AuditionSound::Bowl(b)) = &mut voice.sound
+                    {
+                        b.gesture(event);
+                    }
+                }
                 Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
                 Command::SetListenMode(mode) => self.current.engine.listen_mode = mode,
                 Command::Light(light) => self.current.engine.light(light),
@@ -858,6 +925,15 @@ impl Player {
         if self.panic_boundary.is_some() && self.processed != start {
             self.panic();
         }
+        let preview = &mut self.auditions[PREVIEW_LANE];
+        // The cut retains the final sample. Retry retirement on the next block if full.
+        if preview.cursor == usize::MAX
+            && matches!(preview.sound, Some(AuditionSound::Bowl(_)))
+            && !self.retired_sounds.is_full()
+            && let Some(sound) = preview.sound.take()
+        {
+            let _ = self.retired_sounds.push(sound);
+        }
     }
 
     fn render(&mut self, mut frames: &mut [Frame]) {
@@ -939,6 +1015,14 @@ impl Player {
                 self.current.visual_gen,
                 self.running,
                 arrangement_audible,
+                |state| {
+                    let preview = &self.auditions[PREVIEW_LANE];
+                    if preview.cursor != usize::MAX
+                        && let Some(AuditionSound::Bowl(b)) = &preview.sound
+                    {
+                        b.instrument.probe(state);
+                    }
+                },
             );
             self.current.publish(master, master_rms_sq, block.len());
             let ft = self.current.engine.field_telemetry();
@@ -1356,6 +1440,33 @@ impl Live {
             repeat: false,
             fade_in: 0,
         })
+    }
+
+    /// Prepare a playable bowl on the control thread. The preview lane keeps its
+    /// oscillator states across subsequent strikes, lifts and parameter changes.
+    pub fn audition_bowl(&mut self, kind: SacredKind, values: &[f64]) -> Result<(), String> {
+        let spec = crate::devices::spec(kind.id()).ok_or("Unknown bowl instrument")?;
+        if values.len() != spec.params.len()
+            || !values.iter().zip(spec.params).all(|(&v, p)| p.accepts(v))
+        {
+            return Err("Invalid bowl parameter block".into());
+        }
+        let voice = Box::new(BowlVoice {
+            instrument: SacredEngine::new(kind),
+            params: values.into(),
+            spec,
+        });
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            pair_tag: 0,
+            sound: Some(AuditionSound::Bowl(voice)),
+            repeat: false,
+            fade_in: 0,
+        })
+    }
+
+    pub fn play_bowl(&mut self, event: BowlEvent) -> Result<(), String> {
+        self.send(Command::Bowl(event))
     }
 
     /// Repeat a preview at half amplitude while the transport is stopped.

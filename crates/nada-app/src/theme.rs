@@ -213,13 +213,13 @@ pub fn install(ctx: &egui::Context) {
     v.window_stroke = Stroke::new(1.1, LINE);
     // Crisp neutral elevation shadows for floating modals & popups; machined steel borders.
     v.window_shadow = egui::epaint::Shadow {
-        offset: [0, 12],
+        offset: [6, 12],
         blur: 32,
         spread: 0,
         color: Color32::from_black_alpha(185),
     };
     v.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 6],
+        offset: [3, 6],
         blur: 18,
         spread: 0,
         color: Color32::from_black_alpha(160),

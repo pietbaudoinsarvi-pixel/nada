@@ -214,6 +214,7 @@ impl Studio {
     ) -> Option<&CausalProbe> {
         use nada_core::live::ProbeFamily as F;
         let family = match kind {
+            "kielwater" | "kantelglas" | "mondzijde" | "na_je_hand" => F::Sacred,
             "scanned" => F::Scanned,
             "prism" => F::Prism,
             "space" => F::Spatial,

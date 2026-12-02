@@ -1990,3 +1990,167 @@ fn scanned_voices_prism_hops_live_probes_and_panic_are_allocation_free() {
         assert_eq!(level(&frames), 0.);
     }
 }
+
+#[test]
+fn sacred_gestures_voice_steals_live_edits_and_panic_are_allocation_free() {
+    use nada_core::{
+        devices::{sacred::SacredKind, spec},
+        live::{BowlContact, BowlEvent, DeviceIdentity, Live, ProbeFamily, ProbeOwner},
+    };
+    for kind in [
+        SacredKind::Kielwater,
+        SacredKind::Kantelglas,
+        SacredKind::Mondzijde,
+        SacredKind::NaJeHand,
+    ] {
+        let id = kind.id();
+        let spec = spec(id).unwrap();
+        let text = format!("order=['body']\n[tracks.body.instrument]\nkind='{id}'");
+        let mut project = Project::parse(&text).unwrap();
+        let engine = |p: &Project| Engine::prepare(p, Path::new("."), None).unwrap();
+        let (mut live, mut stream) = Live::null(engine(&project));
+        let owner = ProbeOwner::Track(0);
+        let slot = live
+            .resolve_device(owner, &DeviceIdentity::Instrument { kind: id.into() })
+            .unwrap();
+        let tag = live.watch_probe(Some(owner), slot);
+        let mut frames = [[0.; 2]; 512];
+        for pitch in 46..57 {
+            live.note_on("body", pitch, 0.75).unwrap();
+            callback(&mut stream, &mut frames);
+        }
+        let probe = live.visual_telemetry().probe;
+        assert_eq!(
+            (probe.tag, probe.family),
+            (tag, ProbeFamily::Sacred as u8),
+            "{id}"
+        );
+        assert_eq!(probe.state[15], 6., "{id}");
+        assert!(probe.state[0] > 0.001 && level(&frames) > 0.001, "{id}");
+        let params = &mut project
+            .tracks
+            .get_mut("body")
+            .unwrap()
+            .instrument
+            .as_mut()
+            .unwrap()
+            .params;
+        use nada_core::project::Setting::{Choice, Number};
+        params.insert("tuning".into(), Choice("kosmisch_octaaf".into()));
+        params.insert("morph".into(), Number(0.7));
+        params.insert("target_root".into(), Number(239.));
+        live.swap(engine(&project)).unwrap();
+        for _ in 0..5 {
+            callback(&mut stream, &mut frames);
+        }
+        assert!(level(&frames) > 0.001, "{id} lost the held chord");
+        live.panic().unwrap();
+        callback(&mut stream, &mut frames);
+        assert_eq!(level(&frames), 0.);
+
+        let defaults: Vec<_> = spec.params.iter().map(|p| p.default).collect();
+        live.audition_bowl(kind, &defaults).unwrap();
+        callback(&mut stream, &mut frames);
+        for pitch in 48..58 {
+            live.play_bowl(BowlEvent::Strike {
+                contact: BowlContact::Pad(pitch),
+                pitch,
+                cents: -5.,
+                velocity: 0.8,
+            })
+            .unwrap();
+            callback(&mut stream, &mut frames);
+            if pitch == 48 {
+                assert!(
+                    level(&frames) > 1e-4,
+                    "{id}: first preview strike missed its first 512 frames"
+                );
+            }
+        }
+        for (name, value) in [
+            ("rub_drive", 0.8),
+            ("target_root", 230.),
+            ("morph", 0.7),
+            ("tuning", 3.),
+            ("damp", 0.2),
+        ] {
+            let slot = spec.params.iter().position(|p| p.name == name).unwrap();
+            live.play_bowl(BowlEvent::Parameter { slot, value })
+                .unwrap();
+            callback(&mut stream, &mut frames);
+        }
+        let probe = live.visual_telemetry().bowl_preview;
+        assert!(
+            level(&frames) > 1e-4 && probe.iter().all(|v| v.is_finite()),
+            "{id}"
+        );
+        assert_eq!(probe[15], 6., "{id}");
+        assert!((probe[3] - 0.8).abs() < 1e-5, "{id}");
+        live.play_bowl(BowlEvent::Lift(BowlContact::Pad(57)))
+            .unwrap();
+        callback(&mut stream, &mut frames);
+        assert_eq!(live.visual_telemetry().bowl_preview[14], 1.);
+        live.panic().unwrap();
+        callback(&mut stream, &mut frames);
+        assert_eq!(level(&frames[64..]), 0., "{id} preview panic");
+        live.check().unwrap();
+    }
+}
+
+#[test]
+fn panic_declicks_a_sounding_bowl_and_retires_it_allocation_free() {
+    use nada_core::{
+        devices::sacred::SacredKind,
+        live::{BowlContact, BowlEvent, Live},
+    };
+
+    let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+    let (mut live, mut stream) = Live::null(engine);
+    let kind = SacredKind::Kielwater;
+    let defaults: Vec<_> = nada_core::devices::spec(kind.id())
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| p.default)
+        .collect();
+    live.audition_bowl(kind, &defaults).unwrap();
+    live.play_bowl(BowlEvent::Strike {
+        contact: BowlContact::Surface,
+        pitch: 48,
+        cents: 0.,
+        velocity: 0.85,
+    })
+    .unwrap();
+    let mut before = [[0.; 2]; 512];
+    callback(&mut stream, &mut before);
+    let mut last = *before.last().unwrap();
+    for _ in 0..512 {
+        if level(&[last]) >= 0.02 {
+            break;
+        }
+        callback(&mut stream, std::slice::from_mut(&mut last));
+    }
+    let peak = level(&[last]);
+    assert!(peak >= 0.02, "panic must interrupt an audible sample");
+
+    live.panic().unwrap();
+    let mut stopped = [[0.; 2]; 128];
+    DEALLOCS.set(0);
+    callback(&mut stream, &mut stopped[..17]);
+    callback(&mut stream, &mut stopped[17..]);
+    assert_eq!(DEALLOCS.get(), 0);
+    for (&a, &b) in std::iter::once(&last).chain(&stopped).zip(&stopped) {
+        assert!(level(&[[a[0] - b[0], a[1] - b[1]]]) <= peak * 0.03);
+    }
+    assert!(level(&stopped[32..64]) > 0.);
+    assert_eq!(level(&stopped[64..]), 0.);
+    DEALLOCS.set(0);
+    CALLS.set(Some(0));
+    let result = live.check();
+    CALLS.set(None);
+    result.unwrap();
+    assert!(
+        DEALLOCS.get() > 0,
+        "the control thread must free the retired bowl"
+    );
+}

@@ -112,6 +112,10 @@ pub(crate) fn human_label(text: &str) -> String {
 
 pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static str {
     match track.instrument.as_ref().map(|device| device.kind.as_str()) {
+        Some("kielwater") => "Schaal",
+        Some("kantelglas") => "Glas",
+        Some("mondzijde") => "Stem-snaar",
+        Some("na_je_hand") => "Nabeeld",
         Some("scanned") => "Snaar",
         Some("bansuri") => "Fluit",
         Some("guitar") => "Gitaar",
@@ -128,6 +132,31 @@ pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static st
 
 pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
     let known = match (device_kind, knob) {
+        ("kielwater", "waterline") => Some("Waterlijn"),
+        ("kielwater", "slosh_hz") => Some("Deining"),
+        ("kielwater", "beat_scale") => Some("Klopsnelheid"),
+        ("kielwater", "release_ms") => Some("Uitklank"),
+        ("kantelglas", "tilt_deg") => Some("Kantelen"),
+        ("kantelglas", "double_edge") => Some("Dubbele rand"),
+        ("kantelglas", "pickup") => Some("Kijkhoek"),
+        ("kantelglas", "release_ms") => Some("Naglans"),
+        ("mondzijde", "mouth") => Some("Mond"),
+        ("mondzijde", "bow_point") => Some("Streek"),
+        ("mondzijde", "lips_ms") => Some("Lippen"),
+        ("mondzijde", "breath") => Some("Lucht mee"),
+        ("na_je_hand", "transfer_s") => Some("Weggeven"),
+        ("na_je_hand", "lift_ms") => Some("Hand lichten"),
+        ("na_je_hand", "release_ms") => Some("Nablijven"),
+        ("na_je_hand", "silk") => Some("Zijde"),
+        ("kielwater", "profile") => Some("Klankschaal-profiel"),
+        ("mondzijde", "articulation") => Some("Bīja-klank"),
+        ("kielwater" | "kantelglas" | "mondzijde" | "na_je_hand", "root") => Some("E8-ster"),
+        (_, "target_root") => Some("Doelster"),
+        (_, "rub_drive") => Some("Wrijving"),
+        (_, "strike_position") => Some("Raakpunt"),
+        (_, "natural_beat_scale") => Some("Zweving volgt toonhoogte"),
+        (_, "damp") => Some("Handdemping"),
+        (_, "side") => Some("Slagzijde"),
         ("guitar", "style") => Some("Gitaar-karakter"),
         ("guitar", "voicing") => Some("Akkoordligging"),
         ("guitar", "strum_ms") => Some("Strijksnelheid"),
@@ -290,6 +319,12 @@ pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
 }
 
 pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
+    if let Some(kind) = nada_core::devices::sacred::SacredKind::from_id(device_kind)
+        && let Some(p) = nada_core::devices::spec(kind.id())
+            .and_then(|s| s.params.iter().find(|p| p.name == knob))
+    {
+        return p.description;
+    }
     match (device_kind, knob) {
         ("scanned", "tension") => {
             "Trek de ring strakker zodat een plooi sneller langs de snaar trekt."
@@ -327,7 +362,7 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("bansuri", "vibrato_depth") => "Hoe diep de aangehouden toon organisch wiegt.",
         ("tanpura", "tuning") => "Kies welke toon naast de grondtoon meeklinkt.",
         ("tanpura", "jawari") => "Laat de boventonen hoger oplichten na een aanslag.",
-        ("tanpura", "jiva_gap") => "Bepaalt hoe de glans na een pluk groter wordt.",
+        ("tanpura", "jiva_gap") => "Laat na de pluk een zilveren rand uit de snaar groeien.",
         ("tanpura", "sympathy") => "Laat boventonen van de andere snaren mee trillen.",
         ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
         ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
@@ -395,17 +430,15 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("mirror", "antimatter") => {
             "Legt een verschoven schaduw tegen de toon. Aangehouden noten worden holler."
         }
-        ("mirror", "fold_ms") => "Bepaalt hoe ver je elke aanslag achterstevoren hoort terugkomen.",
-        ("gravity", "mass") => "Bepaalt hoe ver de bas de zes klanklagen uit hun baan trekt.",
+        ("mirror", "fold_ms") => "Rek de omgekeerde aanslag uit tot hij naar je toe zwelt.",
+        ("gravity", "mass") => "Laat een lage noot de zes klanklagen verder uit hun baan trekken.",
         ("symbiosis", "bond") => {
             "Kies hoe beide sporen elkaar volgen. De jager wijkt uit, de meezinger trilt mee, de meelifter pakt elke inzet."
         }
         ("reverb", "shimmer") => "Mengt een octaaf-hoge glinsterende laag in de nagalmstaart.",
         ("reverb", "decay_s") => "Hoe lang de ruimte doorklinkt.",
         ("filter", "cutoff_hz") => "Draai de klank langzaam open naar het refrein.",
-        ("compressor", "threshold_db") => {
-            "Bepaalt hoe hard een piek mag worden voordat hij zachter wordt."
-        }
+        ("compressor", "threshold_db") => "Verlaag de drempel om ook zachtere pieken op te vangen.",
         ("saturation", "drive_db") => {
             "Laat harde aanslagen korrelig worden, van een zachte rand tot een scherpe breuk."
         }
@@ -413,19 +446,23 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
             "Kies hoe de toon beweegt, van zacht wiegen tot metaalachtig rinkelen."
         }
         ("width", "width") => "Schuif de hoge klanken uit elkaar. De bas blijft in het midden.",
-        ("compressor", "attack_ms") => "Bepaalt hoe snel de compressor een piek opvangt.",
-        ("compressor" | "limiter", "release_ms") => {
-            "Bepaalt hoe snel het niveau na een piek terugkomt."
+        ("compressor", "attack_ms") => {
+            "Draai langer open om het tikje van de aanslag door te laten."
         }
-        ("compressor", "ratio") => "Bepaalt hoeveel zachter pieken boven de drempel worden.",
-        (_, "attack_ms") => "Bepaalt hoe snel de klank opkomt na de aanslag.",
-        (_, "release_ms" | "release_s") => "Bepaalt hoe lang de klank wegsterft nadat je loslaat.",
+        ("compressor" | "limiter", "release_ms") => {
+            "Geef de mix na een piek meer tijd om weer op adem te komen."
+        }
+        ("compressor", "ratio") => "Draai hoger om uitschieters steviger terug te drukken.",
+        (_, "attack_ms") => "Rek de aanzet van een korte tik tot een aanzwellende toon.",
+        (_, "release_ms" | "release_s") => "Laat de toon langer hangen nadat je loslaat.",
         ("e8", "root") => "Kies welke boventoon het sterkst oplicht.",
         ("e8", "morph") => "Schuif naar een naburige boventoonkleur.",
         ("e8", "turing") => "Laat de volgorde van de boventonen geleidelijk veranderen.",
         ("e8", "chimera") => "Laat verschillende klankkleuren elkaar in de boventonen raken.",
-        ("delay", "time_ms" | "time_beats") => "Bepaalt hoeveel tijd er tussen de echo’s zit.",
-        ("delay", "feedback") => "Bepaalt hoeveel herhalingen hoorbaar blijven.",
+        ("delay", "time_ms" | "time_beats") => {
+            "Schuif de echo’s dichter op elkaar of verder uit elkaar."
+        }
+        ("delay", "feedback") => "Voer meer klank terug om de echo nog een ronde te laten maken.",
         ("delay", "ping_pong") => "Laat de echo afwisselend links en rechts klinken.",
         ("delay", "sync") => "Laat de echo met de tellen van het stuk meelopen.",
         (_, "freeze") => "Houdt de klank die nu doorklinkt vast.",

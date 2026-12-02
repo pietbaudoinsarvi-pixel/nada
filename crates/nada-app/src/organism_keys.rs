@@ -34,20 +34,6 @@ pub(crate) enum KeySound {
     Bridge(Pitch, Pitch),
 }
 
-pub(crate) fn track_follow(track: &Track) -> f64 {
-    track.shruti_follow.unwrap_or_else(|| {
-        if track
-            .instrument
-            .as_ref()
-            .is_some_and(|device| matches!(device.kind.as_str(), "kit" | "drums" | "kala"))
-        {
-            0.
-        } else {
-            1.
-        }
-    })
-}
-
 pub(crate) fn direction(previous: Option<u8>, pitch: u8) -> MelodicDir {
     match previous {
         Some(previous) if pitch > previous => MelodicDir::Asc,
@@ -126,7 +112,7 @@ pub(crate) fn piece_pitches(project: &Project, beat: f64) -> Vec<Pitch> {
         {
             continue;
         }
-        let follow = track_follow(track) as f32;
+        let follow = track.effective_shruti_follow() as f32;
         let mut previous = None;
         for (at, _, note) in onsets(track, beat) {
             let dir = direction(previous.replace(note.pitch), note.pitch);

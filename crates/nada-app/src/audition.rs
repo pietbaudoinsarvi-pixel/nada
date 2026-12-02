@@ -233,6 +233,7 @@ impl Studio {
             {
                 self.cancel_start_sketch()
             }
+            AuditionOwner::SoundLibrary => self.library.preset_job = None,
             AuditionOwner::SoundLab => self.cancel_sound_lab_preview(),
             AuditionOwner::GuideCrafter => self.clear_craft_preview(),
             AuditionOwner::Kweek => self.clear_kweek_request(),

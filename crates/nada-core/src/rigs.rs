@@ -1,6 +1,8 @@
 //! Authentic Midwest Emo open-tuning chord structures (FACGCE, DAEAC#E, m11, biting maj7/min2
 //! clusters), analog upper/lower overtone stacks into Neural Amp, and chopped chord samplers.
 
+pub mod sacred;
+
 use crate::cadence::SpeechOnset;
 use crate::devices::{
     Control, Param,
@@ -478,21 +480,39 @@ pub enum CraftEngine {
     Kala,
     Bansuri,
     Scanned,
+    Kielwater,
+    Kantelglas,
+    Mondzijde,
+    NaJeHand,
     Synth,
     Kit,
 }
 
 impl CraftEngine {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Auto,
         Self::Chimera,
         Self::GuitarNeural,
         Self::Kala,
         Self::Bansuri,
         Self::Scanned,
+        Self::Kielwater,
+        Self::Kantelglas,
+        Self::Mondzijde,
+        Self::NaJeHand,
         Self::Synth,
         Self::Kit,
     ];
+
+    pub const fn sacred_kind(self) -> Option<&'static str> {
+        match self {
+            Self::Kielwater => Some("kielwater"),
+            Self::Kantelglas => Some("kantelglas"),
+            Self::Mondzijde => Some("mondzijde"),
+            Self::NaJeHand => Some("na_je_hand"),
+            _ => None,
+        }
+    }
 
     pub const fn label_nl(self) -> &'static str {
         match self {
@@ -501,6 +521,10 @@ impl CraftEngine {
             Self::GuitarNeural => "Gitaar met neurale versterker",
             Self::Kala => "Levend slagwerk",
             Self::Scanned => "Vloeibare snaar",
+            Self::Kielwater => "Kielwater",
+            Self::Kantelglas => "Kantelglas",
+            Self::Mondzijde => "Mondzijde",
+            Self::NaJeHand => "Na je hand",
             Self::Bansuri => "Bamboefluit",
             Self::Synth => "Analoge synth",
             Self::Kit => "Drums en percussie",
@@ -513,6 +537,8 @@ impl CraftEngine {
 #[serde(default)]
 pub struct SoundCraftSpec {
     pub engine: CraftEngine,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sacred_params: BTreeMap<String, Setting>,
     pub timbre: CraftTimbre,
     pub warmth: f64,
     pub grit: f64,
@@ -601,6 +627,7 @@ impl Default for SoundCraftSpec {
     fn default() -> Self {
         Self {
             engine: CraftEngine::Auto,
+            sacred_params: BTreeMap::new(),
             timbre: CraftTimbre::default(),
             warmth: CRAFT_WARMTH,
             grit: CRAFT_GRIT,
@@ -917,7 +944,17 @@ impl SoundCraftSpec {
                 }
                 false
             }
-            _ => return spec,
+            kind => {
+                let Some(engine) = CraftEngine::ALL
+                    .into_iter()
+                    .find(|e| e.sacred_kind() == Some(kind))
+                else {
+                    return spec;
+                };
+                spec.engine = engine;
+                spec.sacred_params = instrument.params.clone();
+                false
+            }
         };
         if glide {
             spec.melody = CraftMelody::MeendGlide;
@@ -1935,6 +1972,21 @@ fn explicit_crafted_instrument(
     let glide = spec.melody == CraftMelody::MeendGlide;
     match spec.engine {
         CraftEngine::Auto => unreachable!("Auto uses the timbre dispatch"),
+        CraftEngine::Kielwater
+        | CraftEngine::Kantelglas
+        | CraftEngine::Mondzijde
+        | CraftEngine::NaJeHand => {
+            let kind = spec.engine.sacred_kind().expect("sacred engine");
+            let mut instrument = device(kind, &[], &[]);
+            for (key, value) in &spec.sacred_params {
+                if let Some(param) = craft_param(kind, key)
+                    && value.value(param).is_ok_and(|v| param.accepts(v))
+                {
+                    instrument.params.insert(key.clone(), value.clone());
+                }
+            }
+            (kind, instrument)
+        }
         CraftEngine::Chimera => {
             let mut instrument = device(
                 "chimera",
@@ -2643,18 +2695,20 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
         explicit_crafted_instrument(project, spec, note.is_some(), root)
     };
     shape_crafted_instrument(&mut instrument, &mut fx, spec);
-    fx.push(device(
-        "reverb",
-        &[
-            ("size", 0.23 + 0.24 * depth + 0.31 * space),
-            ("decay_s", 0.48 + 0.85 * depth + 2.2 * space),
-            ("mix", 0.015 + 0.10 * depth + 0.26 * space),
-            ("pre_delay_ms", 6.0 + 24.0 * space),
-            ("low_cut_hz", 110.0),
-            ("high_cut_hz", 4600.0 + 1500.0 * (1.0 - warmth)),
-        ],
-        &[],
-    ));
+    if spec.engine.sacred_kind().is_none() || space > 0. || depth > 0. {
+        fx.push(device(
+            "reverb",
+            &[
+                ("size", 0.23 + 0.24 * depth + 0.31 * space),
+                ("decay_s", 0.48 + 0.85 * depth + 2.2 * space),
+                ("mix", 0.015 + 0.10 * depth + 0.26 * space),
+                ("pre_delay_ms", 6.0 + 24.0 * space),
+                ("low_cut_hz", 110.0),
+                ("high_cut_hz", 4600.0 + 1500.0 * (1.0 - warmth)),
+            ],
+            &[],
+        ));
+    }
     if spec.fx_memory {
         fx.push(device(
             "memory",

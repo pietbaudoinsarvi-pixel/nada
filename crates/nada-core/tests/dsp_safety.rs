@@ -506,3 +506,42 @@ fn panic_silences_every_instrument_and_effect_on_the_live_path() {
         );
     }
 }
+
+#[test]
+fn sacred_six_voice_chords_fit_the_callback_budget() {
+    use nada_core::devices::sacred::{SacredEngine, SacredKind};
+    use std::{hint::black_box, time::Instant};
+    for kind in [
+        SacredKind::Kielwater,
+        SacredKind::Kantelglas,
+        SacredKind::Mondzijde,
+        SacredKind::NaJeHand,
+    ] {
+        let mut engine = SacredEngine::new(kind);
+        let params: Vec<_> = devices::spec(kind.id())
+            .unwrap()
+            .params
+            .iter()
+            .map(|p| p.default)
+            .collect();
+        for pitch in [43, 48, 52, 55, 59, 62] {
+            engine.note_on(pitch, 0., 0.7, &params);
+        }
+        let mut output = [[0.; 2]; 512];
+        let mut blocks = [0.; 129];
+        for micros in &mut blocks {
+            let start = Instant::now();
+            for frame in &mut output {
+                *frame = engine.sample(&params);
+            }
+            black_box(&output);
+            *micros = start.elapsed().as_secs_f64() * 1e6;
+        }
+        assert!(peak(&output, kind.id()) > QUIET);
+        blocks.sort_by(f64::total_cmp);
+        // Median isolates DSP cost from unrelated OS preemption on CI runners.
+        let us = blocks[blocks.len() / 2];
+        eprintln!("{}: {us:.0} µs per 512 frames, six voices", kind.id());
+        assert!(us < 1000., "{}: {us:.0} µs per block", kind.id());
+    }
+}

@@ -348,8 +348,8 @@ impl Studio {
                         .add(
                             Keycap::new(
                                 strong("Zielen", 12.)
-                                    .color(if self.songkits_open { INK } else { GOLD }),
-                            ).selected(self.songkits_open).accent(GOLD),
+                                    .color(if self.songkits_open { INK } else { STEEL_SPECULAR }),
+                            ).selected(self.songkits_open).accent(if self.songkits_open { GOLD } else { STEEL_SPECULAR }),
                         );
                     self.note_hover(&songkits, "Zielen", "Combineer muzikale bouwstenen uit maximaal drie kits. Kies welke lagen hun ritme, klank en beweging bijdragen.", None);
                     if songkits.clicked() {
@@ -363,7 +363,7 @@ impl Studio {
                                 if mastering { "Mastering…" } else { "AI Master" },
                                 12.5,
                             )
-                            .color(GOLD),
+                            .color(if mastering { GOLD } else { STEEL_SPECULAR }),
                             |ui| {
                                 ui.label(label("ADAPTIVE MASTERING"));
                                 for style in nada_core::master::MasterStyle::ALL {
@@ -377,7 +377,7 @@ impl Studio {
                         )
                         .response
                         .on_hover_text(
-                            "Analyze LUFS, true peak, stereo width & spectral balance and audition a live Before/After master",
+                            "Beluister je mix vóór en na mastering. Vergelijk luidheid, pieken en stereobreedte.",
                         );
                     });
                     spotlight(ui, SpotlightTarget::AiMaster, master.response.rect);
@@ -679,7 +679,7 @@ impl Studio {
                         add.response
                             .on_hover_text("Add a track or drop a sound here to make a sampler");
                         ui.add_enabled_ui(self.can_offer_vormgever(doc), |ui| {
-                            let menu=ui.keycap_menu(strong("Vormgever", 12.).color(GOLD), |ui| {
+                            let menu=ui.keycap_menu(strong("Vormgever", 12.).color(STEEL_SPECULAR), |ui| {
                                 for shape in nada_core::arranger::VormBoog::ALL {
                                     let key=ui.keycap(shape.label_nl());
                                     self.note_lens_family(&key,shape.label_nl(),shape.help_nl(),"shape");

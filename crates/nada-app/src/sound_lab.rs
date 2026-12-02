@@ -1,3 +1,4 @@
+mod bowl;
 use super::*;
 use crate::{
     creative_preview::{self, SketchJob, audition_render},
@@ -71,6 +72,7 @@ struct LabRender {
 #[derive(Default)]
 pub(super) struct SoundLab {
     target: Option<LabTarget>,
+    bowl: bowl::BowlPanel,
     spec: SoundCraftSpec,
     initial: SoundCraftSpec,
     key: String,
@@ -567,6 +569,7 @@ impl Studio {
 
     pub(super) fn cancel_sound_lab_preview(&mut self) {
         let lab = &mut self.sound_lab;
+        lab.bowl.end_live();
         lab.pending = None;
         lab.obsolete = true;
         lab.playing = None;
@@ -586,7 +589,9 @@ impl Studio {
                 cents,
             }));
         }
-        if matches!(self.sound_lab.playing, Some(Preview::Note(..))) {
+        if self.sound_lab.bowl.owns_lane()
+            || matches!(self.sound_lab.playing, Some(Preview::Note(..)))
+        {
             self.release_audition(&AuditionOwner::SoundLab);
         }
         if !matches!(preview, Preview::Note(..)) || !self.grondtoon_active() {
@@ -769,6 +774,21 @@ impl Studio {
         self.library_saved(result);
     }
 
+    pub(super) fn load_sacred_preset(&mut self, spec: SoundCraftSpec) {
+        let Some(doc) = self.doc.clone() else { return };
+        self.stop_all_auditions();
+        if !self.sound_lab.is_open() {
+            self.switch_main_mode(MainMode::Studio);
+            self.open_sound_lab(&doc, LabTarget::Active);
+            self.studio_sound_lab = true;
+        }
+        self.sound_lab.spec = spec;
+        self.sound_lab.slot = None;
+        self.sound_lab.remember();
+        self.set_sounds_drawer(false);
+        self.library.clear_lab_context();
+    }
+
     pub(super) fn load_library_craft(&mut self, id: &LibraryId) {
         let Some(doc) = self.doc.clone().filter(|_| self.sound_lab.is_open()) else {
             return;
@@ -856,7 +876,7 @@ impl Studio {
     }
 }
 
-const ENGINES: [(CraftEngine, &str); 8] = [
+const ENGINES: [(CraftEngine, &str); 12] = [
     (CraftEngine::Chimera, "Kruisklank · vier klanken mengen"),
     (CraftEngine::GuitarNeural, "Midwest Emo-gitaar"),
     (CraftEngine::Kala, "Levend slagwerk"),
@@ -865,6 +885,10 @@ const ENGINES: [(CraftEngine, &str); 8] = [
     (CraftEngine::Synth, "Analoge dubbelklank"),
     (CraftEngine::Kit, "Slagwerk uit zes werelden"),
     (CraftEngine::Auto, "Kies een klank"),
+    (CraftEngine::Kielwater, "Kielwater"),
+    (CraftEngine::Kantelglas, "Kantelglas"),
+    (CraftEngine::Mondzijde, "Mondzijde"),
+    (CraftEngine::NaJeHand, "Na je hand"),
 ];
 
 fn lab_engine_name(engine: CraftEngine) -> &'static str {
@@ -1273,7 +1297,11 @@ fn machine_controls(
                 112.,
             );
         }
-        CraftEngine::Scanned => {}
+        CraftEngine::Scanned
+        | CraftEngine::Kielwater
+        | CraftEngine::Kantelglas
+        | CraftEngine::Mondzijde
+        | CraftEngine::NaJeHand => {}
         CraftEngine::Bansuri => {
             combo(
                 ui,
@@ -1867,7 +1895,7 @@ fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>, energy: f32) 
 }
 
 struct Dial<'a> {
-    name: &'static str,
+    name: &'a str,
     value: &'a mut f64,
     home: f64,
     range: (f64, f64),
@@ -2439,7 +2467,9 @@ impl Studio {
             .map(|at| at.elapsed().as_secs_f32());
         let mut state = std::mem::take(&mut self.sound_lab);
         let before = (state.spec.clone(), state.key.clone(), state.tempo);
-        let motor_height = if state.spec.engine == CraftEngine::Scanned {
+        let motor_height = if state.spec.engine == CraftEngine::Scanned
+            || state.spec.engine.sacred_kind().is_some()
+        {
             40.
         } else {
             79.
@@ -2448,6 +2478,26 @@ impl Studio {
             ui.spacing_mut().item_spacing.y = 2.;
             machine_controls(self, ui, &mut state.spec, &mut state.key, &mut state.tempo);
         });
+        if let Some(kind) = state.spec.engine.sacred_kind() {
+            if let Some(registry) = nada_core::devices::spec(kind) {
+                let actions = self.bowl_panel(ui, &mut state, registry);
+                if !ui.input(|i| i.pointer.primary_down()) && !state.bowl.gliding() {
+                    state.remember();
+                }
+                let edited =
+                    state.spec != before.0 || state.key != before.1 || state.tempo != before.2;
+                self.sound_lab = state;
+                self.perform_bowl_actions(actions, registry);
+                if edited {
+                    self.refresh_lab_phrase();
+                }
+                self.poll_sound_lab(ui.ctx(), doc);
+                return;
+            }
+        } else if state.bowl.owns_lane() {
+            self.release_audition(&AuditionOwner::SoundLab);
+            state.bowl.end_live();
+        }
         let [preview, contact] = self.visuals.latest.audition_energy;
         let energy = if elapsed.is_some() && state.playing.is_some() {
             preview
@@ -2497,23 +2547,29 @@ impl Studio {
         self.sound_lab = state;
         if let Some((pitch, cents)) = pad {
             self.sound_lab_preview(Preview::Note(pitch, cents), Duration::ZERO);
-        } else if edited
-            && self.audition.is(&AuditionOwner::SoundLab)
-            && (self.sound_lab.playing == Some(Preview::Phrase)
-                || self
-                    .sound_lab
-                    .pending
-                    .is_some_and(|(preview, _)| preview == Preview::Phrase)
-                || self
-                    .sound_lab
-                    .job
-                    .as_ref()
-                    .is_some_and(|render| render.preview == Preview::Phrase))
-        {
-            self.sound_lab_preview(Preview::Phrase, SETTLE);
+        } else if edited {
+            self.refresh_lab_phrase();
         }
         self.poll_sound_lab(ui.ctx(), doc);
         ui.add_space(14.);
+    }
+
+    fn refresh_lab_phrase(&mut self) {
+        let lab = &self.sound_lab;
+        if !lab.bowl.owns_lane()
+            && self.audition.is(&AuditionOwner::SoundLab)
+            && (lab.playing == Some(Preview::Phrase)
+                || lab
+                    .pending
+                    .is_some_and(|(preview, _)| preview == Preview::Phrase)
+                || (!lab.obsolete
+                    && lab
+                        .job
+                        .as_ref()
+                        .is_some_and(|render| render.preview == Preview::Phrase)))
+        {
+            self.sound_lab_preview(Preview::Phrase, SETTLE);
+        }
     }
 
     fn sound_lab_stars(&mut self, ui: &mut Ui, spec: &mut SoundCraftSpec) -> Response {
@@ -2645,6 +2701,135 @@ mod tests {
         ui.studio.studio_sound_lab = true;
         ui.draw(vec![]);
         ui
+    }
+
+    #[test]
+    fn sacred_bowl_contact_outlasts_pad_one_then_damps_and_releases() {
+        use egui::{Event, PointerButton, Shape};
+        use nada_core::{
+            Engine, Project,
+            devices::sacred::SacredKind,
+            live::{BowlContact, BowlEvent, Live},
+        };
+        let mut ui = studio_lab();
+        ui.studio.sound_lab.spec.engine = CraftEngine::Kielwater;
+        let engine = Engine::prepare(&Project::default(), std::path::Path::new("."), None).unwrap();
+        let (mut live, mut stream) = Live::null(engine);
+        let mut render = |commands: Vec<AudioCommand>| {
+            for command in commands {
+                match command {
+                    AudioCommand::AuditionBowl(kind, params) => {
+                        live.audition_bowl(kind, &params).unwrap()
+                    }
+                    AudioCommand::Bowl(event) => live.play_bowl(event).unwrap(),
+                    AudioCommand::Audition(frames) => live.audition(frames).unwrap(),
+                    _ => {}
+                }
+            }
+            stream.render(&mut [[0.; 2]; 256]);
+            live.visual_telemetry().bowl_preview
+        };
+        ui.draw_at(vec![], Some(1.));
+        let frame = ui.draw_at(vec![], Some(1.05));
+        let rect = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.fill == WARM_TEMPLE_OBSIDIAN && (r.rect.height() - 232.).abs() < 1. =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("playable bowl on screen");
+        let rx = (rect.width() * 0.39).min(rect.height() * 0.92);
+        let rim = |a: f32| rect.center() + vec2(rx * a.cos(), rx * (-0.07 + 0.37 * a.sin()));
+        let button = |pressed, pos| Event::PointerButton {
+            pressed,
+            pos,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let pad = |pressed| Event::Key {
+            key: Key::Num1,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        ui.draw_at(vec![pad(true)], Some(1.06));
+        let commands: Vec<_> = ui.audio.try_iter().collect();
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, AudioCommand::AuditionBowl(SacredKind::Kielwater, _)))
+        );
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            AudioCommand::Bowl(BowlEvent::Strike {
+                contact: BowlContact::Pad(0),
+                pitch: 48,
+                ..
+            })
+        )));
+        assert_eq!(render(commands)[15], 1.);
+        ui.draw_at(vec![Event::PointerMoved(rim(0.))], Some(1.08));
+        ui.draw_at(vec![button(true, rim(0.))], Some(1.09));
+        let commands = ui.audio.try_iter().collect::<Vec<_>>();
+        assert!(commands.iter().any(|c| matches!(
+            c,
+            AudioCommand::Bowl(BowlEvent::Strike {
+                contact: BowlContact::Surface,
+                pitch: 48,
+                ..
+            })
+        )));
+        render(commands);
+        let params = nada_core::devices::spec("kielwater").unwrap().params;
+        let slot = |name| params.iter().position(|p| p.name == name).unwrap();
+        let param = |cmd: &AudioCommand, name, threshold| {
+            matches!(
+                cmd,
+                AudioCommand::Bowl(BowlEvent::Parameter { slot: s, value })
+                    if *s == slot(name) && *value > threshold
+            )
+        };
+        ui.draw_at(vec![Event::PointerMoved(rim(0.35))], Some(1.14));
+        let commands: Vec<_> = ui.audio.try_iter().collect();
+        assert!(commands.iter().any(|cmd| param(cmd, "rub_drive", 0.15)));
+        render(commands);
+        ui.draw_at(vec![pad(false), Event::PointerMoved(rim(0.70))], Some(1.19));
+        let commands: Vec<_> = ui.audio.try_iter().collect();
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, AudioCommand::Bowl(BowlEvent::Lift(BowlContact::Pad(0)))))
+        );
+        let probe = render(commands);
+        assert!(
+            probe[0] > 1e-4 && probe[3] > 0.15,
+            "the rim must stay audible"
+        );
+        assert_eq!(probe[14], 0., "Pad 1 released the pointer's note");
+
+        ui.draw_at(vec![], Some(1.74));
+        let commands: Vec<_> = ui.audio.try_iter().collect();
+        assert!(commands.iter().any(|cmd| param(cmd, "damp", 0.95)));
+        render(commands);
+        ui.draw_at(vec![button(false, rim(0.70))], Some(1.77));
+        let released = ui.audio.try_iter().collect::<Vec<_>>();
+        assert!(
+            released
+                .iter()
+                .any(|c| matches!(c, AudioCommand::Bowl(BowlEvent::Lift(BowlContact::Surface))))
+        );
+        assert!(
+            released
+                .iter()
+                .all(|c| !matches!(c, AudioCommand::Audition(None)))
+        );
+        assert_eq!(render(released)[14], 1.);
     }
 
     #[test]

@@ -14,3 +14,6 @@
 songs/*/*.wav
 songs/*/*.mp3
 project.nada-*.tmp
+
+# CC0 bowl measurements use verified WAVs from the local cache.
+/crates/nada-core/assets/sacred/**/*.[wW][aA][vV]
