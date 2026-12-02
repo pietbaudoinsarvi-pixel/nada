@@ -7,7 +7,14 @@ use nada_agent::{
 use std::{fs, io, path::Path, sync::mpsc::TryRecvError};
 
 const INPUT_ID: &str = "agent_nada_input";
-const STEM_PROOF_PROMPT: &str = "Geef de zanglijn meer ademruimte door de laatste noot van de bamboefluit iets in te korten. Zet de wijziging klaar in PROEF.";
+const STEM_PROOF_PROMPT: &str = "Maak mijn stemzin iets gladder met een zachte hoge plank en lichte compressie op het stemspoor. Zet een PROEF klaar. Mijn opname blijft lokaal.";
+
+fn requests_voice_proof(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    ["glad", "zacht", "smooth", "proef"]
+        .iter()
+        .any(|word| prompt.contains(word))
+}
 
 #[path = "agent_masters.rs"]
 mod masters;
@@ -121,6 +128,8 @@ pub(super) struct AgentNada {
     launch_settings: Option<(String, String)>,
     #[cfg(test)]
     mock_worker: Option<MockWorker>,
+    #[cfg(test)]
+    pub(crate) force_offline: bool,
 }
 
 impl Default for AgentNada {
@@ -145,6 +154,8 @@ impl Default for AgentNada {
             launch_settings: None,
             #[cfg(test)]
             mock_worker: None,
+            #[cfg(test)]
+            force_offline: false,
         }
     }
 }
@@ -463,31 +474,21 @@ impl Studio {
         let Some((id, _, _)) = self.tutorial_context() else {
             return;
         };
-        if id != nada_core::journey::JourneyId::Stem || self.is_recording_any() {
+        if id.bead != nada_core::journey::JourneyId::Stem || self.is_recording_any() {
             return;
         }
         let mut project = doc.project.clone();
-        let name = "bamboefluit".to_string();
-        let Some(voice) = project.tracks.values().find_map(|track| {
-            track
-                .instrument
-                .as_ref()
-                .filter(|d| d.kind == "chimera")
-                .cloned()
-        }) else {
-            self.notice("Kies een opname of probeer de zangreis opnieuw.");
-            return;
-        };
-        let Some(lead) = project.tracks.get_mut(&name) else {
-            return;
-        };
-        lead.instrument = Some(voice);
-        if project != doc.project {
+        let name = "voorbeeldstem".to_owned();
+        if !project.tracks.contains_key(&name) {
+            project.order.push(name.clone());
+            project
+                .tracks
+                .insert(name.clone(), nada_core::journey::journey_example_voice());
             self.edit(&doc, project);
         }
         self.select(Channel::Track(name), Some(0));
         self.editor = Editor::Notes;
-        self.seek(0.);
+        self.seek(4.75);
         self.play(true);
         self.tutorial_action(StepGoal::Voice);
     }
@@ -510,9 +511,25 @@ impl Studio {
             self.ask_agent_nada(ctx, prompt.into());
             return;
         }
-        let entry = self.tutorial_entry();
-        let can_stage = ask_for_proof && self.pending_change.is_none();
-        let answer = self.journey_listening_proof(id, ask_for_proof);
+        self.local_journey_reply(id, prompt, ask_for_proof);
+    }
+
+    pub(super) fn tutorial_local_proof(&mut self) {
+        if let Some((key, _, _)) = self.tutorial_context() {
+            self.cancel_ask();
+            self.local_journey_reply(key, STEM_PROOF_PROMPT, true);
+        }
+    }
+
+    fn local_journey_reply(
+        &mut self,
+        key: nada_core::journey::JourneyKey,
+        prompt: &str,
+        proof: bool,
+    ) {
+        let entry = self.tutorial_input_stamp();
+        let can_stage = proof && self.pending_change.is_none();
+        let answer = self.journey_listening_proof(key, proof);
         if can_stage {
             self.confirm_fresh_agent_proof(entry, None);
         }
@@ -531,12 +548,12 @@ impl Studio {
 
     fn journey_listening_proof(
         &mut self,
-        id: nada_core::journey::JourneyId,
+        key: nada_core::journey::JourneyKey,
         ask_for_proof: bool,
     ) -> String {
         use nada_core::{
             journey::JourneyId::*,
-            project::{SpacePreset, parse_tuned_notes},
+            project::{Setting, SpacePreset, parse_tuned_notes},
         };
         if self.pending_change.is_some() {
             if ask_for_proof {
@@ -549,11 +566,28 @@ impl Studio {
             return "Open je reis om samen te luisteren.".into();
         };
         let mut project = doc.project.clone();
+        let id = key.bead;
+        if id == Stem && ask_for_proof {
+            let beat = match nada_core::journey::smooth_journey_voice(&mut project) {
+                Ok(beat) => beat,
+                Err(error) => return error,
+            };
+            let answer = "Ik heb scherpe medeklinkers iets teruggenomen en de pieken zachter gemaakt. Wissel tussen Voor en Na. Je opname blijft hier.";
+            let summary = guide::ProefSummary {
+                title: "Gladdere stem",
+                text: answer.into(),
+                band_deltas: None,
+            };
+            return match self.stage_project_proef(&doc, project, beat, None, Some(summary)) {
+                Ok(()) => answer.into(),
+                Err(error) => error,
+            };
+        }
         let track = match id {
             Aarde => "warme_bas",
             Vuur => "kala",
             Lucht => "koor",
-            Licht => "glasdraad",
+            Licht => "kantelglas",
             Water | Stem | Stilte => "bamboefluit",
         };
         let Some(part) = project.tracks.get_mut(track) else {
@@ -570,8 +604,16 @@ impl Studio {
                 "Het koor klinkt achter je schouder. Waar hoor je de fluit als je je ogen sluit?"
             }
             Licht => {
-                part.mute = !part.mute;
-                "Vergelijk de snaar met en zonder de glasdraad. Welke boventoon hoor je langer?"
+                if let Some(glass) = &mut part.instrument {
+                    let before = glass.params.get("morph");
+                    let value = if before == Some(&Setting::Number(1.)) {
+                        0.
+                    } else {
+                        1.
+                    };
+                    glass.params.insert("morph".into(), Setting::Number(value));
+                }
+                "Hoor hoe de glasrand op een andere ster zingt. Welke kant houd je?"
             }
             Water | Vuur | Stem | Stilte => {
                 let Some(Clip::Notes(line)) = part.clips.first_mut() else {
@@ -591,10 +633,6 @@ impl Studio {
                     Water => {
                         last.length_beats *= 0.6;
                         "De fluit laat haar laatste toon eerder los. Hoor je in die ruimte de snaar doorzingen?"
-                    }
-                    Stem if ask_for_proof => {
-                        last.length_beats *= 0.7;
-                        "De slottoon stopt iets eerder. Hoor je hoeveel ademruimte er overblijft?"
                     }
                     Stem => {
                         last.velocity *= 0.7;
@@ -641,6 +679,16 @@ impl Studio {
         }
         self.sync_agent_provider();
         let provider = self.agent_nada.provider;
+        let smoother_requested =
+            self.tutorial_waiting_for_agent(self.tutorial_entry()) && requests_voice_proof(prompt);
+        if smoother_requested
+            && !self.agent_configured()
+            && let Some((key, _, _)) = self.tutorial_context()
+        {
+            self.local_journey_reply(key, prompt, true);
+            ctx.request_repaint();
+            return true;
+        }
         if self.on_start() && !self.agent_configured() {
             ctx.request_repaint();
             return true;
@@ -683,7 +731,7 @@ impl Studio {
             ..Default::default()
         });
         self.agent_nada.job = Some(AgentJob {
-            lesson: self.tutorial_entry(),
+            lesson: self.tutorial_input_stamp(),
             rx,
             cancel,
             provider,
@@ -873,7 +921,8 @@ impl Studio {
                                 .last()
                                 .map(|turn| turn.prompt.clone())
                             {
-                                let ask_for_proof = prompt == STEM_PROOF_PROMPT;
+                                let ask_for_proof = self.tutorial_waiting_for_agent(entry)
+                                    && requests_voice_proof(&prompt);
                                 let lesson = self.tutorial_context().filter(|(_, _, q)| {
                                     *q == prompt
                                         || (ask_for_proof && self.tutorial_waiting_for_agent(entry))
@@ -1311,6 +1360,10 @@ impl Studio {
     }
 
     pub(super) fn agent_configured(&self) -> bool {
+        #[cfg(test)]
+        if self.agent_nada.force_offline {
+            return false;
+        }
         #[cfg(test)]
         if self.agent_nada.mock_worker.is_some() {
             return true;

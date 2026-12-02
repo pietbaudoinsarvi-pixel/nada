@@ -263,7 +263,15 @@ impl Studio {
                         .corner_light(filled.then_some(GOLD)),
                     )
                     .on_disabled_hover_text(unavailable);
-                spotlight(ui, SpotlightTarget::Momenten, key.rect);
+                if enabled && self.moments.active != Some(slot) {
+                    if slot == MomentSlot::A {
+                        spotlight(ui, SpotlightTarget::MomentA, key.rect);
+                    }
+                    if slot == MomentSlot::B {
+                        spotlight(ui, SpotlightTarget::MomentB, key.rect);
+                    }
+                }
+
                 self.note_hover(&key, &title, if enabled { help } else { unavailable }, None);
                 if filled && enabled {
                     key.context_menu(|ui| {
@@ -304,7 +312,9 @@ impl Studio {
             enabled,
             Keycap::selectable(auditioning_balance, label).small(),
         );
-        spotlight(ui, SpotlightTarget::Klankbalans, key.rect);
+        if enabled {
+            spotlight(ui, SpotlightTarget::Klankbalans, key.rect);
+        }
         self.note_hover(&key, label, EXPLANATION, None);
         let clicked = key.clicked();
         if !self.info_view {
@@ -393,6 +403,7 @@ impl Studio {
         content.set_clip_rect(left.intersect(ui.clip_rect()));
         content.horizontal_centered(|ui| {
             let info = glyphs::button(ui, Mark::Info, "Info", self.info_view, 0.0);
+            spotlight(ui, SpotlightTarget::Info, info.rect);
             if info.clicked() {
                 self.toggle_info_view();
             }
@@ -607,7 +618,7 @@ impl Studio {
                 "Vastleggen",
                 &[
                     ("Shift+R", "Bewaar gespeelde noten"),
-                    ("R", "Bewaar laatste 4 s geluid (in Luisterstilte)"),
+                    ("R", "Vang het restant in Luisterstilte"),
                     ("H", "Houd vast en laat los (Kweek)"),
                     ("T", "Tik je ritme mee"),
                 ],
@@ -660,7 +671,7 @@ impl Studio {
                         });
                         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                             close = ui.keycap("Sluiten (Esc)").clicked();
-                            if ui.keycap("Leer Nada · 7 reizen").clicked() {
+                            if ui.keycap("Leer Nada · 7 kralen").clicked() {
                                 close = true;
                                 self.open_tutorial_selector();
                             }
@@ -737,12 +748,13 @@ impl Studio {
                 }
             }
             ui.separator();
-            if ui.add(Keycap::new("7 reizen").small()).on_hover_text("Leer Nada · 7 reizen").clicked() {
+            if ui.add(Keycap::new("7 kralen").small()).on_hover_text("Leer Nada · 7 kralen").clicked() {
                 self.open_tutorial_selector();
             }
             self.visuals_toggle(ui);
             if let Some(doc) = self.doc.clone() {
                 let keys = glyphs::button(ui, Mark::OrganismKeys, "Levende toetsen", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
+                spotlight(ui,SpotlightTarget::LiveKeys,keys.rect);
                 self.note_hover(&keys, "Levende toetsen", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
                 if keys.clicked() {
                     self.organism_keys = !self.organism_keys;
@@ -1269,7 +1281,7 @@ impl Studio {
         }
     }
 
-    fn proef_summary(&self) -> Option<&crate::guide::ProefSummary> {
+    pub(crate) fn proef_summary(&self) -> Option<&crate::guide::ProefSummary> {
         let (change, proof) = self
             .pending_change
             .as_ref()
@@ -1307,7 +1319,8 @@ impl Studio {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
                     ui.label(theme::preview_badge());
-                    for (text, after) in [("Mijn stuk", false), ("Voorstel", true)] {
+                    let lesson=self.tutorial_goal().is_some();
+                    for (text, after) in [(if lesson{"Voor"}else{"Mijn stuk"}, false), (if lesson{"Na"}else{"Voorstel"}, true)] {
                         let key = Keycap::selectable(self.hear_after == after, text);
                         let key = if !after && !can_keep { key.corner_light(GOLD.into()) } else { key };
                         if ui.add(key)
@@ -1317,7 +1330,7 @@ impl Studio {
                             hear = Some(after);
                         }
                     }
-                    if ui.add_enabled(can_keep, Keycap::new(strong("Zet in mijn stuk", 13.).color(GOLD)).accent(GOLD).selected(can_keep))
+                    if ui.add_enabled(can_keep, Keycap::new(strong(if lesson{"Behoud"}else{"Zet in mijn stuk"}, 13.).color(GOLD)).accent(GOLD).selected(can_keep))
                         .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
                         .on_disabled_hover_text("Luister eerst naar je huidige stuk")
                         .clicked()
@@ -1325,7 +1338,7 @@ impl Studio {
                         keep = Some(false);
                     }
                     discard = ui
-                        .keycap(if self.main_mode == crate::MainMode::Guide {
+                        .keycap(if lesson {"Verwerp"} else if self.main_mode == crate::MainMode::Guide {
                             "Laat vallen"
                         } else {
                             "Weggooien"
@@ -1410,7 +1423,7 @@ impl Studio {
                     match editor {
                         Editor::Devices => spotlight(ui, SpotlightTarget::Rack, key.rect),
                         Editor::Notes => spotlight(ui, SpotlightTarget::Noten, key.rect),
-                        _ => {}
+                        Editor::Paint => spotlight(ui, SpotlightTarget::Paint, key.rect),
                     }
                     if key.clicked() {
                         if self.editor == Editor::Notes
@@ -2656,6 +2669,7 @@ impl Studio {
                 ProjectAction::Open => "Open een project",
                 ProjectAction::SaveAs | ProjectAction::Export => "Save as folder",
             };
+            let mut close_journey_dialog = false;
             egui::Window::new(title)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .collapsible(false)
@@ -2701,6 +2715,9 @@ impl Studio {
                                 .clicked();
                         }
                     });
+                    if self.tutorial_active() {
+                        close_journey_dialog = ui.small_keycap("Sluiten").clicked();
+                    }
                     let path = path.unwrap();
                     if let Some(note) = &dialog.note {
                         ui.label(small(note));
@@ -2718,6 +2735,10 @@ impl Studio {
                                 && action(ui, title, true).clicked())
                             || path.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                 });
+            if close_journey_dialog {
+                open = false;
+                submit = false;
+            }
             if submit {
                 let path = PathBuf::from(dialog.path.trim());
                 match dialog.action {
@@ -2733,6 +2754,7 @@ impl Studio {
         if self.settings {
             let mut open = true;
             let mut save = false;
+            let mut close_journey_settings = false;
             egui::Window::new("Instellingen")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .open(&mut open)
@@ -2916,6 +2938,9 @@ impl Studio {
                     }
                     ui.add_space(9.);
                     save = action(ui, "Toepassen", true).clicked();
+                    if self.tutorial_active() {
+                        close_journey_settings = ui.small_keycap("Sluiten").clicked();
+                    }
                 });
             if save {
                 ctx.global_style_mut(|s| {
@@ -2926,7 +2951,10 @@ impl Studio {
                 self.send(Command::RestartAudio);
                 self.notice("Instellingen toegepast");
             }
-            self.settings = open && !save && !ctx.input(|i| i.key_pressed(Key::Escape));
+            self.settings = open
+                && !save
+                && !close_journey_settings
+                && !ctx.input(|i| i.key_pressed(Key::Escape));
             if !self.settings {
                 self.sync_agent_provider();
             }

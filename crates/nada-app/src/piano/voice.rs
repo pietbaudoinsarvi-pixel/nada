@@ -33,17 +33,41 @@ impl Studio {
             let Clip::Notes(clip) = next.tracks.get_mut(track)?.clips.get_mut(index)? else {
                 return None;
             };
-            clip.notes = self.voiced_notes(cached, school.ornaments()[i]);
+            clip.notes = self.voiced_notes(doc, track, index, cached, school.ornaments()[i]);
         }
         Some(next)
     }
 
-    fn voiced_notes(&self, cached: &project_io::Notes, value: PitchOrnament) -> String {
+    fn voiced_notes(
+        &self,
+        doc: &Document,
+        track: &str,
+        index: usize,
+        cached: &project_io::Notes,
+        value: PitchOrnament,
+    ) -> String {
         let mut ornaments = cached.ornaments.clone();
         ornaments.resize(cached.notes.len(), PitchOrnament::None);
+        let Clip::Notes(clip) = &doc.project.tracks[track].clips[index] else {
+            unreachable!()
+        };
+        let follow = doc.project.tracks[track].effective_shruti_follow() as f32;
+        let resolver = nada_core::nada_yoga::ShrutiResolver::from_project(&doc.project);
+        let mut previous = None;
         for (i, ornament) in ornaments.iter_mut().enumerate() {
+            let note = cached.notes[i];
+            let direction = nada_core::nada_yoga::MelodicDir::between(previous, note.pitch);
+            previous = Some(note.pitch);
             if self.piano.selected.is_empty() || self.piano.selected.contains(&i) {
-                *ornament = value;
+                let cents = cached.cents.get(i).copied().unwrap_or_default()
+                    + resolver.cents_for(note.pitch, direction, follow);
+                *ornament = value.in_raga(
+                    &doc.project,
+                    clip.start_beats + note.start_beats,
+                    note.pitch,
+                    cents,
+                    follow,
+                );
             }
         }
         crate::model::ornamented_text(&cached.notes, &cached.cents, &ornaments)
@@ -126,10 +150,7 @@ impl Studio {
         if let Some(value) = choice
             && let Clip::Notes(clip) = &mut project.tracks.get_mut(track).unwrap().clips[index]
         {
-            clip.notes = self.voiced_notes(cached, value);
-            if project != doc.project {
-                self.tutorial_action(crate::StepGoal::Ornament);
-            }
+            clip.notes = self.voiced_notes(doc, track, index, cached, value);
         }
         self.piano_focus = true;
         self.edit(doc, project);

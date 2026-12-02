@@ -2037,3 +2037,24 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 233
 
 > waarom gaat het ineens zo traag? KAn je niet meer parallel aanzetten
+
+
+### 234
+
+> wat is de vooruitgang hoeveel moet je nog doen. waar ben je geef me een update
+
+### 235
+
+> wat is zer alloc
+
+### 236
+
+> en grok heeft dat 4 x zo snel gemaakt wat hebben jullie gedaan uit jullie neus lopen eten ? :)
+
+### 237
+
+> ok dus het punt waarop de loop eindigd en terug naar het begin springt gaf vertraging?
+
+### 238
+
+> ok leg die les over modellen vast in het geheugen

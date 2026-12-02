@@ -743,6 +743,21 @@ impl Studio {
                     ui.label(preset.gesture);
                     ui.label(small(preset.source));
                 });
+                if self.tutorial_goal() == Some(crate::StepGoal::LibrarySound)
+                    && ui.small_keycap("Op spoor").clicked()
+                    && let (Some(doc), Some(crate::Channel::Track(name))) =
+                        (self.doc.clone(), self.track.clone())
+                {
+                    let source = preset.preview();
+                    if let Some(body) = source.tracks.values().find_map(|t| t.instrument.clone()) {
+                        let mut project = doc.project.clone();
+                        if let Some(track) = project.tracks.get_mut(&name) {
+                            track.instrument = Some(body);
+                            self.edit(&doc, project);
+                            self.set_sounds_drawer(false);
+                        }
+                    }
+                }
                 if self.doc.is_some() && ui.small_keycap("Klanklab").clicked() {
                     self.load_sacred_preset(preset.spec());
                 }

@@ -219,9 +219,6 @@ impl Studio {
     }
 
     pub(super) fn set_studio_view(&mut self, view: View) {
-        if view == View::Mixer {
-            self.tutorial_action(StepGoal::Mixer);
-        }
         self.view = view;
     }
 
@@ -264,11 +261,6 @@ impl Studio {
                         if action.is_preview() {
                             self.preview(doc, || project);
                         } else {
-                            if matches!(&action, mixer::MixerAction::CommitGain(ch, _) if ch.name() == "warme_bas")
-                                && project != doc.project
-                            {
-                                self.tutorial_action(StepGoal::MixerEdit);
-                            }
                             self.edit(doc, project);
                         }
                     }
@@ -1337,6 +1329,15 @@ impl Studio {
         let max_x = ((doc.end + 4. * bar).min(1.0e9) as f32 * self.zoom - grid.width()).max(0.);
         let max_y = (total - body.height()).max(0.);
         self.timeline_scroll.x = self.timeline_scroll.x.clamp(0., max_x);
+        if let Some(target) = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<String>(Id::unique("journey_scroll_track")))
+            && let Some((_, top, _, height)) = rows.iter().find(|(ch, ..)| ch.name() == target)
+            && (*top < self.timeline_scroll.y
+                || top + height > self.timeline_scroll.y + body.height())
+        {
+            self.timeline_scroll.y = (*top - 0.35 * body.height()).max(0.);
+        }
         self.timeline_scroll.y = self.timeline_scroll.y.clamp(0., max_y);
         let chart = Chart {
             area,
@@ -2174,6 +2175,7 @@ impl Studio {
                     Sense::click_and_drag(),
                 )
                 .on_hover_cursor(edge_cursor(edge));
+
             let clipped = painter.with_clip_rect(rect.intersect(band).shrink2(vec2(5., 0.)));
             let text = section
                 .key
@@ -2384,6 +2386,7 @@ impl Studio {
                         let response = ui.add(
                             egui::Label::new(strong(display_nl::human_label(channel.name()), 14.)).truncate().sense(Sense::click()),
                         );
+                        self.tutorial_track_spot(ui,channel.name(),SpotlightTarget::TrackStrip,response.rect);
                         if response.clicked() {
                             self.select(channel.clone(), None);
                         }
@@ -2405,7 +2408,9 @@ impl Studio {
                     });
                 });
                 ui.horizontal(|ui| {
-                    if action(ui, "M", mix.2).on_hover_text("Mute").clicked() {
+                    let mute=action(ui,"M",mix.2);
+                    if channel.name()=="grondtoon"{spotlight(ui,SpotlightTarget::DroneMute,mute.rect);}
+                    if mute.on_hover_text("Dempen").clicked(){
                         mix.2 = !mix.2;
                         next_mix = true;
                     }
@@ -2728,6 +2733,7 @@ impl Studio {
             }
             Edge::Move => {}
         }
+        self.tutorial_clip_spot(ui, name, index, response.rect);
         if response.clicked() || response.secondary_clicked() || response.drag_started() {
             self.piano_focus = false;
             let key = (name.to_owned(), index);

@@ -2154,3 +2154,196 @@ fn panic_declicks_a_sounding_bowl_and_retires_it_allocation_free() {
         "the control thread must free the retired bowl"
     );
 }
+
+#[test]
+fn journey_bed_survives_project_reset_and_fades_over_eighteen_tenths() {
+    let empty = || Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+    let (mut live, mut output) = nada_core::live::Live::null(empty());
+    let mut frames = vec![[0.; 2]; nada_core::SAMPLE_RATE as usize * 2];
+    live.audition_prepared_loop(vec![[0.4; 2]; 301].into())
+        .unwrap();
+    callback(&mut output, &mut frames);
+    live.journey_l_cut(false).unwrap();
+    live.swap(empty()).unwrap();
+    live.reset_project().unwrap();
+    DEALLOCS.set(0);
+    callback(&mut output, &mut frames);
+    assert_eq!(DEALLOCS.get(), 0);
+    assert!(frames[0][0] > 0.19);
+    assert!((0.07..0.13).contains(&frames[nada_core::SAMPLE_RATE as usize * 9 / 10][0]));
+    assert_eq!(
+        level(&frames[nada_core::SAMPLE_RATE as usize * 18 / 10..]),
+        0.
+    );
+}
+
+#[test]
+fn journey_release_keeps_the_current_crossfade_in_two_sounding_beds() {
+    use nada_core::{SAMPLE_RATE, live::Live};
+    let (mut live, mut out) =
+        Live::null(Engine::prepare(&Project::default(), Path::new("."), None).unwrap());
+    live.audition_prepared_loop(vec![[0.4; 2]; 301].into())
+        .unwrap();
+    let mut warm = vec![[0.; 2]; SAMPLE_RATE as usize * 2];
+    callback(&mut out, &mut warm);
+    live.audition_prepared_loop(vec![[-0.4; 2]; 301].into())
+        .unwrap();
+    callback(&mut out, &mut warm[..512]);
+    let previous = warm[511][0];
+    live.journey_l_cut(false).unwrap();
+    live.reset_project().unwrap();
+    callback(&mut out, &mut warm);
+    assert!(
+        (previous - warm[0][0]).abs() < 0.001,
+        "the handoff jumped to one side of the crossfade"
+    );
+    assert!(warm[11000][0] < -0.18);
+    assert_eq!(level(&warm[86400..]), 0.);
+}
+
+#[test]
+fn glass_arrives_audibly_and_memory_finishes_after_three_seconds_without_allocator_calls() {
+    use nada_core::{
+        SAMPLE_RATE,
+        devices::sacred::SacredKind,
+        e8_ontology::{RootId, antipode},
+        live::{BowlEvent, Live},
+    };
+    let engine = || Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+    let (mut live, mut stream) = Live::null(engine());
+    let patch: Vec<_> = nada_core::devices::spec("kantelglas")
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| p.default)
+        .collect();
+    let root = RootId::default();
+    live.audition_bowl(SacredKind::Kantelglas, &patch).unwrap();
+    live.play_bowl(BowlEvent::Glide {
+        from: root,
+        to: antipode(root),
+        mirror: true,
+        retrigger: true,
+        pitch: 57,
+        ticket: 11,
+    })
+    .unwrap();
+    let half = SAMPLE_RATE as usize * 55 / 200;
+    let mut first = vec![[0.; 2]; half];
+    callback(&mut stream, &mut first);
+    assert!(level(&first[100..1000]) > 0.003);
+    assert!(level(&first[half - 64..]) < 0.004);
+    assert_eq!(live.take_journey_arrival(), None);
+    let mut end = vec![[0.; 2]; half + 128];
+    callback(&mut stream, &mut end);
+    assert_eq!(live.take_journey_arrival(), Some(11));
+    assert!(level(&end[half - 256..]) > 0.001);
+
+    live.swap(engine()).unwrap();
+    live.reset_project().unwrap();
+    let wave: std::sync::Arc<[[f32; 2]]> = vec![[0.17; 2]; 2048].into();
+    live.journey_strike(wave.clone(), 12, true).unwrap();
+    callback(&mut stream, &mut first);
+    assert_eq!(live.take_journey_arrival(), Some(12));
+    assert_eq!(live.take_played_journey_strike(), Some(wave.clone()));
+    live.journey_echo(Some(wave), 13).unwrap();
+    callback(&mut stream, &mut first);
+    assert_eq!(level(&first), 0.);
+    callback(&mut stream, &mut first);
+    assert!(level(&first) > 0.02);
+    assert_eq!(live.take_journey_arrival(), None);
+    let mut silence = vec![[0.; 2]; SAMPLE_RATE as usize * 3];
+    callback(&mut stream, &mut silence);
+    assert_eq!(level(&silence), 0.);
+    assert_eq!(live.take_journey_arrival(), Some(13));
+    callback(&mut stream, &mut first);
+    assert_eq!(live.take_journey_arrival(), None);
+    assert_eq!(level(&first), 0.);
+}
+
+#[test]
+fn tagged_listen_waits_for_audible_arrangement_frames() {
+    use nada_core::live::{ListenReceipt, Live};
+    let prepare =
+        |text| Engine::prepare(&Project::parse(text).unwrap(), Path::new("."), None).unwrap();
+    let (mut live, mut stream) = Live::null(prepare(""));
+    live.set_monitor(true);
+    let mut mic = live.attach_monitor().unwrap();
+    for _ in 0..512 {
+        mic.push([0.3; 2]).unwrap();
+    }
+    live.listen_from(0, Some(ListenReceipt::Audible(17)))
+        .unwrap();
+    let mut block = [[0.; 2]; 512];
+    callback(&mut stream, &mut block);
+    assert!(level(&block) > 0.01);
+    assert_eq!(live.take_rendered_listen(), None);
+
+    let song = "order=['fluit']\n[tracks.fluit.instrument]\nkind='synth'\n[[tracks.fluit.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=12\nnotes='0 C3 12 0.9'";
+    live.swap(prepare(song)).unwrap();
+    live.listen_from(0, Some(ListenReceipt::Audible(18)))
+        .unwrap();
+    for _ in 0..16 {
+        callback(&mut stream, &mut block);
+    }
+    assert_eq!(live.take_rendered_listen(), Some(18));
+
+    // A compatible edit carries live voices across by default. A silent
+    // comparison should not be credited for the preceding version's sound.
+    live.note_on("fluit", 48, 0.9).unwrap();
+    callback(&mut stream, &mut block);
+    let without_notes = "order=['fluit']\n[tracks.fluit.instrument]\nkind='synth'";
+    live.swap(prepare(without_notes)).unwrap();
+    live.listen_from(0, Some(ListenReceipt::Audible(19)))
+        .unwrap();
+    for _ in 0..16 {
+        callback(&mut stream, &mut block);
+    }
+    assert_eq!(live.take_rendered_listen(), None);
+    live.listen_from(0, Some(ListenReceipt::Rendered(20)))
+        .unwrap();
+    callback(&mut stream, &mut block);
+    assert_eq!(live.take_rendered_listen(), Some(20));
+}
+
+#[test]
+fn journey_listening_deck_rings_beside_the_new_project_and_retires_off_callback() {
+    use nada_core::{SAMPLE_RATE, live::Live};
+    let song = || {
+        let project = Project::parse("order=['fluit']\n[tracks.fluit.instrument]\nkind='synth'\n[[tracks.fluit.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=12\nnotes='0 C3 12 0.9'").unwrap();
+        Engine::prepare(&project, Path::new("."), None).unwrap()
+    };
+    let (mut live, mut stream) = Live::null(song());
+    live.play().unwrap();
+    let mut warm = vec![[0.; 2]; 6000];
+    callback(&mut stream, &mut warm);
+    assert!(level(&warm) > 0.01);
+    let (mut reference, mut reference_stream) = Live::null(song());
+    reference.play().unwrap();
+    callback(&mut reference_stream, &mut warm);
+    let mut expected = [[0.; 2]; 128];
+    callback(&mut reference_stream, &mut expected);
+    live.journey_l_cut(true).unwrap();
+    let mut first = [[0.; 2]; 128];
+    callback(&mut stream, &mut first);
+    for (a, b) in first.iter().zip(expected) {
+        assert!(
+            (a[0] - b[0]).abs() < 0.00005,
+            "preview transition doubled its outgoing sample"
+        );
+    }
+    live.swap(Engine::prepare(&Project::default(), Path::new("."), None).unwrap())
+        .unwrap();
+    live.reset_project().unwrap();
+    let mut out = vec![[0.; 2]; SAMPLE_RATE as usize * 2];
+    callback(&mut stream, &mut out);
+    assert!(level(&out[..12000]) > 0.01);
+    assert!(level(&out[60000..72000]) > 0.0005);
+    assert_eq!(level(&out[86400..]), 0.);
+    CALLS.set(Some(0));
+    DEALLOCS.set(0);
+    let serviced = live.check();
+    CALLS.set(None);
+    serviced.unwrap();
+    assert!(DEALLOCS.get() > 0);
+}

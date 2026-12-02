@@ -12,7 +12,7 @@ use std::{ffi::OsString, fs, path::Path};
 struct Args {
     #[arg(long)]
     track: Option<String>,
-    #[arg(long, value_name = "345|579|4567|phi", value_parser = parse_ratio)]
+    #[arg(long, value_name = "34|345|579|4567|phi", value_parser = parse_ratio)]
     ratio: Option<OrbitRatio>,
     #[arg(long, allow_negative_numbers = true, value_name = "-1..1")]
     converge: Option<f64>,

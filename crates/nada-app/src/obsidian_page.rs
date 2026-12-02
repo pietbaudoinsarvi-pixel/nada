@@ -773,7 +773,7 @@ impl Studio {
                 let x = nodes_x + 5.5 * i as f32;
                 painter.circle_filled(pos2(x, nodes_y), 1.7, if *complete { GOLD } else { GOLD.gamma_multiply(0.58) });
             }
-            if tutorial.on_hover_text("Zeven liedjes, van één toon tot een hele master.").clicked() {
+            if tutorial.on_hover_text("Zeven kralen met elk een basisreis en een dieptereis.").clicked() {
                 self.open_tutorial_selector();
             }
         });
@@ -907,7 +907,7 @@ mod tests {
         let door = text_rect(&frame, "Kweek vanuit deze sfeer →");
         assert!(takeaway.top() > card.bottom() && surprise.top() >= takeaway.bottom() + 8.);
         assert!(door.top() > surprise.bottom());
-        let link = text_rect(&frame, "Leer Nada · 7 reizen");
+        let link = text_rect(&frame, "Leer Nada · 7 kralen");
         assert!(link.bottom() < 650.);
         let second = wait_for_bed(&mut ui);
         for bed in [&first, &second] {

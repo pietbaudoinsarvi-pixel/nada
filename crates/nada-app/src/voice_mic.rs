@@ -301,6 +301,8 @@ pub(crate) fn can_record_track(kind: Option<&str>) -> bool {
 pub(crate) fn voice_sound(name: &str) -> Sound {
     Sound {
         file: format!("sounds/{name}.wav"),
+        provider: Some("Nada".into()),
+        model: Some("microphone".into()),
         ..Default::default()
     }
 }
@@ -341,7 +343,7 @@ impl Studio {
                 glyphs::microphone(ui, idle_label, hover_title, input)
             })
             .inner;
-        if target == VoiceTarget::GuideStem {
+        if enabled && target == VoiceTarget::GuideStem {
             crate::spotlight(ui, crate::SpotlightTarget::Voice, response.rect);
         }
         self.note_hover(
@@ -414,7 +416,7 @@ impl Studio {
             self.voice_capture_failed(NO_MIC.into());
             return;
         }
-        self.capture_lesson = self.tutorial_entry();
+        self.capture_lesson = self.tutorial_input_stamp();
         self.voice_mic.active = Some(ActiveVoiceCapture {
             target: target.clone(),
             started_at: Instant::now(),

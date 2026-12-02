@@ -1383,29 +1383,46 @@ fn journey_question_and_example_voice_work_in_the_existing_conversation_without_
     let mut ui = TestUi::new();
     let temp = TempProject::new();
     let doc = temp.write_doc(build_journey(JourneyId::Stem, JourneyEdition::Starter).unwrap());
-    ui.studio
-        .loaded(doc.clone(), true, LaunchMode::Journey(JourneyId::Stem));
+    ui.studio.loaded(
+        doc.clone(),
+        true,
+        LaunchMode::Journey(JourneyId::Stem.into()),
+    );
     ui.studio.tutorial_example_voice();
     let next = ui.studio.doc.as_ref().unwrap();
-    assert_eq!(
-        next.project.tracks["bamboefluit"].instrument,
-        doc.project.tracks["koor"].instrument
-    );
+    assert!(next.project.tracks.contains_key("voorbeeldstem"));
     assert!(ui.studio.editor == Editor::Notes);
     assert!(ui.studio.running);
 
     let requests = mock_worker(&mut ui.studio);
     ui.studio.tutorial_reset();
-    ui.studio.prefs.tutorial_resume = Some((5, 4));
+    let key = JourneyId::Stem.into();
+    ui.studio
+        .prefs
+        .tutorial_checkpoints
+        .get_mut("5a")
+        .unwrap()
+        .step_id = crate::tutorial::checkpoint_step_id(key, 3).into();
     ui.studio.open_tutorial_selector();
-    ui.draw(vec![]);
-    click_text(&mut ui, "Hervat · stap 5");
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let out = ui.draw(vec![]);
+        if let Some(rect) = crate::test_ui::text_rects(&out, "Hervat · stap 4").first() {
+            ui.click(rect.center());
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < timeout,
+            "checkpoint did not load"
+        );
+    }
     ui.studio.loaded(doc.clone(), true, LaunchMode::Normal);
     ui.studio.tutorial_ask(&ui.ctx, false);
     let (request, channel) = requests.try_recv().unwrap();
     let lesson = request.direction.studio.journey.unwrap();
-    assert_eq!(lesson.id, JourneyId::Stem);
-    assert_eq!(lesson.step, 5);
+    assert_eq!(lesson.journey_key, key);
+    assert_eq!(lesson.step_id, "reflection");
+    assert_eq!(lesson.step, 4);
     assert_eq!(request.prompt, lesson.open_question_nl);
     channel
         .send(cloud::Reply::Done(Err("API-sleutel ontbreekt.".into())))
@@ -1425,4 +1442,71 @@ fn journey_question_and_example_voice_work_in_the_existing_conversation_without_
             .last()
             .is_some_and(|(q, a)| q == &lesson.open_question_nl && a.contains("slotlettergreep"))
     );
+}
+
+#[test]
+fn failed_voice_proof_turn_stages_local_inserts_on_the_recorded_or_example_phrase() {
+    use nada_core::{
+        journey::{JourneyEdition, JourneyKey, build_journey_key},
+        project::{AudioClip, Clip, Sound, Track},
+    };
+    for recorded in [false, true] {
+        let temp = TempProject::new();
+        let key: JourneyKey = "5b".parse().unwrap();
+        let mut project = build_journey_key(key, JourneyEdition::Starter).unwrap();
+        let name = if recorded {
+            fs::create_dir_all(temp.0.join("sounds")).unwrap();
+            let wav = nada_gen::Audio::from_stereo(vec![[0.15; 2]; 24000])
+                .unwrap()
+                .to_wav()
+                .unwrap();
+            fs::write(temp.0.join("sounds/stem.wav"), wav).unwrap();
+            project.sounds.insert(
+                "stem".into(),
+                Sound {
+                    file: "sounds/stem.wav".into(),
+                    ..Default::default()
+                },
+            );
+            project.order.push("Stemopname".into());
+            project.tracks.insert(
+                "Stemopname".into(),
+                Track {
+                    clips: vec![Clip::Audio(AudioClip {
+                        sound: "stem".into(),
+                        length_beats: 0.6,
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                },
+            );
+            "Stemopname"
+        } else {
+            "voorbeeldstem"
+        };
+        let doc = temp.write_doc(project.clone());
+        let mut ui = TestUi::new();
+        ui.studio
+            .loaded(doc.clone(), true, LaunchMode::Journey(key));
+        ui.studio.next_tutorial_step();
+        let requests = mock_worker(&mut ui.studio);
+        assert!(
+            ui.studio
+                .ask_agent_nada(&ui.ctx, "Mag mijn stemzin gladder klinken?".into())
+        );
+        let (_, reply) = requests.try_recv().unwrap();
+        reply
+            .send(cloud::Reply::Done(Err("Geen verbinding.".into())))
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+        let change = ui.studio.pending_change.as_ref().unwrap();
+        let proposed = Project::parse(&change.proposed_text).unwrap();
+        let voice = &proposed.tracks[name];
+        assert_eq!(voice.clips, project.tracks[name].clips);
+        assert!(voice.fx.iter().any(|d| d.kind == "compressor"));
+        assert!(voice.fx.iter().any(|d| d.kind == "eq"));
+        assert_eq!(proposed.sounds, project.sounds);
+        assert_eq!(nada_core::load(&temp.0).unwrap(), project);
+        assert!(ui.studio.hear_after);
+    }
 }

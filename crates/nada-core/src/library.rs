@@ -882,6 +882,16 @@ fn sync_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Publish a prepared factory sound without exposing an incomplete WAV or replacing a take.
+pub(crate) fn write_wav_fresh(path: &Path, frames: &[Frame]) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp = parent.join(format!(".paint-{}.tmp", nonce()));
+    let _scratch = Scratch(temp.clone());
+    bundle::write_wav(&temp, frames)?;
+    at(path, rename_fresh(&temp, path))?;
+    sync_dir(parent)
+}
+
 fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
     use io::Write;
     let mut file = at(path, fs::File::create_new(path))?;

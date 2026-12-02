@@ -10,7 +10,7 @@ pub(crate) struct TestUi {
     pub audio: Receiver<AudioCommand>,
     pub audio_events: mpsc::Sender<AudioEvent>,
     pub size: Vec2,
-    frame: eframe::Frame,
+    pub(crate) frame: eframe::Frame,
 }
 
 impl TestUi {
@@ -66,7 +66,7 @@ impl TestUi {
             .commands
             .try_iter()
             .find_map(|command| match command {
-                Command::ListenChange(None, _, _, Some(tag)) => Some(tag),
+                Command::ListenChange(None, _, _, Some(receipt)) => Some(receipt.tag()),
                 _ => None,
             })
             .expect("original playback requested");
@@ -79,7 +79,17 @@ impl TestUi {
     }
 
     pub(crate) fn draw_at(&mut self, events: Vec<UiEvent>, time: Option<f64>) -> FullOutput {
-        let mut output = self.ctx.run_ui(
+        let mut output = self.draw_with_textures(events, time);
+        output.textures_delta.clear();
+        output
+    }
+
+    pub(crate) fn draw_with_textures(
+        &mut self,
+        events: Vec<UiEvent>,
+        time: Option<f64>,
+    ) -> FullOutput {
+        self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
@@ -87,9 +97,7 @@ impl TestUi {
                 ..Default::default()
             },
             |ui| eframe::App::ui(&mut self.studio, ui, &mut self.frame),
-        );
-        output.textures_delta.clear();
-        output
+        )
     }
 
     pub fn scroll(&mut self, pos: Pos2, points: f32) -> FullOutput {
@@ -1713,6 +1721,7 @@ fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
         from_pending: false,
         title: "Je eindmix",
         beat: 0.,
+        vorm: None,
     });
     ui.studio.panic_silence();
     send.send(Ok((

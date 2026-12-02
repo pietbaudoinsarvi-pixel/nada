@@ -21,6 +21,10 @@ struct LensTarget {
 }
 
 impl HoverInfo {
+    pub(crate) fn channel(&self) -> Option<&Channel> {
+        self.target.as_ref()?.channel.as_ref()
+    }
+
     fn card_x(&self, workspace: egui::Rect, width: f32) -> f32 {
         if self.anchor_x.is_some_and(|x| x < workspace.center().x) {
             workspace.right() - width
@@ -353,6 +357,11 @@ impl Studio {
             } else {
                 Some(nada_core::project::SpacePreset::BehindShoulder.space())
             };
+        } else if t.kind == "bass_body" {
+            let Some(bass) = t.channel.as_ref().and_then(|ch| ch.track_mut(&mut project)) else {
+                return;
+            };
+            bass.gain_db = (bass.gain_db - 4.).max(-72.);
         } else if t.kind == "balance" {
             self.start_ear_candidate(&info.title, crate::project_io::EarCandidate::Balance, beat);
             return;
@@ -688,6 +697,18 @@ impl Studio {
         {
             self.last_hover_info = Some(info.clone());
         }
+        if self.tutorial_goal() == Some(crate::StepGoal::LensHear)
+            && let Some(ch) = self.track.as_ref().filter(|ch| ch.name() == "warme_bas")
+            && self.last_hover_info.as_ref().and_then(HoverInfo::channel) != Some(ch)
+        {
+            self.last_hover_info = Some(HoverInfo::device(
+                ch.clone(),
+                None,
+                "bass_body",
+                "Lichaam van de bas",
+                None,
+            ));
+        }
         self.sync_lens_probe();
         let Some(info) = self.last_hover_info.clone() else {
             return;
@@ -976,6 +997,7 @@ impl Studio {
                         crate::glyphs::ear_key(ui, foot.size(), phase)
                     })
                     .inner;
+                crate::spotlight(ui, crate::SpotlightTarget::LensEar, ear.rect);
                 if ctx
                     .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("focus_lens_ear")))
                     .unwrap_or(false)

@@ -616,7 +616,11 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
             if length > 0.001 {
                 pickup.start_beats = 0.;
                 pickup.length_beats = length;
-                pickup.pitch = pickup.pitch.saturating_sub(3);
+                pickup.pitch = (0..pickup.pitch)
+                    .rev()
+                    .find(|pitch| crate::nada_yoga::permits_pitch(&candidate, beat, *pitch))
+                    .unwrap_or(pickup.pitch);
+                pickup.cents = 0.;
                 pickup.velocity *= 0.78;
                 pickup.ornament = PitchOrnament::None;
                 new_clips

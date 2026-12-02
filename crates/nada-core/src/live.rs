@@ -420,6 +420,21 @@ impl PreparedTake {
 /// Copy-only gestures for the instrument currently on the preview bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BowlEvent {
+    /// Retrigger and interpolate at audio rate; acknowledge only audible arrival.
+    Glide {
+        from: crate::e8_ontology::RootId,
+        to: crate::e8_ontology::RootId,
+        mirror: bool,
+        retrigger: bool,
+        pitch: u8,
+        ticket: u64,
+    },
+    /// Acknowledge this contact when its sound reaches the output.
+    HearRelease {
+        after_frames: u32,
+        ticket: u64,
+    },
+    OpenVowel,
     Parameter {
         slot: usize,
         value: f64,
@@ -436,6 +451,11 @@ pub enum BowlEvent {
 pub use crate::devices::sacred::BowlContact;
 
 struct BowlVoice {
+    glide: u32,
+    release_wait: u32,
+    vowel_ramp: u32,
+    ticket: u64,
+    arrival: Arc<AtomicU64>,
     instrument: SacredEngine,
     params: Box<[f64]>,
     spec: &'static crate::devices::Spec,
@@ -443,11 +463,48 @@ struct BowlVoice {
 impl BowlVoice {
     fn gesture(&mut self, event: BowlEvent) {
         match event {
+            BowlEvent::HearRelease {
+                after_frames,
+                ticket,
+            } => {
+                self.release_wait = after_frames;
+                self.ticket = ticket;
+            }
+            BowlEvent::OpenVowel if self.spec.name == "mondzijde" => {
+                self.params[0] = 0.;
+                self.vowel_ramp = SAMPLE_RATE / 3;
+            }
+            BowlEvent::Glide {
+                from,
+                to,
+                mirror,
+                retrigger,
+                pitch,
+                ticket,
+            } => {
+                if self.spec.name != "kantelglas" {
+                    return;
+                }
+                use crate::devices::knobs::kantelglas::Slot;
+                self.params[Slot::root as usize] = f64::from(from.get());
+                self.params[Slot::target_root as usize] = f64::from(to.get());
+                self.params[Slot::morph as usize] = 0.;
+                self.params[Slot::mirror as usize] = f64::from(mirror);
+                self.glide = STAR_GLIDE;
+                self.ticket = ticket;
+                if retrigger {
+                    self.instrument
+                        .contact_on(BowlContact::Surface, pitch, 0., 0.84, &self.params);
+                }
+            }
             BowlEvent::Parameter { slot, value } => {
                 if self.spec.params.get(slot).is_some_and(|p| p.accepts(value))
                     && let Some(knob) = self.params.get_mut(slot)
                 {
                     *knob = value;
+                    if slot == 0 {
+                        self.vowel_ramp = 0;
+                    }
                 }
             }
             BowlEvent::Strike {
@@ -470,9 +527,37 @@ impl BowlVoice {
     }
 }
 
+const STAR_GLIDE: u32 = SAMPLE_RATE * 55 / 100;
+
+impl BowlVoice {
+    fn sample(&mut self) -> Frame {
+        if self.glide > 0 {
+            self.glide -= 1;
+            self.params[crate::devices::knobs::kantelglas::Slot::morph as usize] =
+                f64::from(STAR_GLIDE - self.glide) / f64::from(STAR_GLIDE);
+        }
+        let sample = self.instrument.sample(&self.params);
+        self.release_wait = self.release_wait.saturating_sub(1);
+        if self.vowel_ramp > 0 {
+            self.vowel_ramp -= 1;
+            self.params[0] = 0.54 * (1. - f64::from(self.vowel_ramp) / f64::from(SAMPLE_RATE / 3));
+        }
+        if self.glide == 0 && self.release_wait == 0 && self.ticket != 0 && audible(sample) {
+            self.arrival
+                .store(std::mem::take(&mut self.ticket), Release);
+        }
+        sample
+    }
+}
+
+fn audible(frame: Frame) -> bool {
+    frame[0].abs().max(frame[1].abs()) > 0.0003
+}
+
 enum AuditionSound {
     Bowl(Box<BowlVoice>),
     Wave(Arc<[Frame]>),
+    Strike(Arc<[Frame]>, u64, bool),
     Take(Arc<PreparedTake>),
     Seamless(Arc<[Frame]>),
 }
@@ -480,9 +565,23 @@ enum AuditionSound {
 impl AuditionSound {
     fn len(&self) -> usize {
         match self {
-            Self::Wave(w) | Self::Seamless(w) => w.len(),
+            Self::Wave(w) | Self::Seamless(w) | Self::Strike(w, ..) => w.len(),
             Self::Take(t) => t.len(),
             Self::Bowl(_) => usize::MAX,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListenReceipt {
+    Rendered(u64),
+    Audible(u64),
+}
+
+impl ListenReceipt {
+    pub fn tag(self) -> u64 {
+        match self {
+            Self::Rendered(tag) | Self::Audible(tag) => tag,
         }
     }
 }
@@ -500,7 +599,7 @@ enum Command {
     CancelGlimpse,
     Running {
         on: bool,
-        listen: Option<(u64, u64)>,
+        listen: Option<(u64, Option<ListenReceipt>)>,
     },
     Panic,
     Seek(u64),
@@ -521,7 +620,10 @@ enum Command {
         y: f32,
         velocity: f32,
     },
-    Swap(Box<Deck>),
+    Swap(Box<Deck>, bool),
+    JourneyEcho(Option<AuditionSound>, u64),
+    DetachBed,
+    ResetProject,
     Audition {
         lane: usize,
         sound: Option<AuditionSound>,
@@ -554,7 +656,8 @@ impl AuditionVoice {
                 AuditionSound::Wave(w) | AuditionSound::Seamless(w) => {
                     w.get(self.cursor).copied().unwrap_or_default()
                 }
-                AuditionSound::Bowl(b) => b.instrument.sample(&b.params),
+                AuditionSound::Strike(w, _, _) => w[self.cursor],
+                AuditionSound::Bowl(b) => b.sample(),
                 AuditionSound::Take(t) => t.sample(self.cursor, &mut self.span),
             };
             let edge = if matches!(frames, AuditionSound::Seamless(_)) {
@@ -618,12 +721,62 @@ struct PlayingGlimpse {
     return_to: Option<u64>,
 }
 
+const JOURNEY_RELEASE: u32 = SAMPLE_RATE * 18 / 10;
+
+#[derive(Default)]
+struct JourneyEcho {
+    voice: AuditionVoice,
+    started: bool,
+    quiet: u32,
+    ticket: u64,
+}
+
+impl JourneyEcho {
+    fn mix(&mut self, frame: &mut Frame, heard: &AtomicU64) {
+        if self.ticket == 0 {
+            return;
+        }
+        if !self.started {
+            self.quiet = if audible(*frame) { 0 } else { self.quiet + 1 };
+            if self.quiet < SAMPLE_RATE / 3 {
+                return;
+            }
+            self.started = true;
+            self.quiet = 0;
+        }
+        let echo = self.voice.next();
+        for c in 0..2 {
+            frame[c] += 0.54 * echo[c];
+        }
+        if self
+            .voice
+            .sound
+            .as_ref()
+            .is_some_and(|s| self.voice.cursor >= s.len())
+        {
+            self.quiet = if audible(*frame) { 0 } else { self.quiet + 1 };
+            if self.quiet >= SAMPLE_RATE * 3 {
+                heard.store(std::mem::take(&mut self.ticket), Release);
+            }
+        }
+    }
+}
+
 struct Player {
+    echo: JourneyEcho,
+    journey_arrival: Arc<AtomicU64>,
+    played_strike: Producer<Arc<[Frame]>>,
+    journey_bed: AuditionVoice,
+    journey_blend: BedTransition,
+    journey_graph_cut: Declick,
+    journey_cut: Declick,
+    journey_deck: Option<Box<Deck>>,
+    journey_remaining: u32,
     glimpse: Option<PlayingGlimpse>,
     glimpse_done: Arc<AtomicUsize>,
     pair_done: Arc<AtomicU64>,
     requested_pair: Arc<AtomicU64>,
-    listen_tag: u64,
+    listen_receipt: Option<ListenReceipt>,
     rendered_listen: Arc<AtomicU64>,
     current: Box<Deck>,
     cut: Declick,
@@ -662,7 +815,17 @@ impl Player {
     }
 
     fn panic(&mut self) {
-        self.listen_tag = 0;
+        self.journey_cut.start(EDGE);
+        self.journey_remaining = 0;
+        self.reset_project();
+    }
+
+    fn reset_project(&mut self) {
+        if self.echo.ticket != 0 {
+            self.journey_cut.start(EDGE);
+        }
+        self.echo.ticket = 0;
+        self.listen_receipt = None;
         self.finish_glimpse();
         self.running = false;
         self.visuals.clear();
@@ -687,11 +850,34 @@ impl Player {
                 self.panic_boundary = (remaining != 0).then_some(boundary);
             }
         }
+        if self.journey_remaining == 0 {
+            if !self.retired.is_full()
+                && let Some(deck) = self.journey_deck.take()
+            {
+                let _ = self.retired.push(deck);
+            }
+            for sound in [
+                &mut self.journey_bed.sound,
+                &mut self.journey_blend.outgoing.sound,
+            ] {
+                if !self.retired_sounds.is_full()
+                    && let Some(sound) = sound.take()
+                {
+                    let _ = self.retired_sounds.push(sound);
+                }
+            }
+        }
+        if self.echo.ticket == 0
+            && !self.retired_sounds.is_full()
+            && let Some(sound) = self.echo.voice.sound.take()
+        {
+            let _ = self.retired_sounds.push(sound);
+        }
         let start = self.processed;
         for _ in 0..self.commands.slots() {
             // This callback is the sole retirement producer. Once a free slot
             // has been observed, the control thread can only make more room.
-            if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
+            if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(..))) {
                 break;
             }
             if self.current.loop_plan.is_some()
@@ -703,6 +889,12 @@ impl Player {
             if self.retired_sounds.is_full()
                 && matches!(self.commands.peek(),
                 Ok(Command::Audition { lane, .. }) if self.auditions[*lane].sound.is_some())
+            {
+                break;
+            }
+            if self.echo.voice.sound.is_some()
+                && self.retired_sounds.is_full()
+                && matches!(self.commands.peek(), Ok(Command::JourneyEcho(..)))
             {
                 break;
             }
@@ -722,7 +914,7 @@ impl Player {
                     duration_frames,
                     hold,
                 } => {
-                    self.listen_tag = 0;
+                    self.listen_receipt = None;
                     if self.glimpse.is_some() {
                         self.cut.start(TRANSITION);
                     }
@@ -773,7 +965,11 @@ impl Player {
                 }
                 Command::Running { on, listen } => {
                     self.finish_glimpse();
-                    self.listen_tag = 0;
+                    self.listen_receipt = listen.and_then(|(_, receipt)| receipt);
+                    if matches!(self.listen_receipt, Some(ListenReceipt::Audible(_))) {
+                        // A tagged comparison starts with only this version's sound.
+                        self.current.engine.panic_silence();
+                    }
                     if !on && self.running {
                         self.current.engine.silence_sequence();
                     }
@@ -789,12 +985,9 @@ impl Player {
                         self.current.engine.seek(pos, true, TRANSITION);
                     }
                     self.running = on;
-                    if let Some((_, tag)) = listen {
-                        self.listen_tag = tag;
-                    }
                 }
                 Command::Seek(pos) => {
-                    self.listen_tag = 0;
+                    self.listen_receipt = None;
                     if let Some(ear) = &mut self.glimpse
                         && ear.return_to.is_some()
                     {
@@ -874,8 +1067,34 @@ impl Player {
                     }
                     self.monitor_rx = rx;
                 }
-                Command::Swap(mut next) => {
-                    self.listen_tag = 0;
+                Command::JourneyEcho(sound, ticket) => {
+                    if let Some(old) = self.echo.voice.sound.take() {
+                        let _ = self.retired_sounds.push(old);
+                    }
+                    self.echo = JourneyEcho {
+                        ticket,
+                        voice: AuditionVoice {
+                            sound,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                }
+                Command::DetachBed => {
+                    let voice = &mut self.auditions[PREVIEW_LANE];
+                    if voice.sound.is_some()
+                        && self.journey_bed.sound.is_none()
+                        && self.journey_blend.outgoing.sound.is_none()
+                    {
+                        self.journey_bed = std::mem::take(voice);
+                        self.journey_blend = std::mem::take(&mut self.bed_transition);
+                        self.journey_remaining = JOURNEY_RELEASE;
+                    }
+                }
+                Command::ResetProject => self.reset_project(),
+                Command::Swap(mut next, detach) => {
+                    let handoff = detach && self.running && self.journey_deck.is_none();
+                    self.listen_receipt = None;
                     let previous = &mut self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
                     let remap = |frame| remap_frame(frame, ratio);
@@ -887,7 +1106,9 @@ impl Player {
                         }
                     } else {
                         next.engine.seek(target, self.running, TRANSITION);
-                        self.cut.start(TRANSITION);
+                        if !handoff {
+                            self.cut.start(TRANSITION);
+                        }
                     }
                     next.engine.clear_peaks();
                     let old_gen = self.current.kala_gen;
@@ -904,7 +1125,14 @@ impl Player {
                             self.finish_glimpse();
                         }
                     }
-                    let _ = self.retired.push(old);
+                    if handoff {
+                        self.journey_graph_cut = std::mem::take(&mut self.cut);
+                        self.journey_deck = Some(old);
+                        self.journey_remaining = JOURNEY_RELEASE;
+                        self.running = false;
+                    } else {
+                        let _ = self.retired.push(old);
+                    }
                 }
             }
             self.processed = self.processed.wrapping_add(1);
@@ -956,7 +1184,9 @@ impl Player {
             let (block, rest) = frames.split_at_mut(n);
             self.visuals.arm(engine, self.current.visual_gen);
             engine.render_transport(block, self.running);
-            let mon_on = self.monitor_enabled.load(Relaxed);
+            let mut heard_listen = false;
+            let needs_audible = matches!(self.listen_receipt, Some(ListenReceipt::Audible(_)));
+            let mon_on = self.echo.ticket == 0 && self.monitor_enabled.load(Relaxed);
             let mon_gain = f32::from_bits(self.monitor_gain.load(Relaxed));
             if let Some(rx) = &mut self.monitor_rx {
                 if !mon_on {
@@ -979,7 +1209,14 @@ impl Player {
             }
             let mut master = [0f32; 2];
             let mut master_rms_sq = [0f64; 2];
-            for frame in block.iter_mut() {
+            let mut tail = [[0.; 2]; BLOCK];
+            let tail_len = n.min(self.journey_remaining as usize);
+            if tail_len > 0
+                && let Some(deck) = &mut self.journey_deck
+            {
+                deck.engine.render_transport(&mut tail[..tail_len], true);
+            }
+            for (frame, old) in block.iter_mut().zip(tail) {
                 let pair = self.auditions[PREVIEW_LANE].pair_tag;
                 let [preview, contact] = self.auditions.each_mut().map(AuditionVoice::next);
                 let preview = self.bed_transition.next(preview);
@@ -991,7 +1228,10 @@ impl Player {
                 } else {
                     [0.; 2]
                 };
-                let signal = self.cut.process(if pair != 0 { [0.; 2] } else { *frame });
+                let arrangement = *frame;
+                let signal = self
+                    .cut
+                    .process(if pair != 0 { [0.; 2] } else { arrangement });
                 if pair != 0 {
                     let voice = &mut self.auditions[PREVIEW_LANE];
                     if voice.sound.as_ref().is_none_or(|s| voice.cursor >= s.len()) {
@@ -1000,13 +1240,58 @@ impl Player {
                         self.cut.start(EDGE);
                     }
                 }
-                let mixed = std::array::from_fn(|c| signal[c] + preview[c] + contact[c] + mon[c]);
+                let mut mixed: Frame =
+                    std::array::from_fn(|c| signal[c] + preview[c] + contact[c] + mon[c]);
+                let mut journey_tail = [0.; 2];
+                if self.journey_remaining > 0 {
+                    let gain = fade(
+                        f64::from(self.journey_remaining),
+                        f64::from(JOURNEY_RELEASE),
+                    );
+                    self.journey_remaining -= 1;
+                    let bed = self.journey_blend.next(self.journey_bed.next());
+                    let old = self.journey_graph_cut.process(old);
+                    for c in 0..2 {
+                        journey_tail[c] += (old[c] + bed[c]) * gain;
+                    }
+                }
+                let echo_before = [mixed[0] + journey_tail[0], mixed[1] + journey_tail[1]];
+                let mut echo_frame = echo_before;
+                self.echo.mix(&mut echo_frame, &self.journey_arrival);
+                for c in 0..2 {
+                    journey_tail[c] += echo_frame[c] - echo_before[c];
+                }
+                let journey_tail = self.journey_cut.process(journey_tail);
+                for c in 0..2 {
+                    mixed[c] += journey_tail[c];
+                }
                 for c in 0..2 {
                     master[c] = master[c].max(mixed[c].abs());
                     master_rms_sq[c] += f64::from(mixed[c]) * f64::from(mixed[c]);
                 }
                 let out = safety(mixed);
                 *frame = out;
+                heard_listen |= needs_audible
+                    && pair == 0
+                    && audible(arrangement)
+                    && audible(signal)
+                    && audible(out);
+                let voice = &mut self.auditions[PREVIEW_LANE];
+                if let Some(AuditionSound::Strike(pcm, tag, capture)) = &mut voice.sound
+                    && *tag != 0
+                    && pcm
+                        .get(voice.cursor.saturating_sub(1))
+                        .copied()
+                        .is_some_and(audible)
+                    && audible(preview)
+                    && audible(out)
+                {
+                    if *capture && !self.played_strike.is_full() {
+                        // The sole producer moves a ref into the preallocated handoff.
+                        let _ = self.played_strike.push(pcm.clone());
+                    }
+                    self.journey_arrival.store(std::mem::take(tag), Release);
+                }
                 self.remainder.push(out);
                 self.visuals.observe(out, preview, contact);
             }
@@ -1061,9 +1346,11 @@ impl Player {
                 self.finish_glimpse();
             }
             self.position.store(self.current.engine.position(), Relaxed);
-            if self.listen_tag != 0 {
-                self.rendered_listen
-                    .store(std::mem::take(&mut self.listen_tag), Release);
+            if let Some(receipt) = self.listen_receipt
+                && (!needs_audible || heard_listen)
+            {
+                self.listen_receipt = None;
+                self.rendered_listen.store(receipt.tag(), Release);
             }
             frames = rest;
         }
@@ -1096,6 +1383,8 @@ impl NullOutput {
 /// A device starts stopped. Positions and loop endpoints are 48 kHz project frames.
 /// Commands take effect at the next block (up to 128 engine frames plus device latency).
 pub struct Live {
+    played_strike: Consumer<Arc<[Frame]>>,
+    journey_arrival: Arc<AtomicU64>,
     glimpse_done: Arc<AtomicUsize>,
     pair_done: Arc<AtomicU64>,
     requested_pair: Arc<AtomicU64>,
@@ -1164,7 +1453,11 @@ impl Live {
         let pair_done = Arc::new(AtomicU64::new(0));
         let glimpse_done = Arc::new(AtomicUsize::new(0));
         let rendered_listen = Arc::new(AtomicU64::new(0));
+        let journey_arrival = Arc::new(AtomicU64::new(0));
+        let (strike_tx, played_strike) = RingBuffer::new(1);
         let live = Self {
+            played_strike,
+            journey_arrival: journey_arrival.clone(),
             glimpse_done: glimpse_done.clone(),
             pair_done: pair_done.clone(),
             requested_pair: requested_pair.clone(),
@@ -1199,11 +1492,20 @@ impl Live {
             thread: None,
         };
         let player = Player {
+            journey_arrival,
+            played_strike: strike_tx,
+            echo: Default::default(),
+            journey_bed: Default::default(),
+            journey_blend: Default::default(),
+            journey_graph_cut: Default::default(),
+            journey_cut: Default::default(),
+            journey_remaining: 0,
+            journey_deck: None,
             glimpse_done,
             pair_done,
             requested_pair,
             rendered_listen,
-            listen_tag: 0,
+            listen_receipt: None,
             glimpse: None,
             current: deck,
             cut: Default::default(),
@@ -1383,14 +1685,18 @@ impl Live {
         })
     }
 
-    /// Start at the cue and acknowledge a nonzero tag after rendering the first block.
-    pub fn listen_from(&mut self, frame: u64, tag: u64) -> Result<(), String> {
+    /// Start at the cue and acknowledge the requested evidence from the output callback.
+    pub fn listen_from(
+        &mut self,
+        frame: u64,
+        receipt: Option<ListenReceipt>,
+    ) -> Result<(), String> {
         if frame > MAX_FRAME {
             return Err("seek must be below frame 2^53".into());
         }
         self.send(Command::Running {
             on: true,
-            listen: Some((frame, tag)),
+            listen: Some((frame, receipt)),
         })
     }
 
@@ -1452,6 +1758,11 @@ impl Live {
             return Err("Invalid bowl parameter block".into());
         }
         let voice = Box::new(BowlVoice {
+            glide: 0,
+            release_wait: 0,
+            vowel_ramp: 0,
+            ticket: 0,
+            arrival: self.journey_arrival.clone(),
             instrument: SacredEngine::new(kind),
             params: values.into(),
             spec,
@@ -1463,6 +1774,37 @@ impl Live {
             repeat: false,
             fade_in: 0,
         })
+    }
+
+    /// Play exactly the PCM kept for a struck bowl; the receipt is sample-clocked.
+    pub fn journey_strike(
+        &mut self,
+        pcm: Arc<[Frame]>,
+        ticket: u64,
+        capture: bool,
+    ) -> Result<(), String> {
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            repeat: false,
+            fade_in: 0,
+            pair_tag: 0,
+            sound: Some(AuditionSound::Strike(pcm, ticket, capture)),
+        })
+    }
+
+    pub fn take_played_journey_strike(&mut self) -> Option<Arc<[Frame]>> {
+        self.played_strike.pop().ok()
+    }
+
+    pub fn take_journey_arrival(&self) -> Option<u64> {
+        let ticket = self.journey_arrival.swap(0, AcqRel);
+        (ticket != 0).then_some(ticket)
+    }
+
+    /// The callback listens for the previous release, plays the decoded wave once,
+    /// and acknowledges three continuous seconds of actual output silence.
+    pub fn journey_echo(&mut self, sound: Option<Arc<[Frame]>>, ticket: u64) -> Result<(), String> {
+        self.send(Command::JourneyEcho(sound.map(AuditionSound::Wave), ticket))
     }
 
     pub fn play_bowl(&mut self, event: BowlEvent) -> Result<(), String> {
@@ -1537,6 +1879,26 @@ impl Live {
 
     /// Apply a prepared project at the current beat, retaining compatible DSP.
     pub fn swap(&mut self, engine: Engine) -> Result<(), String> {
+        self.swap_inner(engine, false)
+    }
+
+    /// Detach the sounding preview at its exact sample position before the journey switch.
+    pub fn journey_l_cut(&mut self, arrangement: bool) -> Result<(), String> {
+        if arrangement {
+            let blank =
+                Engine::prepare(&crate::Project::default(), std::path::Path::new("."), None)?;
+            self.swap_inner(blank, true)
+        } else {
+            self.send(Command::DetachBed)
+        }
+    }
+
+    /// Reset the new project's voices, preserving a detached journey transition.
+    pub fn reset_project(&mut self) -> Result<(), String> {
+        self.send(Command::ResetProject)
+    }
+
+    fn swap_inner(&mut self, engine: Engine, detach: bool) -> Result<(), String> {
         let tracks = Self::tracks(&engine);
         let returns = engine.return_meters().0.to_vec();
         let layout = engine.layout();
@@ -1558,7 +1920,9 @@ impl Live {
         };
         let visual_gen = self.visual_gen.wrapping_add(1);
         let mut deck = Deck::new(engine, next_gen, visual_gen);
-        deck.edit = Some(layout.edit_from(&self.layout));
+        if !detach {
+            deck.edit = Some(layout.edit_from(&self.layout));
+        }
         let range = self.range.as_ref().map(|range| {
             let ratio = self.layout.project().tempo_bpm / layout.project().tempo_bpm;
             let start = remap_frame(range.start, ratio).min(MAX_FRAME - 1);
@@ -1567,7 +1931,7 @@ impl Live {
         deck.loop_plan = range.clone().map(|range| layout.prepare_loop(range));
         let meters = deck.meters.clone();
         let fx_gr = deck.fx_gr.clone();
-        self.send(Command::Swap(deck))?;
+        self.send(Command::Swap(deck, detach))?;
         let old_slot = self.visuals.watched_slot();
         let watched = old_slot
             .checked_sub(1)

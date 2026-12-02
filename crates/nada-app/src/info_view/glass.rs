@@ -226,7 +226,7 @@ pub(crate) fn reading(kind: &str) -> Option<Reading<'static>> {
                 "De zweving valt stil",
                 "Wanneer je terts landt",
             ],
-            "22-shruti kiest verhoudingen rond de grondtoon. Cents meten de afwijking ten opzichte van 12-TET.",
+            "Reine klank kiest verhoudingen rond de grondtoon. Cents meten de afwijking ten opzichte van 12-TET.",
         ),
         "samaveda" => (
             "Stemvormen",
@@ -254,6 +254,15 @@ pub(crate) fn reading(kind: &str) -> Option<Reading<'static>> {
                 "Als het ensemble inzet",
             ],
             "Kamerband legt een gedeelde return aan. Spoorrol en gekozen afstand bepalen het sendniveau van elke hoorbare partij.",
+        ),
+        "bass_body" => (
+            "Lichaam van de bas",
+            [
+                "De hartslag komt naar voren",
+                "Het laag maakt ruimte",
+                "Als de schaal inzet",
+            ],
+            "In de tweede frase klinkt dezelfde bas vier decibel zachter. Alle andere sporen houden hun niveau.",
         ),
         "balance" => (
             "Klankbalans",

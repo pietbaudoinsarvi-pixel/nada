@@ -269,7 +269,7 @@ pub enum MelodicDir {
 }
 
 impl MelodicDir {
-    pub(crate) fn between(previous: Option<u8>, pitch: u8) -> Self {
+    pub fn between(previous: Option<u8>, pitch: u8) -> Self {
         match previous {
             Some(previous) if pitch > previous => Self::Asc,
             Some(previous) if pitch < previous => Self::Desc,
@@ -527,6 +527,20 @@ pub struct AscentProfile {
     pub silence_ratio: f32,
     pub preferred_light: f64,
     pub tala_beats: u8,
+}
+
+/// The notes available to an arrangement at this beat, including a section's key change.
+pub(crate) fn permits_pitch(project: &Project, beat: f64, pitch: u8) -> bool {
+    let key = project.key_at(beat);
+    let degree = (pitch + 12 - parse_tonic_pc(key)) % 12;
+    if let Some(level) = project.raga.as_deref().and_then(AscentLevel::from_slug) {
+        let scale = level.profile();
+        scale.arohana_semis.contains(&degree) || scale.avarohana_semis.contains(&degree)
+    } else {
+        crate::masters_play::scale(key)
+            .1
+            .contains(&i32::from(degree))
+    }
 }
 
 /// Pair of 22-shruti twins `(low, high)` for any 12-TET semitone `0..12`.

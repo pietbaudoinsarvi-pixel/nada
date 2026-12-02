@@ -389,7 +389,7 @@ impl SacredTuning {
     pub const fn label(self) -> &'static str {
         match self {
             Self::EigenToon => "Eigen toon",
-            Self::NadaYoga => "Nada Yoga · 22-Shruti",
+            Self::NadaYoga => "Reine klank",
             Self::KosmischOctaaf => "Kosmisch octaaf",
             Self::KlankschaalCB => "Klankschaal C–B",
         }

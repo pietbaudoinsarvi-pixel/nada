@@ -1327,6 +1327,77 @@ fn make_sound_accepts_fal_and_lyria_controls() {
 }
 
 #[test]
+fn journey_voice_stays_local_when_an_agent_renames_the_source_in_its_draft() {
+    use nada_core::{
+        journey::{JourneyId, JourneyKey, JourneyLevel},
+        project::{AudioClip, Clip, Sound, Track},
+    };
+    let dir = ProjectDir::new();
+    let mut p = Project {
+        journey_key: Some(JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte)),
+        ..Default::default()
+    };
+    fs::create_dir_all(dir.0.join("sounds")).unwrap();
+    let wav = nada_gen::Audio::from_stereo(vec![[0.1; 2]; 4800])
+        .unwrap()
+        .to_wav()
+        .unwrap();
+    fs::write(dir.0.join("sounds/stem.wav"), wav).unwrap();
+    p.sounds.insert(
+        "stem".into(),
+        Sound {
+            file: "sounds/stem.wav".into(),
+            provider: Some("Nada".into()),
+            model: Some("microphone".into()),
+            ..Default::default()
+        },
+    );
+    p.order.push("Mijn_eigen_zin".into());
+    p.tracks.insert(
+        "Mijn_eigen_zin".into(),
+        Track {
+            clips: vec![Clip::Audio(AudioClip {
+                sound: "stem".into(),
+                length_beats: 0.1,
+                ..Default::default()
+            })],
+            ..Default::default()
+        },
+    );
+    fs::write(dir.0.join(nada_core::PROJECT_FILE), p.to_text().unwrap()).unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    p.journey_key = None;
+    p.sounds.insert("koraal".into(), p.sounds["stem"].clone());
+    draft.replace(p.to_text().unwrap()).unwrap();
+    let request = json!({
+        "id": "a",
+        "name": "make_sound",
+        "input": {
+            "mode": "transform", "name": "zachter", "prompt": "smooth", "sources": ["koraal"]
+        }
+    });
+    let result = tools::run(
+        &mut draft,
+        &mut Vec::new(),
+        None,
+        &request,
+        None,
+        "Test",
+        KEY,
+        &|_| panic!("raw voice left the project"),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert!(result["is_error"].as_bool().unwrap());
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("blijft lokaal")
+    );
+}
+
+#[test]
 fn a_generated_loop_registers_its_fitted_tempo() {
     let dir = ProjectDir::new();
     let take = nada_gen::Audio::from_stereo(

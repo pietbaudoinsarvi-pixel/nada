@@ -726,6 +726,9 @@ impl<'a> Keycap<'a> {
             (_, Some(text)) => egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text),
             _ => egui::WidgetInfo::new(egui::Role::Button),
         });
+        if let Some(label) = text.as_deref() {
+            crate::tutorial::keycap_spot(ui, label, response.rect);
+        }
         if !ui.is_rect_visible(response.rect) {
             return egui::WidgetAtomResponse::empty(response);
         }

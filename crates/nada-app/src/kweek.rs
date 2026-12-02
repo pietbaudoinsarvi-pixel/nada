@@ -1016,6 +1016,20 @@ struct KweekAudition {
 }
 
 impl Kweek {
+    pub(super) fn rhythm_selected(&self) -> bool {
+        self.ground == Ground::Rhythm
+    }
+    pub(super) fn orbit_visible(&self) -> bool {
+        self.orbit_open
+    }
+    pub(super) fn lesson_ratio_ready(&self, goal: StepGoal) -> bool {
+        matches!(
+            (goal, self.orbit.ratio),
+            (StepGoal::Orbit34, OrbitRatio::ThreeFour)
+                | (StepGoal::Orbit345, OrbitRatio::Triangle345)
+        )
+    }
+
     pub(crate) fn keep_voice(
         &mut self,
         ground: Ground,
@@ -1054,6 +1068,36 @@ impl Kweek {
 }
 
 impl Studio {
+    pub(super) fn place_journey_orbit(&mut self) -> bool {
+        let Some(tray) = &self.kweek.tray else {
+            return false;
+        };
+        let Some(orbit) = &tray.orbit else {
+            return false;
+        };
+        let Some(grown) = tray
+            .offspring
+            .get(tray.choice)
+            .and_then(|o| o.project.tracks.get(&orbit.track))
+        else {
+            return false;
+        };
+        let Some(doc) = self.doc.clone() else {
+            return false;
+        };
+        let mut project = doc.project.clone();
+        let Some(track) = project.tracks.get_mut("tijdskristal") else {
+            return false;
+        };
+        track.clips.clone_from(&grown.clips);
+        if project.validate().is_err() {
+            return false;
+        }
+        if project != doc.project {
+            self.edit(&doc, project);
+        }
+        true
+    }
     pub(crate) fn kweek_audition_beat(&self, tempo: f64) -> Option<f64> {
         self.audition
             .is(&AuditionOwner::Kweek)
@@ -1523,9 +1567,6 @@ impl Studio {
                 }
                 self.note_hover(&tab, ground.label(), ground.help(), None);
                 if tab.clicked() || tab.dnd_hover_payload::<Specimen>().is_some() {
-                    if ground == Ground::Rhythm && tab.clicked() {
-                        self.tutorial_action(StepGoal::KweekRitme);
-                    }
                     self.kweek.select(ground);
                 }
             }
@@ -1911,9 +1952,6 @@ impl Studio {
             before: Some(before),
         });
         self.kweek.orbit_playing = Some((orbit.chart, after_beat));
-        if self.kweek.orbit.ratio == OrbitRatio::Triangle345 {
-            self.tutorial_action(StepGoal::Tijdskristal);
-        }
     }
 
     fn orbit_controls(&mut self, ui: &mut Ui) {
@@ -1932,15 +1970,21 @@ impl Studio {
                 ui.vertical(|ui| {
                     ui.label(small("Verhouding"));
                     let key = ui.add(Keycap::new(self.kweek.orbit.ratio.label_nl()).disclosure());
+                    spotlight(ui, SpotlightTarget::OrbitRatio, key.rect);
                     egui::Popup::menu(&key).show(|ui| {
                         for ratio in OrbitRatio::ALL {
-                            if ui
-                                .add(Keycap::selectable(
-                                    self.kweek.orbit.ratio == ratio,
-                                    ratio.label_nl(),
-                                ))
-                                .clicked()
+                            let active = self.kweek.orbit.ratio == ratio;
+                            let option = ui.add(Keycap::selectable(active, ratio.label_nl()));
+                            if !active
+                                && matches!(
+                                    (self.tutorial_goal(), ratio),
+                                    (Some(StepGoal::Orbit34), OrbitRatio::ThreeFour)
+                                        | (Some(StepGoal::Orbit345), OrbitRatio::Triangle345)
+                                )
                             {
+                                spotlight(ui, SpotlightTarget::OrbitChoice, option.rect);
+                            }
+                            if option.clicked() {
                                 self.kweek.orbit.ratio = ratio;
                                 ui.close();
                             }
@@ -1999,7 +2043,7 @@ impl Studio {
                         "orbit_rhythm",
                     );
                 }
-                play = glyphs::button(
+                let hear = glyphs::button(
                     ui,
                     Glyph::Play,
                     "Hoor het ritme",
@@ -2008,8 +2052,9 @@ impl Studio {
                         .as_ref()
                         .is_some_and(|(_, after_beat)| *after_beat == 0.),
                     0.,
-                )
-                .clicked();
+                );
+                spotlight(ui, SpotlightTarget::OrbitPlay, hear.rect);
+                play = hear.clicked();
             });
         });
         if self.kweek.orbit_playing.is_some() {
@@ -2027,8 +2072,11 @@ impl Studio {
             let source = self.kweek_source();
             match self.orbit_candidate(&source) {
                 Ok((project, preview)) => {
+                    if self.kweek.orbit.ratio == OrbitRatio::ThreeFour {
+                        self.tutorial_action(StepGoal::Orbit34);
+                    }
                     if self.kweek.orbit.ratio == OrbitRatio::Triangle345 {
-                        self.tutorial_action(StepGoal::Tijdskristal);
+                        self.tutorial_orbit_started();
                     }
                     self.kweek_audition_orbit(project.clone(), preview.clone());
                     self.stage_kweek(

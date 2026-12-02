@@ -566,12 +566,14 @@ impl Studio {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let move_node = action(ui, "Verplaats", !self.field.link_mode);
+                    crate::spotlight(ui,crate::SpotlightTarget::FieldMoveMode,move_node.rect);
                     self.note_hover(&move_node, "Verplaats", "Schuif sporen naar elkaar toe om ze dichter in elkaars klankveld te brengen.", None);
                     if move_node.clicked() {
                         self.field.link_mode = false;
                         self.field.drag_link_from = None;
                     }
                     let link = action(ui, "Verbind A → B", self.field.link_mode);
+                    crate::spotlight(ui,crate::SpotlightTarget::FieldLink,link.rect);
                     self.note_hover(&link, "Verbind sporen", "Laat één spoor de klankkleur of timing van een ander spoor beïnvloeden.", Some("Sleep van A naar B. Sleep met Shift om vanuit elke stand te verbinden."));
                     if link.clicked() {
                         self.field.link_mode = true;
@@ -1240,6 +1242,16 @@ impl Studio {
                 }
             }
             let hit = Rect::from_center_size(*pos, vec2(radius * 2.4, radius * 2.4));
+            let target = if self.field.link_mode
+                && self.field.drag_link_from.as_deref() == Some("vloeibare_snaar")
+            {
+                "tegenkoor"
+            } else {
+                "vloeibare_snaar"
+            };
+            if name == target {
+                crate::spotlight(ui, crate::SpotlightTarget::FieldNode, hit);
+            }
             let r = ui
                 .interact(hit, Id::unique(("field_node", name)), Sense::click_and_drag())
                 .on_hover_cursor(if linking_active {

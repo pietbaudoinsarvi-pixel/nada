@@ -220,7 +220,18 @@ impl SpacePreset {
     }
 }
 
+impl Decode for crate::journey::JourneyKey {
+    fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        value.as_str().and_then(|v| v.parse().ok()).or_else(|| {
+            errors.push(format!("{path}: choose a journey from 1a to 7b"));
+            None
+        })
+    }
+}
+
 record!(Project {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    journey_key: Option<crate::journey::JourneyKey> = None, false;
     #[serde(default, skip_serializing_if = "ListenMode::is_default")]
     listen_mode: ListenMode = ListenMode::default(), false;
     tempo_bpm: f64 = 120.0, false;
@@ -309,6 +320,12 @@ record!(Sound {
     source_tempo_bpm: Option<f64> = None, false;
     key: Option<String> = None, false;
 });
+
+impl Sound {
+    pub fn is_microphone_recording(&self) -> bool {
+        self.provider.as_deref() == Some("Nada") && self.model.as_deref() == Some("microphone")
+    }
+}
 
 fn knob_default(device: &str, knob: &str) -> f64 {
     spec(device)

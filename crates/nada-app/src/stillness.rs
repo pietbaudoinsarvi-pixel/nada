@@ -552,7 +552,7 @@ fn draw_stillness_with_info(
             TogglePlay,
             None,
         ),
-        ("Bewaar naklank", "R", CaptureRemainder, None),
+        ("Vang het restant", "(R)", CaptureRemainder, None),
         ("Grondtoon", "D", ToggleGround, Some(scene.ground)),
         ("Ademritme", "B", ToggleBreath, Some(state.breath_guide)),
         ("Terug", "Tab", Exit, None),
@@ -612,7 +612,7 @@ fn draw_stillness_with_info(
                 "Spatie",
             ),
             CaptureRemainder => (
-                "Bewaar laatste 4 s geluid",
+                "Vang het restant (R)",
                 "Wat bleef naklinken, rolt zich op. Een gouden zaadje. Daar begint je volgende stuk.",
                 "R",
             ),
@@ -987,6 +987,47 @@ impl Studio {
         self.stillness_state.hint = 1.;
         self.stillness_state.seen.clone_from(&self.status);
         self.stillness_state.toast = 0.;
+        self.begin_journey_echo();
+    }
+
+    pub(super) fn journey_final_stillness(&mut self, ui: &mut Ui) -> bool {
+        if !self.stillness || self.tutorial_goal() != Some(StepGoal::FirstEcho) {
+            return false;
+        }
+        let ctx = ui.ctx().clone();
+        let finished = self.journey_sound.closing_line.is_some();
+        if plain_key_tap(ui, Key::Escape) {
+            self.escape_stillness(&ctx);
+            return true;
+        }
+        let leave = plain_key_tap(ui, Key::Tab);
+        let frame = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(OBSIDIAN))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let response =
+                    ui.interact(rect, ui.scope_id().with("last resonance"), Sense::click());
+                self.stillness_state.feed_at(
+                    ui.input(|i| i.time),
+                    self.position.master,
+                    self.position.rms.first().copied().unwrap_or_default(),
+                );
+                // With the final phrase the strings fall completely still.
+                if !finished {
+                    paint_shesha(ui.painter(), rect, &self.stillness_state, None);
+                }
+                response.clicked()
+            });
+        if finished && (leave || frame.inner) {
+            self.stillness = false;
+            self.next_tutorial_step();
+            ctx.set_cursor_icon(CursorIcon::Default);
+        } else if leave {
+            self.escape_stillness(&ctx);
+        } else {
+            self.tutorial_stillness_cue(&ctx);
+        }
+        true
     }
 
     /// If Stillness draws the frame, return the top of its bottom bar.

@@ -11,6 +11,7 @@ ROOT
 tempo_bpm = 120.0       # 1..999
 time_signature = [4, 4] # numerator 1..255, denominator a power of two in 1..128
 key = ""                # free text, e.g. "D minor", for musical context
+# journey_key = "1a" # optional learning journey identity, 1a through 7b
 # story = "A quiet return" # optional text about the piece
 light = 1.0             # 0..1 night to day. Night dims surface tracks and keeps deep anchors.
 alive = 0.0             # 0..1 living loops: each loop repeat after the first breathes a little differently

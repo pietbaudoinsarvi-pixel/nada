@@ -11,6 +11,8 @@ use std::f64::consts::GOLDEN_RATIO;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OrbitRatio {
+    #[serde(rename = "34")]
+    ThreeFour,
     #[default]
     #[serde(rename = "345")]
     Triangle345,
@@ -23,7 +25,8 @@ pub enum OrbitRatio {
 }
 
 impl OrbitRatio {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::ThreeFour,
         Self::Triangle345,
         Self::Friction579,
         Self::Quartet4567,
@@ -32,6 +35,7 @@ impl OrbitRatio {
 
     pub fn label_nl(self) -> &'static str {
         match self {
+            Self::ThreeFour => "3 tegen 4",
             Self::Triangle345 => "Driehoek 3:4:5",
             Self::Friction579 => "Schuurklank 5:7:9",
             Self::Quartet4567 => "Kwartet 4:5:6:7",
@@ -41,6 +45,7 @@ impl OrbitRatio {
 
     fn rates(self) -> &'static [f64] {
         match self {
+            Self::ThreeFour => &[3., 4.],
             Self::Triangle345 => &[3., 4., 5.],
             Self::Friction579 => &[5., 7., 9.],
             Self::Quartet4567 => &[4., 5., 6., 7.],
@@ -390,6 +395,28 @@ mod tests {
         assert_eq!(warp_time(0.25, 3.75, -1e-8), 0.9375);
         assert!((warp_time(0.5, 1., 1.) - 0.7310585786300049).abs() < 1e-14);
         assert!((warp_time(0.5, 1., -1.) - 0.2689414213699951).abs() < 1e-14);
+    }
+
+    #[test]
+    fn fifth_pulse_only_joins_when_the_maker_adds_the_third_clock() {
+        let lanes = |ratio| {
+            bar_report(
+                4.,
+                108.,
+                OrbitSettings {
+                    ratio,
+                    density: 1.,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .lane_ticks
+        };
+        let two = lanes(OrbitRatio::ThreeFour);
+        let three = lanes(OrbitRatio::Triangle345);
+        assert_eq!(two.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(three.iter().map(Vec::len).collect::<Vec<_>>(), [3, 4, 5]);
+        assert_eq!(two, three[..2]);
     }
 
     #[test]

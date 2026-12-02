@@ -609,6 +609,7 @@ impl Console<'_> {
             .truncate()
             .sense(Sense::click()),
         );
+        crate::tutorial::track_strip(ui, channel.name(), name.rect);
         if name.clicked() {
             match channel {
                 Channel::Track(track) => self.actions.push(MixerAction::SelectTrack(track.clone())),

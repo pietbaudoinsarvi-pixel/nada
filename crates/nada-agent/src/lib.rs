@@ -454,7 +454,8 @@ impl StudioAction {
 /// Current listening lesson. Step numbers are one-based in the host protocol.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct JourneyContext {
-    pub id: nada_core::journey::JourneyId,
+    pub journey_key: nada_core::journey::JourneyKey,
+    pub step_id: String,
     pub step: usize,
     pub instruction_nl: String,
     pub open_question_nl: String,
@@ -552,7 +553,7 @@ impl Direction {
         if let Some(lesson) = &studio.journey {
             lines.push(format!(
                 "Leer Nada, reis {} · {}, stap {}: {} Open luistervraag: {} Begeleid de maker in warm Nederlands. Benoem één hoorbaar detail uit het stuk, geef ruimte voor diens antwoord en laat een muzikale ingreep eerst in PROEF horen.",
-                lesson.id.number(), lesson.id.name_nl(), lesson.step, lesson.instruction_nl, lesson.open_question_nl
+                lesson.journey_key.slug(), lesson.journey_key.bead.name_nl(), lesson.step, lesson.instruction_nl, lesson.open_question_nl
             ));
         }
         if studio.klankreis

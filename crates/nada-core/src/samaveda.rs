@@ -701,7 +701,26 @@ fn project_bridges(
         }
     }
     sounding.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
-    let new_notes = bridges(&sounding, |beat| project.key_at(beat));
+    let mut new_notes = bridges(&sounding, |beat| project.key_at(beat));
+    for note in &mut new_notes {
+        if !crate::nada_yoga::permits_pitch(project, note.start_beats, note.pitch) {
+            let closest = (0..=127)
+                .filter(|pitch| crate::nada_yoga::permits_pitch(project, note.start_beats, *pitch))
+                .min_by_key(|pitch| (pitch.abs_diff(note.pitch), std::cmp::Reverse(*pitch)))
+                .expect("every scale contains a tonic");
+            // Start the sung approach 35 cents above its new landing degree.
+            set_height(note, f32::from(closest) * 100. + 35.);
+        }
+        if let Some(end) = project
+            .sections
+            .values()
+            .flat_map(|s| [s.start_beats, s.start_beats + s.length_beats])
+            .filter(|&b| b > note.start_beats)
+            .min_by(f64::total_cmp)
+        {
+            note.length_beats = note.length_beats.min(end - note.start_beats);
+        }
+    }
     let anchor = new_notes.first().and_then(|bridge| {
         let prior = sounding
             .iter()
@@ -819,12 +838,18 @@ pub fn apply_samavikara_anchored(
             let track = &next.tracks[track_name];
             let (start, end) = clip_bounds(&track.clips[idx]);
             let gap = (0.72 * bpm / 60.).clamp(0.75, 1.8);
-            let bounded = track.clips.iter().enumerate().any(|(i, c)| {
-                i != idx && {
-                    let (a, b) = clip_bounds(c);
-                    a < end + gap && b > start
-                }
-            });
+            let section_boundary = next
+                .sections
+                .values()
+                .flat_map(|s| [s.start_beats, s.start_beats + s.length_beats])
+                .any(|b| b >= end && b < end + gap);
+            let bounded = section_boundary
+                || track.clips.iter().enumerate().any(|(i, c)| {
+                    i != idx && {
+                        let (a, b) = clip_bounds(c);
+                        a < end + gap && b > start
+                    }
+                });
             let key = next.key_at(start).to_owned();
             let track = next.tracks.get_mut(track_name).unwrap();
             let Clip::Notes(clip) = &mut track.clips[idx] else {

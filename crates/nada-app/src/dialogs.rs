@@ -720,7 +720,7 @@ pub fn draw_export_dialog(
                         result = ExportDialogAction::Export(state.settings());
                     }
                 });
-                if action(ui, "Cancel", false).clicked() {
+                if action(ui, "Sluiten", false).clicked() {
                     result = ExportDialogAction::Cancel;
                 }
             });

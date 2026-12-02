@@ -127,6 +127,55 @@ fn smooth5(x: f32) -> f32 {
 }
 
 impl PitchOrnament {
+    /// Keep a stepped descent on the project's raga, including its performed cents.
+    pub fn in_raga(
+        self,
+        project: &crate::Project,
+        beat: f64,
+        pitch: u8,
+        performed_cents: f32,
+        follow: f32,
+    ) -> Self {
+        let Self::Karsana { steps, count } = self else {
+            return self;
+        };
+        if project.raga.is_none() {
+            return self;
+        }
+        use crate::nada_yoga::{MelodicDir, ShrutiResolver, permits_pitch};
+        let resolver = ShrutiResolver::from_project(project);
+        let mut result = [0.; 3];
+        let mut n = 0;
+        for offset in steps.into_iter().take(usize::from(count).min(3)) {
+            let ideal = f32::from(pitch) + (performed_cents + offset) / 100.;
+            let Some(target) = (0..pitch)
+                .filter(|p| permits_pitch(project, beat, *p))
+                .min_by(|a, b| {
+                    (f32::from(*a) - ideal)
+                        .abs()
+                        .total_cmp(&(f32::from(*b) - ideal).abs())
+                })
+            else {
+                break;
+            };
+            let cents = 100. * (f32::from(target) - f32::from(pitch))
+                + resolver.cents_for(target, MelodicDir::Desc, follow)
+                - performed_cents;
+            if cents < 0. && (n == 0 || cents < result[n - 1]) {
+                result[n] = cents;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            Self::None
+        } else {
+            Self::Karsana {
+                steps: result,
+                count: n as u8,
+            }
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         *self == Self::None
     }

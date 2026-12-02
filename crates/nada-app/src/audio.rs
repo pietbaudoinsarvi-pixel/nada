@@ -8,7 +8,7 @@ use eframe::egui::Context;
 use nada_core::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
-    live::{self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, Live, VisualTelemetry},
+    live::{self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, ListenReceipt, Live, VisualTelemetry},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +27,7 @@ pub(crate) const NO_SOUND: &str =
     "Geen geluid opgenomen · controleer je microfoon bij Instellingen.";
 
 pub enum AudioCommand {
+    Journey(crate::journey_sound::Gesture),
     Engine(Box<Engine>, bool),
     Play(bool),
     Glimpse {
@@ -43,7 +44,7 @@ pub enum AudioCommand {
         engine: Box<Engine>,
         beat: f64,
         generation: u64,
-        original_tag: Option<u64>,
+        receipt: Option<ListenReceipt>,
     },
     CancelListen(u64),
     Seek(f64),
@@ -65,6 +66,7 @@ pub enum AudioCommand {
     CancelPair(u64),
     AuditionLoop(Arc<[Frame]>),
     GroundLoop(Arc<[Frame]>),
+    JourneyGround(nada_core::journey::JourneyId),
     AuditionContact(Arc<[Frame]>),
     Inspect,
     InspectInput(Option<String>),
@@ -129,6 +131,8 @@ impl Position {
 }
 
 pub enum Event {
+    JourneyHeard(crate::StepSnapshot, crate::StepGoal),
+    JourneyGlass(crate::StepSnapshot),
     Position(Position),
     OriginalHeard(u64),
     GlimpseFinished(u64),
@@ -157,7 +161,10 @@ pub enum Event {
     RetrySilent(String),
 }
 
-pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
+pub fn spawn(
+    ctx: Context,
+    file: Sender<crate::project_io::Command>,
+) -> (Sender<AudioCommand>, Receiver<Event>) {
     let (send, recv) = mpsc::channel();
     let (events, replies) = mpsc::channel();
     let midi = send.clone();
@@ -166,13 +173,19 @@ pub fn spawn(ctx: Context) -> (Sender<AudioCommand>, Receiver<Event>) {
             let _ = events.send(event);
             ctx.request_repaint();
         };
-        let mut audio = Audio::default();
+        let mut audio = Audio {
+            file: Some(file),
+            ..Default::default()
+        };
         let mut last = Instant::now();
         let mut last_recovery = Instant::now();
         let mut recovery_error = None;
         loop {
             match recv.recv_timeout(Duration::from_millis(6)) {
-                Ok(AudioCommand::Shutdown) => break,
+                Ok(AudioCommand::Shutdown) => {
+                    audio.poll_journey(&emit);
+                    break;
+                }
                 Ok(command) => {
                     if let Err(e) = audio.command(command, &midi, &emit) {
                         emit(Event::Error(e));
@@ -233,8 +246,36 @@ struct HeldNote {
     organism: bool,
 }
 
+fn journey_tonic(bead: nada_core::journey::JourneyId) -> Arc<[Frame]> {
+    use nada_core::{
+        devices::tanpura::{AdharaShadjaEngine, TanpuraParams},
+        nada_yoga::parse_tonic_pc,
+    };
+    let pitch = 48 + parse_tonic_pc(bead.key());
+    let mut body = AdharaShadjaEngine::new();
+    let profile = bead.ascent().profile();
+    let params = TanpuraParams {
+        autonomous: false,
+        tuning: profile.tanpura,
+        jawari: profile.jawari_openness,
+        ..Default::default()
+    };
+    body.note_on(pitch, 0., 0.45);
+    let len = nada_core::SAMPLE_RATE as usize * 2;
+    (0..len)
+        .map(|i| {
+            let envelope = ((len - i) as f32 / len as f32).powi(2) * 0.55;
+            body.sample(&params).map(|s| s * envelope)
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
 #[derive(Default)]
 struct Audio {
+    file: Option<Sender<crate::project_io::Command>>,
+    journey: crate::journey_sound::PerformanceAudio,
+    journey_transition: bool,
     live: Option<Live>,
     tracks: Arc<[String]>,
     returns: Arc<[String]>,
@@ -296,7 +337,17 @@ impl Audio {
         emit: &impl Fn(Event),
     ) -> Result<(), String> {
         match command {
+            AudioCommand::Journey(gesture) => {
+                if let Some(live) = &mut self.live {
+                    let transition = matches!(gesture, crate::journey_sound::Gesture::LCut(_));
+                    self.journey.command(live, gesture, emit)?;
+                    self.journey_transition |= transition;
+                }
+            }
             AudioCommand::Engine(engine, reset) => {
+                if self.reopen {
+                    self.poll_journey(emit);
+                }
                 if (reset || self.reopen)
                     && let Some(token) = self.cancel_glimpse()?
                 {
@@ -368,7 +419,11 @@ impl Audio {
                     }
                     self.loop_range = None;
                     let live = self.live.as_mut().unwrap();
-                    live.panic()?;
+                    if std::mem::take(&mut self.journey_transition) {
+                        live.reset_project()?;
+                    } else {
+                        live.panic()?;
+                    }
                     live.stop()?;
                     live.audition(None)?;
                     live.contact(None)?;
@@ -635,14 +690,14 @@ impl Audio {
                 engine,
                 beat,
                 generation,
-                original_tag,
+                receipt,
             } => {
                 if generation < self.panic_generation {
                     return Ok(());
                 }
                 self.command(AudioCommand::Engine(engine, false), midi, emit)?;
                 if let Some(live) = &mut self.live {
-                    live.listen_from(frame_at(beat, self.tempo), original_tag.unwrap_or(0))?;
+                    live.listen_from(frame_at(beat, self.tempo), receipt)?;
                     self.playing = true;
                 }
             }
@@ -650,6 +705,7 @@ impl Audio {
                 self.panic_generation = self.panic_generation.max(generation);
             }
             AudioCommand::Panic(generation) => {
+                self.journey.cancel();
                 self.glimpse = None;
                 self.pair_active = false;
                 self.cancel_glimpse_pending = false;
@@ -686,6 +742,7 @@ impl Audio {
             | AudioCommand::AuditionBowl(..)
             | AudioCommand::AuditionPair(..)
             | AudioCommand::GroundLoop(_)
+            | AudioCommand::JourneyGround(_)
             | AudioCommand::AuditionLoop(_)
             | AudioCommand::AuditionContact(_)) => {
                 if !matches!(cmd, AudioCommand::Audition(None))
@@ -725,6 +782,9 @@ impl Audio {
                             live.audition(sound)?;
                         }
                         AudioCommand::AuditionLoop(sound) => live.audition_loop(sound)?,
+                        AudioCommand::JourneyGround(bead) => {
+                            live.audition(Some(journey_tonic(bead)))?
+                        }
                         AudioCommand::GroundLoop(sound) => live.audition_prepared_loop(sound)?,
                         AudioCommand::AuditionContact(sound) => live.contact(Some(sound))?,
                         _ => unreachable!(),
@@ -825,6 +885,12 @@ impl Audio {
     fn key(&mut self, source: u16, key: u8, value: Option<f64>, emit: &impl Fn(Event)) {
         let beat = self.position();
         let Some(live) = &mut self.live else { return };
+        if self
+            .journey
+            .physical(live, self.selected.as_deref(), source, key, value, emit)
+        {
+            return;
+        }
         let physical = (source, key);
         if let Some(velocity) = value {
             if self.held.contains_key(&physical) {
@@ -1191,7 +1257,14 @@ impl Audio {
         Ok(())
     }
 
+    fn poll_journey(&mut self, emit: &impl Fn(Event)) {
+        if let (Some(live), Some(file)) = (&mut self.live, &self.file) {
+            self.journey.poll(live, file, emit);
+        }
+    }
+
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+        self.poll_journey(emit);
         if let Some(tag) = self.live.as_ref().and_then(Live::take_finished_pair) {
             self.pair_active = false;
             emit(Event::GlimpseFinished(tag));
@@ -1769,7 +1842,7 @@ notes = "0 D4 1 0.7"
             engine: Box::new(engine(&original)),
             beat: 0.,
             generation,
-            original_tag: Some(12),
+            receipt: Some(ListenReceipt::Rendered(12)),
         };
         let (commands, _) = mpsc::channel();
         for command in [AudioCommand::Panic(1), listen(0)] {
@@ -1795,7 +1868,7 @@ notes = "0 D4 1 0.7"
                     engine: Box::new(engine(&nada_core::Project::default())),
                     beat: 0.,
                     generation: 1,
-                    original_tag: None,
+                    receipt: None,
                 },
                 &commands,
                 &emit,

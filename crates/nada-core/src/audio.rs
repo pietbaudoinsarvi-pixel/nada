@@ -113,7 +113,7 @@ impl Assets {
         let mut reused_samplers: BTreeMap<usize, Arc<SamplerWave>> = BTreeMap::new();
 
         for (new_idx, (name, sound)) in project.sounds.iter().enumerate() {
-            match load_or_reuse(&root, &sound.file, previous) {
+            match load_or_reuse(&root, sound, previous) {
                 Ok((entry, was_reused)) => {
                     if was_reused
                         && let Some(prev) = previous
@@ -400,18 +400,39 @@ fn resolve_sound_path(root: &Path, file: &str) -> Result<(PathBuf, FileStamp), S
 
 fn load_or_reuse(
     root: &Path,
-    file: &str,
+    sound: &crate::project::Sound,
     previous: Option<&Assets>,
 ) -> Result<(DecodedEntry, bool), String> {
-    let (path, stamp) = resolve_sound_path(root, file)?;
-    if let Some(prev) = previous
-        && let Some(cached) = prev.decoded.get(&path)
+    let file = &sound.file;
+    let mut builtin = None;
+    let (path, stamp) = match resolve_sound_path(root, file) {
+        Ok(resolved) => resolved,
+        Err(_)
+            if crate::journey::is_lichtstreek(sound)
+                && fs::symlink_metadata(root.join(file))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            let path = root.join(file);
+            let frames = crate::journey::lichtstreek();
+            let stamp = FileStamp {
+                path: path.clone(),
+                mtime: None,
+                len: frames.len() as u64,
+            };
+            builtin = Some(frames);
+            (path, stamp)
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(cached) = previous.and_then(|assets| assets.decoded.get(&path))
         && cached.stamp == stamp
     {
         return Ok((cached.clone(), true));
     }
-    let audio = decode_wav(&path, file)?;
-    let samples: Arc<[Frame]> = Arc::from(audio);
+    let samples = match builtin {
+        Some(samples) => samples,
+        None => decode_wav(&path, file)?.into(),
+    };
     let waveform = Arc::new(Waveform::new(samples.clone()));
     Ok((
         DecodedEntry {

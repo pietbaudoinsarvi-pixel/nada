@@ -299,6 +299,18 @@ impl Vessel {
     }
 }
 
+impl Studio {
+    pub(crate) fn journey_vessel(&mut self, ui: &mut Ui) {
+        let (rect, hit) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 122.), Sense::click_and_drag());
+        let shell = Vessel::new(rect);
+        let mut state = [0.; 16];
+        state[0] = self.position.master[0].max(self.position.master[1]);
+        shell.paint(ui, rect, &state, None);
+        self.journey_vessel_input(ui, &hit);
+    }
+}
+
 fn play_surface(
     ui: &mut Ui,
     lab: &mut SoundLab,

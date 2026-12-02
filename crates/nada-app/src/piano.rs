@@ -461,11 +461,9 @@ impl Studio {
             match result {
                 Ok(summary) => {
                     if project != doc.project {
-                        self.tutorial_action(match motif {
-                            Some(LineShape::Orbit) => StepGoal::Tijdskristal,
-                            Some(_) => StepGoal::Ornament,
-                            None => StepGoal::LevendSpel,
-                        });
+                        if motif.is_none() && track == "bamboefluit" {
+                            self.tutorial_action(StepGoal::LevendSpel);
+                        }
                         self.piano.cancel();
                         self.piano.selected.clear();
                         self.piano_focus = true;
@@ -639,6 +637,25 @@ impl Studio {
             127.,
         );
         let max_scroll = (length as f32 * zoom - grid.width()).max(0.);
+        if let Some(target) =
+            self.take_tutorial_note_focus(ui, track, selection.as_ref().map(|(_, i, _, _)| *i))
+            && let Some(n) = if target == SpotlightTarget::NoteTail {
+                notes.notes.last()
+            } else {
+                notes.notes.get(1).or(notes.notes.first())
+            }
+        {
+            self.piano.pitch = (f32::from(n.pitch) + grid.height() / (2. * row_height))
+                .ceil()
+                .clamp(0., 127.);
+            let beat = n.start_beats
+                + if target == SpotlightTarget::NoteTail {
+                    n.length_beats
+                } else {
+                    0.
+                };
+            self.piano.scroll_x = beat as f32 * zoom - grid.width() * 0.5;
+        }
         self.piano.scroll_x = self.piano.scroll_x.clamp(0., max_scroll);
         let zero = grid.left() - self.piano.scroll_x;
         let mut roll = Roll {
@@ -1066,7 +1083,7 @@ impl Studio {
                     can_shape,
                     Keycap::new("Levend spel").primary().accent(GOLD),
                 );
-                spotlight(ui, SpotlightTarget::LevendSpel, response.rect);
+                if can_shape {spotlight(ui, SpotlightTarget::LevendSpel, response.rect);}
                 self.note_hover(&response, "Levend spel", FEEL_HELP, None);
                 feel = response.clicked();
                 if !self.info_view {
@@ -1371,6 +1388,7 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|d| d.kind != "drums" || d.pads.contains_key(&pitch.to_string()))
         };
+        spotlight(ui, SpotlightTarget::PianoKeys, roll.keys);
         let resp = ui
             .interact(roll.keys, Id::unique("piano_keys"), Sense::drag())
             .on_hover_text("Audition pitches · Shift-click to select notes on a row");
@@ -1425,6 +1443,18 @@ impl Studio {
     ) {
         let notes = cached.notes.as_slice();
         let r = ui.interact(roll.grid, Id::unique("piano_grid"), Sense::click_and_drag());
+        if let Some(n) = notes.get(1).or(notes.first()) {
+            spotlight(
+                ui,
+                SpotlightTarget::NoteBody,
+                roll.note_rect(*n).intersect(roll.grid),
+            );
+        }
+        if let Some(n) = notes.last() {
+            let mut handle = roll.note_rect(*n);
+            handle.min.x = resize_edge(handle);
+            spotlight(ui, SpotlightTarget::NoteTail, handle.intersect(roll.grid));
+        }
         let v = ui.interact(
             roll.velocity,
             Id::unique("piano_velocity"),

@@ -8,6 +8,7 @@ pub(crate) enum AuditionOwner {
     StartSketch,
     StartBed,
     Journey,
+    JourneyGround,
     SoundLab,
     AgentVoice(usize),
     GuideCard(String),
@@ -55,6 +56,7 @@ enum EarStage {
 }
 
 struct EarAudition {
+    lesson: Option<crate::StepSnapshot>,
     token: u64,
     beat: f64,
     started_transport: bool,
@@ -265,6 +267,14 @@ impl Studio {
         self.audition.begin(None);
         let token = super::next_barrier_tag();
         self.audition.ear = Some(EarAudition {
+            lesson: self.tutorial_input_stamp().filter(|_| {
+                self.info_view
+                    && self
+                        .last_hover_info
+                        .as_ref()
+                        .and_then(|info| info.channel())
+                        .is_some_and(|channel| channel.name() == "warme_bas")
+            }),
             token,
             beat,
             started_transport: !self.running,
@@ -450,6 +460,10 @@ impl Studio {
 
     pub(crate) fn ear_finished(&mut self, token: u64) {
         if self.ear_matches(token) {
+            self.tutorial_confirm_from(
+                self.audition.ear.as_ref().and_then(|e| e.lesson),
+                crate::StepGoal::LensHear,
+            );
             self.end_audition(AuditionEnd::Finished);
         }
     }

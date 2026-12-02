@@ -17,6 +17,7 @@ pub(crate) fn other_mode(mode: ListenMode) -> ListenMode {
 
 pub(crate) fn listen_rocker(ui: &Ui, rect: Rect, mode: ListenMode) -> Response {
     let resp = ui.interact(rect, Id::unique("richting_listen_rocker"), Sense::click());
+    crate::spotlight(ui, crate::SpotlightTarget::ListenMode, rect);
     let help = match mode {
         ListenMode::Koptelefoon => "Luister via speakers",
         ListenMode::Speakers => "Luister via koptelefoon",

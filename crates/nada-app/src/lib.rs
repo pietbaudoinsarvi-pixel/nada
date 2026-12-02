@@ -12,6 +12,7 @@ mod field;
 mod glyphs;
 mod guide;
 mod info_view;
+mod journey_sound;
 mod kweek;
 mod library_ui;
 pub mod mixer;
@@ -208,6 +209,7 @@ struct MasterJob {
     source_project: Project,
     title: &'static str,
     beat: f64,
+    vorm: Option<nada_core::arranger::VormBoog>,
 }
 
 enum MixAnalysis {
@@ -220,6 +222,7 @@ enum MixAnalysis {
         master: Option<nada_core::master::MasterStyle>,
         title: &'static str,
         beat: f64,
+        vorm: Option<nada_core::arranger::VormBoog>,
     },
 }
 
@@ -253,6 +256,7 @@ enum MainMode {
 
 struct Studio {
     tutorial: tutorial::Tutorial,
+    journey_sound: journey_sound::JourneySound,
     doc: Option<Arc<Document>>,
     moments: MomentBank,
     file: Sender<Command>,
@@ -388,8 +392,9 @@ struct Studio {
 
 impl Studio {
     fn new(ctx: &Context, icon: egui::TextureHandle) -> Self {
-        let (audio, playback) = audio::spawn(ctx.clone());
-        let (file, incoming) = project_io::spawn(ctx.clone(), audio.clone());
+        let (file, requests) = std::sync::mpsc::channel();
+        let (audio, playback) = audio::spawn(ctx.clone(), file.clone());
+        let incoming = project_io::spawn(ctx.clone(), audio.clone(), requests);
         Self::with_workers(icon, file, incoming, audio, playback)
     }
 
@@ -402,6 +407,7 @@ impl Studio {
     ) -> Self {
         Self {
             tutorial: Default::default(),
+            journey_sound: Default::default(),
             doc: None,
             moments: MomentBank::default(),
             file,
@@ -794,6 +800,7 @@ impl Studio {
                     self.loaded(doc, reset, mode);
                 }
                 Event::Loaded(..) => {}
+                Event::JourneyResumeUnavailable(key) => self.tutorial_resume_unavailable(key),
                 Event::RemainderFailed(tag, error) => {
                     if self.remainder.is_some_and(|(pending, ..)| pending == tag) {
                         self.cancel_remainder();
@@ -1023,7 +1030,7 @@ impl Studio {
                         panic_generation == self.panic_generation,
                     ) {
                         Ok(()) => {
-                            self.tutorial_confirm_from(self.capture_lesson, StepGoal::Voice);
+                            self.tutorial_proof_ready(self.capture_lesson, "Stemopname");
                             self.guide.voice_sound = Some(name);
                             self.notice("Je stemopname staat klaar in PROEF.");
                         }
@@ -1031,6 +1038,10 @@ impl Studio {
                     }
                 }
                 Event::CraftSound(name) => self.guide.crafter.attach(name),
+                Event::JourneyStrike(result) => match result {
+                    Ok(record) => self.journey_strike_saved(record),
+                    Err(error) => self.error(error),
+                },
                 Event::Preferences(prefs) => {
                     ctx.global_style_mut(|s| {
                         s.animation_time = theme::animation_time(prefs.reduced_motion)
@@ -1046,8 +1057,12 @@ impl Studio {
         }
         while let Ok(event) = self.playback.try_recv() {
             match event {
-                AudioEvent::Position(position) => self.position = position,
+                AudioEvent::Position(position) => {
+                    self.tutorial_position(&position);
+                    self.position = position;
+                }
                 AudioEvent::OriginalHeard(tag) => {
+                    self.tutorial_heard_after(tag);
                     if let Some((proof, change)) =
                         self.guide.proef.as_mut().zip(self.pending_change.as_ref())
                         && proof.text == change.proposed_text
@@ -1055,6 +1070,7 @@ impl Studio {
                     {
                         proof.heard_before = true;
                         proof.listening_before = None;
+                        self.finish_heard_tutorial_proof(tag);
                     }
                 }
                 AudioEvent::GlimpseFinished(token) => self.ear_finished(token),
@@ -1073,6 +1089,12 @@ impl Studio {
                         self.visuals.ingest(visual);
                     }
                 }
+                AudioEvent::JourneyGlass(entry) => {
+                    if self.tutorial_entry() == Some(entry) {
+                        self.journey_sound.glass_struck = true;
+                    }
+                }
+                AudioEvent::JourneyHeard(entry, goal) => self.journey_heard(entry, goal),
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
                 }
@@ -1083,6 +1105,7 @@ impl Studio {
                     {
                         let time_s = since.as_secs_f64();
                         if let Some(velocity) = value {
+                            self.tutorial_midi_on(at);
                             self.live_memory.record_on_id(
                                 time_s,
                                 pitch.note,
@@ -1184,7 +1207,7 @@ impl Studio {
             let from_pending = job.from_pending;
             let source_text = job.source_text.clone();
             let source_project = job.source_project.clone();
-            let (title, beat, origin) = (job.title, job.beat, job.origin);
+            let (title, beat, origin, vorm) = (job.title, job.beat, job.origin, job.vorm);
             let autoplay = origin.panic_generation == self.panic_generation;
             self.master_job = None;
             match result {
@@ -1232,7 +1255,14 @@ impl Studio {
                                 wrote_full_project: false,
                             };
                             self.pending_change = Some(Box::new(change));
-                            self.announce_proef_at(title, summary, beat, autoplay, origin.lesson);
+                            self.announce_proef_at(
+                                title,
+                                summary,
+                                beat,
+                                autoplay,
+                                origin.lesson,
+                                vorm,
+                            );
                             if origin.agent {
                                 self.confirm_fresh_agent_proof(origin.lesson, Some(&source_text));
                             }
@@ -1348,6 +1378,10 @@ impl Studio {
             (doc.project.clone(), false, doc.text.clone())
         };
         let dir = doc.dir.clone();
+        let vorm = match &analysis {
+            MixAnalysis::Balance { vorm, .. } => *vorm,
+            _ => None,
+        };
         let repaint = ctx.clone();
         let (send, recv) = std::sync::mpsc::channel();
         self.master_job = Some(MasterJob {
@@ -1359,6 +1393,7 @@ impl Studio {
             source_project: source_project.clone(),
             title,
             beat,
+            vorm,
         });
         self.notice(progress);
         std::thread::spawn(move || {
@@ -1564,7 +1599,8 @@ impl Studio {
         nada_agent::StudioContext {
             journey: self.tutorial_context().map(|(id, step, question)| {
                 nada_agent::JourneyContext {
-                    id,
+                    journey_key: id,
+                    step_id: self.tutorial_step_id().unwrap_or("reflection").into(),
                     step: step + 1,
                     instruction_nl: self.tutorial_instruction().unwrap_or(question).into(),
                     open_question_nl: question.into(),
@@ -2310,6 +2346,7 @@ impl Studio {
                         master: deferred_master.take(),
                         title,
                         beat: orbit_beat.unwrap_or(beat),
+                        vorm: shape.and_then(nada_core::arranger::VormBoog::from_slug),
                     };
                     master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, origin);
                     return Ok((None, None, None));
@@ -2353,6 +2390,7 @@ impl Studio {
                                     room_band.and_then(RoomFeel::from_slug)
                                         == Some(RoomFeel::Aranyageya)
                                 }),
+                                None,
                             );
                         } else {
                             let name = if shape.is_some() {
@@ -2371,12 +2409,8 @@ impl Studio {
                                 summary,
                                 orbit_beat.unwrap_or(0.),
                                 autoplay,
-                                origin.lesson.filter(|_| {
-                                    shape.is_none_or(|value| {
-                                        nada_core::arranger::VormBoog::from_slug(value)
-                                            == Some(nada_core::arranger::VormBoog::SamavedaKoor)
-                                    })
-                                }),
+                                origin.lesson,
+                                shape.and_then(nada_core::arranger::VormBoog::from_slug),
                             );
                         }
                     } else {
@@ -3261,6 +3295,7 @@ impl Studio {
         beat: f64,
         autoplay: bool,
         lesson: Option<StepSnapshot>,
+        vorm: Option<nada_core::arranger::VormBoog>,
     ) {
         let previous = self.guide.proef.as_ref().filter(|proof| {
             self.pending_change
@@ -3279,12 +3314,13 @@ impl Studio {
         if autoplay {
             self.hear_change(true);
         }
+        self.tutorial_proof_ready(lesson, name);
+        if name == "Vormgever" {
+            self.tutorial_vorm_proof_ready(lesson, vorm);
+        }
         if let Some(action) = match name {
-            "Klankbalans" => Some(StepGoal::Klankbalans),
             "Kamerband" => Some(StepGoal::Kamerband),
-            "Vormgever" => Some(StepGoal::Vormgever),
-            "Tijdskristal" => Some(StepGoal::Tijdskristal),
-            "Stemvormen" => Some(StepGoal::Ornament),
+            "Stemvormen" => Some(StepGoal::VoiceMemory),
             "AI Master" | "Je eindmix" => Some(StepGoal::Finish),
             _ => None,
         } {
@@ -3502,6 +3538,12 @@ impl Studio {
 
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
     fn hear_change(&mut self, after: bool) {
+        use nada_core::live::ListenReceipt;
+        let after_tag = after.then(|| self.tutorial_listen_after()).flatten();
+        let voice_comparison = matches!(
+            self.tutorial_goal(),
+            Some(StepGoal::Agent | StepGoal::ProofChoice)
+        ) && self.tutorial_voice_proof_matches();
         if matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_))) {
             self.stop_all_auditions();
         }
@@ -3525,11 +3567,20 @@ impl Studio {
             self.running = true;
             self.follow_suspended = false;
             self.position.beat = beat;
+            let receipt = original_tag
+                .map(|tag| {
+                    if voice_comparison {
+                        ListenReceipt::Audible(tag)
+                    } else {
+                        ListenReceipt::Rendered(tag)
+                    }
+                })
+                .or_else(|| after_tag.map(ListenReceipt::Audible));
             self.send(Command::ListenChange(
                 draft,
                 beat,
                 self.panic_generation,
-                original_tag,
+                receipt,
             ));
         } else if self.audition.guide_card().is_some() {
             self.stop_all_auditions();
@@ -3652,6 +3703,9 @@ impl Studio {
             self.notice("Luister eerst naar je huidige stuk");
             return None;
         }
+        let own_voice = self.tutorial_voice_proof_matches();
+        let one_tone = self.tutorial_vorm_proof_matches();
+        let lesson_title = self.proef_summary().map(|s| s.title);
         let change = self.pending_change.take()?;
         let result = if force {
             change.force_commit().map(|changed| {
@@ -3668,6 +3722,7 @@ impl Studio {
         };
         match result {
             Ok((pre_disk, post_disk, _)) => {
+                self.tutorial_proof_choice(lesson_title, true, own_voice, one_tone);
                 self.proposal_document = None;
                 if self.spatial_drag.take().is_some() {
                     self.spatial_open = false;
@@ -3686,6 +3741,8 @@ impl Studio {
                 }
                 self.keep_conflict = None;
                 if let (Some(doc), Ok(proj)) = (&self.doc, Project::parse(&post_disk)) {
+                    let doc = doc.clone();
+                    self.tutorial_edit(&doc.project, &proj);
                     self.doc = Some(Arc::new(doc.with_committed(post_disk.clone(), proj)));
                 }
                 self.send(Command::Restore);
@@ -3707,6 +3764,10 @@ impl Studio {
     }
 
     fn discard_change(&mut self) {
+        if self.pending_change.is_some() {
+            let title = self.proef_summary().map(|s| s.title);
+            self.tutorial_proof_choice(title, false, self.tutorial_voice_proof_matches(), false);
+        }
         self.proposal_document = None;
         if self.master_job.as_ref().is_some_and(|job| job.from_pending) {
             self.master_job = None;
@@ -3909,10 +3970,15 @@ impl Studio {
                 None,
             )
         }) {
-            Ok(entry) => self.notice(format!(
-                "{} vastgelegd",
-                display_nl::moment_label_nl(&entry)
-            )),
+            Ok(entry) => {
+                if slot == MomentSlot::A {
+                    self.tutorial_action(StepGoal::MomentCapture);
+                }
+                self.notice(format!(
+                    "{} vastgelegd",
+                    display_nl::moment_label_nl(&entry)
+                ));
+            }
             Err(error) => self.error(error),
         }
     }
@@ -3921,6 +3987,16 @@ impl Studio {
         let Some(doc) = self.doc.clone() else {
             return;
         };
+        let switched = self.moments.active.is_some_and(|last| {
+            matches!(
+                (last, slot),
+                (MomentSlot::A, MomentSlot::B) | (MomentSlot::B, MomentSlot::A)
+            ) && self
+                .moments
+                .get(last)
+                .zip(self.moments.get(slot))
+                .is_some_and(|(x, y)| x.toml != y.toml)
+        });
         match self.moments.recall(slot) {
             Ok(project) => {
                 self.replace_audition_project();
@@ -3930,7 +4006,9 @@ impl Studio {
                     self.guide.detour = None;
                 }
                 self.edit(&doc, project);
-                self.tutorial_action(StepGoal::Moment);
+                if switched {
+                    self.tutorial_action(StepGoal::MomentRecall);
+                }
                 self.notice(format!("Moment {} geladen", slot.label()));
             }
             Err(error) => self.error(error),
@@ -4010,12 +4088,7 @@ impl Studio {
         if project == base.project {
             self.send(Command::Restore);
         } else {
-            if self.tutorial_active()
-                && self.view == View::Field
-                && project.links.len() > base.project.links.len()
-            {
-                self.tutorial_action(StepGoal::KlankveldLink);
-            }
+            self.tutorial_edit(&base.project, &project);
             // The next edit starts from what the interface already shows.
             self.doc = Some(Arc::new(base.with_project(project.clone())));
             self.refresh_grondtoon();
@@ -4037,9 +4110,6 @@ impl Studio {
         self.note_hover(&response, "Reine klank", help, None);
         if response.on_hover_text(help).clicked() {
             let mut project = doc.project.clone();
-            if !active {
-                self.tutorial_action(StepGoal::ReineKlank);
-            }
             project.tuning = (!active).then(|| TuningSystem::Shruti22.slug().into());
             self.edit(doc, project);
         }
@@ -4097,12 +4167,19 @@ impl Studio {
         ));
     }
     fn play(&mut self, on: bool) {
-        self.play_from(on, self.tutorial_entry());
+        self.play_from(on, self.tutorial_input_stamp());
     }
 
     fn play_from(&mut self, on: bool, lesson: Option<StepSnapshot>) {
         if on {
-            self.tutorial_confirm_from(lesson, StepGoal::Play);
+            self.tutorial_play_request(lesson);
+            if self.tutorial_goal() == Some(StepGoal::Play)
+                && self
+                    .tutorial_context()
+                    .is_some_and(|(key, ..)| key.bead == nada_core::journey::JourneyId::Vuur)
+            {
+                self.seek(0.);
+            }
             self.stop_all_auditions();
         } else if self.audition.guide_card().is_some()
             || matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_)))
@@ -4138,6 +4215,7 @@ impl Studio {
     }
     fn panic_silence(&mut self) {
         self.panic_generation += 1;
+        self.cancel_journey_echo();
         self.hear_after = false;
         self.compass_job = None;
         self.running = false;
@@ -5095,6 +5173,7 @@ impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         tutorial::register_targets(&ctx, self.tutorial_active());
+        self.tutorial_input(&ctx);
         if !self.tutorial_selector_open()
             && self.crossing_threshold()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
@@ -5106,10 +5185,13 @@ impl eframe::App for Studio {
         }
         self.studio_ui(ui);
         self.shortcuts_overlay(&ctx);
-        if !self.tutorial_selector_open() && !self.shortcuts_open {
+        if !self.tutorial_selector_open() {
             self.tutorial_paint_spotlight(&ctx);
         }
         self.tutorial_selector(&ctx);
+        if ctx.input(|i| !i.pointer.any_down() && i.keys_down.is_empty()) {
+            self.tutorial.clear_gesture();
+        }
     }
 }
 
@@ -5123,6 +5205,9 @@ impl Studio {
         self.finish_return_to_start(&ctx);
         self.finish_project_replacement();
         self.paint_tick(&ctx);
+        if self.journey_final_stillness(ui) {
+            return;
+        }
         if !self.shortcuts_open && !self.tutorial_selector_open() {
             self.agent_shortcut(&ctx);
         }

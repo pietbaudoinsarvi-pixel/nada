@@ -274,6 +274,55 @@ impl<'a> Draft<'a> {
         Ok(report)
     }
 
+    /// The Agent may edit and meter a voice locally. A cloud transform of the
+    /// take must originate from the musician's own source selection.
+    pub fn check_agent_sound_sources(&self, sources: &[String]) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let original = Project::parse(&self.original)?;
+        if !original
+            .journey_key
+            .is_some_and(|k| k.bead == nada_core::journey::JourneyId::Stem)
+        {
+            return Ok(());
+        }
+        let raw_files: Vec<_> = original
+            .tracks
+            .iter()
+            .filter(|(name, _)| name.starts_with("Stemopname"))
+            .flat_map(|(_, track)| &track.clips)
+            .filter_map(|clip| match clip {
+                nada_core::project::Clip::Audio(a) => original.sounds.get(&a.sound),
+                _ => None,
+            })
+            .chain(
+                original
+                    .sounds
+                    .values()
+                    .filter(|s| s.is_microphone_recording()),
+            )
+            .filter_map(|s| self.dir.join(&s.file).canonicalize().ok())
+            .collect();
+        let draft = Project::parse(&self.text)?;
+        for name in sources {
+            if let Some(sound) = draft.sounds.get(name) {
+                let file = self
+                    .dir
+                    .join(&sound.file)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?;
+                if raw_files.contains(&file) {
+                    return Err(
+                        "Je stemopname blijft lokaal. Maak de PROEF met effecten op het spoor."
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn make_sound(
         &mut self,
         input: SoundRequest,

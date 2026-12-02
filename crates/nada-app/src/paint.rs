@@ -34,7 +34,8 @@ const REIMAGINE_HINT: &str = "Vorm deze streek om tot gestreken cello en glas…
 
 /// What to do with the sound as soon as the painting has been made into one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Then {
+pub(crate) enum Then {
+    JourneyStroke(crate::StepSnapshot),
     Play,
     Save,
     Place,
@@ -565,6 +566,11 @@ impl Studio {
         let (Some(doc), Some(frames)) = (self.doc.clone(), self.paint.ready().cloned()) else {
             return;
         };
+        if let Then::JourneyStroke(stamp) = then
+            && self.tutorial_entry() != Some(stamp)
+        {
+            return;
+        }
         let note = if self.paint.image.is_some() {
             format!("Painted in Nada from the picture {}", self.paint.name)
         } else {
@@ -584,8 +590,13 @@ impl Studio {
         let mut project = doc.project.clone();
         project.sounds.insert(name.clone(), saved.sound);
         match then {
-            Then::Place => {
+            Then::Place | Then::JourneyStroke(_) => {
                 let track = match &self.track {
+                    _ if matches!(then, Then::JourneyStroke(_))
+                        && project.tracks.contains_key("vloeibare_snaar") =>
+                    {
+                        "vloeibare_snaar".to_owned()
+                    }
                     Some(Channel::Track(track))
                         if project
                             .tracks
@@ -607,6 +618,10 @@ impl Studio {
                 let index = clips.len() - 1;
                 self.edit(&doc, project);
                 self.select(Channel::Track(track.clone()), Some(index));
+                if let Then::JourneyStroke(stamp) = then {
+                    self.tutorial_confirm_from(Some(stamp), crate::StepGoal::PaintStroke);
+                    self.paint_play();
+                }
                 self.notice(format!(
                     "{name} op {track} geplaatst · één stap voor Ongedaan maken"
                 ));
@@ -878,6 +893,7 @@ impl Studio {
         );
         painter.rect_stroke(rect, 4., Stroke::new(1., SOFT_LINE), StrokeKind::Outside);
         self.paint.fit_brush(rect);
+        crate::spotlight(ui, crate::SpotlightTarget::PaintCanvas, rect);
 
         let hover = response.hover_pos().map(|p| to_norm(rect, p));
         if response.drag_started_by(PointerButton::Primary) || response.clicked() {
@@ -889,9 +905,17 @@ impl Studio {
         {
             self.paint.paint_to(to_norm(rect, at));
         }
-        if response.drag_stopped() || response.clicked() || !ui.input(|i| i.pointer.primary_down())
+        if self.paint.stroke.is_some()
+            && (response.drag_stopped()
+                || response.clicked()
+                || !ui.input(|i| i.pointer.primary_down()))
         {
             self.paint.end_stroke();
+            if self.tutorial_goal() == Some(crate::StepGoal::PaintStroke)
+                && let Some(stamp) = self.tutorial_input_stamp()
+            {
+                self.paint.then = Some(Then::JourneyStroke(stamp));
+            }
         }
         let bowing = response.dragged_by(PointerButton::Secondary)
             || ui.input(|i| i.pointer.secondary_down() || i.modifiers.alt);
@@ -1143,6 +1167,30 @@ mod tests {
             "re-import is one undo step"
         );
         assert_eq!(paint.duration, 8.);
+    }
+
+    #[test]
+    fn the_light_journey_keeps_the_painted_audio_under_the_strings_prism() {
+        use nada_core::journey::{JourneyId, JourneyKey, JourneyLevel};
+        let mut ui = crate::test_ui::TestUi::new();
+        let key = JourneyKey::new(JourneyId::Licht, JourneyLevel::Diepte);
+        let (dir, doc) = crate::tutorial::curriculum_tests::journey_fixture(&mut ui, key);
+        let entry = ui.studio.tutorial_entry().unwrap();
+        ui.studio.paint.blank(1.);
+        ui.studio.paint.begin_stroke((0.2, 0.36));
+        ui.studio.paint.paint_to((0.74, 0.58));
+        ui.studio.paint.end_stroke();
+        wait(&mut ui.studio.paint);
+        ui.studio.paint_deliver(Then::JourneyStroke(entry));
+        let project = &ui.studio.doc.as_ref().unwrap().project;
+        let string = &project.tracks["vloeibare_snaar"];
+        assert_eq!(project.order, doc.project.order);
+        assert!(string.fx.iter().any(|fx| fx.kind == "prism"));
+        let Some(Clip::Audio(line)) = string.clips.last() else {
+            panic!("missing stroke")
+        };
+        assert!(dir.join(&project.sounds[&line.sound].file).is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

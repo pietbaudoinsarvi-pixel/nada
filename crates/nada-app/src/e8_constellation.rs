@@ -83,6 +83,7 @@ impl Move {
 
 #[derive(Clone, Copy, Default)]
 struct Constellation {
+    gesture_entry: Option<crate::StepSnapshot>,
     input: Option<RootId>,
     selected: Option<RootId>,
     previous: Option<RootId>,
@@ -160,7 +161,6 @@ impl Studio {
         let mut project = doc.project.clone();
         match nada_core::rigs::apply_e8_quasicrystal_rhythm(&mut project, track, root.get(), 1) {
             Ok(_) => {
-                self.tutorial_action(crate::StepGoal::E8);
                 self.edit(doc, project);
             }
             Err(error) => self.error(error),
@@ -189,10 +189,32 @@ impl Studio {
                 }
             }
         }
+        let journey = id == Id::unique("journey_glass");
+        if journey
+            && ui.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key {
+                                pressed: true,
+                                repeat: false,
+                                ..
+                            }
+                        )
+                    })
+            })
+        {
+            state.gesture_entry = self.tutorial_entry();
+        }
         let compact = ui.layout().is_horizontal();
         let side = ui.available_width().min(max_size);
         let (_, rect) = ui.allocate_space(vec2(side, side));
-        let map = ui.interact(rect, Id::unique((id, "stars")), Sense::click());
+        let map = ui.interact(rect, Id::unique((id, "stars")), Sense::click_and_drag());
+        if journey {
+            crate::spotlight(ui, crate::SpotlightTarget::Sterrenkaart, rect);
+        }
+        let mut action = crate::StepGoal::StarGlide;
         let points = |root| {
             let [x, y] = coxeter_xy(root);
             rect.center() + vec2(x, -y) * (side * if compact { 0.44 } else { 0.47 })
@@ -219,7 +241,15 @@ impl Studio {
         } else {
             map
         };
-        if map.clicked() {
+        if journey
+            && map.dragged()
+            && let Some(r) = hovered
+            && state.selected != Some(r)
+        {
+            state.glide(state.selected, r, None, now);
+            self.tutorial_star_move(state.gesture_entry, r, crate::StepGoal::StarGlide);
+        }
+        if map.clicked() || map.drag_stopped() {
             map.request_focus();
             if let Some(r) = hovered {
                 state.glide(state.selected, r, None, now);
@@ -309,8 +339,9 @@ impl Studio {
         {
             let from = points(previous);
             let to = points(selected);
-            painter.line_segment([from, to], Stroke::new(1.1, CYAN.gamma_multiply(0.52)));
-            painter.circle_stroke(from, 3.9, Stroke::new(1., CYAN));
+            let trace = if journey { polarity(0.5) } else { CYAN };
+            painter.line_segment([from, to], Stroke::new(1.1, trace.gamma_multiply(0.52)));
+            painter.circle_stroke(from, 3.9, Stroke::new(1., trace));
         }
         if let Some(r) = state.selected {
             let mut p = points(r);
@@ -345,10 +376,34 @@ impl Studio {
             return choice;
         }
         if let Some(r) = state.selected {
+            // The rack has a wide, shallow face. Keep the star disc and its
+            // three playing keys within the same reach, at their full height.
+            let mut keys = journey.then(|| {
+                let area = egui::Rect::from_min_max(
+                    rect.right_top() + vec2(16., 5.),
+                    egui::pos2(ui.max_rect().right() - 5., rect.bottom()),
+                );
+                ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("glass_playing_keys")
+                        .max_rect(area)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                )
+            });
+            let ui = keys.as_mut().unwrap_or(ui);
             ui.label(
                 egui::RichText::new(star_label(r, ui.input(|i| i.modifiers.shift))).color(BONE),
             );
-            ui.horizontal_wrapped(|ui| {
+            let layout = if journey {
+                ui.add_space(3.);
+                crate::theme::meter(ui, self.position.master, vec2(ui.available_width(), 7.));
+                ui.add_space(9.);
+                ui.spacing_mut().item_spacing.y = 6.;
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
+            };
+            ui.with_layout(layout, |ui| {
                 for (gesture, label, help) in [
                     (
                         Gesture::Neighbor,
@@ -371,11 +426,44 @@ impl Studio {
                         "Draai één positie verder op dezelfde ring van dertig.",
                     ),
                 ] {
-                    let link = ui.small_keycap(label);
+                    if journey
+                        && !matches!(
+                            gesture,
+                            Gesture::Mirror | Gesture::Clock | Gesture::Neighbor
+                        )
+                    {
+                        continue;
+                    }
+                    let link = if journey {
+                        ui.add(
+                            Keycap::new(label)
+                                .left()
+                                .min_size(vec2(ui.available_width(), 33.)),
+                        )
+                    } else {
+                        ui.small_keycap(label)
+                    };
+                    if journey
+                        && let Some(target) = match gesture {
+                            Gesture::Mirror => Some(crate::SpotlightTarget::StarMirror),
+                            Gesture::Clock => Some(crate::SpotlightTarget::StarRing),
+                            _ => None,
+                        }
+                    {
+                        crate::spotlight(ui, target, link.rect);
+                    }
                     self.note_hover(&link, label, help, None);
                     if link.clicked() {
+                        action = match gesture {
+                            Gesture::Mirror => crate::StepGoal::StarMirror,
+                            Gesture::Clock => crate::StepGoal::StarRing,
+                            _ => crate::StepGoal::StarGlide,
+                        };
                         choice = Some(Choice::Root(state.step(r, gesture, now)));
                     }
+                }
+                if journey {
+                    return;
                 }
                 let label = "Vlecht een ritme";
                 let link = ui.add_enabled(rhythm, Keycap::new(label).small());
@@ -391,6 +479,9 @@ impl Studio {
             });
         } else {
             ui.label(small("Kies een ster"));
+        }
+        if journey && let Some(Choice::Root(r)) = choice {
+            self.tutorial_star_move(state.gesture_entry, r, action);
         }
         ui.data_mut(|data| data.insert_temp(id, state));
         choice

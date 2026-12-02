@@ -23,7 +23,7 @@ Nada Shesha · Sounds from another universe
 
 nada                       (open the studio)
 nada new <dir>
-nada journey <dir> <1..7> [--finished]
+nada journey <dir> <1..7 | 1a..7b> [--finished]
 nada check <dir>
 nada plan <dir|project.toml>
 nada validate-action <action.json>
@@ -44,7 +44,7 @@ nada balance <dir>
 nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school <school>] [--track <name>]
 nada feel <dir> [--preset <adem|hand|zang|adem_zang>]
 nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>
-nada orbit <dir> [--track <name>] [--ratio 345|579|4567|phi] [--converge -1..1] [--density 0..1] [--collision 0..1]
+nada orbit <dir> [--track <name>] [--ratio 34|345|579|4567|phi] [--converge -1..1] [--density 0..1] [--collision 0..1]
 nada space <dir> <track> [--angle -180..180] [--height -60..90] [--distance 0.25..12] [--orbit 0..1] [--doppler 0..1]
                          [--preset oor|voor|achter|boven|rondom] [--off] [--listen koptelefoon|speakers]
 nada room <dir> [--feel <hout|zaal|mist|gramageya|aranyageya>] [--amount <0.15..1.0>]
@@ -548,26 +548,27 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     }
     match command {
         "journey" => {
-            use nada_core::journey::{JourneyEdition, JourneyId, build_journey};
-            let id = args
+            use nada_core::journey::{JourneyEdition, JourneyKey, build_journey_key};
+            let key: JourneyKey = args
                 .next()
                 .and_then(|n| n.to_str()?.parse().ok())
-                .and_then(JourneyId::from_number)
-                .ok_or("journey requires a number from 1 through 7")?;
+                .ok_or("journey requires a number 1..7 or a journey 1a..7b")?;
             let edition = match args.next() {
                 None => JourneyEdition::Starter,
                 Some(flag) if flag == "--finished" && args.next().is_none() => {
                     JourneyEdition::Finished
                 }
-                _ => return Err("journey accepts <1..7> followed by optional --finished".into()),
+                _ => {
+                    return Err(
+                        "journey accepts <1..7 | 1a..7b> followed by optional --finished".into(),
+                    );
+                }
             };
-            let project = build_journey(id, edition)?;
+            let project = build_journey_key(key, edition)?;
             nada_core::new_project_from_text(&dir, &project.to_text()?)?;
             println!(
-                "Reis {} · {} · {}",
-                id.number(),
-                id.name_nl(),
-                dir.display()
+                "{}",
+                serde_json::json!({"journey_key": key, "edition": edition, "project_dir": dir})
             );
             return Ok(());
         }
@@ -1630,6 +1631,26 @@ mod tests {
     #[test]
     fn journey_creates_the_requested_edition_and_preserves_existing_work() {
         use nada_core::journey::{JourneyEdition, JourneyId, build_journey};
+        let depth_dir = TestDir::new("depth-journey");
+        run_in_project(&depth_dir, "journey", &["5b"]).unwrap();
+        assert_eq!(
+            nada_core::load(&depth_dir.0)
+                .unwrap()
+                .journey_key
+                .unwrap()
+                .slug(),
+            "5b"
+        );
+        let light = TestDir::new("geschilderde-reis");
+        run_in_project(&light, "journey", &["6b", "--finished"]).unwrap();
+        let painted = nada_core::load(&light.0).unwrap();
+        let stroke = &painted.sounds["lichtstreek"];
+        assert_eq!(stroke.model.as_deref(), Some("paint"));
+        assert!(light.0.join(&stroke.file).is_file());
+        let assets = nada_core::Assets::load(&painted, &light.0).unwrap();
+        let frames = assets.sound_frames("lichtstreek").unwrap();
+        assert_eq!(frames.len(), 90_000);
+        assert!(frames.iter().flatten().any(|v| v.abs() > 0.1));
         let dir = TestDir::new("journey");
         for bad in [
             &["0"][..],

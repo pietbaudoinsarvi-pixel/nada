@@ -328,6 +328,9 @@ impl Studio {
                 Ok(project) => {
                     let preview_beat = gesture_preview_beat(&project, release, style);
                     self.kweek_audition_from(project.clone(), preview_beat);
+                    if self.kweek.rhythm_selected() {
+                        self.tutorial_action(crate::StepGoal::HoldRelease);
+                    }
                     self.stage_kweek_from(
                         source,
                         vec![Offspring {

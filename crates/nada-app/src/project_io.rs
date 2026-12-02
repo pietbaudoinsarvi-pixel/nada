@@ -210,7 +210,7 @@ pub enum LaunchMode {
     New,
     Chimera,
     Showcase,
-    Journey(nada_core::journey::JourneyId),
+    Journey(nada_core::journey::JourneyKey),
     Paint,
     Void,
     StoryGuide,
@@ -314,8 +314,10 @@ pub enum EarCandidate {
 
 pub enum Command {
     Open(PathBuf),
+    ResumeJourney(crate::preferences::TutorialCheckpoint),
     Close,
     NewStory(Box<Project>, LaunchMode, Option<Arc<[u8]>>),
+    NewVoiceJourney(Box<Project>, PathBuf),
     NewKweek(Box<Project>),
     NewLibrary(Box<nada_core::library::PreparedImport>, LaunchMode),
     Example,
@@ -328,7 +330,12 @@ pub enum Command {
     SaveRemainder(u64, Arc<Document>, Vec<Frame>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
-    ListenChange(Option<String>, f64, u64, Option<u64>),
+    ListenChange(
+        Option<String>,
+        f64,
+        u64,
+        Option<nada_core::live::ListenReceipt>,
+    ),
     /// Move a staged take into sounds/ and add it to the project as one step.
     Keep(Staged),
     /// Copy WAV files into the project, optionally as clips on a track from a beat.
@@ -358,6 +365,7 @@ pub enum Command {
         u64,
     ),
     SavePreferences(crate::preferences::Preferences),
+    SaveJourneyStrike(PathBuf, Arc<[Frame]>),
 }
 
 pub struct Capture {
@@ -375,6 +383,7 @@ pub enum Event {
     EarPrepared(u64, Result<Box<Project>, String>),
     EarInstalled(u64, Result<(), String>),
     Loaded(Arc<Document>, bool, LaunchMode),
+    JourneyResumeUnavailable(nada_core::journey::JourneyKey),
     Status(String),
     Failed(String),
     Barrier(u64, Result<(), String>),
@@ -383,6 +392,7 @@ pub enum Event {
     VoiceSaved(VoiceTarget, PathBuf, String, Option<VoicePhrase>),
     VoiceProposed(Box<nada_agent::PendingChange>, String, f64, u64),
     Preferences(crate::preferences::Preferences),
+    JourneyStrike(Result<crate::preferences::FirstStrikeRecord, String>),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
     RemainderFailed(u64, String),
@@ -402,8 +412,11 @@ pub struct Staged {
     pub frames: Arc<[Frame]>,
 }
 
-pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Receiver<Event>) {
-    let (send, recv) = mpsc::channel();
+pub fn spawn(
+    ctx: Context,
+    audio: Sender<AudioCommand>,
+    recv: Receiver<Command>,
+) -> Receiver<Event> {
     let (events, replies) = mpsc::channel();
     thread::spawn(move || {
         let emit = |event| {
@@ -439,7 +452,7 @@ pub fn spawn(ctx: Context, audio: Sender<AudioCommand>) -> (Sender<Command>, Rec
             }
         }
     });
-    (send, replies)
+    replies
 }
 
 pub(super) struct Worker {
@@ -628,6 +641,20 @@ impl Worker {
     pub(super) fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
         match command {
             Command::Open(path) => self.open(path, LaunchMode::Normal, emit),
+            Command::ResumeJourney(cp) => {
+                let candidate = cp.project_dir.canonicalize().ok().and_then(|dir| {
+                    let text = read(&dir).ok()?;
+                    let project = Project::parse(&text).ok()?;
+                    crate::tutorial::checkpoint_index(&cp, &project)?;
+                    Some((dir, text))
+                });
+                if let Some((dir, text)) = candidate {
+                    self.publish(dir, text, true, LaunchMode::Normal, emit)
+                } else {
+                    emit(Event::JourneyResumeUnavailable(cp.journey_key));
+                    Ok(())
+                }
+            }
             Command::Close => {
                 if self.current.take().is_some() {
                     let engine =
@@ -642,12 +669,36 @@ impl Worker {
             }
             Command::NewStory(project, mode, voice) => {
                 let name = match mode {
-                    LaunchMode::Journey(id) => format!("Reis {} · {}", id.number(), id.name_nl()),
+                    LaunchMode::Journey(key) => format!(
+                        "Reis {} · {}",
+                        key.slug().to_uppercase(),
+                        key.bead.name_nl()
+                    ),
                     _ => "Obsidian".into(),
                 };
                 let path = unique_studio_folder(&self.project_root, &name)?;
                 new_story(&path, &project, voice.as_deref())?;
                 self.open(path, mode, emit)
+            }
+            Command::NewVoiceJourney(mut project, source) => {
+                let key = nada_core::journey::JourneyKey::new(
+                    nada_core::journey::JourneyId::Stem,
+                    nada_core::journey::JourneyLevel::Diepte,
+                );
+                let path = unique_studio_folder(&self.project_root, "Reis 5B · Stem")?;
+                fs::create_dir(&path).map_err(io_error)?;
+                let saved = carry_voice_into_journey(&source, &path, &mut project)
+                    .and_then(|missing| new_story(&path, &project, None).map(|()| missing));
+                let missing = saved.inspect_err(|_| {
+                    let _ = fs::remove_dir_all(&path);
+                })?;
+                self.open(path, LaunchMode::Journey(key), emit)?;
+                if missing {
+                    emit(Event::Status(
+                        "Je stemopname ontbreekt. Je hoort de voorbeeldstem.".into(),
+                    ));
+                }
+                Ok(())
             }
             Command::NewLibrary(prepared, mode) => {
                 let path = unique_studio_folder(
@@ -771,7 +822,7 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::ListenChange(draft, beat, generation, original_tag) => {
+            Command::ListenChange(draft, beat, generation, receipt) => {
                 let (doc, original) = self.current.as_ref().ok_or("Open a project first.")?;
                 let engine = match &draft {
                     Some(text) => Session::for_studio(&doc.dir, text)?.engine(None)?,
@@ -782,7 +833,7 @@ impl Worker {
                         engine: Box::new(engine),
                         beat,
                         generation,
-                        original_tag,
+                        receipt,
                     })
                     .map_err(|e| e.to_string())?;
                 self.previewed = draft.is_some();
@@ -937,6 +988,12 @@ impl Worker {
                 Ok(())
             }
             Command::SavePreferences(prefs) => prefs.save(),
+            Command::SaveJourneyStrike(folder, pcm) => {
+                emit(Event::JourneyStrike(crate::journey_sound::write_strike(
+                    &folder, &pcm,
+                )));
+                Ok(())
+            }
         }
     }
 
@@ -1359,6 +1416,79 @@ pub(super) fn new_story(dir: &Path, project: &Project, voice: Option<&[u8]>) -> 
     result
 }
 
+/// Carry a kept take into its own sounds folder. True means a recording went missing.
+fn carry_voice_into_journey(
+    source: &Path,
+    dest: &Path,
+    project: &mut Project,
+) -> Result<bool, String> {
+    let source_text = match fs::read_to_string(source.join(nada_core::PROJECT_FILE)) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(io_error(err)),
+    };
+    let original = Project::parse(&source_text)?;
+    if original.journey_key != Some(nada_core::journey::JourneyId::Stem.into()) {
+        return Ok(false);
+    }
+    let Some((name, track)) = nada_core::journey::journey_voice_track(&original)
+        .and_then(|name| original.tracks.get_key_value(name))
+    else {
+        return Ok(false);
+    };
+    let root = source.canonicalize().map_err(io_error)?;
+    let mut inputs = std::collections::BTreeMap::new();
+    for clip in &track.clips {
+        let Clip::Audio(clip) = clip else { continue };
+        if inputs.contains_key(&clip.sound) {
+            continue;
+        }
+        let sound = original
+            .sounds
+            .get(&clip.sound)
+            .ok_or("De stemopname mist haar geluidsbron.")?;
+        let input = root.join(&sound.file).canonicalize().and_then(|wav| {
+            if !wav.starts_with(&root) {
+                return Err(std::io::Error::other(
+                    "De stemopname ligt buiten je project.",
+                ));
+            }
+            fs::File::open(wav)
+        });
+        match input {
+            Ok(input) => {
+                inputs.insert(clip.sound.clone(), (sound.clone(), input));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    let mut track = track.clone();
+    let mut copied = std::collections::BTreeMap::new();
+    for clip in &mut track.clips {
+        let Clip::Audio(clip) = clip else { continue };
+        if let Some(new_name) = copied.get(&clip.sound) {
+            clip.sound.clone_from(new_name);
+            continue;
+        }
+        let (mut sound, mut input) = inputs.remove(&clip.sound).unwrap();
+        let new_name = crate::model::unique("eigen_stem", |name| project.sounds.contains_key(name));
+        let file = format!("sounds/{new_name}.wav");
+        fs::create_dir_all(dest.join("sounds")).map_err(io_error)?;
+        let mut output = fs::File::create_new(dest.join(&file)).map_err(io_error)?;
+        std::io::copy(&mut input, &mut output).map_err(io_error)?;
+        sound.file = file;
+        project.sounds.insert(new_name.clone(), sound);
+        copied.insert(clip.sound.clone(), new_name.clone());
+        clip.sound = new_name;
+    }
+    project.tracks.remove("voorbeeldstem");
+    project.order.retain(|n| n != "voorbeeldstem" && n != name);
+    project.order.push(name.clone());
+    project.tracks.insert(name.clone(), track);
+    project.validate().map(|()| false)
+}
+
 fn write_voice(dir: &Path, name: &str, take: &VoiceTake) -> Result<PathBuf, String> {
     create_voice_file(dir, name, |file| {
         write_wave(
@@ -1424,6 +1554,123 @@ fn write_wave(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_recording_opens_five_b_with_the_example_voice() {
+        use nada_core::journey::{
+            JourneyEdition, JourneyId, JourneyKey, JourneyLevel, build_journey, build_journey_key,
+        };
+        let root = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-moved-voice",
+        )
+        .unwrap();
+        let from = root.join("five-a");
+        let mut basis = build_journey(JourneyId::Stem, JourneyEdition::Starter).unwrap();
+        basis.sounds.insert("zin".into(), voice_sound("zin"));
+        basis.order.push("Stemopname".into());
+        basis.tracks.insert(
+            "Stemopname".into(),
+            nada_core::project::Track {
+                clips: vec![Clip::Audio(nada_core::project::AudioClip {
+                    sound: "zin".into(),
+                    length_beats: 1.,
+                    ..Default::default()
+                })],
+                ..Default::default()
+            },
+        );
+        let source = basis.to_text().unwrap();
+        nada_core::new_project_from_text(&from, &source).unwrap();
+        let (audio, _playback) = mpsc::channel();
+        let (send, events) = mpsc::channel();
+        let mut worker = Worker::with_project_root(audio, root.clone());
+        let key = JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte);
+        let depth = build_journey_key(key, JourneyEdition::Starter).unwrap();
+        worker
+            .run(
+                Command::NewVoiceJourney(Box::new(depth.clone()), from.clone()),
+                &|event| send.send(event).unwrap(),
+            )
+            .unwrap();
+        let Event::Loaded(doc, true, LaunchMode::Journey(opened_key)) = events.try_recv().unwrap()
+        else {
+            panic!("5B did not open")
+        };
+        assert_eq!(opened_key, key);
+        assert_eq!(doc.project, depth);
+        assert!(doc.project.tracks.contains_key("voorbeeldstem"));
+        assert!(
+            matches!(events.try_recv(), Ok(Event::Status(message)) if message.contains("voorbeeldstem"))
+        );
+        assert_eq!(read(&from).unwrap(), source);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorded_or_example_voice_reaches_depth_even_after_removing_the_basis_folder() {
+        use nada_core::journey::{
+            JourneyEdition, JourneyId, JourneyKey, JourneyLevel, build_journey, build_journey_key,
+        };
+        let key = JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte);
+        let root = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-voice-journey",
+        )
+        .unwrap();
+        for recorded in [false, true] {
+            let from = root.join(format!("five-a-{recorded}"));
+            let into = root.join(format!("five-b-{recorded}"));
+            let mut basis = build_journey(JourneyId::Stem, JourneyEdition::Starter).unwrap();
+            let mut depth = build_journey_key(key, JourneyEdition::Starter).unwrap();
+            let track_name = if recorded {
+                "Stemopname"
+            } else {
+                "voorbeeldstem"
+            };
+            let track = if recorded {
+                basis.sounds.insert("zin".into(), voice_sound("zin"));
+                nada_core::project::Track {
+                    clips: vec![Clip::Audio(nada_core::project::AudioClip {
+                        sound: "zin".into(),
+                        length_beats: 1.,
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }
+            } else {
+                let mut voice = depth.tracks[track_name].clone();
+                voice.gain_db = -12.5;
+                voice
+            };
+            basis.order.push(track_name.into());
+            basis.tracks.insert(track_name.into(), track.clone());
+            nada_core::new_project_from_text(&from, &basis.to_text().unwrap()).unwrap();
+            if recorded {
+                fs::create_dir_all(from.join("sounds")).unwrap();
+                let file = fs::File::create(from.join(&basis.sounds["zin"].file)).unwrap();
+                write_wave(file, 48_000, 1, [[0.25f32, 0.25]; 128].into_iter()).unwrap();
+            }
+            fs::create_dir_all(&into).unwrap();
+            carry_voice_into_journey(&from, &into, &mut depth).unwrap();
+            fs::remove_dir_all(&from).unwrap();
+            new_story(&into, &depth, None).unwrap();
+            let opened = nada_core::Session::open(&into).unwrap();
+            let transferred = &opened.project.tracks[track_name];
+            if recorded {
+                let Clip::Audio(clip) = &transferred.clips[0] else {
+                    panic!("missing local recording")
+                };
+                assert_eq!(
+                    opened.assets().sound_frames(&clip.sound).unwrap().len(),
+                    128
+                );
+            } else {
+                assert_eq!(transferred, &track);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn glass_and_anchored_ear_match_source_dsp() {

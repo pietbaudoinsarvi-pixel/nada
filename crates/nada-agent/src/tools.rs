@@ -400,6 +400,7 @@ fn execute(
         "make_sound" => {
             let MakeSound { options, request } = parse(input)?;
             let request: SoundRequest = parse(&Value::Object(request))?;
+            draft.check_agent_sound_sources(&request.sources)?;
             let results = draft.make_sound(request, options, generate)?;
             let names = results
                 .iter()

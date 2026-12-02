@@ -206,7 +206,19 @@ pub fn new_project_from_text(dir: &Path, text: &str) -> Result<(), String> {
     if h.current.is_some() || !h.idx.revisions.is_empty() {
         return Err(format!("{} already contains a Nada project", dir.display()));
     }
-    validate(dir, text)?;
+    let session = Session::for_studio(dir, text)?;
+    for sound in session
+        .project
+        .sounds
+        .values()
+        .filter(|sound| crate::journey::is_lichtstreek(sound))
+    {
+        let path = dir.join(&sound.file);
+        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            crate::library::write_wav_fresh(&path, &crate::journey::lichtstreek())
+                .map_err(|error| error.to_string())?;
+        }
+    }
     append(&h.store, &mut h.idx, text)?;
     h.apply(text)
 }

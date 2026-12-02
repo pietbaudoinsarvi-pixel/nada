@@ -474,7 +474,7 @@ fn track_notes(track: &Track) -> Result<Vec<TunedNote>, String> {
     Ok(notes)
 }
 
-fn scale(key: &str) -> (i32, [i32; 7]) {
+pub(crate) fn scale(key: &str) -> (i32, [i32; 7]) {
     let tonic = crate::songkits::key_root_semitone(key).unwrap_or(0);
     let key = key.to_ascii_lowercase();
     let intervals = if key.contains("dorian") {

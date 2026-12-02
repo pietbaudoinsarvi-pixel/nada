@@ -372,7 +372,6 @@ impl Studio {
                 self.close_sound_lab();
             } else {
                 self.open_sound_lab(doc, crate::sound_lab::LabTarget::Track(name.to_owned()));
-                self.tutorial_action(StepGoal::Klanklab);
             }
             self.studio_sound_lab = !self.studio_sound_lab;
         }
@@ -451,6 +450,60 @@ impl Studio {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.;
                         if let Some(track) = channel.track(&doc.project) {
+                            if track
+                                .instrument
+                                .as_ref()
+                                .is_some_and(|d| d.kind == "kantelglas")
+                                && matches!(
+                                    self.tutorial_goal(),
+                                    Some(
+                                        StepGoal::StarGlide
+                                            | StepGoal::StarMirror
+                                            | StepGoal::StarRing
+                                    )
+                                )
+                            {
+                                card(ui, 418., |ui| {
+                                    ui.label(strong("Kantelglas · Sterrenkaart", 16.));
+                                    if let Some(crate::e8_constellation::Choice::Root(to)) = self
+                                        .constellation(
+                                            ui,
+                                            Id::unique("journey_glass"),
+                                            Some(self.tutorial_star_root()),
+                                            192.,
+                                            false,
+                                        )
+                                    {
+                                        let mut project = doc.project.clone();
+                                        if let Some(d) = channel
+                                            .track_mut(&mut project)
+                                            .and_then(|t| t.instrument.as_mut())
+                                        {
+                                            write_visual_param(d, "root", f64::from(to.get()));
+                                            write_visual_param(
+                                                d,
+                                                "target_root",
+                                                f64::from(to.get()),
+                                            );
+                                            write_visual_param(d, "morph", 0.);
+                                        }
+                                        if project != doc.project {
+                                            self.edit(doc, project);
+                                        }
+                                    }
+                                });
+                            }
+                            if track
+                                .instrument
+                                .as_ref()
+                                .is_some_and(|d| d.kind == "kielwater")
+                                && self.tutorial_goal() == Some(StepGoal::FirstStrike)
+                            {
+                                card(ui, 208., |ui| {
+                                    ui.label(strong("Kielwater", 17.));
+                                    self.journey_vessel(ui);
+                                });
+                            }
                             self.instrument(ui, doc, &channel, track.instrument.as_ref());
                         } else {
                             card(ui, 112., |ui| {
@@ -1036,9 +1089,6 @@ Click to audition · Drop a sound to replace"
                             let next = &mut channel.fx_mut(&mut project)[i];
                             write_visual_param(next, "root", f64::from(root.get()));
                             write_visual_param(next, "morph", 0.);
-                            if project != doc.project {
-                                self.tutorial_action(StepGoal::E8);
-                            }
                             self.edit(doc, project);
                         }
                         Some(Choice::Rhythm(root)) => {
@@ -1546,8 +1596,8 @@ Inner tint · Stereo spread",
                     _ => {}
                 }
                 let key = ui.keycap(pretty(s.name));
-                if s.name == "prism" {
-                    spotlight(ui, SpotlightTarget::Prisma, key.rect);
+                if s.name == "memory" {
+                    spotlight(ui, SpotlightTarget::MemoryFx, key.rect);
                 }
                 if key.hovered()
                     && self.info_view
@@ -1561,9 +1611,7 @@ Inner tint · Stereo spread",
                     let name = unique(s.name, |name| {
                         effects.iter().any(|fx| fx.name.as_deref() == Some(name))
                     });
-                    if s.name == "prism" {
-                        self.tutorial_action(StepGoal::Prisma);
-                    }
+
                     effects.push(Device {
                         name: Some(name),
                         kind: s.name.into(),
@@ -1729,7 +1777,7 @@ Inner tint · Stereo spread",
         let (rect, _) = ui.allocate_exact_size(vec2(70., 62.), Sense::hover());
         match (knob.kind, p.name) {
             ("scanned", "tension") => spotlight(ui, SpotlightTarget::Scanned, rect),
-            ("prism", "sieve") => spotlight(ui, SpotlightTarget::Prisma, rect),
+            ("prism", "smear") => spotlight(ui, SpotlightTarget::Prisma, rect),
             _ => {}
         }
         {
@@ -1790,7 +1838,7 @@ Inner tint · Stereo spread",
                         if let Some(info) = this.hover_info.as_mut() {
                             info.tip = Some(format!(
                                 "{} = {}. {}",
-                                knob.path,
+                                title_text,
                                 display_value(p, value),
                                 p.description
                             ));
@@ -1882,14 +1930,7 @@ Inner tint · Stereo spread",
                         if ui.input(|i| i.modifiers.shift) {
                             delta_at_cursor(
                                 ui,
-                                format!(
-                                    "{:+.2} {}",
-                                    next - drag.original,
-                                    match p.unit {
-                                        "fraction" | "ratio" | "balance" => "",
-                                        u => u,
-                                    }
-                                ),
+                                with_display_unit(p, &format!("{:+.2}", next - drag.original)),
                             );
                         }
                         if next != previous {
@@ -1946,12 +1987,12 @@ Inner tint · Stereo spread",
                     knob_menu(r, p, help, &mut select_lane, &mut updated);
                     let shown_value = display_value(p, shown);
                     if let Some(text) = text_field(ui, id.with("value"), &shown_value, 62., "") {
-                        let value = text.split_whitespace().next().unwrap_or("").parse::<f64>();
-                        match value {
+                        match parse_display_value(p, &text) {
                             Ok(value) if p.accepts(value) => updated = Some(value),
                             _ => self.error(format!(
-                                "{title_text} loopt van {} tot {} {}.",
-                                p.min, p.max, p.unit
+                                "{title_text} loopt van {} tot {}.",
+                                with_display_unit(p, &p.min.to_string()),
+                                with_display_unit(p, &p.max.to_string())
                             )),
                         }
                     }
@@ -1966,14 +2007,6 @@ Inner tint · Stereo spread",
         {
             let mut project = doc.project.clone();
             knob.write(&mut project, next);
-            if project != doc.project {
-                match knob.kind {
-                    "e8" => self.tutorial_action(StepGoal::E8),
-                    "prism" => self.tutorial_action(StepGoal::Prisma),
-                    "scanned" => self.tutorial_action(StepGoal::Scanned),
-                    _ => {}
-                }
-            }
             self.edit(doc, project);
         }
     }
@@ -2255,6 +2288,17 @@ fn card(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) -> Response {
 }
 
 pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
+    use nada_core::bowl_latent::SacredTuning;
+    let tuning = match choice {
+        "eigen_toon" => Some(SacredTuning::EigenToon),
+        "nada_yoga" => Some(SacredTuning::NadaYoga),
+        "kosmisch_octaaf" => Some(SacredTuning::KosmischOctaaf),
+        "klankschaal_cb" => Some(SacredTuning::KlankschaalCB),
+        _ => None,
+    };
+    if let Some(tuning) = tuning {
+        return tuning.label().into();
+    }
     if kind == "bansuri"
         && let Some((_, label)) = crate::display_nl::FLUITTYPES
             .iter()
@@ -2375,19 +2419,54 @@ fn display_value(param: &Param, value: f64) -> String {
     } else {
         value.as_str()
     };
+    with_display_unit(param, value)
+}
+
+fn display_suffix(param: &Param) -> &str {
     match param.unit {
-        "fraction" | "ratio" | "balance" | "voices" | "group" | "bands" | "root ID" | "warp"
-        | "tone" | "Q" | "" => value.into(),
-        "semitones" => format!("{value} st"),
-        "octaves" => format!("{value} oct"),
-        "beats" => format!("{value} tel"),
-        _ => format!("{value} {}", param.unit),
+        "fraction" | "ratio" | "balance" | "voices" | "group" | "bands" | "root" | "root ID"
+        | "position" | "warp" | "tone" | "Q" => "",
+        "semitones" => "st",
+        "octaves" => "oct",
+        "beats" => "tel",
+        "degrees" => "°",
+        unit => unit,
     }
+}
+
+fn with_display_unit(param: &Param, value: &str) -> String {
+    match display_suffix(param) {
+        "" => value.into(),
+        "°" => format!("{value}°"),
+        suffix => format!("{value} {suffix}"),
+    }
+}
+
+fn parse_display_value(param: &Param, text: &str) -> Result<f64, std::num::ParseFloatError> {
+    let text = text.trim();
+    text.strip_suffix(display_suffix(param))
+        .unwrap_or(text)
+        .trim_end()
+        .parse()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kantelglas_tilt_displays_and_accepts_degrees() {
+        let glass = nada_core::devices::spec("kantelglas").unwrap();
+        let param = |name| glass.params.iter().find(|p| p.name == name).unwrap();
+        let tilt = param("tilt_deg");
+        assert_eq!(display_value(tilt, 18.), "18°");
+        assert_eq!(parse_display_value(tilt, "18°"), Ok(18.));
+        assert_eq!(parse_display_value(tilt, "18"), Ok(18.));
+        assert_eq!(display_value(param("root"), 23.), "23");
+        assert_eq!(display_value(param("side"), 1.), "1");
+        assert_eq!(knob_label_nl(glass.name, "root"), "E8-ster");
+        assert_eq!(knob_choice(glass.name, "nada_yoga"), "Reine klank");
+    }
 
     fn eq() -> Device {
         Device {

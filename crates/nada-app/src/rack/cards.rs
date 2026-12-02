@@ -120,6 +120,7 @@ impl Studio {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(170., 150.), Sense::click_and_drag());
             let field = rect.shrink(21.);
+            crate::spotlight(ui,crate::SpotlightTarget::MorphPad,field);
             let at = |pointer: Pos2| {
                 let x = ((pointer.x - field.left()) / field.width()).clamp(0., 1.);
                 let y = ((pointer.y - field.top()) / field.height()).clamp(0., 1.);

@@ -1,4 +1,6 @@
 //! Guided listening in the real studio. Only actions newer than the step's entry count.
+mod evidence;
+mod router;
 use crate::{
     AudioCommand, Command, Document, LaunchMode, MainMode, Studio,
     audition::AuditionOwner,
@@ -8,12 +10,12 @@ use eframe::egui::{
     self, Align2, Context, FontId, Id, LayerId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
+use evidence::scroll_id;
 use nada_core::{
     Engine, Project, SAMPLE_RATE,
-    journey::{JourneyEdition, JourneyId, build_journey},
+    journey::{JourneyEdition, JourneyId, JourneyKey, JourneyLevel, build_journey_key},
 };
 use std::{
-    collections::VecDeque,
     path::Path,
     sync::{
         Arc,
@@ -42,7 +44,7 @@ pub(super) enum SpotlightTarget {
     AddEffect,
     AgentNada,
     Vormgever,
-    Momenten,
+
     Luisterstilte,
     AiMaster,
     ProjectExport,
@@ -55,393 +57,813 @@ pub(super) enum SpotlightTarget {
     Scanned,
     Prisma,
     Voice,
+    Strike,
+    DroneMute,
+    Library,
+    LensEar,
+    LiveKeys,
+    NoteBody,
+    NoteTail,
+    Hold,
+    OrbitRatio,
+    OrbitChoice,
+    MemoryFx,
+    RequestProof,
+    PianoKeys,
+    ListenMode,
+    MorphPad,
+    FieldLink,
+    FieldNode,
+    ProofChoice,
+    StarMirror,
+    StarRing,
+    PaintCanvas,
+    MomentA,
+    MomentB,
+    CloseModal,
+    TrackStrip,
+    Clip,
+    ProofBefore,
+    ProofAfter,
+    Info,
+    Paint,
+    OrbitPlay,
+
+    LibraryApply,
+
+    ProofKeep,
+    Forest,
+    Unison,
+    Fall,
+
+    KeyCapture,
+    FieldMoveMode,
+    NewCanvas,
+    LibraryTab,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum StepGoal {
     Play,
-    Mixer,
-    MixerEdit,
-    Klankbalans,
     ReineKlank,
     LevendSpel,
     Ornament,
-    Tijdskristal,
-    Klanklab,
     Richting,
     Kamerband,
     KlankveldLink,
     Prisma,
-    Scanned,
-    E8,
     Vormgever,
-    Moment,
+
     Shesha,
     Finish,
     Agent,
     Voice,
-    KweekRitme,
     Stillness,
     Ademritme,
     Reflection,
+    FirstStrike,
+    BassQuieter,
+    DroneReturn,
+    LibrarySound,
+    LensHear,
+    BalanceChoice,
+    ThreeNotes,
+    BendNote,
+    LongNote,
+    HoldRelease,
+    RemoveBeat,
+    Orbit34,
+    Orbit345,
+    ShiftBeat,
+    ListenReturn,
+    ChoirMorph,
+    FieldMove,
+    MouthRelease,
+    VoiceMemory,
+    ProofChoice,
+    StarGlide,
+    StarMirror,
+    StarRing,
+    PaintStroke,
+    RootArrival,
+    MomentCapture,
+    MomentRecall,
+    ReleaseC,
+    FirstEcho,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EvidenceKind {
+    Heard,
+    Edited,
+    Saved,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    Pad,
+    Mixer,
+    Timeline,
+    Studio,
+    Notes,
+    Rhythm,
+    Orbit,
+    Rack,
+    Field,
+    Paint,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct JourneyStep {
+pub(super) struct StepSpec {
+    pub step_id: &'static str,
     pub instruction_nl: &'static str,
     pub where_it_goes_nl: &'static str,
     pub hint_nl: &'static str,
     pub gold_confirm_nl: &'static str,
     pub target: SpotlightTarget,
     pub check: StepGoal,
+    evidence: EvidenceKind,
+    route: Route,
+    track: &'static str,
 }
 
 macro_rules! step {
-    ($action:literal, $where:literal, $hint:literal, $confirm:literal, $target:ident, $check:ident) => {
-        JourneyStep {
+    ($id:literal,$goal:ident,$target:ident,$kind:ident,$route:ident,$track:literal,$action:literal,$where:literal,$hint:literal,$confirm:literal) => {
+        StepSpec {
+            step_id: $id,
+            check: StepGoal::$goal,
+            target: SpotlightTarget::$target,
+            evidence: EvidenceKind::$kind,
+            route: Route::$route,
+            track: $track,
             instruction_nl: $action,
             where_it_goes_nl: $where,
             hint_nl: $hint,
             gold_confirm_nl: $confirm,
-            target: SpotlightTarget::$target,
-            check: StepGoal::$check,
         }
     };
 }
-
-const AARDE: &[JourneyStep] = &[
+const AARDE: &[StepSpec] = &[
     step!(
-        "Druk op Stuk en luister waar de hartslag onder de bas landt.",
-        "De lage C draagt straks je hele mix.",
-        "Spatie start het stuk ook.",
-        "De hartslag klinkt onder de lage C.",
-        Play,
-        Play
+        "first-strike",
+        FirstStrike,
+        Strike,
+        Heard,
+        Pad,
+        "",
+        "Sla één keer op de bronzen klankschaal.",
+        "Onthoud hoe dit klonk.",
+        "Raak Kielwater aan. De schaal klinkt op C.",
+        "Je eerste slag klinkt uit."
     ),
     step!(
-        "Open de Mixer en volg de adem van de bas.",
-        "Elke strook hoort bij één stem in je stuk.",
-        "De meters bewegen mee met de klank.",
-        "De bas heeft zijn eigen strook.",
-        Mixer,
-        Mixer
-    ),
-    step!(
-        "Schuif de bas zachter tot de hartslag erdoorheen komt.",
-        "De verhouding reist mee naar je eindmix.",
-        "Sleep de volumeschuif bij Warme bas.",
-        "Je nieuwe balans klinkt in het stuk.",
+        "bass-balance",
+        BassQuieter,
         MixerFader,
-        MixerEdit
+        Edited,
+        Mixer,
+        "warme_bas",
+        "Schuif Warme bas minstens 3 dB zachter tot de hartslag spreekt.",
+        "Op deze C landen aan het eind zeven stemmen.",
+        "Open Mixer en trek de schuif bij Warme bas omlaag.",
+        "De hartslag krijgt ruimte onder de bas."
     ),
     step!(
-        "Open Klankbalans en luister naar het gewicht van de lage tonen.",
-        "Je hoort waar de bas ruimte vraagt.",
-        "Luister één ronde voordat je verder schuift.",
-        "De lage tonen hebben een hoorbaar gewicht.",
+        "drone-return",
+        DroneReturn,
+        DroneMute,
+        Edited,
+        Timeline,
+        "grondtoon",
+        "Zet Grondtoon even uit en weer aan.",
+        "Deze balans neem je mee naar alle volgende reizen.",
+        "Tik twee keer op de demper van Grondtoon. Luister tussendoor naar de bas.",
+        "De bas draagt de grondtoon weer samen met de snaar."
+    ),
+];
+const AARDE_D: &[StepSpec] = &[
+    step!(
+        "own-sound",
+        LibrarySound,
+        Library,
+        Edited,
+        Studio,
+        "warme_bas",
+        "Proef een diepe klank in Bibliotheek en zet haar op je spoor.",
+        "Elke eigen klank blijft bewerkbaar in je stuk.",
+        "Sleep je gekozen klank naar de bas.",
+        "Je eigen klank rust onder de hartslag."
+    ),
+    step!(
+        "lens-hear",
+        LensHear,
+        LensEar,
+        Heard,
+        Rack,
+        "warme_bas",
+        "Open Info op de bas en druk op Hoor het verschil.",
+        "Zo hoor je bij elke knop meteen het echte oorzaak-gevolg.",
+        "Wijs een regelaar op de bas aan en raak het oor in Info aan.",
+        "Je hoorde de bas aan twee kanten van de regelaar."
+    ),
+    step!(
+        "balance-choice",
+        BalanceChoice,
         Klankbalans,
-        Klankbalans
+        Saved,
+        Mixer,
+        "",
+        "Geef het laag ruimte met Klankbalans. Bewaar of verwerp je voorstel.",
+        "Deze ruimte onderin houdt straks volle mixen open.",
+        "Vergelijk beide versies en kies welke je wilt houden.",
+        "Jij hebt de balans gekozen."
     ),
 ];
-
-const WATER: &[JourneyStep] = &[
+const WATER: &[StepSpec] = &[
     step!(
-        "Speel de fluitzin en luister hoe ze rond dezelfde toon cirkelt.",
-        "De fluit tekent de boog boven het water.",
-        "Spatie laat de eerste adem klinken.",
-        "De bamboefluit cirkelt rond haar rusttoon.",
-        Play,
-        Play
-    ),
-    step!(
-        "Kies Reine klank en luister waar de fluit samenvalt met de snaar.",
-        "De toonhoogte verandert in de noten van de frase.",
-        "Kies de fluitfrase in Noten. Zet Reine klank uit en weer aan voor de vergelijking.",
-        "Fluit en snaar vinden dezelfde resonantie.",
+        "pure-third",
         ReineKlank,
-        ReineKlank
+        ReineKlank,
+        Heard,
+        Notes,
+        "bamboefluit",
+        "Speel de lange F boven D. Zet Reine klank uit en weer aan.",
+        "Zo stemmen alle instrumenten in Nada op één grondtoon.",
+        "Start de fluitzin. Hoor bij de reine kleine terts het trillen vertragen.",
+        "Fluit en snaar vinden dezelfde resonantie."
     ),
     step!(
-        "Geef de frase Levend spel en hoor de aanzetten ademen.",
-        "De kleine verschuivingen gaan met de fluitlijn mee.",
-        "Volg de afstand tussen twee opeenvolgende noten.",
-        "De aanzetten ademen ieder op hun eigen tijd.",
+        "living-phrase",
         LevendSpel,
-        LevendSpel
+        LevendSpel,
+        Edited,
+        Notes,
+        "bamboefluit",
+        "Geef de fluitfrase Levend spel zodat de inzetten ademen.",
+        "De natuurlijke timing reist mee naar elke variatie.",
+        "Kies de eerste fluitfrase in Noten.",
+        "De aanzetten kregen elk hun eigen tijd."
     ),
     step!(
-        "Teken een brede boog en luister naar de laatste dalende adem.",
-        "De versiering blijft aan de gekozen noot hangen.",
-        "Probeer Brede boog of Op één adem omlaag.",
-        "De fluit buigt door haar slottoon.",
-        VormLijn,
-        Ornament
-    ),
-];
-
-const VUUR: &[JourneyStep] = &[
-    step!(
-        "Start het stuk en luister waar gitaar en trom elkaar raken.",
-        "Die gezamenlijke landing draagt je ritme.",
-        "Tel mee tot gitaar en slagwerk weer samenkomen.",
-        "Gitaar en trom landen samen.",
-        Play,
-        Play
-    ),
-    step!(
-        "Kies Ritme in Kweek en luister naar de gaten tussen slagen.",
-        "Je gekozen ritmelijn kan terug naar Studio.",
-        "Volg eerst de trom, daarna de rust.",
-        "De ritmevarianten laten verschillende gaten vallen.",
-        Ritme,
-        KweekRitme
-    ),
-    step!(
-        "Speel Tijdskristal in drie tegen vier tegen vijf en hoor de landing.",
-        "De stemmen vinden elkaar terug op de eerste slag.",
-        "Open Tijdskristal bij de noten van de ritmelijn.",
-        "De verschillende pulsaties ontmoeten elkaar weer.",
-        Tijdskristal,
-        Tijdskristal
-    ),
-    step!(
-        "Open Klanklab en hoor het hout achter de aanslag.",
-        "Hier krijgt je ritmelijn haar eigen klanklichaam.",
-        "Luister naar de staart van één tik.",
-        "Je hoort de aanslag van dichtbij.",
-        Klanklab,
-        Klanklab
+        "falling-note",
+        Ornament,
+        Fall,
+        Edited,
+        Notes,
+        "bamboefluit",
+        "Geef de slotnoot Op één adem omlaag in Adem & Versiering.",
+        "Elke versiering blijft verweven met de noot.",
+        "Kies de laatste fluitnoot en daarna de dalende versiering.",
+        "De fluit buigt door haar slottoon."
     ),
 ];
-
-const LUCHT: &[JourneyStep] = &[
+const WATER_D: &[StepSpec] = &[
     step!(
-        "Start de fluit en luister hoe dichtbij je linkeroor ze klinkt.",
-        "De fluit blijft je anker in de ruimte.",
-        "Met een koptelefoon hoor je de afstand het best.",
-        "De fluit ademt links dichtbij.",
-        Play,
-        Play
+        "three-notes",
+        ThreeNotes,
+        LiveKeys,
+        Saved,
+        Studio,
+        "bamboefluit",
+        "Speel met Levende toetsen drie eigen tonen terug aan de fluit.",
+        "Jouw eigen noten komen direct op het spoor.",
+        "Speel drie toetsen en bewaar je spel.",
+        "Je antwoord staat in de fluitlijn."
     ),
     step!(
-        "Zet de snaar achter je schouder en luister naar de afstand.",
-        "Deze plaats blijft aan het spoor verbonden.",
-        "Kies de snaar in Mixer, open Richting en kies Achter je schouder.",
-        "De snaar antwoordt van achter je schouder.",
+        "bend-note",
+        BendNote,
+        NoteBody,
+        Edited,
+        Notes,
+        "bamboefluit",
+        "Buig één gespeelde noot langs de ladder.",
+        "Je hand en het oor sturen nu samen de melodie.",
+        "Sleep een noot in Noten omhoog of omlaag.",
+        "De melodie heeft een nieuwe wending."
+    ),
+    step!(
+        "long-note",
+        LongNote,
+        NoteTail,
+        Edited,
+        Notes,
+        "bamboefluit",
+        "Verleng je laatste noot boven de snaar.",
+        "Deze lijn keert terug zodra je stemmen gaat mengen.",
+        "Pak de rechterrand van de laatste noot.",
+        "Je laatste toon vloeit langer uit."
+    ),
+];
+const VUUR: &[StepSpec] = &[
+    step!(
+        "downbeat",
+        Play,
+        Play,
+        Heard,
+        Studio,
+        "",
+        "Tik mee op de trom of speel het stuk vanaf tel één.",
+        "Die gezamenlijke landing draagt elke groove.",
+        "Spatie laat de trom en gitaar samen beginnen.",
+        "De eerste slag klinkt."
+    ),
+    step!(
+        "hold-release",
+        HoldRelease,
+        Hold,
+        Heard,
+        Rhythm,
+        "",
+        "Houd in Kweek bij Ritme één slag vast tot de landing.",
+        "Gekweekte ritmes kun je altijd terugleggen in Studio.",
+        "Houd het speelvlak ingedrukt en laat op je eigen tel los.",
+        "Je handen bepalen de landing."
+    ),
+    step!(
+        "leave-gap",
+        RemoveBeat,
+        NoteBody,
+        Edited,
+        Notes,
+        "kala",
+        "Haal één tussenslag weg zodat het ritme sterker trekt.",
+        "Wat je weglaat maakt de volgende slag zwaarder.",
+        "Kies een korte noot tussen twee accenten en druk op Delete.",
+        "Het gat trekt aan de volgende slag."
+    ),
+];
+const VUUR_D: &[StepSpec] = &[
+    step!(
+        "three-four",
+        Orbit34,
+        OrbitRatio,
+        Heard,
+        Orbit,
+        "",
+        "Open Tijdskristal en speel drie tegen vier.",
+        "Twee klokken die elkaar steeds weer op tel één vinden.",
+        "Kies drie tegen vier en raak Hoor het ritme aan.",
+        "De twee ritmes lopen in elkaar."
+    ),
+    step!(
+        "five-pulse",
+        Orbit345,
+        OrbitRatio,
+        Heard,
+        Orbit,
+        "",
+        "Voeg de vijfde puls toe en tel mee tot de gezamenlijke landing.",
+        "Zo bouw je vloeiende tegenritmes zonder star raster.",
+        "Speel drie tegen vier tegen vijf en laat één cyclus klinken.",
+        "De drie klokken vallen samen."
+    ),
+    step!(
+        "shift-beat",
+        ShiftBeat,
+        NoteBody,
+        Edited,
+        Notes,
+        "tijdskristal",
+        "Verschuif één slag zodat de spanning kantelt.",
+        "Dit patroon leeft nu in je ritmespoor.",
+        "Sleep één aanslag in Tijdskristal iets naar links of rechts.",
+        "De aanslag trekt aan zijn buren."
+    ),
+];
+const LUCHT: &[StepSpec] = &[
+    step!(
+        "behind-shoulder",
+        Richting,
         RichtingBehind,
-        Richting
+        Edited,
+        Mixer,
+        "vloeibare_snaar",
+        "Zet Vloeibare snaar in Richting achter je schouder.",
+        "Deze plaats blijft in 3D aan het spoor verbonden.",
+        "Raak de richtingsschijf van de snaar aan.",
+        "De snaar antwoordt van achter je schouder."
     ),
     step!(
-        "Kies Open plek in het bos en hoor de slottoon uitwaaieren.",
-        "Kamerband geeft het hele ensemble dezelfde ruimte.",
-        "Luister naar wat blijft hangen na de fluit.",
-        "De slottoon klinkt uit tussen de bomen.",
+        "forest-room",
         Kamerband,
-        Kamerband
+        Kamerband,
+        Heard,
+        Mixer,
+        "",
+        "Sluit Richting en kies bij Kamerband de open plek in het bos.",
+        "Alle stemmen delen nu één echte akoestische ruimte.",
+        "Laat één snaartoon doorklinken tussen de bomen.",
+        "De ruimte klinkt om het ensemble."
     ),
     step!(
-        "Verbind twee stemmen in Klankveld en luister hoe ze elkaar kleuren.",
-        "De verbinding blijft deel van je ensemble.",
-        "Trek een verbinding van de snaar naar het koor.",
-        "Twee stemmen kleuren elkaars klank.",
-        Klankveld,
-        KlankveldLink
+        "listen-mode",
+        ListenReturn,
+        ListenMode,
+        Edited,
+        Mixer,
+        "",
+        "Wissel tussen koptelefoon en speakers en schakel terug.",
+        "Zo klopt je ruimtebeeld op elk systeem.",
+        "Gebruik de luisterschakelaar naast Richting.",
+        "Je hebt de twee ruimtebeelden vergeleken."
     ),
 ];
-
-const STEM: &[JourneyStep] = &[
+const LUCHT_D: &[StepSpec] = &[
     step!(
-        "Speel de zanglijn en luister waar de melodie om adem vraagt.",
-        "Die ademplek wordt je ingang om mee te zingen.",
-        "Volg de bamboefluit met je eigen adem.",
-        "De zanglijn laat ruimte om in te vallen.",
-        Play,
-        Play
+        "choir-morph",
+        ChoirMorph,
+        MorphPad,
+        Edited,
+        Rack,
+        "tegenkoor",
+        "Beweeg het koor tussen de vier hoeken van Chimera.",
+        "Vier klanklichamen smelten traploos samen tot één stem.",
+        "Sleep door het klankvlak op het koorspoor.",
+        "De vier stemmen kregen een nieuwe verhouding."
     ),
     step!(
-        "Neem een stemzin op en luister naar de korrel in de aanzet.",
-        "Je stem of de voorbeeldstem wordt een bewerkbare lijn.",
-        "Zing één adem of gebruik de voorbeeldstem.",
-        "Je stemzin heeft een plek in de muziek.",
+        "cross-link",
+        KlankveldLink,
+        FieldLink,
+        Edited,
+        Field,
+        "",
+        "Trek in Klankveld een draad van de snaar naar het koor.",
+        "De ene stem kleurt nu live de klank van de andere.",
+        "Kies Verbind A → B en sleep van Vloeibare snaar naar Tegenkoor.",
+        "De snaar kleurt het koor."
+    ),
+    step!(
+        "move-voice",
+        FieldMove,
+        FieldNode,
+        Edited,
+        Field,
+        "",
+        "Verplaats één stem in het veld tot de balans kantelt.",
+        "Deze verweving reist mee in je eindmix.",
+        "Sleep de stem van je af of dichterbij.",
+        "De stem kreeg een eigen plaats."
+    ),
+];
+const STEM: &[StepSpec] = &[
+    step!(
+        "mouth-release",
+        MouthRelease,
+        Strike,
+        Heard,
+        Pad,
+        "",
+        "Strijk Mondzijde van oe naar aa. Laat los tot de lippen sluiten in m.",
+        "Elke loslating vormt een eigen medeklinker.",
+        "Houd de stem even vast voordat je loslaat.",
+        "De lippen sluiten om jouw klank."
+    ),
+    step!(
+        "voice-take",
         Voice,
-        Voice
+        Voice,
+        Saved,
+        Pad,
+        "",
+        "Neem één korte stemzin op of kies Gebruik voorbeeldstem.",
+        "Je stem blijft lokaal en vormt het hart van deze frase.",
+        "Zing één korte zin en stop de opname.",
+        "Je zin heeft een plek in de muziek."
     ),
     step!(
-        "Buig de zangzin en luister hoe de adem de pauze overbrugt.",
-        "De buiging reist met de melodie mee.",
-        "Probeer Houd de zin even in of Zing door de pauze heen.",
-        "De zanglijn draagt door de pauze.",
-        VormLijn,
-        Ornament
-    ),
-    step!(
-        "Vraag Agent Nada een proef en luister naar de tweede versie.",
-        "De proef laat je samen vergelijken.",
-        "Vraag om meer ademruimte aan het einde van de frase.",
-        "Je zangzin heeft een antwoord gekregen.",
-        AgentNada,
-        Agent
-    ),
-];
-
-const LICHT: &[JourneyStep] = &[
-    step!(
-        "Start het stuk en luister hoe de grondtoon pas later verschijnt.",
-        "De aangehouden snaar maakt plek voor de eerste lage A.",
-        "Druk op Stuk of gebruik Spatie.",
-        "De snaar laat je wachten op haar grondtoon.",
+        "hear-voice",
         Play,
-        Play
+        Play,
+        Heard,
+        Studio,
+        "",
+        "Speel je ruwe zin terug naast de begeleiding.",
+        "In de volgende reis onderzoek je wat je eraan wilt bewaren.",
+        "Raak Stuk aan om de stem terug te horen.",
+        "Je stem klinkt tussen de instrumenten."
+    ),
+];
+const STEM_D: &[StepSpec] = &[
+    step!(
+        "voice-memory",
+        VoiceMemory,
+        AddEffect,
+        Edited,
+        Rack,
+        "@voice",
+        "Voeg Herinnering toe of buig je zin met Stemvormen.",
+        "Het stuk luistert mee en echoot je eigen kleuring.",
+        "Open Effect toevoegen op je stemspoor.",
+        "Je zin krijgt een antwoord."
     ),
     step!(
-        "Verander de snaarspanning en luister naar het glanzende randje.",
-        "De klank verandert in het snaarspoor.",
-        "Open de Vloeibare snaar en beweeg één regelaar.",
-        "De snaar heeft een andere glans.",
-        Scanned,
-        Scanned
+        "smooth-proof",
+        Agent,
+        AgentNada,
+        Heard,
+        Studio,
+        "",
+        "Vraag Agent Nada om een gladdere PROEF en vergelijk Voor en Na.",
+        "Agent Nada doet altijd eerst een omkeerbaar voorstel.",
+        "Je opname blijft hier. Vraag een proef en luister naar beide versies.",
+        "Je hebt je eigen stem met de gladdere versie vergeleken."
     ),
     step!(
-        "Verplaats één ster en luister hoe de boventonen verschuiven.",
-        "De sterrenkaart verandert de kleur van je snaar.",
-        "Open de sterrenkaart bij het instrument.",
-        "De boventonen staan in een nieuwe verhouding.",
+        "voice-choice",
+        ProofChoice,
+        ProofChoice,
+        Saved,
+        Studio,
+        "",
+        "Kies welke versie je houdt met Behoud of Verwerp.",
+        "Jouw oor beslist wat overblijft.",
+        "Raak je keuze aan in de proefbalk.",
+        "Jouw keuze blijft in je stuk."
+    ),
+];
+const LICHT: &[StepSpec] = &[
+    step!(
+        "star-glide",
+        StarGlide,
         Sterrenkaart,
-        E8
+        Heard,
+        Rack,
+        "kantelglas",
+        "Sla Kantelglas aan en sleep naar een nabije ster.",
+        "Elke beweging verandert de hele resonantieruimte.",
+        "Laat de boventonen onder je vinger verschuiven.",
+        "Je slag klinkt op een nieuwe plek."
     ),
     step!(
-        "Voeg Klankprisma toe en luister welke toon door het licht breekt.",
-        "Het prisma kleurt het geselecteerde spoor.",
-        "Kies Klankprisma bij Effect toevoegen, of draai aan het bestaande prisma.",
-        "Het prisma laat andere boventonen door.",
+        "star-mirror",
+        StarMirror,
+        StarMirror,
+        Heard,
+        Rack,
+        "kantelglas",
+        "Spiegel de klank en wacht terwijl ze door het stille midden keert.",
+        "Elke klank heeft een exacte tegenpool.",
+        "De schaal slaat opnieuw aan zodra je spiegelt.",
+        "De andere kant klinkt."
+    ),
+    step!(
+        "star-ring",
+        StarRing,
+        StarRing,
+        Heard,
+        Rack,
+        "kantelglas",
+        "Volg de ring één stap en luister waar de klank landt.",
+        "Alle 240 sterren blijven onder je vingers bereikbaar.",
+        "Laat de uitklank van de nieuwe plek doorklinken.",
+        "Eén slag. 240 plekken om haar te laten klinken."
+    ),
+];
+const LICHT_D: &[StepSpec] = &[
+    step!(
+        "light-stroke",
+        PaintStroke,
+        PaintCanvas,
+        Edited,
+        Paint,
+        "",
+        "Teken in Paint één lichtstreek boven de zwevende snaar.",
+        "Je streek wordt direct hoorbaar licht in het spoor.",
+        "Begin laag en laat je streek langzaam stijgen.",
+        "Je lichtstreek heeft een eigen vorm."
+    ),
+    step!(
+        "prism-haze",
         Prisma,
-        Prisma
+        Prisma,
+        Edited,
+        Rack,
+        "vloeibare_snaar",
+        "Schuif Waas open in Klankprisma voor kristallen naglans.",
+        "Elke noot breekt nu in boventonen uiteen.",
+        "Volg de naglans achter de snaar.",
+        "De snaar glanst langer na."
     ),
     step!(
-        "Open Klanklab en luister hoe lang de houten tik blijft hangen.",
-        "Die korte tik geeft de snaar een voorrand.",
-        "Vergelijk de eerste tik met de nagalm.",
-        "Het hout tekent de aanzet van je snaar.",
-        Klanklab,
-        Klanklab
+        "late-root",
+        RootArrival,
+        Play,
+        Heard,
+        Studio,
+        "",
+        "Luister tot A op tel twaalf landt of zet haar zelf als slotanker.",
+        "Uitstel maakt de uiteindelijke landing groter.",
+        "Laat de zwevende snaar doorlopen tot de lage A antwoordt.",
+        "Na het wachten landt de grondtoon."
     ),
 ];
-
-const STILTE: &[JourneyStep] = &[
+const STILTE: &[StepSpec] = &[
     step!(
-        "Kies Samen naar één toon en hoor zeven stemmen op C landen.",
-        "Vormgever brengt de slotnoten naar huis.",
-        "Luister vanaf het begin van de laatste frase.",
-        "De stemmen vinden dezelfde C.",
+        "moment-a",
+        MomentCapture,
+        MomentA,
+        Saved,
+        Studio,
+        "",
+        "Speel één C en leg Moment A vast.",
+        "Moment A bewaart je hele stuk vóór de wending.",
+        "Raak A aan in de rij Momenten.",
+        "Moment A houdt je eerste versie vast."
+    ),
+    step!(
+        "one-tone",
         Vormgever,
-        Vormgever
+        Vormgever,
+        Saved,
+        Timeline,
+        "",
+        "Kies Samen naar één toon bij Vormgever. Vergelijk en bewaar de PROEF.",
+        "Alle zeven stemmen vinden nu dezelfde C.",
+        "Laat beide versies klinken voordat je kiest.",
+        "De zeven stemmen landen samen."
     ),
     step!(
-        "Wissel tussen Moment A en B en luister naar de langste staart.",
-        "Elk Moment bewaart een versie van dit stuk.",
-        "Leg beide versies vast voordat je terugschakelt.",
-        "De gekozen versie klinkt weer.",
-        Momenten,
-        Moment
-    ),
-    step!(
-        "Master of exporteer je stuk en luister naar de laatste uitklank.",
-        "Je eindmix kan nu de studio uit.",
-        "AI Master laat je beide versies vergelijken.",
-        "Je eindmix heeft zijn eigen uitklank.",
-        AiMaster,
-        Finish
-    ),
-    step!(
-        "Open Luisterstilte en druk B om de lengte van je adem te horen.",
-        "Je hoort het stuk zonder de mengtafel in beeld.",
-        "Tab brengt je naar Luisterstilte. B schakelt Ademritme.",
-        "Je ademritme draagt de stilte.",
-        Luisterstilte,
-        Ademritme
-    ),
-    step!(
-        "Druk R na de slottoon en luister naar wat achterblijft.",
-        "Shesha bewaart het klinkende restant.",
-        "Laat iets klinken voordat je het restant vangt.",
-        "Het restant van je laatste noot klinkt door.",
-        Luisterstilte,
-        Shesha
+        "moment-b",
+        MomentRecall,
+        MomentB,
+        Saved,
+        Studio,
+        "",
+        "Leg Moment B vast en schakel één keer tussen A en B.",
+        "Zo vergelijk je hele versies van je werk met één klik.",
+        "Leg de wending vast in B en roep A terug.",
+        "Je hebt beide versies gehoord."
     ),
 ];
-
+const STILTE_D: &[StepSpec] = &[
+    step!(
+        "release-c",
+        ReleaseC,
+        Strike,
+        Heard,
+        Pad,
+        "",
+        "Houd C3 op Na je hand vast en laat los. Hoor je de grondtoon nog?",
+        "Je oor vult zelf aan wat stilviel.",
+        "Laat de hoge harmonischen zonder hun grondtoon doorzingen.",
+        "De grondtoon is weg. Hoor je hem nog?"
+    ),
+    step!(
+        "catch-tail",
+        Shesha,
+        Luisterstilte,
+        Saved,
+        Pad,
+        "",
+        "Open Luisterstilte met Tab. Druk R om de uitklank te vangen.",
+        "Het klinkende restant wordt een zaadje in je project.",
+        "Vang het restant terwijl de schaal nog uitklinkt.",
+        "Je hebt de uitklank bewaard."
+    ),
+    step!(
+        "first-echo",
+        FirstEcho,
+        Strike,
+        Heard,
+        Pad,
+        "",
+        "Laat de laatste boventonen uitsterven.",
+        "",
+        "Luister naar wat er terugkomt.",
+        "Dit was je eerste slag."
+    ),
+];
 struct ListeningNotes {
     character: &'static str,
     tools: &'static str,
     lore: &'static str,
     question: &'static str,
-    steps: &'static [JourneyStep],
+    steps: &'static [StepSpec],
 }
-
-fn notes(id: JourneyId) -> &'static ListeningNotes {
-    const JOURNEYS: [ListeningNotes; 7] = [
+fn notes(key: impl Into<JourneyKey>) -> &'static ListeningNotes {
+    const JOURNEYS: [ListeningNotes; 14] = [
         ListeningNotes {
-            character: "diepe hartslag",
-            tools: "Mixer · Klankbalans",
-            lore: "Aarde hoort bij Muladhara, waar een lage toon je voeten weer voelbaar maakt.",
+            character: "Eerste slag & vaste grond",
+            tools: "Kielwater · Mixer",
+            lore: "Een lage toon die je voeten weer voelbaar maakt.",
             question: "Wat heeft deze grondtoon nog nodig, en wat mag je weglaten?",
             steps: AARDE,
         },
         ListeningNotes {
-            character: "fluit op één adem",
+            character: "Eigen klank & balans",
+            tools: "Bibliotheek · Levende Lens",
+            lore: "Een lage toon die je voeten weer voelbaar maakt.",
+            question: "Welke klank is echt van jou?",
+            steps: AARDE_D,
+        },
+        ListeningNotes {
+            character: "Fluit op één adem",
             tools: "Reine klank · Levend spel",
-            lore: "Water hoort bij Svadhisthana, waar een melodie mag stromen en even mag rusten.",
+            lore: "Waar een melodie stroomt en even rust.",
             question: "Welke noot wil blijven hangen, en welke wil meteen verder?",
             steps: WATER,
         },
         ListeningNotes {
-            character: "gloeiend tegenritme",
-            tools: "Kweek · Tijdskristal",
-            lore: "Vuur hoort bij de derde chakra, Manipura: de plek van wil en warmte.",
-            question: "Welke slag kun je weglaten zodat het ritme juist sterker trekt?",
+            character: "Zelf spelen op water",
+            tools: "Levende toetsen · Noten",
+            lore: "Waar een melodie stroomt en even rust.",
+            question: "Welke toon mag zakken?",
+            steps: WATER_D,
+        },
+        ListeningNotes {
+            character: "Gaten & hartslag",
+            tools: "Houd vast & laat los · Noten",
+            lore: "Waar de hartslag warmte krijgt.",
+            question: "Waar trekt het gat het sterkst?",
             steps: VUUR,
         },
         ListeningNotes {
-            character: "fluit bij je linkeroor",
+            character: "Tijdskristal",
+            tools: "Drie tegen vier · vijfde puls",
+            lore: "Waar de hartslag warmte krijgt.",
+            question: "Wanneer vallen ze voor jou op het mooiste moment samen?",
+            steps: VUUR_D,
+        },
+        ListeningNotes {
+            character: "Ruimte om je heen",
             tools: "Richting · Kamerband",
-            lore: "Lucht hoort bij Anahata, waar je dichtbij hoort wat aan de andere kant antwoordt.",
-            question: "Welk geluid wil je dichtbij houden, en welk mag van ver komen?",
+            lore: "Waar dichtbij een verre stem antwoordt.",
+            question: "Wie staat dichtbij, en wie mag van ver komen?",
             steps: LUCHT,
         },
         ListeningNotes {
-            character: "zingende snaren",
-            tools: "Stemopname · Agent Nada",
-            lore: "Stem hoort bij Vishuddha, waar je eigen klank ruimte krijgt om te spreken.",
-            question: "Wat hoor je in je stem dat je beslist niet wilt gladstrijken?",
+            character: "Levende koren & Klankveld",
+            tools: "Chimera · Verbind A → B",
+            lore: "Waar dichtbij een verre stem antwoordt.",
+            question: "Wie kleurt wie het mooist?",
+            steps: LUCHT_D,
+        },
+        ListeningNotes {
+            character: "Eigen stem & Mondzijde",
+            tools: "Mondzijde · Stemopname",
+            lore: "Waar je eigen klank ruimte krijgt.",
+            question: "Waar hoor je jezelf het duidelijkst?",
             steps: STEM,
         },
         ListeningNotes {
-            character: "kristallen boventonen",
-            tools: "Klankprisma · Sterrenkaart",
-            lore: "Licht hoort bij Ajna, waar één heldere boventoon je oor een richting geeft.",
-            question: "Wat werd helderder toen je iets weghaalde, en wat mis je nu?",
+            character: "Stem, herinnering & Agent Nada",
+            tools: "Herinnering · PROEF",
+            lore: "Waar je eigen klank ruimte krijgt.",
+            question: "Wat verloor je stem toen ze gladder werd?",
+            steps: STEM_D,
+        },
+        ListeningNotes {
+            character: "De andere kant van de klank",
+            tools: "Kantelglas · Sterrenkaart",
+            lore: "Waar één boventoon je oor een richting geeft.",
+            question: "Welke kant houd je?",
             steps: LICHT,
         },
         ListeningNotes {
-            character: "zeven stemmen naar huis",
-            tools: "Vormgever · Momenten · Shesha",
-            lore: "Stilte hoort bij Sahasrara, waar de laatste toon rustig uit je handen mag gaan.",
-            question: "Hoeveel stilte heeft je laatste noot nodig om echt aan te komen?",
+            character: "Licht tekenen & wachten op A",
+            tools: "Paint · Klankprisma",
+            lore: "Waar één boventoon je oor een richting geeft.",
+            question: "Hoe lang mag je wachten voordat de grondtoon valt?",
+            steps: LICHT_D,
+        },
+        ListeningNotes {
+            character: "Zeven stemmen naar één toon",
+            tools: "Momenten · Vormgever",
+            lore: "Waar de laatste toon uit je handen glijdt.",
+            question: "Welk moment is het meest waar?",
             steps: STILTE,
         },
+        ListeningNotes {
+            character: "Na je hand",
+            tools: "Loslaten · Luisterstilte",
+            lore: "Waar de laatste toon uit je handen glijdt.",
+            question: "Wanneer is het af?",
+            steps: STILTE_D,
+        },
     ];
-    &JOURNEYS[usize::from(id.number() - 1)]
+    let key = key.into();
+    &JOURNEYS
+        [2 * usize::from(key.bead.number() - 1) + usize::from(key.level == JourneyLevel::Diepte)]
 }
 
-fn step_at(id: JourneyId, index: usize) -> JourneyStep {
-    let n = notes(id);
-    n.steps.get(index).copied().unwrap_or(JourneyStep {
+fn step_at(key: impl Into<JourneyKey>, index: usize) -> StepSpec {
+    let n = notes(key);
+    n.steps.get(index).copied().unwrap_or(StepSpec {
         instruction_nl: n.question,
-        where_it_goes_nl: "",
-        hint_nl: "Luister nog eens naar je eigen versie.",
-        gold_confirm_nl: "",
-        target: SpotlightTarget::AgentNada,
-        check: StepGoal::Reflection,
+        ..step!(
+            "reflection",
+            Reflection,
+            AgentNada,
+            Heard,
+            Studio,
+            "",
+            "",
+            "",
+            "Luister nog eens naar je eigen versie.",
+            ""
+        )
     })
 }
 
@@ -452,30 +874,50 @@ pub(super) struct StepSnapshot {
     entry_seq: u64,
 }
 
-#[derive(Clone, Copy)]
-struct Evidence {
-    stamp: StepSnapshot,
-    goal: StepGoal,
-}
-
 struct Run {
-    id: JourneyId,
+    key: JourneyKey,
     step: usize,
     entry: StepSnapshot,
     confirmed: Option<Instant>,
     exploring: bool,
     show_hint: bool,
+    baseline: Option<Arc<Document>>,
+    changed_once: bool,
+    completed_steps: Vec<String>,
+    proof_ready: bool,
+    voice_proof: Option<String>,
+    vorm_proof: Option<String>,
+    listening_after: Option<(u64, u64)>,
+    finish_after_listen: Option<u64>,
+    entered: Instant,
+    orbit_started: bool,
+    tuning_changed: bool,
+    scroll_requested: bool,
+    last_activity: Instant,
 }
 
 impl Run {
-    fn new(id: JourneyId, step: usize, entry: StepSnapshot) -> Self {
+    fn new(key: JourneyKey, step: usize, entry: StepSnapshot) -> Self {
         Self {
-            id,
-            step: step.min(notes(id).steps.len()),
+            key,
+            step: step.min(notes(key).steps.len()),
             entry,
             confirmed: None,
             exploring: false,
             show_hint: false,
+            entered: Instant::now(),
+            orbit_started: false,
+            tuning_changed: false,
+            baseline: None,
+            changed_once: false,
+            completed_steps: Vec::new(),
+            proof_ready: false,
+            voice_proof: None,
+            vorm_proof: None,
+            listening_after: None,
+            finish_after_listen: None,
+            scroll_requested: true,
+            last_activity: Instant::now(),
         }
     }
 }
@@ -507,14 +949,17 @@ struct ListeningReturn {
 
 #[derive(Default)]
 pub(super) struct Tutorial {
-    selected: Option<JourneyId>,
+    selected: Option<JourneyKey>,
+    completed_key: Option<JourneyKey>,
+    validated_steps: std::collections::BTreeMap<String, usize>,
+    validation: Option<Receiver<std::collections::BTreeMap<String, usize>>>,
     selector_open: bool,
     resume_requested: bool,
     run: Option<Run>,
     run_id: u64,
     project_epoch: u64,
     seq: u64,
-    evidence: VecDeque<Evidence>,
+    gesture: Option<StepSnapshot>,
     preview: Option<Preview>,
     listening_return: Option<ListeningReturn>,
 }
@@ -523,6 +968,9 @@ const GOLD_HOLD: Duration = Duration::from_millis(1800);
 pub(super) const COACH_HEIGHT: f32 = 64.;
 
 impl Tutorial {
+    pub(crate) fn clear_gesture(&mut self) {
+        self.gesture = None;
+    }
     fn stamp(&self) -> StepSnapshot {
         StepSnapshot {
             run_id: self.run_id,
@@ -532,25 +980,10 @@ impl Tutorial {
     }
 
     fn record(&mut self, goal: StepGoal) {
-        if self.run.is_none() {
-            return;
-        }
-        self.seq = self.seq.wrapping_add(1);
-        let evidence = Evidence {
-            stamp: self.stamp(),
-            goal,
-        };
-        if self.evidence.len() == 32 {
-            self.evidence.pop_front();
-        }
-        self.evidence.push_back(evidence);
         let Some(run) = &mut self.run else { return };
-        if run.confirmed.is_none()
-            && evidence.stamp.run_id == run.entry.run_id
-            && evidence.stamp.project_epoch == run.entry.project_epoch
-            && evidence.stamp.entry_seq > run.entry.entry_seq
-            && evidence.goal == step_at(run.id, run.step).check
-            && evidence.goal != StepGoal::Reflection
+        if goal != StepGoal::Reflection
+            && run.confirmed.is_none()
+            && step_at(run.key, run.step).check == goal
         {
             run.confirmed = Some(Instant::now());
         }
@@ -558,31 +991,36 @@ impl Tutorial {
 }
 
 impl Studio {
-    pub(super) fn tutorial_context(&self) -> Option<(JourneyId, usize, &'static str)> {
+    pub(super) fn tutorial_context(&self) -> Option<(JourneyKey, usize, &'static str)> {
         let run = self.tutorial.run.as_ref()?;
-        Some((run.id, run.step, notes(run.id).question))
+        Some((run.key, run.step, notes(run.key).question))
     }
 
     pub(super) fn tutorial_instruction(&self) -> Option<&'static str> {
         let run = self.tutorial.run.as_ref()?;
-        Some(step_at(run.id, run.step).instruction_nl)
+        Some(step_at(run.key, run.step).instruction_nl)
     }
 
     pub(super) fn tutorial_reset(&mut self) {
+        self.tutorial_sound_reset();
         self.tutorial.run = None;
+        self.tutorial.completed_key = None;
         self.tutorial.preview = None;
         self.tutorial.selector_open = false;
         self.tutorial.resume_requested = false;
         self.tutorial.listening_return = None;
         self.tutorial.project_epoch = self.tutorial.project_epoch.wrapping_add(1);
-        self.tutorial.evidence.clear();
+        self.tutorial.gesture = None;
     }
 
     pub(super) fn tutorial_active(&self) -> bool {
-        self.tutorial.run.is_some()
+        self.tutorial.run.is_some() || self.tutorial.completed_key.is_some()
     }
     pub(super) fn tutorial_selector_open(&self) -> bool {
         self.tutorial.selector_open
+    }
+    pub(crate) fn tutorial_input_stamp(&self) -> Option<StepSnapshot> {
+        self.tutorial.gesture.or_else(|| self.tutorial_entry())
     }
     pub(super) fn tutorial_entry(&self) -> Option<StepSnapshot> {
         self.tutorial.run.as_ref().map(|run| run.entry)
@@ -591,7 +1029,16 @@ impl Studio {
     /// The gesture belongs to the step visible when the musician began it.
     pub(super) fn tutorial_confirm_from(&mut self, entry: Option<StepSnapshot>, goal: StepGoal) {
         if entry.is_some() && self.tutorial_entry() == entry {
-            self.tutorial_action(goal);
+            self.tutorial.record(goal);
+        }
+    }
+
+    pub(super) fn invalidate_tutorial_echo(&mut self) {
+        self.tutorial.seq = self.tutorial.seq.wrapping_add(1);
+        let stamp = self.tutorial.stamp();
+        if let Some(run) = &mut self.tutorial.run {
+            run.entry = stamp;
+            run.confirmed = None;
         }
     }
 
@@ -599,7 +1046,10 @@ impl Studio {
         self.tutorial.run.as_ref().is_some_and(|run| {
             entry == Some(run.entry)
                 && run.confirmed.is_none()
-                && step_at(run.id, run.step).check == StepGoal::Agent
+                && matches!(
+                    step_at(run.key, run.step).check,
+                    StepGoal::Agent | StepGoal::ProofChoice
+                )
         })
     }
 
@@ -617,43 +1067,105 @@ impl Studio {
                 .and_then(|text| Project::parse(text).ok())
                 .is_none_or(|old| proposed != old)
         {
-            self.tutorial_confirm_from(entry, StepGoal::Agent);
+            let run = self.tutorial.run.as_mut().unwrap();
+            run.voice_proof = Some(change.proposed_text.clone());
+            run.proof_ready = true;
+            if self
+                .guide
+                .proef
+                .as_ref()
+                .is_none_or(|proof| proof.text != change.proposed_text)
+            {
+                self.prepare_proef(self.position.beat, None, None);
+            }
         }
     }
 
     pub(super) fn tutorial_action(&mut self, goal: StepGoal) {
-        self.tutorial.record(goal);
-    }
-
-    pub(super) fn tutorial_link_label(&self) -> String {
-        let underway = self.prefs.tutorial_resume.is_some()
-            || self.prefs.tutorial_completed.iter().any(|done| *done);
-        if underway && let Some(id) = self.next_journey() {
-            format!("Verder met reis {} · {}", id.number(), id.name_nl())
-        } else {
-            "Leer Nada · 7 reizen".into()
+        if self.tutorial.gesture.is_none() || self.tutorial.gesture == self.tutorial_entry() {
+            self.tutorial.record(goal);
         }
     }
 
-    fn next_journey(&self) -> Option<JourneyId> {
+    pub(super) fn tutorial_link_label(&self) -> String {
+        if let Some(key) = self.next_journey()
+            && (!self.prefs.tutorial_checkpoints.is_empty()
+                || self.prefs.tutorial_completed.contains(&true)
+                || self.prefs.tutorial_depth_completed.contains(&true))
+        {
+            format!(
+                "Verder met {} · {}",
+                key.slug().to_uppercase(),
+                key.bead.name_nl()
+            )
+        } else {
+            "Leer Nada · 7 kralen".into()
+        }
+    }
+
+    fn next_journey(&self) -> Option<JourneyKey> {
         self.tutorial
             .run
             .as_ref()
-            .map(|run| run.id)
+            .map(|run| run.key)
             .or_else(|| {
-                self.prefs
-                    .tutorial_resume
-                    .and_then(|(n, _)| JourneyId::from_number(n))
+                self.prefs.recent.iter().find_map(|dir| {
+                    self.prefs
+                        .tutorial_checkpoints
+                        .values()
+                        .find(|c| &c.project_dir == dir && c.step_id != COMPLETED_STEP)
+                        .map(|c| c.journey_key)
+                })
             })
             .or_else(|| {
-                JourneyId::ALL
+                [JourneyLevel::Basis, JourneyLevel::Diepte]
                     .into_iter()
-                    .find(|id| !self.prefs.tutorial_completed[usize::from(id.number() - 1)])
+                    .find_map(|level| {
+                        JourneyId::ALL
+                            .into_iter()
+                            .find(|bead| !self.level_done(JourneyKey::new(*bead, level)))
+                            .map(|bead| JourneyKey::new(bead, level))
+                    })
             })
     }
 
+    fn level_done(&self, key: JourneyKey) -> bool {
+        let i = usize::from(key.bead.number() - 1);
+        match key.level {
+            JourneyLevel::Basis => self.prefs.tutorial_completed[i],
+            JourneyLevel::Diepte => self.prefs.tutorial_depth_completed[i],
+        }
+    }
+
     pub(super) fn open_tutorial_selector(&mut self) {
-        self.tutorial.selected = self.next_journey();
+        let checkpoints = self.prefs.tutorial_checkpoints.clone();
+        self.tutorial.validated_steps.clear();
+        self.tutorial.validation = if checkpoints.is_empty() {
+            None
+        } else {
+            let (send, job) = mpsc::channel();
+            std::thread::spawn(move || {
+                let validated = checkpoints
+                    .into_iter()
+                    .filter_map(|(slug, cp)| {
+                        if slug != cp.journey_key.slug() || cp.step_id == COMPLETED_STEP {
+                            return None;
+                        }
+                        let text =
+                            std::fs::read_to_string(cp.project_dir.join(nada_core::PROJECT_FILE))
+                                .ok()?;
+                        let project = Project::parse(&text).ok()?;
+                        checkpoint_index(&cp, &project).map(|step| (slug, step))
+                    })
+                    .collect();
+                let _ = send.send(validated);
+            });
+            Some(job)
+        };
+        self.tutorial.selected = self
+            .next_journey()
+            .or(self.tutorial.completed_key)
+            .or(Some(JourneyId::Aarde.into()));
         self.tutorial.selector_open = true;
     }
 
@@ -661,86 +1173,128 @@ impl Studio {
         self.tutorial.selector_open = false;
         self.tutorial.preview = None;
         self.release_audition(&AuditionOwner::Journey);
+        self.release_audition(&AuditionOwner::JourneyGround);
     }
 
-    fn resume_step(&self, id: JourneyId) -> Option<usize> {
-        if self.prefs.tutorial_resume?.0 != id.number() {
-            return None;
+    fn resume_step(&self, key: JourneyKey) -> Option<usize> {
+        self.tutorial.validated_steps.get(key.slug()).copied()
+    }
+
+    fn poll_checkpoints(&mut self, ctx: &Context) {
+        let Some(job) = &self.tutorial.validation else {
+            return;
+        };
+        match job.try_recv() {
+            Ok(validated) => self.tutorial.validated_steps = validated,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(32));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
         }
-        let dir = self.prefs.tutorial_project_dir.as_ref()?;
-        let text = std::fs::read_to_string(dir.join(nada_core::PROJECT_FILE)).ok()?;
-        let project = Project::parse(&text).ok()?;
-        self.saved_journey_step(id, &project)
-    }
-
-    fn saved_journey_step(&self, id: JourneyId, project: &Project) -> Option<usize> {
-        let (n, i) = self.prefs.tutorial_resume?;
-        (n == id.number() && project.story.as_deref() == Some(id.story_nl()))
-            .then(|| i.min(notes(id).steps.len()))
+        self.tutorial.validation = None;
     }
 
     fn save_tutorial_step(&mut self) {
-        self.prefs.tutorial_resume = self
-            .tutorial
-            .run
-            .as_ref()
-            .map(|run| (run.id.number(), run.step));
+        if let (Some(run), Some(doc)) = (&self.tutorial.run, &self.doc) {
+            self.prefs.tutorial_checkpoints.insert(
+                run.key.slug().into(),
+                crate::preferences::TutorialCheckpoint {
+                    project_dir: doc.dir.clone(),
+                    journey_key: run.key,
+                    step_id: checkpoint_step_id(run.key, run.step).into(),
+                    completed_steps: run.completed_steps.clone(),
+                },
+            );
+            self.tutorial
+                .validated_steps
+                .insert(run.key.slug().into(), run.step);
+        }
         self.send(Command::SavePreferences(self.prefs.clone()));
     }
 
-    fn launch_journey(&mut self, id: JourneyId) {
+    fn launch_journey(&mut self, key: JourneyKey) {
         if self.obsidian.creating || self.project_replacement.is_some() || self.start_requested {
             return;
         }
-        self.close_tutorial_selector();
-        if self.resume_step(id).is_some()
-            && let Some(dir) = self.prefs.tutorial_project_dir.clone()
+        if self.resume_step(key).is_some()
+            && self.tutorial.run.as_ref().is_some_and(|run| run.key == key)
         {
-            if self.tutorial.run.as_ref().is_none_or(|run| run.id != id) {
+            self.close_tutorial_selector();
+            return;
+        }
+        self.journey_l_cut(self.tutorial.listening_return.is_some());
+        if self.audition.is(&AuditionOwner::Journey) {
+            self.replace_audition_project();
+        }
+        self.close_tutorial_selector();
+        if self.resume_step(key).is_some()
+            && let Some(cp) = self.prefs.tutorial_checkpoints.get(key.slug())
+        {
+            if self.tutorial.run.as_ref().is_none_or(|run| run.key != key) {
+                let checkpoint = cp.clone();
                 self.tutorial.resume_requested = true;
-                self.open_document(dir);
+                self.replace_document(Command::ResumeJourney(checkpoint));
             }
             return;
         }
-        match build_journey(id, JourneyEdition::Starter) {
-            Ok(project) => self.replace_document(Command::NewStory(
-                Box::new(project),
-                LaunchMode::Journey(id),
-                None,
-            )),
+        match build_journey_key(key, JourneyEdition::Starter) {
+            Ok(project) => {
+                let cmd = if key == JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte)
+                    && let Some(voice) = self.prefs.tutorial_checkpoints.get("5a")
+                {
+                    Command::NewVoiceJourney(Box::new(project), voice.project_dir.clone())
+                } else {
+                    Command::NewStory(Box::new(project), LaunchMode::Journey(key), None)
+                };
+                self.replace_document(cmd);
+            }
             Err(error) => self.error(error),
         }
     }
 
+    pub(super) fn tutorial_resume_unavailable(&mut self, key: JourneyKey) {
+        self.start_create_failed();
+        self.tutorial.resume_requested = false;
+        self.open_tutorial_selector();
+        self.tutorial.selected = Some(key);
+        self.notice("Deze reis kan niet worden hervat. Je kunt een nieuwe reis beginnen.");
+    }
+
     pub(super) fn tutorial_loaded(&mut self, doc: &Document, mode: LaunchMode) {
-        let resume = self.tutorial.resume_requested
-            && self.prefs.tutorial_project_dir.as_ref() == Some(&doc.dir);
+        let requested = self.tutorial.resume_requested;
         self.tutorial_reset();
-        let (id, step) = match mode {
-            LaunchMode::Journey(id) => (id, 0),
-            _ if resume => {
-                let Some(id) = self
-                    .prefs
-                    .tutorial_resume
-                    .and_then(|(n, _)| JourneyId::from_number(n))
-                else {
+        let (key, step, completed_steps) = match mode {
+            LaunchMode::Journey(key) => (key, 0, Vec::new()),
+            _ if requested => {
+                let Some(key) = doc.project.journey_key else {
                     return;
                 };
-                let Some(step) = self.saved_journey_step(id, &doc.project) else {
+                let Some(cp) = self.prefs.tutorial_checkpoints.get(key.slug()) else {
                     return;
                 };
-                (id, step)
+                if cp.project_dir != doc.dir {
+                    return;
+                }
+                let Some(step) = checkpoint_index(cp, &doc.project) else {
+                    return;
+                };
+                (key, step, cp.completed_steps.clone())
             }
             _ => return,
         };
         self.main_mode = MainMode::Studio;
         self.stillness = false;
         self.threshold = Default::default();
+        self.agent_nada.open = false;
+        self.agent_nada.focus = false;
         self.tutorial.run_id = self.tutorial.run_id.wrapping_add(1);
-        self.tutorial.run = Some(Run::new(id, step, self.tutorial.stamp()));
-        self.prefs.tutorial_project_dir = Some(doc.dir.clone());
+        let mut run = Run::new(key, step, self.tutorial.stamp());
+        run.completed_steps = completed_steps;
+        self.tutorial.run = Some(run);
+        self.tutorial_enter_step();
         self.save_tutorial_step();
-        if step == notes(id).steps.len() {
+        if step == notes(key).steps.len() {
             self.reflect_with_music(false);
         }
     }
@@ -755,23 +1309,63 @@ impl Studio {
         }
     }
 
-    fn next_tutorial_step(&mut self) {
+    pub(super) fn next_tutorial_step(&mut self) {
         self.tutorial.seq = self.tutorial.seq.wrapping_add(1);
         let stamp = self.tutorial.stamp();
         let Some(run) = &mut self.tutorial.run else {
             return;
         };
-        if run.step >= notes(run.id).steps.len() {
+        if run.step >= notes(run.key).steps.len() {
             return;
+        }
+        let id = checkpoint_step_id(run.key, run.step);
+        if run.confirmed.is_some() && !run.completed_steps.iter().any(|done| done == id) {
+            run.completed_steps.push(id.into());
         }
         run.step += 1;
         run.entry = stamp;
         run.confirmed = None;
         run.show_hint = false;
-        let reflection = run.step == notes(run.id).steps.len();
+        let reflection = run.step == notes(run.key).steps.len();
+        self.tutorial_enter_step();
         self.save_tutorial_step();
         if reflection {
             self.reflect_with_music(false);
+        }
+    }
+
+    fn finish_journey_button(&mut self, ui: &mut Ui) {
+        let proof = self.pending_change.is_some();
+        let label = if proof {
+            "Bewaar mijn versie & rond af"
+        } else {
+            "Rond reis af"
+        };
+        if ui.add(Keycap::new(label).led(GOLD).small()).clicked() {
+            if proof && !self.can_keep_proef() {
+                self.hear_change(false);
+                if let Some(run) = &mut self.tutorial.run {
+                    run.finish_after_listen = self
+                        .guide
+                        .proef
+                        .as_ref()
+                        .and_then(|p| p.listening_before.map(|(tag, _)| tag));
+                }
+            } else if !proof || self.keep_change(false).is_some() {
+                self.complete_tutorial();
+            }
+        }
+    }
+
+    pub(crate) fn finish_heard_tutorial_proof(&mut self, tag: u64) {
+        if let Some(run) = &mut self.tutorial.run
+            && run.step == notes(run.key).steps.len()
+            && run.finish_after_listen == Some(tag)
+        {
+            run.finish_after_listen = None;
+            if self.keep_change(false).is_some() {
+                self.complete_tutorial();
+            }
         }
     }
 
@@ -779,17 +1373,71 @@ impl Studio {
         let Some(run) = self.tutorial.run.take() else {
             return;
         };
-        self.prefs.tutorial_completed[usize::from(run.id.number() - 1)] = true;
-        self.prefs.tutorial_project_dir = None;
-        self.save_tutorial_step();
-        self.notice(format!(
-            "Reis {} afgerond · {} blijft in je project.",
-            run.id.number(),
-            run.id.name_nl()
-        ));
+        let key = run.key;
+        let done = match key.level {
+            JourneyLevel::Basis => &mut self.prefs.tutorial_completed,
+            JourneyLevel::Diepte => &mut self.prefs.tutorial_depth_completed,
+        };
+        done[usize::from(key.bead.number() - 1)] = true;
+        if let Some(cp) = self.prefs.tutorial_checkpoints.get_mut(key.slug()) {
+            cp.step_id = COMPLETED_STEP.into();
+        }
+        self.tutorial.validated_steps.remove(key.slug());
+        self.tutorial.completed_key = Some(key);
+        self.send(Command::SavePreferences(self.prefs.clone()));
     }
 
-    fn audition_journey(&mut self, ctx: &Context, id: JourneyId) {
+    fn tutorial_completion_bar(&mut self, ui: &mut Ui) {
+        let Some(key) = self.tutorial.completed_key else {
+            return;
+        };
+        theme::brushed_frame(
+            ui,
+            cockpit_frame(false).fill(COOL_STUDIO_STEEL),
+            0.62,
+            false,
+            |ui| {
+                ui.set_min_height(40.);
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} afgerond", key.slug().to_uppercase()))
+                            .color(GOLD),
+                    );
+                    if ui
+                        .add(Keycap::new("Blijf in mijn stuk").primary())
+                        .clicked()
+                    {
+                        self.tutorial.completed_key = None;
+                    }
+                    if let Some(next) = key.next()
+                        && ui.add(Keycap::new("Volgende reis →")).clicked()
+                    {
+                        self.launch_journey(next);
+                    }
+                    if ui.add(Keycap::new("Naar de 7 kralen")).clicked() {
+                        self.open_tutorial_selector();
+                        self.tutorial.selected = Some(key);
+                    }
+                    if key == JourneyKey::new(JourneyId::Stilte, JourneyLevel::Diepte) {
+                        if ui.add(Keycap::new("AI Master").small()).clicked()
+                            && let Some(doc) = self.doc.clone()
+                        {
+                            self.run_ai_master(
+                                ui.ctx(),
+                                &doc,
+                                nada_core::master::MasterStyle::Streaming,
+                            );
+                        }
+                        if ui.add(Keycap::new("Export").small()).clicked() {
+                            self.project_dialog(crate::panels::ProjectAction::Export);
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    fn audition_journey(&mut self, ctx: &Context, key: JourneyKey) {
         if self.tutorial.preview.is_some() || self.audition.is(&AuditionOwner::Journey) {
             self.tutorial.preview = None;
             self.release_audition(&AuditionOwner::Journey);
@@ -815,7 +1463,7 @@ impl Studio {
             // Both graph allocations happen outside the audio and UI threads. Only
             // the two prepared decks cross into the existing lock-free swap path.
             let prepare = || {
-                let project = build_journey(id, JourneyEdition::Finished)?;
+                let project = build_journey_key(key, JourneyEdition::Finished)?;
                 let song = Box::new(Engine::prepare(&project, Path::new("."), None)?);
                 if flag.load(Ordering::Acquire) {
                     return Err("Luisteren gestopt.".into());
@@ -869,7 +1517,7 @@ impl Studio {
                     engine: prepared.song,
                     beat: 0.,
                     generation: self.panic_generation,
-                    original_tag: None,
+                    receipt: None,
                 });
                 self.audition.begin(Some(duration));
             }
@@ -921,7 +1569,8 @@ impl Studio {
             return;
         }
         self.poll_journey_preview();
-        let selected = self.tutorial.selected.unwrap_or(JourneyId::Aarde);
+        self.poll_checkpoints(ctx);
+        let mut selected = self.tutorial.selected.unwrap_or(JourneyId::Aarde.into());
         let face = cockpit_frame(false)
             .fill(COOL_STUDIO_STEEL)
             .inner_margin(0)
@@ -933,149 +1582,249 @@ impl Studio {
                 theme::brushed_frame(ui, face, 0.78, false, |ui| {
                     let width = (ctx.content_rect().width() - 28.).clamp(312., 1000.);
                     let (plate, _) = ui.allocate_exact_size(vec2(width, 540.), Sense::hover());
-                    let left = plate.left() + 22.;
-                    let top = plate.top();
-                    let p = ui.painter();
+                    let narrow = width < 720.;
+                    let x = plate.left() + if narrow { 12. } else { 24. };
+                    let y = plate.top();
+                    let left_w = if narrow {
+                        54.
+                    } else {
+                        (width * 0.26).min(260.)
+                    };
+                    let left = Rect::from_min_size(pos2(x, y + 72.), vec2(left_w, 418.));
+                    let right = Rect::from_min_max(
+                        pos2(left.right() + if narrow { 10. } else { 24. }, y + 76.),
+                        pos2(
+                            (left.right() + 24. + 644.).min(plate.right() - 18.),
+                            y + 447.,
+                        ),
+                    );
+                    let p = ui.painter().clone();
                     p.text(
-                        pos2(left, top + 18.),
+                        pos2(x, y + 21.),
                         Align2::LEFT_TOP,
-                        "Leer Nada · 7 reizen",
+                        "Leer Nada",
                         FontId::proportional(27.),
                         BONE,
                     );
                     p.text(
-                        pos2(left, top + 51.),
-                        Align2::LEFT_TOP,
-                        "Zeven liedjes, van één toon tot een hele master.",
-                        FontId::proportional(13.5),
+                        pos2(x + 139., y + 39.),
+                        Align2::LEFT_CENTER,
+                        "Zeven kralen",
+                        FontId::proportional(14.),
                         MUTED,
                     );
-                    let compact = width < 720.;
-                    let row_x = left + if compact { 38. } else { 72. };
-                    let mut hovered = None;
-                    for (i, id) in JourneyId::ALL.into_iter().enumerate() {
-                        let y = top + 80. + i as f32 * 54.;
-                        let row =
-                            Rect::from_min_max(pos2(row_x, y), pos2(plate.right() - 20., y + 50.));
-                        let response =
-                            ui.interact(row, Id::unique(("journey", id.number())), Sense::click());
-                        let label = format!("{} · {}", id.number(), id.name_nl());
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
-                        });
-                        let active = selected == id;
-                        let n = notes(id);
-                        let t = theme::paint_tactile_keycap(
-                            ui,
+                    p.line_segment(
+                        [pos2(x, y + 61.), pos2(plate.right() - 24., y + 61.)],
+                        Stroke::new(1., SOFT_LINE),
+                    );
+                    p.rect_filled(left, 9., WARM_TEMPLE_OBSIDIAN);
+                    recessed_bevel(&p, left, 9.);
+                    let string_x = left.left() + if narrow { 27. } else { 32. };
+                    for (dx, color) in
+                        [(-1., BRONZE.gamma_multiply(0.35)), (0., GOLD), (1., BRONZE)]
+                    {
+                        p.line_segment(
+                            [
+                                pos2(string_x + dx, left.top() + 8.),
+                                pos2(string_x + dx, left.bottom() - 8.),
+                            ],
+                            Stroke::new(1., color),
+                        );
+                    }
+                    for (i, bead) in JourneyId::ALL.into_iter().enumerate() {
+                        let top = left.top() + 6. + 58. * i as f32;
+                        let row = Rect::from_min_max(
+                            pos2(left.left() + 2., top),
+                            pos2(left.right() - 2., top + 58.),
+                        );
+                        let response = ui.interact(
                             row,
+                            Id::unique(("journey", bead.number())),
+                            Sense::click(),
+                        );
+                        let label = format!("{} · {}", bead.number(), bead.name_nl());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::RadioButton,
+                                ui.is_enabled(),
+                                bead == selected.bead,
+                                &label,
+                            )
+                        });
+                        let active = bead == selected.bead;
+                        if response.clicked() && !active {
+                            selected.bead = bead;
+                            self.tutorial.preview = None;
+                            self.release_audition(&AuditionOwner::Journey);
+                            if !self.running && !self.is_recording_any() {
+                                self.claim_audition(AuditionOwner::JourneyGround);
+                                self.audition.begin(Some(Duration::from_secs(2)));
+                                self.audio(AudioCommand::JourneyGround(bead));
+                            }
+                        }
+                        let active = bead == selected.bead;
+                        let basis = self.prefs.tutorial_completed[i];
+                        let depth = self.prefs.tutorial_depth_completed[i];
+                        if active || response.hovered() {
+                            p.rect_filled(
+                                row.shrink2(vec2(3., 3.)),
+                                5.,
+                                if active {
+                                    NEON.gamma_multiply(0.11)
+                                } else {
+                                    BONE.gamma_multiply(0.04)
+                                },
+                            );
+                        }
+                        paint_bead(&p, pos2(string_x, row.center().y), active, basis, depth);
+                        if !narrow {
+                            p.text(
+                                pos2(left.left() + 57., row.center().y),
+                                Align2::LEFT_CENTER,
+                                &label,
+                                FontId::proportional(if active { 18. } else { 16. }),
+                                if active {
+                                    BONE
+                                } else {
+                                    BONE.gamma_multiply(0.88)
+                                },
+                            );
+                            p.text(
+                                pos2(row.right() - 11., row.center().y),
+                                Align2::RIGHT_CENTER,
+                                format!("{} van 2", u8::from(basis) + u8::from(depth)),
+                                FontId::proportional(11.),
+                                if basis || depth { GOLD } else { MUTED },
+                            );
+                            if i < 6 {
+                                p.line_segment(
+                                    [
+                                        pos2(left.left() + 54., row.bottom()),
+                                        pos2(row.right() - 8., row.bottom()),
+                                    ],
+                                    Stroke::new(0.5, SOFT_LINE),
+                                );
+                            }
+                        } else {
+                            response.on_hover_text(label);
+                        }
+                    }
+                    let right_p = p.with_clip_rect(right);
+                    right_p.text(
+                        right.min,
+                        Align2::LEFT_TOP,
+                        selected.bead.name_nl(),
+                        FontId::proportional(30.),
+                        BONE,
+                    );
+                    right_p.text(
+                        pos2(right.right(), right.top() + 19.),
+                        Align2::RIGHT_CENTER,
+                        format!("{}   ·   {} BPM", selected.bead.key(), selected.bead.bpm()),
+                        FontId::proportional(13.),
+                        GOLD,
+                    );
+                    let lore = right_p.layout(
+                        notes(selected).lore.into(),
+                        FontId::proportional(13.5),
+                        BRONZE.lerp_to_gamma(BONE, 0.65),
+                        right.width(),
+                    );
+                    right_p.galley(right.min + vec2(0., 49.), lore, BONE);
+                    let gap = if narrow { 6. } else { 14. };
+                    let card_w = (right.width() - gap) / 2.;
+                    for (i, level) in [JourneyLevel::Basis, JourneyLevel::Diepte]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let key = JourneyKey::new(selected.bead, level);
+                        let card = Rect::from_min_size(
+                            right.min + vec2(i as f32 * (card_w + gap), 94.),
+                            vec2(card_w, 228.),
+                        );
+                        let response =
+                            ui.interact(card, Id::unique(("journey_level", i)), Sense::click());
+                        let label = if i == 0 { "A · Basis" } else { "B · Diepte" };
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::RadioButton,
+                                ui.is_enabled(),
+                                selected == key,
+                                label,
+                            )
+                        });
+                        if response.clicked() && selected != key {
+                            selected = key;
+                            self.tutorial.preview = None;
+                            self.release_audition(&AuditionOwner::Journey);
+                        }
+                        let active = key == selected;
+                        let travel = theme::paint_tactile_keycap(
+                            ui,
+                            card,
                             response.id,
-                            6.,
+                            9.,
                             active,
                             response.hovered(),
                             response.is_pointer_button_down_on(),
                             response.clicked(),
                             NEON,
                         );
-                        let p = ui.painter();
-                        let x = row.left() + 14.;
-                        let labels_y = row.top() + if active { 15. } else { 25. } + t;
-                        p.text(
-                            pos2(x, labels_y),
-                            Align2::LEFT_CENTER,
-                            &label,
-                            FontId::proportional(if compact { 15. } else { 18. }),
-                            if active {
-                                BONE
-                            } else {
-                                BONE.gamma_multiply(0.90)
-                            },
+                        let inside = card
+                            .shrink(if narrow { 7. } else { 16. })
+                            .translate(vec2(0., travel));
+                        let cp = p.with_clip_rect(inside);
+                        let ink = if active { polarity(0.5) } else { BONE };
+                        cp.text(
+                            inside.min,
+                            Align2::LEFT_TOP,
+                            label,
+                            FontId::proportional(if narrow { 14. } else { 19. }),
+                            ink,
                         );
-                        let character =
-                            format!("{} · {} BPM · {}", id.key(), id.bpm(), n.character);
-                        if !compact {
-                            p.text(
-                                pos2(x + row.width() * 0.22, labels_y),
-                                Align2::LEFT_CENTER,
-                                &character,
-                                FontId::proportional(13.5),
-                                BONE,
+                        if matches!(key.slug(), "1a" | "2a" | "4a" | "7b") && !narrow {
+                            crate::glyphs::paint_glyph(
+                                &cp,
+                                Rect::from_center_size(
+                                    inside.right_top() + vec2(-10., 10.),
+                                    vec2(21., 21.),
+                                ),
+                                crate::glyphs::Glyph::Headphones,
+                                crate::glyphs::GlyphState::Idle,
+                                0.,
                             );
-                            p.text(
-                                pos2(x + row.width() * 0.54, labels_y),
-                                Align2::LEFT_CENTER,
-                                n.tools,
-                                FontId::proportional(13.),
-                                MUTED,
-                            );
+                        }
+                        let scope = Rect::from_min_max(
+                            inside.min + vec2(0., 36.),
+                            pos2(inside.right(), inside.top() + 113.),
+                        );
+                        paint_harmonics(&cp, scope, key, active);
+                        let name = cp.layout(
+                            notes(key).character.into(),
+                            FontId::proportional(if narrow { 15. } else { 20. }),
+                            ink,
+                            inside.width(),
+                        );
+                        cp.galley(inside.min + vec2(0., 126.), name, ink);
+                        let status = if self.level_done(key) {
+                            "Afgerond"
+                        } else if self.resume_step(key).is_some() {
+                            "Onderweg"
                         } else {
-                            p.text(
-                                pos2(x + 92., labels_y),
-                                Align2::LEFT_CENTER,
-                                format!("{} · {} BPM", id.key(), id.bpm()),
-                                FontId::proportional(12.),
-                                MUTED,
-                            );
-                        }
-                        if active {
-                            let detail = Rect::from_min_max(
-                                pos2(x, row.top() + 25.),
-                                row.max - vec2(12., 2.),
-                            );
-                            p.with_clip_rect(detail).text(
-                                pos2(x, row.top() + 35. + t),
-                                Align2::LEFT_CENTER,
-                                n.lore,
-                                FontId::proportional(12.),
-                                BRONZE.lerp_to_gamma(BONE, 0.45),
-                            );
-                        }
-                        let done = self.prefs.tutorial_completed[i];
-                        let resume = self.resume_step(id);
-                        for j in 0..=n.steps.len() {
-                            let color = if done || resume.is_some_and(|s| j < s) {
-                                GOLD
-                            } else if resume == Some(j) {
-                                NEON_BRIGHT
-                            } else {
-                                BRONZE.gamma_multiply(0.68)
-                            };
-                            let pos = pos2(
-                                row.right() - 15. - (n.steps.len() - j) as f32 * 8.,
-                                labels_y,
-                            );
-                            p.circle_filled(pos, 2.25, color);
-                        }
-                        if response.hovered() || response.has_focus() {
-                            hovered = Some(id);
-                        }
-                        if response
-                            .on_hover_text(format!("{character} · {}", n.tools))
-                            .clicked()
-                            && !active
-                        {
-                            self.tutorial.selected = Some(id);
-                            self.tutorial.preview = None;
-                            self.release_audition(&AuditionOwner::Journey);
-                        }
+                            notes(key).tools
+                        };
+                        let sub = cp.layout(
+                            status.into(),
+                            FontId::proportional(12.),
+                            if active { ink } else { MUTED },
+                            inside.width(),
+                        );
+                        cp.galley(inside.left_bottom() - vec2(0., sub.size().y), sub, ink);
                     }
-                    let sounding = hovered.unwrap_or(selected);
-                    let spine =
-                        Rect::from_min_max(pos2(left, top + 77.), pos2(row_x - 12., top + 457.));
-                    paint_string(
-                        ui,
-                        spine,
-                        sounding,
-                        &self.prefs.tutorial_completed,
-                        self.prefs.reduced_motion,
-                    );
-                    let rule_y = top + 470.;
-                    ui.painter().line_segment(
-                        [pos2(left, rule_y), pos2(plate.right() - 20., rule_y)],
-                        Stroke::new(1., SOFT_LINE),
-                    );
+                    self.tutorial.selected = Some(selected);
                     let footer = Rect::from_min_max(
-                        pos2(left, rule_y + 11.),
-                        pos2(plate.right() - 20., plate.bottom() - 10.),
+                        pos2(if narrow { x } else { right.left() }, y + 455.),
+                        pos2(right.right(), y + 513.),
                     );
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -1087,11 +1836,12 @@ impl Studio {
                                 .map(|i| format!("Hervat · stap {}", i + 1))
                                 .unwrap_or_else(|| "Begin reis".into());
                             if ui
-                                .add(
+                                .add_enabled(
+                                    self.tutorial.validation.is_none(),
                                     Keycap::new(begin)
                                         .primary()
                                         .led(GOLD)
-                                        .min_size(vec2(112., 33.)),
+                                        .min_size(vec2(96., 34.)),
                                 )
                                 .clicked()
                             {
@@ -1105,10 +1855,7 @@ impl Studio {
                             } else {
                                 "Beluister eindresultaat"
                             };
-                            if ui
-                                .add(Keycap::new(label).selected(playing).min_size(vec2(0., 33.)))
-                                .clicked()
-                            {
+                            if ui.add(Keycap::new(label).selected(playing)).clicked() {
                                 self.audition_journey(ui.ctx(), selected);
                             }
                             ui.with_layout(
@@ -1129,6 +1876,160 @@ impl Studio {
     }
 }
 
+fn paint_bead(p: &egui::Painter, c: egui::Pos2, active: bool, basis: bool, depth: bool) {
+    p.circle_filled(c + vec2(1.5, 2.5), 12., WARM_TEMPLE_OBSIDIAN);
+    if active {
+        for (r, alpha) in [(19., 0.055), (16., 0.11), (14., 0.28)] {
+            p.circle_filled(c, r, NEON.gamma_multiply(alpha));
+        }
+        p.circle_stroke(c, 13., Stroke::new(1.7, NEON));
+    }
+    let bead = Rect::from_center_size(c, vec2(22., 22.));
+    for (upper, done) in [(true, depth), (false, basis)] {
+        let half = if upper {
+            Rect::from_min_max(bead.min, pos2(bead.right(), c.y))
+        } else {
+            Rect::from_min_max(pos2(bead.left(), c.y), bead.max)
+        };
+        let p = p.with_clip_rect(half);
+        let metal = if done {
+            GOLD
+        } else {
+            BRONZE.gamma_multiply(0.62)
+        };
+        p.circle_filled(c, 10.5, metal.gamma_multiply(0.58));
+        for n in 0..7 {
+            let f = n as f32 / 7.;
+            p.circle_filled(
+                c - vec2(3. * f, 4. * f),
+                10. - 6. * f,
+                metal.gamma_multiply(0.76 + 0.24 * f),
+            );
+        }
+    }
+    p.circle_stroke(c, 10.5, Stroke::new(0.75, BRONZE.lerp_to_gamma(GOLD, 0.35)));
+    p.circle_filled(c - vec2(3.0, 4.0), 1.7, polarity(0.5));
+    if active {
+        for dx in [-3., 3.] {
+            p.circle_filled(c + vec2(dx, 13.), 1.3, polarity(0.5));
+        }
+    }
+}
+
+fn paint_harmonics(p: &egui::Painter, rect: Rect, key: JourneyKey, active: bool) {
+    p.rect_filled(rect, 6., WARM_TEMPLE_OBSIDIAN);
+    recessed_bevel(p, rect, 6.);
+    let r = rect.shrink2(vec2(8., 6.));
+    let ink = if active { NEON } else { BRONZE };
+    let count = if key.level == JourneyLevel::Basis {
+        2
+    } else {
+        4
+    };
+    for line in (0..count).rev() {
+        let points = (0..=120)
+            .map(|i| {
+                let t = i as f32 / 120.;
+                let phase = t * std::f32::consts::TAU;
+                let freq = key.bead.number() as f32 + 1.;
+                let envelope = (phase * 0.5).sin().max(0.).powf(0.8);
+                let wave = (phase * freq + line as f32 * 0.34).sin()
+                    + 0.26 * (phase * (freq + 1.) * 2.).sin();
+                pos2(
+                    r.left() + t * r.width(),
+                    r.center().y + wave * envelope * r.height() * (0.30 - line as f32 * 0.035),
+                )
+            })
+            .collect::<Vec<_>>();
+        let tint = if line == 0 {
+            ink.lerp_to_gamma(polarity(0.5), 0.38)
+        } else {
+            ink.gamma_multiply(0.35)
+        };
+        p.add(Shape::line(
+            points,
+            Stroke::new(if line == 0 { 1.6 } else { 0.85 }, tint),
+        ));
+    }
+}
+
+impl crate::preferences::TutorialCheckpoint {
+    pub(crate) fn from_legacy_step(
+        project_dir: std::path::PathBuf,
+        journey_key: JourneyKey,
+        index: usize,
+    ) -> Self {
+        // The original seven lessons used positional checkpoints. Keep only the
+        // steps whose action still has a counterpart in the same journey.
+        let legacy: &[Option<&str>] = match journey_key.bead {
+            JourneyId::Aarde => &[None, None, Some("bass-balance"), None],
+            JourneyId::Water => &[
+                None,
+                Some("pure-third"),
+                Some("living-phrase"),
+                Some("falling-note"),
+            ],
+            JourneyId::Vuur => &[Some("downbeat"), Some("hold-release"), None, None],
+            JourneyId::Lucht => &[None, Some("behind-shoulder"), Some("forest-room"), None],
+            JourneyId::Stem => &[None, Some("voice-take"), None, None],
+            JourneyId::Licht => &[None, None, Some("star-glide"), None, None],
+            JourneyId::Stilte => &[Some("one-tone"), Some("moment-a"), None, None, None],
+        };
+        let completed_steps = legacy
+            .iter()
+            .take(index)
+            .flatten()
+            .map(|id| (*id).into())
+            .collect::<Vec<_>>();
+        let step_id = legacy
+            .get(index..)
+            .and_then(|remaining| remaining.iter().flatten().next().copied())
+            .or_else(|| {
+                notes(journey_key)
+                    .steps
+                    .iter()
+                    .find(|step| !completed_steps.iter().any(|id| id == step.step_id))
+                    .map(|step| step.step_id)
+            })
+            .unwrap_or("reflection");
+        Self {
+            project_dir,
+            journey_key,
+            step_id: step_id.into(),
+            completed_steps,
+        }
+    }
+}
+
+const COMPLETED_STEP: &str = "completed";
+
+pub(crate) fn checkpoint_step_id(key: JourneyKey, index: usize) -> &'static str {
+    step_at(key, index).step_id
+}
+
+pub(super) fn checkpoint_index(
+    cp: &crate::preferences::TutorialCheckpoint,
+    project: &Project,
+) -> Option<usize> {
+    let key = cp.journey_key;
+    if project.journey_key != Some(key) || cp.step_id == COMPLETED_STEP {
+        return None;
+    }
+    let steps = notes(key).steps;
+    let index = (0..=steps.len())
+        .find(|&index| checkpoint_step_id(key, index) == cp.step_id)
+        .unwrap_or_else(|| {
+            steps
+                .iter()
+                .position(|step| !cp.completed_steps.iter().any(|id| id == step.step_id))
+                .unwrap_or(steps.len())
+        });
+    steps
+        .get(index)
+        .is_none_or(|step| router::project_supports_step(project, *step))
+        .then_some(index)
+}
+
 fn same_document(a: &Option<Arc<Document>>, b: &Option<Arc<Document>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1137,95 +2038,9 @@ fn same_document(a: &Option<Arc<Document>>, b: &Option<Arc<Document>>) -> bool {
     }
 }
 
-fn paint_string(ui: &Ui, spine: Rect, id: JourneyId, completed: &[bool; 7], reduced: bool) {
-    let p = ui.painter();
-    p.rect_filled(spine, 10., WARM_TEMPLE_OBSIDIAN);
-    recessed_bevel(p, spine, 10.);
-    let x = spine.center().x;
-    let y0 = spine.top() + 9.;
-    let length = spine.height() - 18.;
-    // A pluck decays to an engraved standing wave; a resting selector needs no timer.
-    let key = ui.scope_id().with("last_pluck");
-    let time = ui.input(|i| i.time);
-    let at = ui.ctx().data_mut(|d| {
-        let last = d.get_temp::<(u8, f64)>(key);
-        if last.is_none_or(|(n, _)| n != id.number()) {
-            d.insert_temp(key, (id.number(), time));
-            time
-        } else {
-            last.map_or(time, |(_, t)| t)
-        }
-    });
-    let age = (time - at).max(0.) as f32;
-    let amplitude = if reduced {
-        1.
-    } else {
-        1. + 0.46 * (-2.7 * age).exp() * (age * 17.).sin()
-    };
-    if !reduced && age < 1.6 {
-        ui.ctx().request_repaint_after(Duration::from_millis(32));
-    }
-    let points: Vec<_> = (0..=140)
-        .map(|i| {
-            let t = i as f32 / 140.;
-            let wave = (t * f32::from(id.number()) * std::f32::consts::PI).sin();
-            pos2(x + wave * spine.width() * 0.25 * amplitude, y0 + t * length)
-        })
-        .collect();
-    p.line_segment(
-        [pos2(x, y0), pos2(x, y0 + length)],
-        Stroke::new(0.6, BRONZE.gamma_multiply(0.34)),
-    );
-    p.add(Shape::line(
-        points.clone(),
-        Stroke::new(4.0, BRONZE.gamma_multiply(0.3)),
-    ));
-    p.add(Shape::line(points, Stroke::new(1.45, GOLD)));
-    for y in [y0, y0 + length] {
-        let peg = pos2(x, y);
-        p.circle_filled(peg + vec2(0.7, 1.), 3.8, WARM_TEMPLE_OBSIDIAN);
-        p.circle_filled(peg, 3.2, BRONZE);
-        p.line_segment(
-            [peg + vec2(-1.6, 1.1), peg + vec2(1.6, -1.1)],
-            Stroke::new(0.8, WARM_TEMPLE_OBSIDIAN),
-        );
-        p.circle_filled(peg + vec2(-1.1, -1.2), 0.7, GOLD);
-    }
-    for (i, done) in completed.iter().enumerate() {
-        let y = spine.top() + 28. + 54. * i as f32;
-        let t = (y - y0) / length;
-        let center = pos2(
-            x + (t * f32::from(id.number()) * std::f32::consts::PI).sin()
-                * spine.width()
-                * 0.25
-                * amplitude,
-            y,
-        );
-        let active = usize::from(id.number()) == i + 1;
-        let color = if active {
-            NEON
-        } else if *done {
-            GOLD
-        } else {
-            BRONZE
-        };
-        if active {
-            for (r, a) in [(12., 0.07), (9., 0.14), (6.5, 0.21)] {
-                p.circle_filled(center, r, NEON.gamma_multiply(a));
-            }
-        }
-        p.circle_filled(center + vec2(0.7, 1.3), 4.8, WARM_TEMPLE_OBSIDIAN);
-        p.circle_filled(center, 4.0, color);
-        p.circle_filled(
-            center + vec2(-1.0, -1.2),
-            1.25,
-            if active { NEON_BRIGHT } else { GOLD },
-        );
-    }
-}
-
 impl Studio {
     fn tick_tutorial_confirmation(&mut self, ctx: &Context) {
+        self.tutorial_orbit_tick();
         if let Some(at) = self.tutorial.run.as_ref().and_then(|run| run.confirmed) {
             let left = GOLD_HOLD.saturating_sub(at.elapsed());
             if left.is_zero() {
@@ -1237,12 +2052,16 @@ impl Studio {
     }
 
     pub(super) fn tutorial_coach(&mut self, ui: &mut Ui) {
+        if self.tutorial.completed_key.is_some() {
+            self.tutorial_completion_bar(ui);
+            return;
+        }
         self.tick_tutorial_confirmation(ui.ctx());
         let Some(run) = &self.tutorial.run else {
             return;
         };
         let (id, index, confirmed, exploring, show_hint) = (
-            run.id,
+            run.key,
             run.step,
             run.confirmed.is_some(),
             run.exploring,
@@ -1283,12 +2102,20 @@ impl Studio {
         let x = rect.left() + 27.;
         let compact = rect.width() < 730.;
         let title = if question {
-            format!("Reis {} · {}  /  Open vraag", id.number(), id.name_nl())
+            format!(
+                "Reis {} · {}  /  Open vraag",
+                id.slug().to_uppercase(),
+                id.bead.name_nl()
+            )
         } else {
             format!(
                 "Reis {} · {}  /  Stap {} van {}",
-                id.number(),
-                id.name_nl(),
+                id.slug().to_uppercase(),
+                if compact {
+                    id.bead.name_nl()
+                } else {
+                    notes(id).character
+                },
                 index + 1,
                 notes(id).steps.len()
             )
@@ -1328,6 +2155,10 @@ impl Studio {
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.;
+                    let open_proof = self.pending_change.is_some();
+                    if open_proof {
+                        self.finish_journey_button(ui);
+                    }
                     if ui
                         .add(
                             Keycap::new(if exploring {
@@ -1355,11 +2186,8 @@ impl Studio {
                     {
                         self.tutorial_ask(ui.ctx(), false);
                     }
-                    if ui
-                        .add(Keycap::new("Rond reis af").led(GOLD).small())
-                        .clicked()
-                    {
-                        self.complete_tutorial();
+                    if !open_proof {
+                        self.finish_journey_button(ui);
                     }
                 },
             );
@@ -1431,9 +2259,11 @@ impl Studio {
                         && let Some(run) = &mut self.tutorial.run
                     {
                         run.show_hint = !show_hint;
+                        run.scroll_requested = true;
                         hint.request_focus();
                         ui.ctx().request_repaint();
                     }
+                    self.tutorial_sound_pad(ui);
                     if step.check == StepGoal::Voice
                         && ui
                             .add(Keycap::new("Gebruik voorbeeldstem").small())
@@ -1450,10 +2280,24 @@ impl Studio {
                             "Zing één frase om haar met de fluit in PROEF te horen.",
                         );
                     }
-                    if step.check == StepGoal::Agent
-                        && ui.add(Keycap::new("Vraag een proef").small()).clicked()
+                    if (step.check == StepGoal::Agent || step.check == StepGoal::ProofChoice)
+                        && self.pending_change.is_none()
+                        && {
+                            let caption = if self.agent_nada.busy() {
+                                "Stop en maak de proef hier"
+                            } else {
+                                "Vraag een proef"
+                            };
+                            let ask = ui.add(Keycap::new(caption).small());
+                            spotlight(ui, SpotlightTarget::RequestProof, ask.rect);
+                            ask.clicked()
+                        }
                     {
-                        self.tutorial_ask(ui.ctx(), true);
+                        if self.agent_nada.busy() {
+                            self.tutorial_local_proof();
+                        } else {
+                            self.tutorial_ask(ui.ctx(), true);
+                        }
                     }
                 },
             );
@@ -1464,56 +2308,79 @@ impl Studio {
     }
 
     pub(super) fn tutorial_stillness_cue(&mut self, ctx: &Context) {
-        self.tick_tutorial_confirmation(ctx);
-        let Some(run) = &self.tutorial.run else {
-            return;
-        };
-        if run.id != JourneyId::Stilte {
+        if self.journey_sound.closing_line.is_some()
+            && self.tutorial_goal() == Some(StepGoal::FirstEcho)
+        {
+            let p = ctx.layer_painter(LayerId::new(
+                egui::Order::Foreground,
+                Id::unique("journey_whisper"),
+            ));
+            p.text(
+                ctx.content_rect().center(),
+                Align2::CENTER_CENTER,
+                self.journey_sound.closing_line.unwrap_or_default(),
+                FontId::proportional(22.),
+                polarity(0.5),
+            );
+            // Leaving stillness reveals the open question in the coach strip.
             return;
         }
-        let step = step_at(run.id, run.step);
-        let cue = if run.confirmed.is_some() {
-            step.gold_confirm_nl
-        } else {
-            match step.check {
-                StepGoal::Ademritme => "B · Volg één ronde van je adem.",
-                StepGoal::Shesha => "R · Vang wat er van je laatste noot overblijft.",
-                StepGoal::Reflection => "Tab · Neem je laatste toon mee naar de open vraag.",
-                _ => return,
+        self.tick_tutorial_confirmation(ctx);
+        match self.tutorial_goal() {
+            Some(StepGoal::FirstEcho) => {
+                egui::Area::new(Id::unique("journey_final_contact"))
+                    .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(ctx, |ui| self.tutorial_sound_pad(ui));
             }
-        };
-        let p = ctx.layer_painter(LayerId::new(
-            egui::Order::Foreground,
-            Id::unique("journey_whisper"),
-        ));
-        p.text(
-            ctx.content_rect().center_top() + vec2(0., 15.),
-            Align2::CENTER_TOP,
-            cue,
-            FontId::proportional(13.),
-            GOLD.gamma_multiply(0.85),
-        );
+            Some(StepGoal::Shesha | StepGoal::Reflection) => {
+                let cue = if self.tutorial_goal() == Some(StepGoal::Shesha) {
+                    "Vang het restant (R)"
+                } else {
+                    "Tab · Neem je laatste toon mee naar de open vraag."
+                };
+                let p = ctx.layer_painter(LayerId::new(
+                    egui::Order::Foreground,
+                    Id::unique("journey_whisper"),
+                ));
+                p.text(
+                    ctx.content_rect().center_top() + vec2(0., 15.),
+                    Align2::CENTER_TOP,
+                    cue,
+                    FontId::proportional(13.),
+                    GOLD.gamma_multiply(0.85),
+                );
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn tutorial_paint_spotlight(&self, ctx: &Context) {
         let Some(run) = &self.tutorial.run else {
             return;
         };
-        let step = step_at(run.id, run.step);
-        if self.tutorial.selector_open
-            || self.stillness
-            || step.check == StepGoal::Reflection
-            || self.shortcuts_open
-        {
+        let step = step_at(run.key, run.step);
+        if self.tutorial.selector_open || self.stillness || step.check == StepGoal::Reflection {
             return;
         }
-        let registered = |target| {
-            ctx.data(|d| d.get_temp::<(u64, Rect, LayerId)>(spot_id(target)))
-                .filter(|(pass, _, _)| *pass == ctx.cumulative_pass_nr())
+        let age = run.last_activity.elapsed();
+        let opacity = if run.key.level == JourneyLevel::Diepte && !run.show_hint {
+            let delay = Duration::from_secs(5);
+            if age < delay {
+                ctx.request_repaint_after(delay - age);
+                return;
+            }
+            let fade = ((age - delay).as_secs_f32() / 0.4).min(1.);
+            if fade < 1. {
+                ctx.request_repaint();
+            }
+            fade
+        } else {
+            1.
         };
-        let Some((_, rect, layer)) = std::iter::once(step.target)
-            .chain(fallbacks(step.target).iter().copied())
-            .find_map(registered)
+        let target = self.tutorial_route(ctx, step);
+        let Some((_, rect, layer)) = ctx
+            .data(|d| d.get_temp::<(u64, Rect, LayerId)>(spot_id(target)))
+            .filter(|(p, _, _)| *p == ctx.cumulative_pass_nr())
         else {
             return;
         };
@@ -1522,11 +2389,52 @@ impl Studio {
             p.rect_stroke(
                 rect.expand(extent),
                 5. + extent,
-                Stroke::new(width, GOLD.gamma_multiply(alpha)),
+                Stroke::new(width, GOLD.gamma_multiply(alpha * opacity)),
                 StrokeKind::Outside,
             );
         }
     }
+}
+
+pub(crate) fn track_strip(ui: &Ui, name: &str, rect: Rect) {
+    if ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(Id::unique("journey_track")).as_deref() == Some(name))
+    {
+        spotlight(ui, SpotlightTarget::TrackStrip, rect);
+        let requested = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(Id::unique("journey_scroll_track")));
+        if requested.as_deref() == Some(name) {
+            if !ui.clip_rect().contains_rect(rect) {
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
+            ui.ctx()
+                .data_mut(|d| d.remove::<String>(Id::unique("journey_scroll_track")));
+        }
+    }
+}
+
+pub(crate) fn keycap_spot(ui: &Ui, label: &str, rect: Rect) {
+    use SpotlightTarget::*;
+    let target = match label {
+        "Sluiten" | "Sluiten (Esc)" | "Sluit module" | "Annuleren" | "Cancel" => CloseModal,
+        "Klanken" => Library,
+        "Bibliotheek" => LibraryTab,
+        "Op spoor" => LibraryApply,
+        "Houd vast" => Hold,
+        "Bewaar spel" => KeyCapture,
+        "Verwerp" => ProofChoice,
+        "Behoud" => ProofKeep,
+        "Voor" => ProofBefore,
+        "Na" => ProofAfter,
+        "Open plek in het bos" => Forest,
+        "Samen naar één toon" => Unison,
+        "Op één adem omlaag" => Fall,
+        "Nieuw leeg canvas" => NewCanvas,
+        _ => return,
+    };
+    spotlight(ui, target, rect);
 }
 
 fn spot_id(target: SpotlightTarget) -> Id {
@@ -1545,8 +2453,37 @@ pub(super) fn spotlight(ui: &Ui, target: SpotlightTarget, rect: Rect) {
     }) {
         return;
     }
+    if !ui.is_enabled() {
+        return;
+    }
+    if ui.ctx().data(|d| {
+        d.get_temp::<(SpotlightTarget, String)>(scroll_id())
+            .is_some_and(|(t, name)| {
+                t == target
+                    && (name.is_empty()
+                        || name == "@voice"
+                        || d.get_temp::<String>(Id::unique("journey_selection"))
+                            .as_ref()
+                            == Some(&name))
+            })
+    }) && ui.is_visible()
+    {
+        if !ui.clip_rect().contains_rect(rect) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        ui.ctx()
+            .data_mut(|d| d.remove::<(SpotlightTarget, String)>(scroll_id()));
+    }
     let visible = rect.intersect(ui.clip_rect());
     if !ui.is_visible() || visible.width() < 4. || visible.height() < 4. {
+        return;
+    }
+    if target == SpotlightTarget::CloseModal
+        && ui
+            .ctx()
+            .memory(|m| m.top_modal_layer())
+            .is_some_and(|layer| layer != ui.layer_id())
+    {
         return;
     }
     let pass = ui.ctx().cumulative_pass_nr();
@@ -1554,36 +2491,23 @@ pub(super) fn spotlight(ui: &Ui, target: SpotlightTarget, rect: Rect) {
         .data_mut(|d| d.insert_temp(spot_id(target), (pass, visible, ui.layer_id())));
 }
 
-fn fallbacks(target: SpotlightTarget) -> &'static [SpotlightTarget] {
-    use SpotlightTarget::*;
-    match target {
-        RichtingBehind => &[RichtingPuck, Mixer, Studio],
-        RichtingPuck | MixerFader | Klankbalans | Kamerband => &[Mixer, Studio],
-        Sterrenkaart | Scanned | Klanklab | AddEffect => &[Rack, Studio],
-        Prisma => &[AddEffect, Rack, Studio],
-        Tijdskristal => &[Ritme, Kweek],
-        Ritme => &[Kweek],
-        ReineKlank | LevendSpel | VormLijn => &[Noten, Tijdlijn, Studio],
-        Vormgever => &[Tijdlijn, Studio],
-        AiMaster => &[ProjectExport, Studio],
-        Voice => &[Noten, Studio],
-        Klankveld | Mixer | Noten | Rack | Tijdlijn => &[Studio],
-        _ => &[],
-    }
-}
-
 #[cfg(test)]
-mod curriculum_tests {
+pub(crate) mod curriculum_tests {
     use super::*;
     use crate::{preferences::Preferences, test_ui::TestUi};
+    use nada_core::journey::build_journey;
 
-    fn journey_fixture(ui: &mut TestUi, id: JourneyId) -> (std::path::PathBuf, Arc<Document>) {
+    pub(crate) fn journey_fixture(
+        ui: &mut TestUi,
+        id: impl Into<JourneyKey>,
+    ) -> (std::path::PathBuf, Arc<Document>) {
         let dir = nada_core::export::create_exclusive_staging_dir(
             &std::env::temp_dir(),
             "nada-lesson-agent",
         )
         .unwrap();
-        let text = build_journey(id, JourneyEdition::Starter)
+        let id = id.into();
+        let text = nada_core::journey::build_journey_key(id, JourneyEdition::Starter)
             .unwrap()
             .to_text()
             .unwrap();
@@ -1596,12 +2520,12 @@ mod curriculum_tests {
 
     #[test]
     fn each_journey_fits_one_listening_action_per_step() {
-        for id in JourneyId::ALL {
+        for id in JourneyKey::ALL_14 {
             let n = notes(id);
-            assert!((4..=5).contains(&n.steps.len()));
+            assert_eq!(n.steps.len(), 3);
             for step in n.steps {
                 assert!(
-                    step.instruction_nl.split_whitespace().count() <= 14,
+                    step.instruction_nl.split_whitespace().count() <= 20,
                     "{}",
                     step.instruction_nl
                 );
@@ -1618,7 +2542,8 @@ mod curriculum_tests {
         let base = ui.open_empty_project();
         ui.studio.running = true;
         ui.studio.position.beat = 2.25;
-        ui.studio.audition_journey(&ui.ctx, JourneyId::Stilte);
+        ui.studio
+            .audition_journey(&ui.ctx, JourneyId::Stilte.into());
         let deadline = Instant::now() + Duration::from_secs(12);
         while ui.studio.tutorial.preview.is_some() {
             ui.studio.poll_journey_preview();
@@ -1656,14 +2581,15 @@ mod curriculum_tests {
         let mut ui = TestUi::new();
         let doc = ui.open_empty_project();
         ui.studio
-            .tutorial_loaded(&doc, LaunchMode::Journey(JourneyId::Stilte));
+            .tutorial_loaded(&doc, LaunchMode::Journey(JourneyId::Stilte.into()));
         let before = ui.studio.tutorial_entry();
         ui.studio.next_tutorial_step();
         ui.studio.next_tutorial_step();
-        ui.studio.tutorial_confirm_from(before, StepGoal::Finish);
+        ui.studio
+            .tutorial_confirm_from(before, StepGoal::MomentRecall);
         assert!(ui.studio.tutorial.run.as_ref().unwrap().confirmed.is_none());
         ui.studio
-            .tutorial_confirm_from(ui.studio.tutorial_entry(), StepGoal::Finish);
+            .tutorial_confirm_from(ui.studio.tutorial_entry(), StepGoal::MomentRecall);
         assert!(ui.studio.tutorial.run.as_ref().unwrap().confirmed.is_some());
     }
 
@@ -1672,12 +2598,12 @@ mod curriculum_tests {
         let mut ui = TestUi::new();
         let doc = ui.open_empty_project();
         ui.studio
-            .tutorial_loaded(&doc, LaunchMode::Journey(JourneyId::Aarde));
+            .tutorial_loaded(&doc, LaunchMode::Journey(JourneyId::Aarde.into()));
         for _ in 1..AARDE.len() {
             ui.studio.next_tutorial_step();
         }
         ui.studio.running = true;
-        ui.studio.tutorial_action(StepGoal::Klankbalans);
+        ui.studio.tutorial_action(StepGoal::DroneReturn);
         let run = ui.studio.tutorial.run.as_mut().unwrap();
         run.confirmed = Some(run.confirmed.unwrap() - GOLD_HOLD);
         ui.studio.panic_silence();
@@ -1692,6 +2618,94 @@ mod curriculum_tests {
                 .try_iter()
                 .any(|command| matches!(command, AudioCommand::Play(true)))
         );
+    }
+
+    #[test]
+    fn selector_keeps_one_launch_action_and_only_plucks_on_a_stopped_bead_click() {
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        ui.studio.open_tutorial_selector();
+        ui.draw(vec![]);
+        let frame = ui.draw(vec![]);
+        assert_eq!(crate::test_ui::text_rects(&frame, "Begin reis").len(), 1);
+        let water = crate::test_ui::text_rect(&frame, "2 · Water").center();
+        ui.draw(vec![egui::Event::PointerMoved(water)]);
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::JourneyGround(_)))
+        );
+        ui.click(water);
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::JourneyGround(JourneyId::Water)))
+        );
+        let frame = ui.draw(vec![]);
+        ui.click(crate::test_ui::text_rect(&frame, "B · Diepte").center());
+        assert_eq!(ui.studio.tutorial.selected.unwrap().slug(), "2b");
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::JourneyGround(_)))
+        );
+        ui.studio.running = true;
+        let frame = ui.draw(vec![]);
+        ui.click(crate::test_ui::text_rect(&frame, "3 · Vuur").center());
+        assert_eq!(ui.studio.tutorial.selected.unwrap().slug(), "3b");
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::JourneyGround(_)))
+        );
+    }
+
+    #[test]
+    fn legacy_six_a_without_kantelglas_offers_a_fresh_lesson_without_rewriting_files() {
+        let root = nada_core::export::create_exclusive_staging_dir(
+            &std::env::temp_dir(),
+            "nada-legacy-licht",
+        )
+        .unwrap();
+        let dir = root.join("old-licht");
+        let key = JourneyKey::from(JourneyId::Licht);
+        let mut project = build_journey(JourneyId::Licht, JourneyEdition::Starter).unwrap();
+        project.journey_key = None;
+        project.tracks.remove("kantelglas");
+        project.order.retain(|name| name != "kantelglas");
+        project.story = Some("Mijn oude lichtreis".into());
+        let text = project.to_text().unwrap();
+        nada_core::new_project_from_text(&dir, &text).unwrap();
+        let json = serde_json::json!({"tutorial_resume":[6,2],"tutorial_project_dir":dir,"latency_ms":21.5}).to_string();
+        let settings = root.join("studio.json");
+        std::fs::write(&settings, &json).unwrap();
+        let mut ui = TestUi::new();
+        ui.size = vec2(1280., 760.);
+        ui.studio.prefs = Preferences::load_from(&root);
+        assert_eq!(
+            ui.studio.prefs.tutorial_checkpoints["6a"].step_id,
+            "star-glide"
+        );
+        ui.studio.open_tutorial_selector();
+        ui.studio.tutorial.selected = Some(key);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while ui.studio.tutorial.validation.is_some() {
+            ui.studio.poll_checkpoints(&ui.ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(ui.studio.resume_step(key), None);
+        ui.draw(vec![]);
+        let frame = ui.draw_at(vec![], Some(ui.ctx.input(|i| i.time) + 1.));
+        crate::test_ui::text_rect(&frame, "Begin reis");
+        ui.studio.launch_journey(key);
+        assert!(ui.commands.try_iter().any(|command| matches!(command, Command::NewStory(project, LaunchMode::Journey(k), _) if k == key && project.tracks.contains_key("kantelglas"))));
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), json);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(nada_core::PROJECT_FILE)).unwrap(),
+            text
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1710,23 +2724,40 @@ mod curriculum_tests {
             .to_text()
             .unwrap();
         nada_core::new_project_from_text(&deleted, &starter).unwrap();
-        ui.studio.prefs.tutorial_resume = Some((id.number(), 2));
-        ui.studio.prefs.tutorial_project_dir = Some(deleted.clone());
-        assert_eq!(ui.studio.resume_step(id), Some(2));
+        let key = JourneyKey::from(id);
+        ui.studio.prefs.tutorial_checkpoints.insert(
+            key.slug().into(),
+            crate::preferences::TutorialCheckpoint {
+                project_dir: deleted.clone(),
+                journey_key: key,
+                step_id: checkpoint_step_id(key, 2).into(),
+                completed_steps: Vec::new(),
+            },
+        );
+        let validate = |ui: &mut TestUi| {
+            ui.studio.open_tutorial_selector();
+            let timeout = Instant::now() + Duration::from_secs(8);
+            while ui.studio.tutorial.validation.is_some() {
+                ui.studio.poll_checkpoints(&ui.ctx);
+                assert!(Instant::now() < timeout);
+                std::thread::yield_now();
+            }
+            ui.studio.resume_step(key)
+        };
+        assert_eq!(validate(&mut ui), Some(2));
         let other = build_journey(JourneyId::Vuur, JourneyEdition::Starter).unwrap();
         std::fs::write(
             deleted.join(nada_core::PROJECT_FILE),
             other.to_text().unwrap(),
         )
         .unwrap();
-        assert_eq!(ui.studio.resume_step(id), None);
+        assert_eq!(validate(&mut ui), None);
         std::fs::remove_dir_all(&deleted).unwrap();
-        assert_eq!(ui.studio.resume_step(id), None);
-        ui.studio.open_tutorial_selector();
+        assert_eq!(validate(&mut ui), None);
         ui.draw(vec![]);
         let out = ui.draw(vec![]);
         crate::test_ui::text_rect(&out, "Begin reis");
-        ui.studio.launch_journey(id);
+        ui.studio.launch_journey(key);
         let launch = ui
             .commands
             .try_iter()
@@ -1738,7 +2769,7 @@ mod curriculum_tests {
         ui.studio.poll(&ui.ctx);
         assert_eq!(
             ui.studio.tutorial_context().map(|(id, step, _)| (id, step)),
-            Some((id, 0))
+            Some((key, 0))
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1826,10 +2857,11 @@ mod curriculum_tests {
     #[test]
     fn stem_agent_step_confirms_a_new_proof_only() {
         let mut ui = TestUi::new();
-        let (root, doc) = journey_fixture(&mut ui, JourneyId::Stem);
-        for _ in 1..STEM.len() {
-            ui.studio.next_tutorial_step();
-        }
+        let (root, doc) = journey_fixture(
+            &mut ui,
+            JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte),
+        );
+        ui.studio.next_tutorial_step();
         let mock = crate::agent_nada::mock_worker(&mut ui.studio);
         let mut project = doc.project.clone();
         project.tempo_bpm += 4.;
@@ -1850,7 +2882,7 @@ mod curriculum_tests {
                 .is_some_and(|p| p.tempo_bpm == doc.project.tempo_bpm + 8.);
             ui.studio.tutorial_ask(&ui.ctx, true);
             let (request, reply) = mock.try_recv().unwrap();
-            assert!(request.prompt.contains("laatste noot") && request.prompt.contains("PROEF"));
+            assert!(request.prompt.contains("PROEF"));
             let pending = response.map(|p| {
                 let proposed_text = p.to_text().unwrap();
                 Box::new(nada_agent::PendingChange {
@@ -1876,7 +2908,7 @@ mod curriculum_tests {
                 .unwrap();
             ui.studio.poll(&ui.ctx);
             assert_eq!(
-                ui.studio.tutorial.run.as_ref().unwrap().confirmed.is_some(),
+                ui.studio.tutorial.run.as_ref().unwrap().proof_ready,
                 expected
             );
         }
@@ -1892,22 +2924,45 @@ mod curriculum_tests {
             [true, false, false, false, false, false, false]
         );
         assert_eq!(old.tutorial_depth_completed, [false; 7]);
-        assert!(old.tutorial_resume.is_none());
+        assert!(old.tutorial_checkpoints.is_empty());
         let mut ui = TestUi::new();
         let (root, doc) = journey_fixture(&mut ui, JourneyId::Water);
-        ui.studio.prefs.tutorial_resume = Some((2, 2));
-        ui.studio.prefs.tutorial_project_dir = Some(doc.dir.clone());
+        let key = JourneyKey::from(JourneyId::Water);
+        let mut change = doc.project.clone();
+        change.story = Some("Mijn eigen verhaal".into());
+        ui.studio.prefs.tutorial_checkpoints.insert(
+            key.slug().into(),
+            crate::preferences::TutorialCheckpoint {
+                project_dir: doc.dir.clone(),
+                journey_key: key,
+                step_id: checkpoint_step_id(key, 2).into(),
+                completed_steps: vec![checkpoint_step_id(key, 0).into()],
+            },
+        );
+        let doc = doc.with_project(change);
         ui.studio.tutorial.resume_requested = true;
         ui.studio.tutorial_loaded(&doc, LaunchMode::Normal);
         let run = ui.studio.tutorial.run.as_ref().unwrap();
-        assert_eq!((run.id, run.step), (JourneyId::Water, 2));
+        assert_eq!((run.key, run.step), (key, 2));
         assert!(run.confirmed.is_none());
         ui.studio.tutorial_loaded(&doc, LaunchMode::Normal);
         assert!(!ui.studio.tutorial_active());
-        assert_eq!(ui.studio.prefs.tutorial_resume, Some((2, 2)));
+        let cp = ui
+            .studio
+            .prefs
+            .tutorial_checkpoints
+            .get_mut(key.slug())
+            .unwrap();
+        assert_eq!(cp.step_id, checkpoint_step_id(key, 2));
+        cp.step_id = "vervallen-stap".into();
+        assert_eq!(checkpoint_index(cp, &doc.project), Some(1));
+        cp.completed_steps.clear();
+        assert_eq!(checkpoint_index(cp, &doc.project), Some(0));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
 
 #[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod route_tests;

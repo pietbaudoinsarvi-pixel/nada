@@ -6,7 +6,7 @@ use crate::{
     human_feel::{FeelPreset, humanize_clip},
     nada_yoga::{AscentLevel, TuningSystem, add_tanpura_track},
     orbit_rhythm::{OrbitSettings, transform_clip_for_instrument},
-    project::{Clip, Device, NoteClip, Section, TanpuraConfig, Track, WarpLink},
+    project::{AudioClip, Clip, Device, NoteClip, Section, Sound, TanpuraConfig, Track, WarpLink},
     rigs::device,
     room_band::{RoomFeel, apply_kamerband},
     samaveda::{ChantSchool, SamavikaraOp, apply_samavikara_project},
@@ -46,14 +46,14 @@ impl JourneyId {
         ["Aarde", "Water", "Vuur", "Lucht", "Stem", "Licht", "Stilte"][self as usize - 1]
     }
 
-    /// The original score's description also identifies saved journey projects.
+    /// A short description the maker can edit independently of the journey identity.
     pub fn story_nl(self) -> &'static str {
         match self {
             Self::Aarde => {
                 "Een warme bas rust lang op de lage zesde. Twee zachte hartslagen laten haar terugzakken naar C."
             }
             Self::Water => {
-                "De fluit komt boven water, keert langs de kleine terts en blijft drijven op G."
+                "De fluit houdt F boven een lage D. In hun boventonen komt de kleine terts tot rust."
             }
             Self::Vuur => {
                 "Klei en vel trekken langs elkaar. De gitaar houdt haar antwoord in tot de volgende eerste tel."
@@ -65,7 +65,7 @@ impl JourneyId {
                 "De fluit tilt haar zin vanaf de leidtoon op. Zing in de open ruimte tussen vraag en antwoord."
             }
             Self::Licht => {
-                "De snaar spant zich tussen de kleine secunde en de hoge kwart. Pas bij de uitademing hoor je A."
+                "Een glasrand zingt tussen de kleine secunde en de hoge kwart. Pas op tel twaalf hoor je A."
             }
             Self::Stilte => {
                 "Zeven stemmen vinden langs verschillende wegen dezelfde C. Laat de laatste toon helemaal uitademen."
@@ -84,6 +84,87 @@ impl JourneyId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JourneyLevel {
+    Basis,
+    Diepte,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct JourneyKey {
+    pub bead: JourneyId,
+    pub level: JourneyLevel,
+}
+
+impl JourneyKey {
+    pub const fn new(bead: JourneyId, level: JourneyLevel) -> Self {
+        Self { bead, level }
+    }
+
+    pub const ALL_14: [Self; 14] = {
+        let mut keys = [Self::new(JourneyId::Aarde, JourneyLevel::Basis); 14];
+        let mut i = 0;
+        while i < 7 {
+            keys[2 * i] = Self::new(JourneyId::ALL[i], JourneyLevel::Basis);
+            keys[2 * i + 1] = Self::new(JourneyId::ALL[i], JourneyLevel::Diepte);
+            i += 1;
+        }
+        keys
+    };
+
+    pub const fn slug(self) -> &'static str {
+        [
+            "1a", "1b", "2a", "2b", "3a", "3b", "4a", "4b", "5a", "5b", "6a", "6b", "7a", "7b",
+        ][(self.bead as usize - 1) * 2 + self.level as usize]
+    }
+
+    pub fn next(self) -> Option<Self> {
+        JourneyId::from_number(self.bead.number() + 1)
+            .map(|bead| Self::new(bead, self.level))
+            .or_else(|| {
+                (self.level == JourneyLevel::Basis)
+                    .then_some(Self::new(self.bead, JourneyLevel::Diepte))
+            })
+    }
+}
+
+impl From<JourneyId> for JourneyKey {
+    fn from(bead: JourneyId) -> Self {
+        Self::new(bead, JourneyLevel::Basis)
+    }
+}
+
+impl std::str::FromStr for JourneyKey {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let [n, level @ ..] = value.as_bytes() else {
+            return Err("Kies een reis van 1a tot 7b.".into());
+        };
+        let level = match level {
+            [] | [b'a' | b'A'] => JourneyLevel::Basis,
+            [b'b' | b'B'] => JourneyLevel::Diepte,
+            _ => return Err("Kies een reis van 1a tot 7b.".into()),
+        };
+        JourneyId::from_number(n.saturating_sub(b'0'))
+            .map(|bead| Self::new(bead, level))
+            .ok_or_else(|| "Kies een reis van 1a tot 7b.".into())
+    }
+}
+
+impl From<JourneyKey> for String {
+    fn from(key: JourneyKey) -> Self {
+        key.slug().into()
+    }
+}
+impl TryFrom<String> for JourneyKey {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JourneyEdition {
@@ -93,7 +174,20 @@ pub enum JourneyEdition {
 
 /// A single, hand-playable part. The score columns are onset, pitch, duration,
 /// velocity and optional ornament, in the same format as an ordinary note clip.
-fn part(name: &str, instrument: Device, gain: f64, length: f64, score: &str) -> (String, Track) {
+fn part(
+    name: &str,
+    mut instrument: Device,
+    gain: f64,
+    length: f64,
+    score: &str,
+) -> (String, Track) {
+    if crate::devices::sacred::SacredKind::from_id(&instrument.kind).is_some() {
+        // Scores use MIDI semitones. Let the project resolver tune each note once.
+        instrument.params.insert(
+            "tuning".into(),
+            crate::project::Setting::Choice("klankschaal_cb".into()),
+        );
+    }
     let pitched = !matches!(instrument.kind.as_str(), "kala" | "kit" | "drums");
     (
         name.into(),
@@ -194,6 +288,278 @@ fn drum(matter: &str, root_hz: f64) -> Device {
 }
 
 pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, String> {
+    build_journey_key(id.into(), edition)
+}
+
+pub fn build_journey_key(key: JourneyKey, edition: JourneyEdition) -> Result<Project, String> {
+    let basis = if key.level == JourneyLevel::Diepte {
+        JourneyEdition::Finished
+    } else {
+        edition
+    };
+    let mut project = build_basis(key.bead, basis)?;
+    project.journey_key = Some(key);
+    if key.level == JourneyLevel::Diepte {
+        add_depth_layer(&mut project, key.bead, edition)?;
+    }
+    project.validate()?;
+    Ok(project)
+}
+
+/// A short local sung reply for a maker who prefers to leave the microphone closed.
+pub fn journey_example_voice() -> Track {
+    part(
+        "voorbeeldstem",
+        device("mondzijde", &[("mouth", 0.25)], &[]),
+        -15.,
+        14.,
+        "4.9 D4 0.8 0.48|9.9 B3 1.4 0.52|12.45 G3 1.4 0.45",
+    )
+    .1
+}
+
+/// Prefer the latest kept recording. The example uses the same effects and A/B path.
+pub fn journey_voice_track(project: &Project) -> Option<&str> {
+    project
+        .order
+        .iter()
+        .rev()
+        .find(|name| {
+            name.starts_with("Stemopname")
+                || project.tracks.get(*name).is_some_and(|track| {
+                    track.clips.iter().any(|clip| {
+                        matches!(clip, Clip::Audio(a)
+                    if project.sounds.get(&a.sound).is_some_and(Sound::is_microphone_recording))
+                    })
+                })
+        })
+        .or_else(|| {
+            project
+                .tracks
+                .get_key_value("voorbeeldstem")
+                .map(|(name, _)| name)
+        })
+        .map(String::as_str)
+}
+
+/// Soften hard consonants and even out the syllables with local, editable inserts.
+pub fn smooth_journey_voice(project: &mut Project) -> Result<f64, String> {
+    let name = journey_voice_track(project)
+        .ok_or("Neem eerst een stemzin op of kies de voorbeeldstem.")?
+        .to_owned();
+    let track = project
+        .tracks
+        .get_mut(&name)
+        .ok_or("Het stemspoor ontbreekt.")?;
+    let beat = track
+        .clips
+        .iter()
+        .filter_map(|clip| match clip {
+            Clip::Audio(a) => Some(a.start_beats),
+            Clip::Notes(n) => crate::project::parse_tuned_notes(&n.notes)
+                .ok()?
+                .first()
+                .map(|note| n.start_beats + note.start_beats),
+        })
+        .min_by(f64::total_cmp)
+        .ok_or("De stemlijn heeft nog geen klank.")?;
+    for mut insert in [
+        device(
+            "eq",
+            &[
+                ("high_shelf_hz", 3100.),
+                ("high_db", -4.),
+                ("low_cut_hz", 62.),
+            ],
+            &[],
+        ),
+        device(
+            "compressor",
+            &[
+                ("threshold_db", -26.),
+                ("ratio", 2.4),
+                ("knee_db", 7.),
+                ("attack_ms", 8.),
+                ("release_ms", 110.),
+                ("makeup_db", 1.3),
+            ],
+            &[],
+        ),
+    ] {
+        let base = format!("stem_{}", insert.kind);
+        insert.name = std::iter::once(base.clone())
+            .chain((2..).map(|i| format!("{base}_{i}")))
+            .find(|name| {
+                track
+                    .fx
+                    .iter()
+                    .all(|other| other.name.as_ref() != Some(name))
+            });
+        track.fx.push(insert);
+    }
+    Ok(beat)
+}
+
+// The finished example uses the same brush, canvas and synthesizer as the Paint editor.
+// Keeping the recipe in the engine also lets a gallery preview play it without disk I/O.
+const LICHTSTREEK_FILE: &str = "lichtstreek-6b.wav";
+
+pub(crate) fn is_lichtstreek(sound: &Sound) -> bool {
+    sound.file == LICHTSTREEK_FILE
+        && sound.provider.as_deref() == Some("Nada")
+        && sound.model.as_deref() == Some("paint")
+}
+
+pub(crate) fn lichtstreek() -> std::sync::Arc<[crate::Frame]> {
+    use crate::spectral::{
+        BrushParams, EmotionalMode, SpectralCanvas, SynthSettings, hz_to_y_norm,
+    };
+    use std::sync::{Arc, OnceLock};
+    static FRAMES: OnceLock<Arc<[crate::Frame]>> = OnceLock::new();
+    FRAMES
+        .get_or_init(|| {
+            let mut canvas = SpectralCanvas::blank(1.875);
+            // The soft brush follows the third partial of the string's F sharp.
+            let y = hz_to_y_norm(3. * 369.994, canvas.min_hz(), canvas.max_hz());
+            canvas.apply_stroke(
+                (0.08, y),
+                (0.90, y),
+                &BrushParams {
+                    pan: 0.28,
+                    purity: 0.92,
+                    radius_y: 0.007,
+                    ..Default::default()
+                },
+            );
+            canvas
+                .synthesize(&SynthSettings {
+                    mode: EmotionalMode::Crystalline,
+                    ..Default::default()
+                })
+                .into()
+        })
+        .clone()
+}
+
+fn add_depth_layer(
+    project: &mut Project,
+    bead: JourneyId,
+    edition: JourneyEdition,
+) -> Result<(), String> {
+    use JourneyId::*;
+    let finished = edition == JourneyEdition::Finished;
+    let (name, mut layer) = match bead {
+        Aarde => part(
+            "bronzen_antwoord",
+            device("kielwater", &[("strike_position", 0.81)], &[]),
+            -13.,
+            12.,
+            if finished {
+                "2 G3 1.4 0.37|8 C3 3.2 0.54"
+            } else {
+                "8 C3 3.2 0.54"
+            },
+        ),
+        Water => part(
+            "kantelglas",
+            device("kantelglas", &[("tilt_deg", 43.)], &[]),
+            -14.,
+            10.,
+            if finished {
+                "4.2 Bb3 0.8 0.55|5.3 F3 0.7 0.47|8 D4 1.95 0.51"
+            } else {
+                "4.2 Bb3 0.8 0.55|5.3 F3 0.7 0.47|8 D4 0.75 0.51"
+            },
+        ),
+        Vuur => part(
+            "tijdskristal",
+            drum("skin", 164.814),
+            -13.,
+            16.,
+            "0 E3 0.25 0.75|4 G3 0.25 0.54|8 B3 0.25 0.68|12 E3 0.25 0.62",
+        ),
+        Lucht => part(
+            "tegenkoor",
+            choir(),
+            -18.,
+            16.,
+            if finished {
+                "2 A3 1.6 0.52|7 C4 1.3 0.53|12 F4 2.6 0.43"
+            } else {
+                "2 A3 1.6 0.52|12 F4 2.6 0.43"
+            },
+        ),
+        Stem => ("voorbeeldstem".into(), journey_example_voice()),
+        Licht => part(
+            "vloeibare_snaar",
+            string(0.77, 185.),
+            -8.,
+            14.,
+            "0 Bb3 2.4 0.66|3 C#4 1.1 0.54|4.4 D#4 1.6 0.65|7 F#4 1.9 0.64|9.5 Bb3 1.38 0.54|11 A3 2.45 0.69",
+        ),
+        Stilte => part(
+            "na_je_hand",
+            device("na_je_hand", &[], &[]),
+            -11.,
+            12.,
+            if finished {
+                "0 C3 5.2 0.60"
+            } else {
+                "0 C3 3.2 0.60"
+            },
+        ),
+    };
+    if bead == Licht {
+        if finished {
+            project.sounds.insert(
+                "lichtstreek".into(),
+                Sound {
+                    file: LICHTSTREEK_FILE.into(),
+                    provider: Some("Nada".into()),
+                    model: Some("paint".into()),
+                    prompt: Some("Lichtstreek boven de derde deeltoon van de snaar".into()),
+                    ..Default::default()
+                },
+            );
+            layer.clips.push(Clip::Audio(AudioClip {
+                start_beats: 7.,
+                length_beats: 3.,
+                sound: "lichtstreek".into(),
+                gain_db: -12.,
+                fade_out_ms: 220.,
+                ..Default::default()
+            }));
+        }
+        layer.fx.push(device(
+            "prism",
+            &[
+                ("sieve", 0.67),
+                ("smear", if finished { 0.57 } else { 0.0 }),
+                ("mix", 0.44),
+            ],
+            &[],
+        ));
+    }
+    project.order.push(name.clone());
+    project.tracks.insert(name.clone(), layer);
+    if bead == Stem && finished {
+        smooth_journey_voice(project)?;
+    }
+    if bead == Vuur && finished {
+        let kit = project.tracks[&name].instrument.clone();
+        let bpm = project.tempo_bpm;
+        transform_clip_for_instrument(
+            first_clip(project, &name)?,
+            4.,
+            bpm,
+            OrbitSettings::default(),
+            kit.as_ref(),
+        )?;
+    }
+    Ok(())
+}
+
+fn build_basis(id: JourneyId, edition: JourneyEdition) -> Result<Project, String> {
     use JourneyId::*;
     let finished = edition == JourneyEdition::Finished;
     let profile = id.ascent().profile();
@@ -226,6 +592,13 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
             "Hartslag",
             vec![
                 part(
+                    "kielwater",
+                    device("kielwater", &[], &[]),
+                    -12.,
+                    12.,
+                    "0 C3 2.5 0.63",
+                ),
+                part(
                     "warme_bas",
                     bass(),
                     if finished { -5.0 } else { -1.5 },
@@ -247,17 +620,26 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
             vec![
                 part(
                     "bamboefluit",
-                    flute(0.52, 310.),
+                    device(
+                        "bansuri",
+                        &[
+                            ("breath", 0.32),
+                            ("meend_ms", 0.),
+                            ("vibrato_depth", 0.),
+                            ("warmth", 0.73),
+                        ],
+                        &[],
+                    ),
                     -5.,
                     10.,
-                    "0 D4 1.2 0.64|1.13 F4 0.72 0.69|1.8 G4 2.0 0.79|4.4 Bb4 0.68 0.76|5 C5 0.9 0.81|5.84 Bb4 0.64 0.71|6.42 G4 2.2 0.72|9 F4 0.34 0.57|9.32 D4 0.64 0.60",
+                    "0 D3 0.55 0.64|0.75 F3 3.25 0.82|4.4 Bb4 0.60 0.76|5.1 C5 0.7 0.81|5.9 Bb4 0.51 0.71|6.55 G4 2.0 0.72|8.75 F4 1.18 0.60",
                 ),
                 part(
                     "vloeibare_snaar",
                     string(0.39, 320.),
                     -11.,
                     10.,
-                    "0 G3 2.6 0.66|2.65 F3 1.35 0.58|4 D3 1.9 0.67|6 G3 2.8 0.71|9 F3 0.88 0.54",
+                    "0 D3 4.25 0.74|4.4 G3 1.45 0.50|6 D4 2.6 0.69|8.8 D3 1.12 0.54",
                 ),
             ],
         ),
@@ -304,7 +686,7 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
                     choir(),
                     -11.,
                     16.,
-                    "1 F3 3.8 0.62|5 G3 2.4 0.66|8 Bb3 3.5 0.64|12 C4 1.45 0.58|14 F3 1.92 0.58",
+                    "1 F3 3.8 0.62|5 G3 2.4 0.66|8 Bb3 2.85 0.64|12 C4 1.45 0.58|14 F3 1.92 0.58",
                 ),
                 part(
                     "vloeibare_snaar",
@@ -319,6 +701,13 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
             "Vraag",
             "Antwoord",
             vec![
+                part(
+                    "mondzijde",
+                    device("mondzijde", &[("mouth", 0.32)], &[]),
+                    -14.,
+                    14.,
+                    "0 G3 1.3 0.51|5.6 D4 0.75 0.45|12.2 G3 1.6 0.48",
+                ),
                 part(
                     "bamboefluit",
                     flute(0.36, 185.),
@@ -338,29 +727,36 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
                     choir(),
                     -13.,
                     14.,
-                    "3 B3 2.54 0.67|5.7 A3 1.12 0.55|9 B3 2.22 0.66|12 G3 1.88 0.57",
+                    "3 D4 2.54 0.67|5.7 A3 1.12 0.55|9 G3 2.22 0.66|12 G3 1.88 0.57",
                 ),
             ],
         ),
         Licht => (
             "Schemering",
             "Grondtoon",
-            vec![
-                part(
-                    "vloeibare_snaar",
-                    string(0.77, 185.),
-                    -3.,
-                    14.,
-                    "0 Bb3 1.7 0.77|1.65 C#4 0.94 0.66|2.55 D#4 1.36 0.74|4 F#4 2.28 0.83|6.4 G#4 0.5 0.68|7 F#4 1.75 0.78|8.75 D#4 0.92 0.68|9.6 C#4 0.82 0.65|10.4 Bb3 1.64 0.63|12 A3 1.82 0.69",
+            vec![part(
+                "kantelglas",
+                device(
+                    "kantelglas",
+                    &[
+                        ("root", 68.),
+                        (
+                            "target_root",
+                            f64::from(
+                                crate::e8_ontology::antipode(
+                                    crate::e8_ontology::RootId::new(68).unwrap(),
+                                )
+                                .get(),
+                            ),
+                        ),
+                        ("morph", if finished { 1.0 } else { 0. }),
+                    ],
+                    &[],
                 ),
-                part(
-                    "glasdraad",
-                    guitar(0.09),
-                    -8.,
-                    14.,
-                    "0 G#3 2.2 0.74|3 C#4 2.42 0.62|6 F#4 1.3 0.71|8 G#4 0.72 0.63|10 D#4 1.24 0.6|12 A4 1.46 0.53",
-                ),
-            ],
+                -3.,
+                14.,
+                "0 Bb3 2.2 0.76|3 C#4 1.9 0.69|6 F#4 2.4 0.72|9 D#4 1.6 0.64|11 A3 2.4 0.71",
+            )],
         ),
         Stilte => (
             "Verte",
@@ -385,7 +781,7 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
                     guitar(0.31),
                     -10.,
                     12.,
-                    "0 C3 1.6 0.72|2 G3 1.4 0.65|4 D4 1.9 0.69|7 E4 1.4 0.66|9 A3 1.42 0.62",
+                    "0 C3 1.6 0.72|2 G3 1.4 0.65|4 D5 1.9 0.69|7 E4 1.4 0.66|9 A3 1.42 0.62",
                 ),
                 part(
                     "vloeibare_snaar",
@@ -426,7 +822,11 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
         project.order.push(name.clone());
         project.tracks.insert(name, voice);
     }
-    let drone = add_tanpura_track(&mut project);
+    if id == Licht {
+        project.tanpura = None;
+    } else {
+        add_tanpura_track(&mut project);
+    }
     let half = match id {
         Aarde | Stilte => 6.,
         Water => 5.,
@@ -449,17 +849,36 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
             apply_kamerband(&mut project, RoomFeel::HoutenKamer, 0.43)?;
         }
         Water => {
+            // Let the fifth partial of F3 meet the sixth partial of the D drone.
+            // Matching their levels makes the slow beating audible on headphones.
+            project
+                .tracks
+                .get_mut("bamboefluit")
+                .expect("written flute")
+                .fx
+                .push(device(
+                    "eq",
+                    &[("mid_hz", 880.), ("mid_q", 4.5), ("mid_db", 8.)],
+                    &[],
+                ));
             project.chant_school = Some(ChantSchool::KauthumaZuid.slug().into());
             if finished {
                 let lead = first_clip(&mut project, "bamboefluit")?;
                 humanize_clip(lead, f64::from(id.bpm()), FeelPreset::ZachteAdem)?;
                 let mut phrase = crate::project::parse_tuned_notes(&lead.notes)?;
-                if let Some(held) = phrase
-                    .iter_mut()
-                    .max_by(|a, b| a.length_beats.total_cmp(&b.length_beats))
-                {
-                    held.ornament = ChantSchool::KauthumaZuid.ornaments()[0];
+                if let Some(last) = phrase.last_mut() {
+                    let resolver = crate::nada_yoga::ShrutiResolver::from_project(&project);
+                    let cents =
+                        resolver.cents_for(last.pitch, crate::nada_yoga::MelodicDir::Desc, 1.);
+                    last.ornament = ChantSchool::KauthumaZuid.ornaments()[0].in_raga(
+                        &project,
+                        last.start_beats,
+                        last.pitch,
+                        last.cents + cents,
+                        1.,
+                    );
                 }
+                let lead = first_clip(&mut project, "bamboefluit")?;
                 lead.notes = phrase
                     .iter()
                     .map(crate::TunedNote::to_line)
@@ -509,43 +928,14 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
             apply_samavikara_project(&mut project, "bamboefluit", Some(0), SamavikaraOp::Virama)?;
             apply_samavikara_project(&mut project, "bamboefluit", Some(0), SamavikaraOp::Stobha)?;
         }
-        Licht => {
-            // Let the upper leading tone establish the piece before the first Sa.
-            let ground = first_clip(&mut project, &drone)?;
-            ground.start_beats = 12.;
-            ground.length_beats = 2.;
-            ground.notes = "0 A3 2 0.62".into();
-            if let Some(lead) = project.tracks.get_mut("vloeibare_snaar") {
-                lead.fx = vec![
-                    device(
-                        "e8",
-                        &[
-                            ("root", 68.),
-                            ("target_root", 156.),
-                            ("morph", 0.28),
-                            ("mix", 0.32),
-                        ],
-                        &[],
-                    ),
-                    device("memory", &[("mix", 0.23), ("span_ms", 610.)], &[]),
-                    device(
-                        "bridge",
-                        &[("pitch_hz", 220.), ("mix", 0.37)],
-                        &[("material", "wood")],
-                    ),
-                ];
-                if finished {
-                    lead.fx.push(device(
-                        "prism",
-                        &[
-                            ("sieve", 0.67),
-                            ("smear", 0.48),
-                            ("warp", 0.10),
-                            ("mix", 0.44),
-                        ],
-                        &[],
-                    ));
-                }
+        Licht if finished => {
+            if let Some(inst) = project
+                .tracks
+                .get_mut("kantelglas")
+                .and_then(|t| t.instrument.as_mut())
+            {
+                inst.params
+                    .insert("mirror".into(), crate::project::Setting::Switch(true));
             }
         }
         Stilte if finished => {
@@ -553,46 +943,21 @@ pub fn build_journey(id: JourneyId, edition: JourneyEdition) -> Result<Project, 
         }
         _ => {}
     }
-    // Match the louder of both listening modes near -3 dBTP while keeping
-    // the master fader at unity. A unity-ratio makeup stage preserves dynamics.
-    let trim_db = match id {
-        Aarde => {
-            if finished {
-                20.55
-            } else {
-                18.75
-            }
-        }
-        Water => 20.7,
-        Vuur => 4.5,
-        Lucht => {
-            if finished {
-                7.0
-            } else {
-                6.7
-            }
-        }
-        Stem => {
-            if finished {
-                14.4
-            } else {
-                14.0
-            }
-        }
-        Licht => {
-            if finished {
-                15.85
-            } else {
-                15.1
-            }
-        }
-        Stilte => {
-            if finished {
-                7.7
-            } else {
-                8.1
-            }
-        }
+    // Integrated BS.1770 loudness of each score, measured through both listening modes.
+    // The unison in Stilte leaves an extra two decibels of space.
+    let trim_db = match (id, finished) {
+        (Aarde, false) => 13.6,
+        (Aarde, true) => 15.8,
+        (Water, false) => 12.8,
+        (Water, true) => 15.1,
+        (Vuur, false) => 1.7,
+        (Vuur, true) => 0.7,
+        (Lucht, _) => -1.15,
+        (Stem, _) => 7.1,
+        (Licht, false) => 23.8,
+        (Licht, true) => 20.8,
+        (Stilte, false) => 0.8,
+        (Stilte, true) => 2.2,
     };
     project.master.fx.push(device(
         "compressor",
@@ -617,8 +982,85 @@ fn first_clip<'a>(project: &'a mut Project, track: &str) -> Result<&'a mut NoteC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ListenMode, Session, measure::TruePeakMeter};
+    use crate::{ListenMode, Session, measure::Measurements};
     use std::path::Path;
+
+    #[test]
+    fn all_fourteen_keys_persist_independently_of_the_editable_story() {
+        for key in JourneyKey::ALL_14 {
+            assert_eq!(key.slug().parse::<JourneyKey>(), Ok(key));
+            let mut project = build_journey_key(key, JourneyEdition::Starter).unwrap();
+            project.story = None;
+            let parsed = Project::parse(&project.to_text().unwrap()).unwrap();
+            assert_eq!(parsed.journey_key, Some(key));
+        }
+    }
+
+    #[test]
+    fn the_first_a_in_licht_lands_on_count_twelve() {
+        let key = JourneyKey::new(JourneyId::Licht, JourneyLevel::Diepte);
+        for edition in [JourneyEdition::Starter, JourneyEdition::Finished] {
+            let p = build_journey_key(key, edition).unwrap();
+            for track in p.tracks.values() {
+                let first = track
+                    .clips
+                    .iter()
+                    .filter_map(|clip| {
+                        let Clip::Notes(c) = clip else { return None };
+                        crate::project::parse_tuned_notes(&c.notes)
+                            .unwrap()
+                            .into_iter()
+                            .filter(|n| n.pitch % 12 == 9)
+                            .map(|n| c.start_beats + n.start_beats)
+                            .min_by(f64::total_cmp)
+                    })
+                    .min_by(f64::total_cmp);
+                assert_eq!(first, Some(11.));
+            }
+        }
+    }
+
+    #[test]
+    fn depth_starts_with_the_finished_basis_and_one_playable_layer() {
+        for bead in JourneyId::ALL {
+            let basis = build_journey(bead, JourneyEdition::Finished).unwrap();
+            let key = JourneyKey::new(bead, JourneyLevel::Diepte);
+            let mut depth = build_journey_key(key, JourneyEdition::Starter).unwrap();
+            let extra = depth.order.pop().unwrap();
+            assert!(depth.tracks.remove(&extra).unwrap().instrument.is_some());
+            depth.journey_key = basis.journey_key;
+            assert_eq!(basis, depth, "{}", key.slug());
+        }
+    }
+
+    #[test]
+    fn bridges_and_sung_descent_land_on_the_raga_inside_the_written_span() {
+        use crate::nada_yoga::{MelodicDir, ShrutiResolver, permits_pitch};
+        let mut water = build_journey(JourneyId::Water, JourneyEdition::Finished).unwrap();
+        let resolver = ShrutiResolver::from_project(&water);
+        let notes = crate::project::parse_tuned_notes(
+            &first_clip(&mut water, "bamboefluit").unwrap().notes,
+        )
+        .unwrap();
+        let n = notes.last().unwrap();
+        let initial = f32::from(n.pitch)
+            + (n.cents + resolver.cents_for(n.pitch, MelodicDir::Desc, 1.)) / 100.;
+        let end = initial + n.ornament.eval_cents(1., 1., ChantSchool::KauthumaZuid).0 / 100.;
+        assert!(end < initial - 1. && permits_pitch(&water, n.start_beats, end.round() as u8));
+        let p = build_journey(JourneyId::Stem, JourneyEdition::Finished).unwrap();
+        assert!(!p.tracks["stem_brug"].clips.is_empty());
+        for track in p.tracks.values() {
+            for c in &track.clips {
+                let Clip::Notes(c) = c else { continue };
+                assert!(c.start_beats + c.length_beats <= 14.00001);
+            }
+        }
+        for c in &p.tracks["stem_brug"].clips {
+            let Clip::Notes(c) = c else { panic!() };
+            assert!(!p.sections.values().any(|s| s.start_beats > c.start_beats
+                && s.start_beats < c.start_beats + c.length_beats - 1e-8));
+        }
+    }
 
     #[test]
     fn aarde_bass_approaches_the_same_bhairav_r1_from_both_directions() {
@@ -662,59 +1104,240 @@ mod tests {
     }
 
     #[test]
-    fn all_seven_chakra_journeys_validate_roundtrip_and_render_with_headroom() {
-        std::thread::scope(|scope| {
-            for id in JourneyId::ALL {
-                scope.spawn(move || verify_editions(id));
+    fn sustained_water_third_cancels_the_eight_hertz_tempered_beat() {
+        use crate::nada_yoga::{MelodicDir, ShrutiResolver};
+        let mut p = build_journey(JourneyId::Water, JourneyEdition::Starter).unwrap();
+        let resolver = ShrutiResolver::from_project(&p);
+        let lead = first_clip(&mut p, "bamboefluit").unwrap();
+        let n = crate::project::parse_tuned_notes(&lead.notes).unwrap()[1];
+        assert_eq!(n.pitch, 53);
+        assert!(n.length_beats * 60. / p.tempo_bpm >= 2.);
+        assert!(n.ornament.is_none());
+        let root = 440. * 2_f64.powf((50. - 69.) / 12.);
+        let equal = 440. * 2_f64.powf((f64::from(n.pitch) - 69.) / 12.);
+        let pure = equal
+            * 2_f64.powf(
+                f64::from(n.cents + resolver.cents_for(n.pitch, MelodicDir::Asc, 1.)) / 1200.,
+            );
+        assert!(((6. * root - 5. * equal).abs() - 8.).abs() < 0.2);
+        assert!((6. * root - 5. * pure).abs() < 0.01);
+        let before = render_window(&p, 1.0, 2.5);
+        p.tuning = None;
+        let equal_audio = render_window(&p, 1.0, 2.5);
+        assert!(difference_power(&before, &equal_audio) > 0.00005);
+        // The two close partials must actually be present in the rendered mix.
+        let flute = partial_level(&equal_audio, 5. * equal);
+        let drone = partial_level(&equal_audio, 6. * root);
+        assert!(
+            flute > -55. && (drone - flute).abs() < 5.,
+            "{flute:.2} vs {drone:.2} dBFS"
+        );
+        assert!(partial_level(&before, 5. * equal) < flute - 14.);
+    }
+
+    fn partial_level(frames: &[[f32; 2]], hz: f64) -> f64 {
+        let mut re = 0.;
+        let mut im = 0.;
+        for (i, sample) in frames.iter().enumerate() {
+            let hann = (std::f64::consts::PI * i as f64 / frames.len() as f64)
+                .sin()
+                .powi(2);
+            let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(crate::SAMPLE_RATE);
+            re += hann * f64::from(sample[0]) * phase.cos();
+            im += hann * f64::from(sample[0]) * phase.sin();
+        }
+        20. * (re.hypot(im) * 4. / frames.len() as f64).log10()
+    }
+
+    fn render_window(p: &Project, from_s: f64, to_s: f64) -> Vec<[f32; 2]> {
+        let mut engine = crate::Engine::prepare(p, Path::new("."), None).unwrap();
+        let mut audio = vec![[0.; 2]; (to_s * f64::from(crate::SAMPLE_RATE)) as usize];
+        engine.render(&mut audio);
+        audio.split_off((from_s * f64::from(crate::SAMPLE_RATE)) as usize)
+    }
+
+    fn difference_power(a: &[[f32; 2]], b: &[[f32; 2]]) -> f64 {
+        a.iter()
+            .flatten()
+            .zip(b.iter().flatten())
+            .map(|(&l, &r)| f64::from(l - r).powi(2))
+            .sum::<f64>()
+            / (2 * a.len()) as f64
+    }
+
+    #[test]
+    fn mirrored_glass_goes_quiet_at_the_center_and_returns_with_a_different_voice() {
+        use crate::{
+            e8_ontology::{RootId, antipode},
+            project::Setting,
+        };
+        let mut p = build_journey(JourneyId::Licht, JourneyEdition::Starter).unwrap();
+        assert_eq!(p.tracks.len(), 1);
+        let original = render_window(&p, 0.12, 0.65);
+        let set_morph = |p: &mut Project, position| {
+            let knobs = &mut p
+                .tracks
+                .get_mut("kantelglas")
+                .unwrap()
+                .instrument
+                .as_mut()
+                .unwrap()
+                .params;
+            knobs.insert(
+                "target_root".into(),
+                Setting::Number(f64::from(antipode(RootId::new(68).unwrap()).get())),
+            );
+            knobs.insert("mirror".into(), Setting::Switch(true));
+            knobs.insert("morph".into(), Setting::Number(position));
+        };
+        set_morph(&mut p, 0.5);
+        let center = render_window(&p, 0.12, 0.65);
+        assert!(center.iter().flatten().all(|v| v.abs() < 0.0005));
+        set_morph(&mut p, 1.);
+        let opposite = render_window(&p, 0.12, 0.65);
+        assert!(difference_power(&original, &opposite) > 0.00001);
+        assert!(opposite.iter().flatten().any(|v| v.abs() > 0.01));
+    }
+
+    #[test]
+    fn written_journey_voices_share_the_raga_and_overlapping_octaves() {
+        use crate::nada_yoga::{MelodicDir, ShrutiResolver, permits_pitch};
+        let mut problems = Vec::new();
+        for key in JourneyKey::ALL_14 {
+            for edition in [JourneyEdition::Starter, JourneyEdition::Finished] {
+                let p = build_journey_key(key, edition).unwrap();
+                let resolver = ShrutiResolver::from_project(&p);
+                let mut pitches = Vec::new();
+                for (name, track) in &p.tracks {
+                    if track
+                        .instrument
+                        .as_ref()
+                        .is_some_and(|d| matches!(d.kind.as_str(), "kit" | "kala" | "drums"))
+                    {
+                        continue;
+                    }
+                    let mut notes = Vec::new();
+                    for clip in &track.clips {
+                        let Clip::Notes(c) = clip else { continue };
+                        let phrase = crate::project::parse_tuned_notes(&c.notes).unwrap();
+                        let period = c.loop_beats.unwrap_or(c.length_beats);
+                        let mut lap = 0.;
+                        while lap < c.length_beats {
+                            for n in &phrase {
+                                let onset = lap + n.start_beats;
+                                if onset < c.length_beats {
+                                    notes.push((
+                                        c.start_beats + onset,
+                                        c.start_beats
+                                            + (onset + n.length_beats).min(c.length_beats),
+                                        *n,
+                                    ));
+                                }
+                            }
+                            lap += period;
+                        }
+                    }
+                    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut previous = None;
+                    for (start, end, n) in notes {
+                        if !permits_pitch(&p, start, n.pitch) {
+                            problems.push(format!(
+                                "{} {edition:?} {name} beat {start}: {} outside raga",
+                                key.slug(),
+                                n.pitch
+                            ));
+                        }
+                        let cents = n.cents
+                            + resolver.cents_for(
+                                n.pitch,
+                                MelodicDir::between(previous, n.pitch),
+                                track.effective_shruti_follow() as f32,
+                            );
+                        // Explicit ornaments carry their own pitch trajectory.
+                        if n.ornament.is_none() {
+                            pitches.push((start, end, n.pitch % 12, cents, name));
+                        }
+                        previous = Some(n.pitch);
+                    }
+                }
+                for (i, &(s, e, pc, cents, name)) in pitches.iter().enumerate() {
+                    for &(s2, e2, pc2, cents2, other) in &pitches[..i] {
+                        if pc == pc2
+                            && s < e2 - 1e-6
+                            && s2 < e - 1e-6
+                            && (cents - cents2).abs() >= 5.
+                        {
+                            problems.push(format!("{} {edition:?} {name}/{other} beat {:.2}, class {pc}: {:.2} vs {:.2} cents",key.slug(),s.max(s2),cents,cents2));
+                        }
+                    }
+                }
             }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn all_fourteen_journeys_validate_roundtrip_and_render_with_headroom() {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = JourneyKey::ALL_14
+                .into_iter()
+                .map(|key| scope.spawn(move || verify_editions(key)))
+                .collect();
+            let failures: Vec<_> = jobs
+                .into_iter()
+                .flat_map(|job| job.join().unwrap())
+                .collect();
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         });
     }
 
-    fn verify_editions(id: JourneyId) {
+    fn verify_editions(key: JourneyKey) -> Vec<String> {
+        let id = key.bead;
+        let mut failures = Vec::new();
         for edition in [JourneyEdition::Starter, JourneyEdition::Finished] {
-            let mut project = build_journey(id, edition).unwrap();
-            assert!(project.sounds.is_empty());
+            let mut project = build_journey_key(key, edition).unwrap();
+            assert_eq!(
+                project.sounds.len(),
+                usize::from(key.slug() == "6b" && edition == JourneyEdition::Finished)
+            );
             let resolver = crate::nada_yoga::ShrutiResolver::from_project(&project);
             assert_eq!(resolver.tuning, TuningSystem::Shruti22);
             assert_eq!(project.ascent, Some(id.ascent().unit()));
             assert_eq!(project.tempo_bpm, f64::from(id.bpm()));
             assert_eq!(project.raga.as_deref(), Some(id.ascent().raga_slug()));
-            if id == JourneyId::Stilte {
+            if key == JourneyId::Stilte.into() {
                 assert_eq!(project.order.len(), 7);
             }
             project.validate().unwrap();
             let text = project.to_text().unwrap();
             assert_eq!(Project::parse(&text).unwrap(), project);
-            for mode in [ListenMode::Koptelefoon, ListenMode::Speakers] {
+            let modes = if project.tracks.values().any(|t| t.space.is_some()) {
+                &[ListenMode::Koptelefoon, ListenMode::Speakers][..]
+            } else {
+                &[ListenMode::Koptelefoon][..]
+            };
+            for &mode in modes {
                 project.listen_mode = mode;
                 let session =
                     Session::from_text(Path::new("."), &project.to_text().unwrap()).unwrap();
                 let mut engine = session.engine(None).unwrap();
-                let mut buffer = [[0.; 2]; 1024];
-                let mut meter = TruePeakMeter::new();
-                let mut energy = 0.;
-                let frames = engine.duration();
-                while engine.position() < frames {
-                    let count = (frames - engine.position()).min(buffer.len() as u64) as usize;
-                    engine.render(&mut buffer[..count]);
-                    for sample in &buffer[..count] {
-                        let stereo = sample.map(f64::from);
-                        assert!(
-                            stereo.iter().all(|v| v.is_finite()),
-                            "{id:?} {edition:?} {mode:?}"
-                        );
-                        energy += stereo.iter().map(|x| x * x).sum::<f64>();
-                        meter.add_frame(stereo);
-                    }
-                }
-                let rms = (energy / (2. * frames as f64)).sqrt();
-                let dbtp = 20. * meter.finish().log10();
-                eprintln!("{id:?} {edition:?} {mode:?}: RMS {rms:.4}, {dbtp:.2} dBTP");
-                assert!(
-                    rms > 0.01 && dbtp < -1.0,
-                    "{id:?} {edition:?} {mode:?}: RMS {rms}, {dbtp} dBTP"
+                let m = Measurements::analyze(&mut engine);
+                let label = format!(
+                    "{} {edition:?} {mode:?}: {:.2} LUFS, {:.2} dBTP",
+                    key.slug(),
+                    m.loudness_lufs,
+                    m.true_peak_db
                 );
+                eprintln!("{label}");
+                let target = if id == JourneyId::Stilte { -20. } else { -18. };
+                if !(m.band_power_dbfs.iter().all(|v| v.is_finite())
+                    && m.true_peak_db <= -1.5
+                    && (m.loudness_lufs - target).abs() <= 2.)
+                {
+                    failures.push(label);
+                }
             }
         }
+        failures
     }
 }
