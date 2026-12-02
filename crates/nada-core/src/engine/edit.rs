@@ -333,14 +333,16 @@ impl StripEdit {
                     next.ear.fx_index = index as u64;
                 }
                 std::mem::swap(&mut next.bypassed[index].1, &mut old.bypassed[*i].1);
-                if next.bypass_delay[index].len() == old.bypass_delay[*i].len() {
-                    std::mem::swap(&mut next.bypass_delay[index], &mut old.bypass_delay[*i]);
-                }
+                next.bypass_delay[index].inherit(&mut old.bypass_delay[*i]);
                 if !self.routing_changed
                     && next.detector_pdc[index].len() == old.detector_pdc[*i].len()
                 {
                     std::mem::swap(&mut next.detector_pdc[index], &mut old.detector_pdc[*i]);
                 }
+            } else if next.bypass_delay[index].line.len() > 0 {
+                // A fresh lookahead or spectral insert initially passes its input
+                // while both the wet processor and the bypass delay warm up.
+                next.bypass_delay[index].start_transition();
             }
         }
         for (next, previous) in next.sends.iter_mut().zip(&self.sends) {
@@ -370,12 +372,7 @@ impl Engine {
                 let before = &mut old.sources[change.from];
                 std::mem::swap(&mut next.spatial_pad, &mut before.spatial_pad);
                 change.strip.apply(&mut next.strip, &mut before.strip);
-                if self.track_pdc[track_idx].len() == old.track_pdc[change.from].len() {
-                    std::mem::swap(
-                        &mut self.track_pdc[track_idx],
-                        &mut old.track_pdc[change.from],
-                    );
-                }
+                self.track_pdc[track_idx].inherit(&mut old.track_pdc[change.from]);
                 std::mem::swap(&mut next.clip_cut, &mut before.clip_cut);
                 if change.same_audio {
                     next.next_clip = before.next_clip;
@@ -427,16 +424,12 @@ impl Engine {
                 next.position_notes(position, self.tempo, &self.roots, running, &self.shruti);
             }
         }
-        if self.direct_pdc.len() == old.direct_pdc.len() {
-            std::mem::swap(&mut self.direct_pdc, &mut old.direct_pdc);
-        }
+        self.direct_pdc.inherit(&mut old.direct_pdc);
         for (ret_idx, (bus, change)) in self.returns.iter_mut().zip(&edit.returns).enumerate() {
             bus.automate(position, true);
             if let Some((i, change)) = change {
                 change.apply(bus, &mut old.returns[*i]);
-                if self.return_pdc[ret_idx].len() == old.return_pdc[*i].len() {
-                    std::mem::swap(&mut self.return_pdc[ret_idx], &mut old.return_pdc[*i]);
-                }
+                self.return_pdc[ret_idx].inherit(&mut old.return_pdc[*i]);
             }
         }
         self.master.automate(position, true);

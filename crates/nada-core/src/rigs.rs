@@ -2186,13 +2186,17 @@ pub fn build_crafted_solo(
     prisms: &[(usize, Device)],
 ) -> String {
     let name = build_crafted_track(project, spec);
-    let rack = &mut project.tracks.get_mut(&name).unwrap().fx;
+    insert_crafted_prisms(&mut project.tracks.get_mut(&name).unwrap().fx, prisms);
+    name
+}
+
+/// Restore active prism inserts in a crafted audition rack while keeping effect names unique.
+pub fn insert_crafted_prisms(rack: &mut Vec<Device>, prisms: &[(usize, Device)]) {
     for (slot, prism) in prisms {
         append_named_fx(rack, prism.clone());
         let last = rack.len() - 1;
         rack[(*slot).min(last)..].rotate_right(1);
     }
-    name
 }
 
 /// Play a single pad through the same instrument, inserts and companion layers as a crafted track.

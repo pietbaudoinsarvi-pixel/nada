@@ -1957,13 +1957,193 @@ fn agent_richting_stages_placement_and_listening_mode_together() {
     assert_eq!(p.listen_mode, nada_core::ListenMode::Speakers);
     assert_eq!(draft.original_text, KAMERBAND_TRIO);
     let rocker = egui::Id::unique("richting_listen_rocker");
+    ui.studio.hear_change(false);
+    ui.acknowledge_original();
+    let summary = ui
+        .studio
+        .guide
+        .proef
+        .as_ref()
+        .unwrap()
+        .summary
+        .as_ref()
+        .unwrap()
+        .text
+        .clone();
+    for (after, mode) in [
+        (true, nada_core::ListenMode::Koptelefoon),
+        (false, nada_core::ListenMode::Speakers),
+    ] {
+        ui.studio.hear_change(after);
+        ui.draw(vec![]);
+        let rect = ui.ctx.read_response(rocker).unwrap().rect;
+        ui.click(rect.center());
+        let draft = ui.studio.pending_change.as_ref().unwrap();
+        let revised = Project::parse(&draft.proposed_text).unwrap();
+        assert_eq!(revised.listen_mode, mode);
+        assert_eq!(p.tracks["koor"].space, revised.tracks["koor"].space);
+        let proof = ui.studio.guide.proef.as_ref().unwrap();
+        assert!(proof.heard_before);
+        assert_eq!(proof.text, draft.proposed_text);
+        assert_eq!(proof.summary.as_ref().unwrap().text, summary);
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project.listen_mode, mode);
+        ui.studio.hear_change(!after);
+        assert_eq!(
+            ui.studio.heard_listen_mode(ui.studio.doc.as_ref().unwrap()),
+            mode
+        );
+    }
+    ui.studio.discard_change();
+    assert_eq!(
+        ui.studio.doc.as_ref().unwrap().project.listen_mode,
+        nada_core::ListenMode::Speakers
+    );
+    assert!(
+        ui.studio.doc.as_ref().unwrap().project.tracks["koor"]
+            .space
+            .is_none()
+    );
+}
+
+#[test]
+fn proef_monitor_save_survives_immediate_discard_and_rolls_back_on_conflict() {
+    use nada_core::{ListenMode, PROJECT_FILE};
+    for conflict in [false, true] {
+        let (mut ui, mut worker, dir) = moment_test_studio();
+        let base = ui.studio.doc.clone().unwrap();
+        let mut candidate = base.project.clone();
+        candidate.tempo_bpm += 10.;
+        ui.studio
+            .stage_project_proef(&base, candidate, 0., None, None)
+            .unwrap();
+        ui.draw(vec![]);
+        let rocker = ui
+            .ctx
+            .read_response(egui::Id::unique("richting_listen_rocker"))
+            .unwrap()
+            .rect;
+        ui.click(rocker.center());
+        let command = ui
+            .commands
+            .try_iter()
+            .find(|c| matches!(c, Command::Edit(..)))
+            .unwrap();
+        if conflict {
+            std::fs::write(
+                dir.join(PROJECT_FILE),
+                format!("{}\n# external edit\n", base.text),
+            )
+            .unwrap();
+            let error = worker.run(command, &|_| {}).unwrap_err();
+            ui.replies.send(Event::Failed(error)).unwrap();
+            ui.draw(vec![]);
+            assert_eq!(
+                ui.studio.heard_listen_mode(ui.studio.doc.as_ref().unwrap()),
+                ListenMode::Koptelefoon
+            );
+            assert_eq!(
+                ui.studio
+                    .pending_change
+                    .as_ref()
+                    .unwrap()
+                    .diff
+                    .proposed_listen_mode,
+                ListenMode::Koptelefoon
+            );
+        } else {
+            ui.studio.discard_change();
+            worker
+                .run(command, &|event| ui.replies.send(event).unwrap())
+                .unwrap();
+            ui.draw(vec![]);
+            let disk =
+                Project::parse(&std::fs::read_to_string(dir.join(PROJECT_FILE)).unwrap()).unwrap();
+            assert_eq!(disk.listen_mode, ListenMode::Speakers);
+            assert_eq!(disk.tempo_bpm, base.project.tempo_bpm);
+            assert_eq!(ui.studio.doc.as_ref().unwrap().project, disk);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn keep_merges_the_musical_change_against_the_saved_monitor_setting() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    let base = ui.studio.doc.clone().unwrap();
+    let mut candidate = base.project.clone();
+    candidate.tempo_bpm += 10.;
+    ui.studio
+        .stage_project_proef(&base, candidate.clone(), 0., None, None)
+        .unwrap();
+    ui.studio.hear_change(false);
+    ui.acknowledge_original();
+    ui.studio.hear_change(true);
     ui.draw(vec![]);
-    let rect = ui.ctx.read_response(rocker).unwrap().rect;
-    ui.click(rect.center());
-    let revised = &ui.studio.pending_change.as_ref().unwrap().proposed_text;
-    let revised = Project::parse(revised).unwrap();
-    assert_eq!(revised.listen_mode, nada_core::ListenMode::Koptelefoon);
-    assert_eq!(p.tracks["koor"].space, revised.tracks["koor"].space);
+    let rocker = ui
+        .ctx
+        .read_response(egui::Id::unique("richting_listen_rocker"))
+        .unwrap()
+        .rect;
+    ui.click(rocker.center());
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    let draft = ui.studio.pending_change.as_ref().unwrap();
+    assert_eq!(
+        draft.original_text,
+        std::fs::read_to_string(dir.join(nada_core::PROJECT_FILE)).unwrap()
+    );
+    assert!(
+        draft
+            .diff
+            .summary_lines
+            .iter()
+            .all(|line| !line.contains("Luister via"))
+    );
+    ui.studio
+        .keep_change(false)
+        .expect("musical proposal is kept");
+    candidate.listen_mode = nada_core::ListenMode::Speakers;
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, candidate);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn richting_puck_and_dome_edit_the_audible_proposal() {
+    use nada_core::SpacePreset;
+    let mut ui = kamerband_ui();
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.view = View::Mixer;
+    let action =
+        nada_agent::StudioAction::parse_json(r#"{"space":{"track":"koor","preset":"rondom"}}"#)
+            .unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    let puck = egui::Id::unique(("mixer", &Channel::Track("koor".into()))).with("richting");
+    ui.draw(vec![]);
+    let placed = ui.ctx.read_response(puck).unwrap();
+    assert!(!placed.sense.senses_drag());
+    ui.click(placed.rect.center());
+    ui.draw(vec![]);
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Om je heen · 1.80 m");
+    ui.click(text_rect(&frame, SpacePreset::LeftEar.label_nl()).center());
+    let draft = ui.studio.pending_change.as_ref().unwrap();
+    assert_eq!(
+        Project::parse(&draft.proposed_text).unwrap().tracks["koor"].space,
+        Some(SpacePreset::LeftEar.space())
+    );
+    assert!(
+        ui.studio.doc.as_ref().unwrap().project.tracks["koor"]
+            .space
+            .is_none()
+    );
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Bij je linkeroor · 0.35 m");
+    ui.studio.discard_change();
+    let frame = ui.draw(vec![]);
+    assert!(text_rects(&frame, "Bij je linkeroor · 0.35 m").is_empty());
+    ui.click(text_rect(&frame, "Sluiten").center());
+    ui.draw(vec![]);
+    assert!(ui.ctx.read_response(puck).unwrap().sense.senses_drag());
 }
 
 #[test]

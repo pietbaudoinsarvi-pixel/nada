@@ -814,6 +814,7 @@ impl Player {
                 }
                 n = n.min((range.end - engine.position()).min(BLOCK as u64) as usize);
             }
+            let arrangement_audible = self.auditions[PREVIEW_LANE].pair_tag == 0;
             let (block, rest) = frames.split_at_mut(n);
             self.visuals.arm(engine, self.current.visual_gen);
             engine.render_transport(block, self.running);
@@ -870,7 +871,6 @@ impl Player {
                 self.remainder.push(out);
                 self.visuals.observe(out, preview, contact);
             }
-            let arrangement_audible = self.auditions[PREVIEW_LANE].pair_tag == 0;
             self.visuals.publish_if_due(
                 &mut self.current.engine,
                 self.current.visual_gen,

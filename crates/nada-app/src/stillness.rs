@@ -876,7 +876,7 @@ pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
         ui.painter().circle_filled(center, 5.5, GOLD);
         ui.painter()
             .circle_filled(center + vec2(2.6, -1.6), 4.7, shade);
-        response.on_hover_text("Stilte · Tab")
+        response.on_hover_text("Luisterstilte · Tab")
     })
     .inner
 }

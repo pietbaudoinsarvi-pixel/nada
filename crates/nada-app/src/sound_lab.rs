@@ -16,6 +16,7 @@ use nada_core::{
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec,
         build_crafted_note, build_crafted_solo, build_crafted_track, crafted_tone_pads,
+        insert_crafted_prisms,
     },
     songkits::{SongKitId, songkit_essence},
 };
@@ -117,16 +118,19 @@ impl SoundLab {
             spec: self.spec.clone(),
             key: self.key.clone(),
             tempo: self.tempo,
-            prisms: self
-                .target
-                .as_ref()
-                .and_then(|target| target.resolve(&doc.project).1)
-                .into_iter()
-                .flat_map(|name| doc.project.tracks[name].fx.iter().enumerate())
-                .filter(|(_, fx)| fx.kind == "prism" && !fx.bypass)
-                .map(|(slot, fx)| (slot, fx.clone()))
-                .collect(),
+            prisms: self.active_prisms(doc),
         }
+    }
+
+    fn active_prisms(&self, doc: &Document) -> Vec<(usize, Device)> {
+        self.target
+            .as_ref()
+            .and_then(|target| target.resolve(&doc.project).1)
+            .into_iter()
+            .flat_map(|name| doc.project.tracks[name].fx.iter().enumerate())
+            .filter(|(_, fx)| fx.kind == "prism" && !fx.bypass)
+            .map(|(slot, fx)| (slot, fx.clone()))
+            .collect()
     }
 
     fn source_project(&self, doc: &Document) -> Project {
@@ -216,8 +220,15 @@ fn lab_tone_pads(key: &str, project: &Project) -> [(u8, f32); 6] {
     }
 }
 
-fn build_lab_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u8, cents: f32) {
+fn build_lab_note(
+    project: &mut Project,
+    spec: &SoundCraftSpec,
+    pitch: u8,
+    cents: f32,
+    prisms: &[(usize, Device)],
+) {
     let name = build_crafted_note(project, spec, pitch);
+    insert_crafted_prisms(&mut project.tracks.get_mut(&name).unwrap().fx, prisms);
     if reine_klank(project) {
         let track = project.tracks.get_mut(&name).unwrap();
         // The pad gives an exact interval. The engine must not apply a second offset.
@@ -316,14 +327,29 @@ fn merge_crafted(existing: &mut Track, mut crafted: Track) {
     existing.instrument = crafted.instrument;
     existing.depth = crafted.depth;
     existing.chaos = crafted.chaos;
-    existing.fx.retain(|fx| {
-        !(managed.contains(&fx.kind.as_str()) || manage_amp && fx.kind == "neural_amp")
-    });
+    let is_managed =
+        |fx: &Device| managed.contains(&fx.kind.as_str()) || manage_amp && fx.kind == "neural_amp";
     crafted.fx.retain(|fx| {
         !existing
             .fx
             .iter()
-            .any(|old| old.name.is_some() && old.name == fx.name)
+            .any(|old| !is_managed(old) && old.name.is_some() && old.name == fx.name)
+    });
+    existing.fx.retain_mut(|old| {
+        if !is_managed(old) {
+            return true;
+        }
+        let replacement = crafted
+            .fx
+            .iter()
+            .position(|fx| fx.kind == old.kind && fx.name == old.name)
+            .or_else(|| crafted.fx.iter().position(|fx| fx.kind == old.kind));
+        if let Some(slot) = replacement {
+            *old = crafted.fx.remove(slot);
+            true
+        } else {
+            false
+        }
     });
     existing.fx.extend(crafted.fx);
     existing.sends.extend(crafted.sends);
@@ -610,7 +636,13 @@ impl Studio {
                 };
                 match preview {
                     Preview::Note(note, cents) => {
-                        build_lab_note(&mut project, &lab.spec, note, cents);
+                        build_lab_note(
+                            &mut project,
+                            &lab.spec,
+                            note,
+                            cents,
+                            &lab.active_prisms(doc),
+                        );
                         project.master.gain_db += body_trim(&lab.spec);
                     }
                     Preview::Phrase if lab.in_mix => {
@@ -843,22 +875,22 @@ const HARMONIES: [(CraftHarmony, &str, &str); 5] = [
     ),
     (
         CraftHarmony::WarmMinor9,
-        "Warm Minor 9",
+        "Warme mineur 9",
         "Een zachte kleine terts met de none hoog erboven.",
     ),
     (
         CraftHarmony::BittersweetCluster,
-        "Bittersweet Cluster",
+        "Bitterzoet cluster",
         "Naburige tonen kleuren de uitklank tegen elkaar.",
     ),
     (
         CraftHarmony::OpenFifthDrone,
-        "Open Fifth Drone",
+        "Open kwint-drone",
         "Laat grondtoon en kwint breed hangen zonder terts.",
     ),
     (
         CraftHarmony::SuspendedTension,
-        "Suspended Tension",
+        "Zwevende spanning",
         "Verwissel de terts voor een kwart die om oplossing vraagt.",
     ),
 ];
@@ -1251,14 +1283,7 @@ fn machine_controls(
                 ui,
                 "Percussie-wereld",
                 &mut spec.kit_style,
-                &[
-                    ("midwest_emo", "Midwest Emo"),
-                    ("imagine_lovers", "Imagine Lovers"),
-                    ("naruto_taiko", "Naruto Taiko"),
-                    ("indian_sacred", "Indiaas ritueel"),
-                    ("neural_ritual", "Neuraal ritueel"),
-                    ("psy_shpongle", "Psy Shpongle"),
-                ],
+                &crate::display_nl::KIT_STYLES,
                 144.,
             );
         }
@@ -2689,7 +2714,7 @@ mod tests {
         };
         let (pitch, cents) = lab_tone_pads(&project.key, &project)[2];
         assert!(cents.abs() > 1.);
-        build_lab_note(&mut project, wide, pitch, cents);
+        build_lab_note(&mut project, wide, pitch, cents, &[]);
         let track = &project.tracks[&project.order[0]];
         let Clip::Notes(clip) = &track.clips[0] else {
             panic!("expected a playable note")
@@ -2717,6 +2742,37 @@ mod tests {
         assert_eq!(rack[0], doc.project.tracks["keys"].fx[0]);
         assert_eq!(rack.iter().filter(|fx| fx.kind == "prism").count(), 1);
         solo.validate().unwrap();
+        for (pitch, cents) in lab_tone_pads(&lab.key, &doc.project) {
+            let mut pad = Project::default();
+            build_lab_note(&mut pad, &lab.spec, pitch, cents, &lab.active_prisms(&doc));
+            assert_eq!(pad.tracks[&pad.order[0]].fx, *rack);
+            pad.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn applying_klanklab_preserves_memory_before_the_prism() {
+        let project = Project::parse(
+            "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
+             [[tracks.keys.fx]]\nkind='memory'\nname='memory'\n\
+             [[tracks.keys.fx]]\nkind='prism'\nname='bright'\nparams={warp=0.8}",
+        )
+        .unwrap();
+        let prism = project.tracks["keys"].fx[1].clone();
+        let mut spec = SoundCraftSpec::from_track(&project.tracks["keys"]);
+        spec.fx_memory = true;
+        spec.fx_memory_mix = 0.72;
+        let (mixed, track) = install_sound(
+            project,
+            &LabTarget::Track("keys".into()),
+            &spec,
+            "C major",
+            120.,
+        );
+        let rack = &mixed.tracks[&track].fx;
+        assert_eq!(rack[0].kind, "memory");
+        assert_eq!(rack[1], prism);
+        mixed.validate().unwrap();
     }
 
     #[test]

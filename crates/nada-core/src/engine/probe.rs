@@ -79,6 +79,7 @@ impl Engine {
         &mut self,
         out: &mut CausalProbe,
         history: &mut [[f32; 4]; 16],
+        arrangement_audible: bool,
         output_audible: bool,
     ) {
         let tag = self.probe_tag;
@@ -96,7 +97,8 @@ impl Engine {
         let Some(tap) = &mut strip.tap else { return };
         let hop = tap.finish();
         // The post-mute, post-solo channel peak spans the same hop as the tap.
-        let heard = output_audible && std::mem::take(&mut tap.channel_peak) > 1e-6;
+        let peak = std::mem::take(&mut tap.channel_peak);
+        let heard = arrangement_audible && output_audible && peak > 1e-6;
         let audible = heard && hop.is_some_and(|h| h[0].max(h[1]) > 1e-6);
         out.flags = if audible { PROBE_SIGNAL } else { 0 };
         out.wet = tap.wet;
@@ -110,7 +112,7 @@ impl Engine {
             // Keep the audio timeline continuous behind the frozen glass. On a
             // new attack the preceding silence must still occupy its real hops.
             history.rotate_left(1);
-            history[15] = hop;
+            history[15] = if arrangement_audible { hop } else { [0.; 4] };
             if audible {
                 out.trace = *history;
             }

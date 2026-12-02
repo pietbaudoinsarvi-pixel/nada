@@ -1244,6 +1244,15 @@ impl FieldWarpMatrix {
         self.pos_hop = 0;
     }
 
+    pub(crate) fn discard_transfers(&mut self) {
+        for edge in &mut self.edges {
+            edge.meter.sound_sq = 0.;
+            edge.meter.cadence_sq = 0.;
+            edge.meter.heard = false;
+        }
+        self.metering = false;
+    }
+
     pub(crate) fn collect(
         &mut self,
         selected: Option<(u16, u16)>,

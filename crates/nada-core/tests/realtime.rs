@@ -1330,6 +1330,34 @@ params = { wave_a="saw", osc_mix=0, attack_ms=0 }
         }
     }
     assert!(maximum > 0.001, "solo recipient lost non-muted donors");
+
+    // A loud comparison take must freeze the probe and discard each hidden
+    // transfer hop, including the hop where the arrangement resumes.
+    full.watch_probe(Some(nada_core::live::ProbeOwner::Track(2)), None);
+    let mut take = nada_core::live::PreparedTake::default();
+    take.append(&[[0.4; 2]; VISUAL_HOP * 8 + 1]).unwrap();
+    full.audition_pair(1, std::sync::Arc::new(take)).unwrap();
+    for _ in 0..9 {
+        callback(&mut full_out, &mut a);
+        callback(&mut without_out, &mut b);
+        let snap = full.visual_telemetry();
+        assert_eq!(snap.probe.flags & nada_core::live::PROBE_SIGNAL, 0);
+        assert_eq!(snap.link_count, 0);
+    }
+    callback(&mut full_out, &mut a);
+    callback(&mut without_out, &mut b);
+    let resumed = full.visual_telemetry();
+    assert_ne!(resumed.probe.flags & nada_core::live::PROBE_SIGNAL, 0);
+    assert_eq!(resumed.probe.trace[14], [0.; 4]);
+    let delta = a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f32>();
+    let expected = (delta / (2 * VISUAL_HOP) as f32).sqrt();
+    let measured = f32::from(resumed.links[0].sound_transfer) / 65535.;
+    assert!((expected - measured).abs() <= 1.1 / 65535.);
     for (mute, solo, master, stem) in [
         (true, false, false, None),
         (false, true, false, None),
@@ -1627,6 +1655,78 @@ length_beats=1",
     let (far_at, far) = peak(0);
     assert!(near > 0.3 && far > 0.08, "right {near}, left {far}");
     assert!((29..=34).contains(&(far_at as isize - near_at as isize)));
+}
+
+#[test]
+fn first_live_prism_has_no_delayed_gap_through_field_and_spatial_stages() {
+    use nada_core::{Assets, SAMPLE_RATE, live::Live};
+    let base = "order=['tone','stage','donor']
+[sounds.tone]
+file='tone.wav'
+[[tracks.tone.clips]]
+kind='audio'
+sound='tone'
+start_beats=0
+length_beats=1
+[tracks.stage.space]
+angle_deg=30
+[tracks.donor]
+[[links]]
+from='donor'
+to='stage'
+sound_warp=0.8
+";
+    let pcm: Vec<_> = (0..24_000)
+        .map(|i| {
+            let phase = std::f64::consts::TAU * 200. * i as f64 / f64::from(SAMPLE_RATE) + 0.9;
+            [0.4 * phase.sin() as f32; 2]
+        })
+        .collect();
+    let assets = Assets::from_recording("tone", "tone.wav", pcm.into()).unwrap();
+    let prepare =
+        |text: &str| Engine::with_assets(&Project::parse(text).unwrap(), &assets, None).unwrap();
+    // Insert on the sounding strip, then on a silent strip so that only the
+    // unplaced parallel branch can expose an unprimed PDC ring.
+    for owner in ["tone", "stage"] {
+        let engine = prepare(base);
+        assert_eq!(engine.latency_frames(), 512 + 18);
+        let edited = prepare(&format!(
+            "{base}[[tracks.{owner}.fx]]\nkind='prism'\nname='glass'\nparams={{sieve=0,smear=0,warp=0,mix=1}}"
+        ));
+        assert_eq!(edited.latency_frames(), 1024 + engine.latency_frames());
+        let (mut live, mut output) = Live::null(engine);
+        live.play().unwrap();
+        let mut frames = [[0.; 2]; 8192];
+        callback(&mut output, &mut frames[..4096]);
+        live.swap(edited).unwrap();
+        callback(&mut output, &mut frames[4096..]);
+        let max_step = |wave: &[[f32; 2]]| {
+            wave.windows(2)
+                .map(|w| (w[1][0] - w[0][0]).abs())
+                .fold(0., f32::max)
+        };
+        let natural = max_step(&frames[3000..4096]);
+        let edge = max_step(&frames[4095..]);
+        assert!(
+            edge <= natural + 0.003,
+            "{owner}: edge {edge}, natural {natural}"
+        );
+        for window in frames[4096 + 240..].windows(240) {
+            assert!(
+                window.iter().map(|f| f[0] * f[0]).sum::<f32>() > 3.,
+                "{owner}: sustained tone dropped out"
+            );
+        }
+        // The 200 Hz input repeats every 240 samples. Once fully warm, both
+        // routes must be exactly one FFT window later than the pre-edit tone.
+        for i in 7900..frames.len() {
+            let reference = frames[3360 + (i - 1024) % 240][0];
+            assert!(
+                (frames[i][0] - reference).abs() < 1e-4,
+                "{owner}: wrong latency"
+            );
+        }
+    }
 }
 
 #[test]

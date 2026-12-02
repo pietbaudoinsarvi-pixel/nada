@@ -503,7 +503,7 @@ impl Studio {
                                     ),
                                 )
                                 .on_hover_text(
-                                    "Blind Alchemy: botst twee onwaarschijnlijke Zielen met live STFT Cross-Warp & neurale textuur",
+                                    "Breng twee onverwachte Zielen samen. Hoor hoe het ritme van de ene de klankkleur van de andere laat bewegen.",
                                 )
                                 .clicked()
                             {

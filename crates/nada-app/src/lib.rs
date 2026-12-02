@@ -343,6 +343,7 @@ struct Studio {
     meters: mixer::MixerMeterState,
     meter_clock: Instant,
     pending_change: Option<Box<PendingChange>>,
+    proposal_document: Option<Arc<Document>>,
     hear_after: bool,
     panic_generation: u64,
     keep_conflict: Option<String>,
@@ -489,6 +490,7 @@ impl Studio {
             meters: mixer::MixerMeterState::default(),
             meter_clock: Instant::now(),
             pending_change: None,
+            proposal_document: None,
             hear_after: true,
             panic_generation: 0,
             keep_conflict: None,
@@ -517,6 +519,14 @@ impl Studio {
         self.probe_requested = None;
         let request = self.visuals.new_probe_request();
         self.audio(AudioCommand::WatchProbe(request, None));
+        if !reset
+            && let (Some(previous), Some(change)) = (&self.saved, &self.pending_change)
+            && previous.project.listen_mode != doc.project.listen_mode
+            && change.diff.proposed_listen_mode == doc.project.listen_mode
+            && let Err(error) = self.set_proef_monitor(doc.project.listen_mode, true)
+        {
+            self.error(error);
+        }
         self.saved = Some(doc.clone());
         if reset
             || self.track.as_ref().is_some_and(|track| {
@@ -911,6 +921,16 @@ impl Studio {
                     self.start_create_failed();
                     self.guide.crafter.keep = None;
                     self.error(text);
+                    if let (Some(edit), Some(saved), Some(draft)) =
+                        (&self.doc, &self.saved, &self.pending_change)
+                        && edit.project.listen_mode != saved.project.listen_mode
+                        && draft.diff.proposed_listen_mode == edit.project.listen_mode
+                    {
+                        let mode = saved.project.listen_mode;
+                        if let Err(error) = self.set_proef_monitor(mode, true) {
+                            self.error(error);
+                        }
+                    }
                     self.doc = self.saved.clone();
                     if let Some(doc) = self.saved.clone() {
                         self.audio(AudioCommand::SetListenMode(self.heard_listen_mode(&doc)));
@@ -3112,7 +3132,7 @@ impl Studio {
                     .to_owned(),
             );
         } else {
-            tips.push("DAW-actie direct uitgevoerd.".to_owned());
+            tips.push("De studio-actie is uitgevoerd.".to_owned());
         }
         if let Some(doc) = &self.doc {
             let p = &doc.project;
@@ -3131,14 +3151,14 @@ impl Studio {
                     tips.push("Tip 1: Bouw een 48-maten boog met secties (Intro → Opbouw → Drempel → Climax → Uitloop) en volume-automation zodat elke 8 maten iets beweegt.".into());
                 }
                 if !p.has_field_warp() && track_count >= 2 {
-                    tips.push("Tip 2: Klik op de 'Field'-tab en druk op 'Auto-Weave' om sporen organisch in elkaars klankkleur en kadans te laten warpen.".into());
+                    tips.push("Tip 2: Open Klankveld en kies Verweef om sporen elkaars klankkleur en ritme te laten volgen.".into());
                 }
                 if !p.has_tide_or_warp() {
                     tips.push("Tip 3: Zet de Stijgboog aan of laat Warp doorlopend bewegen om structuur en organische chaos tegen elkaar in te laten ademen.".into());
                 }
             }
         }
-        tips.push("Tip (AI-sleutel): Voeg via Settings een Anthropic/OpenAI/Gemini API-sleutel toe om ook vrije muzikale bewerkingen (zoals afwisselende reverb op de helft van je sporen) direct via elke prompt uit te laten voeren.".into());
+        tips.push("Tip (AI-sleutel): Voeg via Instellingen een Anthropic/OpenAI/Gemini API-sleutel toe om ook vrije muzikale bewerkingen (zoals afwisselende reverb op de helft van je sporen) direct via elke prompt uit te laten voeren.".into());
         Some(tips.join("\n"))
     }
 
@@ -3404,6 +3424,9 @@ impl Studio {
             self.stop_all_auditions();
         }
         self.hear_after = after;
+        if !after {
+            self.proposal_document = None;
+        }
         if let Some((change, proof)) = self
             .pending_change
             .as_ref()
@@ -3430,6 +3453,51 @@ impl Studio {
             self.stop_all_auditions();
         } else {
             self.restore_heard_project();
+        }
+    }
+
+    /// Reuse the parsed proposal across frames and controls while its text is unchanged.
+    fn heard_document(&mut self, saved: &Arc<Document>) -> Option<Arc<Document>> {
+        let Some(change) = self.pending_change.as_ref().filter(|_| self.hear_after) else {
+            self.proposal_document = None;
+            return Some(saved.clone());
+        };
+        if let Some(doc) = self.proposal_document.as_ref()
+            && doc.dir == saved.dir
+            && doc.text == change.proposed_text
+        {
+            return Some(doc.clone());
+        }
+        let project = Project::parse(&change.proposed_text).ok()?;
+        let doc = Arc::new(saved.with_committed(change.proposed_text.clone(), project));
+        self.proposal_document = Some(doc.clone());
+        Some(doc)
+    }
+
+    fn edit_heard_project(&mut self, base: &Arc<Document>, project: Project, commit: bool) {
+        if let Some(change) = self.pending_change.as_mut().filter(|_| self.hear_after) {
+            if commit {
+                match project_io::edited_text(base, &project) {
+                    Ok(text) => {
+                        Self::revise_change(change, &mut self.guide.proef, text);
+                        self.restore_heard_project();
+                    }
+                    Err(error) => self.error(error),
+                }
+                self.preview_at = None;
+            } else if self.preview_due() {
+                match project.to_text() {
+                    Ok(text) => {
+                        self.preview_at = Some(Instant::now());
+                        self.send(Command::PreviewText(text));
+                    }
+                    Err(error) => self.error(error),
+                }
+            }
+        } else if commit {
+            self.edit(base, project);
+        } else {
+            self.preview(base, || project);
         }
     }
 
@@ -3518,6 +3586,10 @@ impl Studio {
         };
         match result {
             Ok((pre_disk, post_disk, _)) => {
+                self.proposal_document = None;
+                if self.spatial_drag.take().is_some() {
+                    self.spatial_open = false;
+                }
                 let guide_proef = self
                     .guide
                     .proef
@@ -3553,11 +3625,15 @@ impl Studio {
     }
 
     fn discard_change(&mut self) {
+        self.proposal_document = None;
         if self.master_job.as_ref().is_some_and(|job| job.from_pending) {
             self.master_job = None;
             self.pending_exports_after_master.clear();
         }
         if let Some(change) = self.pending_change.take() {
+            if self.spatial_drag.take().is_some() {
+                self.spatial_open = false;
+            }
             self.guide.proef = None;
             change.discard();
             self.hear_change(false);
@@ -4963,6 +5039,7 @@ impl Studio {
             // Consume Space before egui can also activate the focused preview button.
             if self.running
                 && self.audition.guide_card().is_some()
+                && !self.lens_has_focus(&ctx)
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
             {
                 self.play(false);
@@ -5039,6 +5116,7 @@ impl Studio {
                 .exact_size(width)
                 .frame(frame(PANEL, 0, 0))
                 .show(ui, |ui| self.sounds_panel(ui));
+            workspace.max.x = ui.available_rect_before_wrap().right();
         }
         let bottom_bar_top = if self.songkits_open
             && let Some(doc) = self.doc.clone()

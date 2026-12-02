@@ -239,6 +239,7 @@ pub(super) struct VisualWriter {
     frame: u64,
     rms: [f32; 64],
     sum_sq: f32,
+    pair_in_hop: bool,
     audition_squares: [f32; 2],
     audition_energy: [f32; 2],
 }
@@ -271,6 +272,7 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
             frame: 0,
             rms: [0.0; 64],
             sum_sq: 0.0,
+            pair_in_hop: false,
             audition_squares: [0.; 2],
             audition_energy: [0.; 2],
         },
@@ -328,9 +330,13 @@ impl VisualWriter {
         running: bool,
         arrangement_audible: bool,
     ) {
+        // The pair can finish halfway through a block or a visual hop. Only
+        // publish arrangement measurements from an entirely audible hop.
+        self.pair_in_hop |= !arrangement_audible;
         if self.until_publish() != VISUAL_HOP {
             return;
         }
+        let arrangement_audible = !std::mem::take(&mut self.pair_in_hop);
         // Release over ~110 ms, independent of paint/control-thread cadence.
         for (level, sum) in self
             .audition_energy
@@ -356,7 +362,12 @@ impl VisualWriter {
         } else if (self.frame / VISUAL_HOP as u64).is_multiple_of(3) {
             self.measured = self.spectrum.measure(self.frame as usize % WINDOW);
         }
-        engine.sample_probe(&mut self.probe, &mut self.trace, self.rms[63] > 1e-6);
+        engine.sample_probe(
+            &mut self.probe,
+            &mut self.trace,
+            arrangement_audible,
+            self.rms[63] > 1e-6,
+        );
         let mut snapshot = VisualTelemetry {
             frame: self.frame,
             watch_generation: watch_tag(generation, slot),
@@ -373,6 +384,8 @@ impl VisualWriter {
             let selected =
                 ((link >> 32) as u32 == generation).then_some(((link >> 16) as u16, link as u16));
             engine.collect_field_transfers(selected, &mut snapshot);
+        } else {
+            engine.discard_field_transfers();
         }
         engine.fill_visual_telemetry(slot.checked_sub(1).map(|i| i as usize), &mut snapshot);
         self.publish(snapshot);

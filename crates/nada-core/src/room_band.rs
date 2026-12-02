@@ -430,6 +430,24 @@ pub fn apply_kamerband(
         bus.pan = prev.pan;
         bus.mute = prev.mute;
         bus.solo = prev.solo;
+        let mut stages = std::mem::take(&mut bus.fx).into_iter();
+        for old in &prev.fx {
+            if matches!(
+                old.name.as_deref(),
+                Some("kamerband_reverb" | "kamerband_nabeeld" | KAMERBAND_BREATH_COMP)
+            ) {
+                if let Some(i) = stages
+                    .as_slice()
+                    .iter()
+                    .position(|stage| stage.name == old.name)
+                {
+                    bus.fx.extend(stages.by_ref().take(i + 1));
+                }
+            } else {
+                bus.fx.push(old.clone());
+            }
+        }
+        bus.fx.extend(stages);
         let retained_names: Vec<&str> = bus.fx.iter().filter_map(|d| d.name.as_deref()).collect();
         for (lane_key, pts) in &prev.automation {
             let keep = if let Some(rest) = lane_key.strip_prefix("fx.") {
@@ -647,6 +665,36 @@ mod tests {
         apply_kamerband(&mut p, RoomFeel::Gramageya, DEFAULT_AMOUNT).unwrap();
         assert_eq!(unmanaged(&p).1, same_frames(&p).1);
         assert!(ForestResonance::prepare(&p, &p.returns[KAMERBAND_RETURN]).is_none());
+    }
+
+    #[test]
+    fn changing_room_preserves_a_custom_prism_and_its_automation() {
+        let mut project = band_project();
+        apply_kamerband(&mut project, RoomFeel::Nachtmist, DEFAULT_AMOUNT).unwrap();
+        let prism = Device {
+            name: Some("licht".into()),
+            kind: "prism".into(),
+            params: [("mix".into(), Setting::Number(0.35))].into(),
+            ..Default::default()
+        };
+        let lane = vec![(0., Setting::Number(0.2)), (4., Setting::Number(0.8))];
+        let bus = project.returns.get_mut(KAMERBAND_RETURN).unwrap();
+        bus.fx.insert(1, prism.clone());
+        bus.automation.insert("fx.licht.mix".into(), lane.clone());
+        bus.automation
+            .insert("fx.kamerband_nabeeld.mix".into(), lane.clone());
+        for feel in [
+            RoomFeel::HoutenKamer,
+            RoomFeel::Aranyageya,
+            RoomFeel::Aranyageya,
+        ] {
+            apply_kamerband(&mut project, feel, DEFAULT_AMOUNT).unwrap();
+            let bus = &project.returns[KAMERBAND_RETURN];
+            assert_eq!(bus.fx[1], prism);
+            assert_eq!(bus.fx.iter().filter(|d| d.name == prism.name).count(), 1);
+            assert_eq!(bus.automation["fx.licht.mix"], lane);
+            assert!(!bus.automation.contains_key("fx.kamerband_nabeeld.mix"));
+        }
     }
 
     #[test]

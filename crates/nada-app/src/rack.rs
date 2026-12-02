@@ -2234,16 +2234,11 @@ pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
         return (*label).into();
     }
     if kind == "kit" {
-        return match choice {
-            "midwest_emo" => "Droge band",
-            "imagine_lovers" => "Brede zaal",
-            "naruto_taiko" => "Lage trommen",
-            "indian_sacred" => "Vel en kruik",
-            "neural_ritual" => "Levende vellen",
-            "psy_shpongle" => "Glas en metaal",
-            _ => choice,
-        }
-        .into();
+        return crate::display_nl::KIT_STYLES
+            .iter()
+            .find(|(slug, _)| *slug == choice)
+            .map_or(choice, |(_, label)| label)
+            .into();
     }
     if kind == "symbiosis" {
         return match choice {
@@ -2291,6 +2286,12 @@ pub(super) fn pretty(text: &str) -> String {
         return r.name.to_owned();
     }
     match text {
+        "guitar" => return "Gitaar".into(),
+        "texture" => return "Textuur".into(),
+        "drums" => return "Slagwerk".into(),
+        "saturation" => return "Verzadiging".into(),
+        "modulation" => return "Modulatie".into(),
+        "width" => return "Breedte".into(),
         "bansuri" => return crate::display_nl::BAMBOEFLUIT.into(),
         "shakuhachi" => return "Donkere fluit".into(),
         "enhancer" => return "Klankverrijking".into(),

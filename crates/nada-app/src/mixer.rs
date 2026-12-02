@@ -116,6 +116,14 @@ pub fn meter_key(channel: &Channel) -> String {
 }
 
 impl MixerMeterState {
+    fn retain_channels(&mut self, project: &Project) {
+        self.channels.retain(|key, _| match key.split_once('/') {
+            Some(("track", name)) => project.tracks.contains_key(name),
+            Some(("return", name)) => project.returns.contains_key(name),
+            _ => key == "master",
+        });
+    }
+
     /// Feed the newest block levels of `channel` (see `meter_key`) and move time on by `dt` seconds.
     pub fn update(&mut self, channel: &str, peaks: [f32; 2], rms: [f32; 2], dt: f32) {
         if !self.channels.contains_key(channel) {
@@ -418,17 +426,27 @@ pub fn draw_mixer(
     selected: Option<&Channel>,
     armed: Option<&str>,
 ) -> Vec<MixerAction> {
-    draw_mixer_with_info(ui, project, meters, selected, armed, &mut None)
+    draw_mixer_with_info(
+        ui,
+        project,
+        Some(project),
+        meters,
+        selected,
+        armed,
+        &mut None,
+    )
 }
 
 pub(crate) fn draw_mixer_with_info(
     ui: &mut Ui,
     project: &Project,
+    placement: Option<&Project>,
     meters: &mut MixerMeterState,
     selected: Option<&Channel>,
     armed: Option<&str>,
     info: &mut Option<crate::info_view::HoverInfo>,
 ) -> Vec<MixerAction> {
+    meters.retain_channels(project);
     let mut actions = Vec::new();
     let returns: Vec<&String> = project.ordered_returns().collect();
     let send_rows = returns.len().div_ceil(SENDS_PER_ROW);
@@ -438,6 +456,7 @@ pub(crate) fn draw_mixer_with_info(
     let height = strip_height(send_rows, fader_height);
     let mut console = Console {
         project,
+        placement,
         meters,
         selected,
         armed,
@@ -528,6 +547,7 @@ fn add_column(ui: &mut Ui, text: &str, height: f32) -> bool {
 
 struct Console<'a> {
     project: &'a Project,
+    placement: Option<&'a Project>,
     meters: &'a mut MixerMeterState,
     selected: Option<&'a Channel>,
     armed: Option<&'a str>,
@@ -618,7 +638,8 @@ impl Console<'_> {
         }
 
         let pan_row = row(PAN_ROW);
-        let track = channel.track(self.project);
+        let track = self.placement.and_then(|project| channel.track(project));
+        let pan = track.map_or(pan, |track| track.pan);
         let x = pan_row.center().x;
         if let Some(track) = track {
             let at = pos2(x + 17., pan_row.top() + 15.);
@@ -1083,6 +1104,18 @@ mod tests {
         meters.clear_clip("track/a");
         assert!(!meters.level("track/a").clipped);
         meters.clear_clip("nobody");
+    }
+
+    #[test]
+    fn the_console_stops_repainting_when_a_metered_channel_disappears() {
+        let mut meters = MixerMeterState::default();
+        for key in ["track/old", "return/old"] {
+            meters.update(key, [1.; 2], [0.8; 2], 0.02);
+        }
+        assert!(meters.moving());
+        frames(0., false, vec![vec![]], &mut meters);
+        assert!(meters.channels.is_empty());
+        assert!(!meters.moving());
     }
 
     #[test]

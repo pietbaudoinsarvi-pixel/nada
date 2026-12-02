@@ -24,17 +24,16 @@ impl LineShape {
     fn label(self) -> &'static str {
         match self {
             Self::Orbit => "Tijdskristal",
-            Self::Motif(MotifOp::Mirror) => "Spiegel toonhoogte",
-            Self::Motif(MotifOp::Reverse) => "Speel achterstevoren",
-            Self::Motif(MotifOp::DoubleBreath) => "Dubbele adem",
-            Self::Motif(MotifOp::DoublePace) => "Dubbele vaart",
+            Self::Motif(op) => op.label_nl(),
             Self::Voice(op) => op.label_nl(),
         }
     }
 
     fn from_label(label: &str) -> Option<Self> {
-        if label == "Vorm lijn" {
-            return Some(Self::Motif(MotifOp::Mirror));
+        match label {
+            "Vorm lijn" => return Some(Self::Motif(MotifOp::Mirror)),
+            "Stemvormen" => return Some(Self::Voice(SamavikaraOp::Vikarsana)),
+            _ => {}
         }
         MotifOp::ALL
             .into_iter()
@@ -403,7 +402,7 @@ impl Studio {
             .or_else(|| fallback.as_deref().map(|track| (track, &blank, &no_notes)))
         else {
             frame(INK, 21, 19).show(ui, |ui| {
-                ui.label(strong("Choose an instrument track", 18.));
+                ui.label(strong("Kies een instrumentspoor", 18.));
                 ui.label(small("Dubbelklik op een notenclip om hem te bewerken."));
             });
             return;
@@ -1118,7 +1117,8 @@ impl Studio {
                     }
                     if melodic {
                         ui.separator();
-                        ui.label(strong("Stemvormen", 13.).color(GOLD));
+                        let heading = ui.label(strong("Stemvormen", 13.).color(GOLD));
+                        self.note_lens_family(&heading, "Stemvormen", SamavikaraOp::Vikarsana.help_nl(), "samaveda");
                         for op in SamavikaraOp::ALL {
                             let label = op.label_nl();
                             let key =

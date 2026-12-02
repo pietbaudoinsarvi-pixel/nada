@@ -4,6 +4,31 @@
 /// The golden ratio conjugate, the most irrational step there is.
 const PHI: f64 = 0.618_033_988_749_894_9;
 
+/// Maximum drift either way, leaving both neighbors (including the next lap)
+/// their own half of the space above the minimum attack gap.
+pub(super) fn shift_limit(
+    onsets: &std::collections::BTreeMap<u64, f64>,
+    at: u64,
+    period: f64,
+    tempo: f64,
+) -> u64 {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let beat = onsets[&at];
+    let prev = onsets.range(..at).next_back().map_or_else(
+        || onsets.last_key_value().unwrap().1 - period,
+        |(_, beat)| *beat,
+    );
+    let next = onsets.range((Excluded(at), Unbounded)).next().map_or_else(
+        || onsets.first_key_value().unwrap().1 + period,
+        |(_, beat)| *beat,
+    );
+    // Fractional-frame periods can round in either direction on later laps.
+    let gap = ((beat - prev).min(next - beat) * (60. * f64::from(crate::SAMPLE_RATE) / tempo))
+        .floor() as u64;
+    let room = gap.saturating_sub(crate::orbit_rhythm::MIN_ATTACK_GAP_FRAMES) / 2;
+    room.min(u64::from(crate::SAMPLE_RATE) / 100)
+}
+
 /// A stable seed for an onset or clip of a track.
 pub(super) fn seed(track: &str, clip: usize, onset: u64) -> u64 {
     let name = track.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {

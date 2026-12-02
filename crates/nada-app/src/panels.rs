@@ -326,20 +326,50 @@ impl Studio {
             })
     }
 
-    fn toggle_listen_mode(&mut self, doc: &Arc<Document>) -> Result<(), String> {
-        let mode = crate::spatial_ui::other_mode(self.heard_listen_mode(doc));
-        if let Some(draft) = self.pending_change.as_mut().filter(|_| self.hear_after) {
-            let before = Project::parse(&draft.proposed_text)?;
+    pub(super) fn set_proef_monitor(
+        &mut self,
+        mode: nada_core::ListenMode,
+        saved: bool,
+    ) -> Result<(), String> {
+        let Some(draft) = &mut self.pending_change else {
+            return Ok(());
+        };
+        let with_mode = |source: &str| -> Result<String, String> {
+            let before = Project::parse(source)?;
+            if before.listen_mode == mode {
+                return Ok(source.to_owned());
+            }
             let mut project = before.clone();
             project.listen_mode = mode;
-            let text = project_io::edited_project_text(&draft.proposed_text, &before, &project)?;
-            Self::revise_change(draft, &mut self.guide.proef, text);
-            self.audio(AudioCommand::SetListenMode(mode));
-            self.restore_heard_project();
-        } else {
+            project_io::edited_project_text(source, &before, &project)
+        };
+        let original = with_mode(&draft.original_text)?;
+        let proposed = with_mode(&draft.proposed_text)?;
+        if let Some(proof) = self
+            .guide
+            .proef
+            .as_mut()
+            .filter(|p| p.text == draft.proposed_text)
+        {
+            proof.text.clone_from(&proposed);
+        }
+        draft.diff = nada_agent::ProjectDiff::between(&original, &proposed);
+        draft.proposed_text = proposed;
+        // Keep still merges against the actual disk baseline while the worker is saving.
+        if saved {
+            draft.original_text = original;
+        }
+        Ok(())
+    }
+
+    fn toggle_listen_mode(&mut self, doc: &Arc<Document>) -> Result<(), String> {
+        let mode = crate::spatial_ui::other_mode(self.heard_listen_mode(doc));
+        let saved = self.saved.as_ref().unwrap_or(doc).project.listen_mode == mode;
+        self.set_proef_monitor(mode, saved)?;
+        self.audio(AudioCommand::SetListenMode(mode));
+        if doc.project.listen_mode != mode {
             let mut project = doc.project.clone();
             project.listen_mode = mode;
-            self.audio(AudioCommand::SetListenMode(mode));
             self.edit(doc, project);
         }
         Ok(())
@@ -574,7 +604,7 @@ impl Studio {
                 "Vastleggen",
                 &[
                     ("Shift+R", "Bewaar gespeelde noten"),
-                    ("R", "Bewaar laatste 4 s geluid (in Stilte)"),
+                    ("R", "Bewaar laatste 4 s geluid (in Luisterstilte)"),
                     ("H", "Houd vast en laat los (Kweek)"),
                     ("T", "Tik je ritme mee"),
                 ],
@@ -582,9 +612,9 @@ impl Studio {
             (
                 "Ruimte & stilte",
                 &[
-                    ("Tab", "Stilte-modus aan of uit"),
-                    ("D", "Grondtoon aan of uit (in Stilte)"),
-                    ("B", "Ademritme aan of uit (in Stilte)"),
+                    ("Tab", "Luisterstilte aan of uit"),
+                    ("D", "Grondtoon aan of uit (in Luisterstilte)"),
+                    ("B", "Ademritme aan of uit (in Luisterstilte)"),
                 ],
             ),
             (
@@ -889,7 +919,7 @@ impl Studio {
                             self.history(true);
                         }
                         let stillness = crate::stillness::moon_button(ui, true);
-                        self.note_hover(&stillness, "Stillness", "Luister en vang een ritme met Ear.", Some("Tab"));
+                        self.note_hover(&stillness, "Luisterstilte", "Luister naar je stuk en vang de laatste vier seconden geluid.", Some("Tab"));
                         if stillness.clicked() {
                             self.enter_stillness();
                         }
@@ -1078,7 +1108,7 @@ impl Studio {
                             }
                             self.bewaar_spel(ui);
                             let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
-                            self.note_hover(&stillness, "Stillness", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
+                            self.note_hover(&stillness, "Luisterstilte", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
                             if stillness.clicked() {
                                 self.enter_stillness();
                             }
@@ -1432,7 +1462,7 @@ impl Studio {
             ui.horizontal(|ui| {
                 ui.label(strong("Klanken", 21.));
                 self.voice_mic_button(
-                    ui, crate::voice_mic::VoiceTarget::Sounds, "Neem stem op", "Stem in Sounds",
+                    ui, crate::voice_mic::VoiceTarget::Sounds, "Neem stem op", "Stem in Klanken",
                     "Zing, spreek of beatbox. Je opname staat direct klaar om te beluisteren of naar een spoor te slepen.",
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1549,13 +1579,13 @@ impl Studio {
                                             chimera = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.keycap("Stem → neurale drone").clicked()
+                                        if ui.keycap("Maak een liggende toon van je stem").clicked()
                                         {
                                             neural_drone = Some(name.clone());
                                             ui.close();
                                         }
                                         if ui
-                                            .keycap("Hak in stukjes → Neural Chord Sampler")
+                                            .keycap("Knip in stukjes en speel akkoorden")
                                             .clicked()
                                         {
                                             chop_sampler = Some((name.clone(), seconds));
@@ -1563,7 +1593,7 @@ impl Studio {
                                         }
                                         if all_sound_names.len() >= 2 {
                                             ui.keycap_menu(
-                                                "Vervorm samen met… (RAVE / STFT)",
+                                                "Vervorm samen met…",
                                                 |ui| {
                                                     for other in &all_sound_names {
                                                         if other == name {
@@ -1622,7 +1652,7 @@ impl Studio {
                                 chimera = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.keycap("Stem → neurale drone").clicked() {
+                            if ui.keycap("Maak een liggende toon van je stem").clicked() {
                                 neural_drone = Some(name.clone());
                                 ui.close();
                             }
@@ -1680,7 +1710,7 @@ impl Studio {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
                         self.notice(format!(
-                            "Neurale drone {track} gemaakt van {name}"
+                            "{name} klinkt als een liggende toon op {track}"
                         ));
                     }
                     Err(e) => self.error(e),
@@ -1693,7 +1723,7 @@ impl Studio {
                         self.select(Channel::Track(track.clone()), None);
                         self.edit(doc, project);
                         self.notice(format!(
-                            "{name} opgeknipt voor Neural Chord Sampler {track}"
+                            "{name} opgeknipt voor akkoorden op {track}"
                         ));
                     }
                     Err(e) => self.error(e),

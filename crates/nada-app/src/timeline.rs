@@ -219,10 +219,12 @@ impl Studio {
     }
 
     fn mixer_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let heard = self.heard_document(doc);
         self.feed_meters();
         let actions = mixer::draw_mixer_with_info(
             ui,
             &doc.project,
+            heard.as_ref().map(|d| &d.project),
             &mut self.meters,
             self.track.as_ref(),
             self.armed.as_deref(),
@@ -239,6 +241,15 @@ impl Studio {
                 }
                 mixer::MixerAction::SelectChannel(channel) => {
                     self.select(channel.clone(), None);
+                }
+                mixer::MixerAction::PreviewPan(Channel::Track(_), _)
+                | mixer::MixerAction::CommitPan(Channel::Track(_), _) => {
+                    if let Some(heard) = &heard {
+                        let mut project = heard.project.clone();
+                        if action.apply(&mut project) {
+                            self.edit_heard_project(heard, project, !action.is_preview());
+                        }
+                    }
                 }
                 _ => {
                     let mut project = doc.project.clone();
@@ -1369,6 +1380,7 @@ impl Studio {
 
         let mut clip_hits = Vec::new();
         let mut drop_rows = Vec::new();
+        let heard = self.heard_document(doc);
         for (channel, y, automation, height) in &rows {
             let inset = proof_inset(channel);
             let row = chart.row(*y + inset, *height - inset);
@@ -1382,7 +1394,7 @@ impl Studio {
             }
             let header = Rect::from_min_max(row.min, pos2(grid.left(), row.top() + row_h));
             if header.intersects(body) {
-                self.track_header(&mut body_ui, doc, channel, header);
+                self.track_header(&mut body_ui, doc, heard.as_ref(), channel, header);
             }
             if let Channel::Track(name) = channel {
                 drop_rows.push((row.intersect(body), name.clone()));
@@ -2234,7 +2246,14 @@ impl Studio {
         self.edit(doc, project);
     }
 
-    fn track_header(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel, rect: Rect) {
+    fn track_header(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Arc<Document>,
+        heard: Option<&Arc<Document>>,
+        channel: &Channel,
+        rect: Rect,
+    ) {
         let color = channel_color(channel);
         let recording = self.is_recording_any();
         let renameable = *channel != Channel::Master && !recording;
@@ -2395,26 +2414,30 @@ impl Studio {
                         }
                         mixer::DragEdit::None => {}
                     }
-                    let pan_edit = if let Channel::Track(name) = channel
-                        && let Some(track) = channel.track(&doc.project) {
-                        let (_, rect) = ui.allocate_space(vec2(24., 24.));
-                        let (response, edit) = crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, mix.1 as f32);
-                        crate::info_view::HoverInfo::richting(&mut self.hover_info, &response, channel);
-                        if response.clicked() { self.open_richting(name); }
-                        edit
+                    if let Channel::Track(name) = channel {
+                        if let Some(heard) = heard && let Some(track) = channel.track(&heard.project) {
+                            let (_, rect) = ui.allocate_space(vec2(24., 24.));
+                            let (response, edit) = crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, track.pan as f32);
+                            crate::info_view::HoverInfo::richting(&mut self.hover_info, &response, channel);
+                            if response.clicked() { self.open_richting(name); }
+                            if let mixer::DragEdit::Preview(pan) | mixer::DragEdit::Commit(pan) = edit {
+                                let mut project = heard.project.clone();
+                                project.tracks.get_mut(name).unwrap().pan = f64::from(pan);
+                                self.edit_heard_project(heard, project, matches!(edit, mixer::DragEdit::Commit(_)));
+                            }
+                        }
                     } else {
-                        mixer::inline_pan_knob(ui, mix.1 as f32)
-                    };
-                    match pan_edit {
-                        mixer::DragEdit::Preview(pan) => {
-                            mix.1 = f64::from(pan);
-                            preview_mix = true;
+                        match mixer::inline_pan_knob(ui, mix.1 as f32) {
+                            mixer::DragEdit::Preview(pan) => {
+                                mix.1 = f64::from(pan);
+                                preview_mix = true;
+                            }
+                            mixer::DragEdit::Commit(pan) => {
+                                mix.1 = f64::from(pan);
+                                next_mix = true;
+                            }
+                            mixer::DragEdit::None => {}
                         }
-                        mixer::DragEdit::Commit(pan) => {
-                            mix.1 = f64::from(pan);
-                            next_mix = true;
-                        }
-                        mixer::DragEdit::None => {}
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Channel::Track(name) = channel

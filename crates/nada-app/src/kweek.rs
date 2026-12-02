@@ -1701,7 +1701,7 @@ impl Studio {
                         (
                             "Vertak melodie",
                             SeedAction::Melody(0),
-                            "Met een L-systeem groeit je frase in kortere zijlijnen.",
+                            "Hoor hoe uit je frase kortere melodieën groeien die elkaar antwoorden.",
                         ),
                         (
                             "Glijdende stemlijn",
@@ -1839,6 +1839,14 @@ impl Studio {
         Some((&chart.report, chart.bar, None))
     }
 
+    pub(super) fn listen_kweek_orbit(&mut self) {
+        let source = self.kweek_source();
+        match self.orbit_candidate(&source) {
+            Ok((project, preview)) => self.kweek_audition_orbit(project, preview),
+            Err(error) => self.error(error),
+        }
+    }
+
     fn orbit_controls(&mut self, ui: &mut Ui) {
         let doc = self.kweek_document();
         let (bar, tempo) = doc.as_ref().map_or_else(
@@ -1973,7 +1981,7 @@ impl Studio {
         } else {
             (
                 "Spanningsboog",
-                "Schrijf vier wortelwissels over het stuk. De thuiswortel keert via zijn antipode en Coxeter-buur terug, met tussenruimtes uit het quasikristal.",
+                "De klankkleur verschiet op vier plekken in je stuk. Eerst wijkt hij ver uit, dan komt de beginkleur in twee stappen terug.",
             )
         };
         let doc = self.kweek_document();
@@ -2135,7 +2143,7 @@ impl Studio {
             }
             let available = self.doc.as_ref().is_some_and(|doc| doc.project.sounds.keys().any(|name| doc.assets.sound_frames(name).is_some()));
             let neural = ui.add_enabled(available, Keycap::selectable(self.kweek.tone.neural, "Geweven opname").led(NEON_BRIGHT));
-            self.note_hover(&neural, "Geweven opname", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Sounds om deze laag te gebruiken."));
+            self.note_hover(&neural, "Geweven opname", "Weef de echte opname van je spoor door een organische tweede stem.", Some("Voeg een opname toe via Klanken om deze laag te gebruiken."));
             if neural.clicked() {
                 self.kweek.tone.neural = !self.kweek.tone.neural;
             }

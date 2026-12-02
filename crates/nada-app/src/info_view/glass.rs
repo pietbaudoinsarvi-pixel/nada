@@ -3,14 +3,14 @@
 use super::*;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, StrokeKind, pos2};
 
-pub(crate) struct Reading {
+pub(crate) struct Reading<'a> {
     pub name: &'static str,
     pub beats: [&'static str; 3],
     pub detail: &'static str,
-    pub significance: Option<&'static str>,
+    pub significance: Option<&'a str>,
 }
 
-pub(crate) fn reading(kind: &str) -> Option<Reading> {
+pub(crate) fn reading(kind: &str) -> Option<Reading<'static>> {
     let (name, beats, detail) = match kind {
         "scanned" => (
             "Vloeibare snaar",
@@ -267,7 +267,12 @@ pub(crate) fn reading(kind: &str) -> Option<Reading> {
     })
 }
 
-pub(crate) fn for_control(kind: &str, title: &str, pure_forest: bool) -> Option<Reading> {
+pub(crate) fn for_control<'a>(
+    kind: &str,
+    title: &str,
+    help: &'a str,
+    pure_forest: bool,
+) -> Option<Reading<'a>> {
     let mut r = reading(kind)?;
     r.significance = match (kind, title) {
         ("room", "Bij het haardvuur") => Some(
@@ -287,6 +292,15 @@ pub(crate) fn for_control(kind: &str, title: &str, pure_forest: bool) -> Option<
         }
         ("shape", "Samen naar één toon") => {
             Some("De laatste stemmen zakken samen. Je hoort ze thuiskomen in één toon.")
+        }
+        ("samaveda", control)
+            if control != r.name
+                && control != "Op één adem omlaag"
+                && !ChantSchool::ALL
+                    .iter()
+                    .any(|school| school.label_nl() == control) =>
+        {
+            Some(help)
         }
         _ => r.significance,
     };
@@ -1352,6 +1366,28 @@ pub(crate) fn paint_plot(
 mod tests {
     use super::*;
     use egui::{Color32, epaint::Primitive};
+
+    #[test]
+    fn stemvormen_keeps_each_control_explanation_under_the_lens() {
+        use nada_core::samaveda::SamavikaraOp;
+        for op in SamavikaraOp::ALL {
+            let r = for_control("samaveda", op.label_nl(), op.help_nl(), false).unwrap();
+            assert_eq!(r.significance, Some(op.help_nl()));
+        }
+        let family = reading("samaveda").unwrap().significance;
+        for title in ChantSchool::ALL
+            .map(|s| s.label_nl())
+            .into_iter()
+            .chain(["Stemvormen", "Op één adem omlaag"])
+        {
+            assert_eq!(
+                for_control("samaveda", title, "", false)
+                    .unwrap()
+                    .significance,
+                family
+            );
+        }
+    }
 
     #[test]
     fn yama_ladder_landing_dot_is_separable_from_ground_rung_at_widest_span() {

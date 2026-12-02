@@ -2,8 +2,8 @@
 //!
 //! Four timeless Bach / King Crimson melody transformations operating on any `NoteClip`
 //! while preserving exact microtonal `cents` (`22-shruti`), velocities, and strict clip bounds:
-//! - `Mirror` (`Spiegel melodie`): vertical inversion around the opening anchor pitch
-//! - `Reverse` (`Keer om`): exact temporal retrograde inside the clip pattern length
+//! - `Mirror` (`Spiegel toonhoogte`): vertical inversion around the opening anchor pitch
+//! - `Reverse` (`Speel achterstevoren`): exact temporal retrograde inside the clip pattern length
 //! - `DoubleBreath` (`Dubbele adem`): 2x augmentation (ideal for bass / cantus firmus)
 //! - `DoublePace` (`Dubbele vaart`): 0.5x diminution (ideal for lyrical ornamentation)
 
@@ -46,8 +46,8 @@ impl MotifOp {
 
     pub fn label_nl(self) -> &'static str {
         match self {
-            Self::Mirror => "Spiegel melodie",
-            Self::Reverse => "Keer om",
+            Self::Mirror => "Spiegel toonhoogte",
+            Self::Reverse => "Speel achterstevoren",
             Self::DoubleBreath => "Dubbele adem",
             Self::DoublePace => "Dubbele vaart",
         }

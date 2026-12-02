@@ -3,18 +3,12 @@ use nada_core::live::{CausalProbe, DeviceIdentity};
 pub(crate) mod glass;
 use egui::{Area, Order, Response, RichText, Stroke};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CardSide {
-    Left,
-    Right,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HoverInfo {
     pub title: String,
     pub body: String,
     pub tip: Option<String>,
-    side: CardSide,
+    anchor_x: Option<f32>,
     target: Option<LensTarget>,
 }
 
@@ -27,12 +21,20 @@ struct LensTarget {
 }
 
 impl HoverInfo {
+    fn card_x(&self, workspace: egui::Rect, width: f32) -> f32 {
+        if self.anchor_x.is_some_and(|x| x < workspace.center().x) {
+            workspace.right() - width
+        } else {
+            workspace.left()
+        }
+    }
+
     fn device(
         channel: Channel,
         insert: Option<DeviceIdentity>,
         kind: &str,
         title: &str,
-        side_right: bool,
+        anchor_x: Option<f32>,
     ) -> Self {
         Self {
             title: title.into(),
@@ -40,11 +42,7 @@ impl HoverInfo {
                 .map(|r| r.beats.join(" · "))
                 .unwrap_or_default(),
             tip: None,
-            side: if side_right {
-                CardSide::Right
-            } else {
-                CardSide::Left
-            },
+            anchor_x,
             target: Some(LensTarget {
                 channel: Some(channel),
                 insert,
@@ -77,7 +75,7 @@ impl HoverInfo {
                 None,
                 "space",
                 "Richting",
-                resp.rect.center().x < resp.ctx.content_rect().center().x,
+                Some(anchor_x(resp)),
             ));
         }
     }
@@ -97,21 +95,17 @@ impl HoverInfo {
     }
 }
 
+fn anchor_x(response: &Response) -> f32 {
+    response.hover_pos().unwrap_or(response.rect.center()).x
+}
+
 fn hover_info(resp: &Response, title: &str, body: &str, tip: Option<&str>) -> Option<HoverInfo> {
-    (resp.hovered() || resp.has_focus()).then(|| {
-        let x = resp.hover_pos().unwrap_or_else(|| resp.rect.center()).x;
-        let side = if x < resp.ctx.content_rect().center().x {
-            CardSide::Right
-        } else {
-            CardSide::Left
-        };
-        HoverInfo {
-            title: display_nl::plain_text(title).into_owned(),
-            body: display_nl::plain_text(body).into_owned(),
-            tip: tip.map(|tip| display_nl::plain_text(tip).into_owned()),
-            target: None,
-            side,
-        }
+    (resp.hovered() || resp.has_focus()).then(|| HoverInfo {
+        title: display_nl::plain_text(title).into_owned(),
+        body: display_nl::plain_text(body).into_owned(),
+        tip: tip.map(|tip| display_nl::plain_text(tip).into_owned()),
+        target: None,
+        anchor_x: Some(anchor_x(resp)),
     })
 }
 
@@ -173,7 +167,7 @@ impl Studio {
             .as_ref()
             .and_then(|doc| channel.fx(&doc.project).iter().position(|d| d.kind == kind));
         let insert = slot.and_then(|i| self.lens_device(&channel, Some(i)));
-        let mut info = HoverInfo::device(channel, insert, kind, reading.name, false);
+        let mut info = HoverInfo::device(channel, insert, kind, reading.name, None);
         if let Some(target) = &mut info.target {
             target.installed = slot.is_some();
         }
@@ -296,7 +290,12 @@ impl Studio {
 
     fn listen_lens(&mut self, info: &HoverInfo) {
         let Some(t) = &info.target else { return };
-        let Some(doc) = self.doc.clone() else { return };
+        let Some(doc) = self.doc.clone() else {
+            if t.kind == "orbit_rhythm" && self.main_mode == MainMode::Kweek {
+                self.listen_kweek_orbit();
+            }
+            return;
+        };
         if t.insert.is_some() {
             if let (Some(channel), Some(Some(slot))) = (&t.channel, t.slot(&doc.project)) {
                 self.start_ear_glimpse(channel.clone(), slot, &info.title);
@@ -512,7 +511,7 @@ impl Studio {
                 slot.and_then(|i| self.lens_device(channel, Some(i))),
                 kind,
                 title,
-                r.rect.center().x < r.ctx.content_rect().center().x,
+                Some(anchor_x(r)),
             );
             info.body = reading.beats.join(" · ");
             if let Some(t) = &mut info.target {
@@ -547,18 +546,12 @@ impl Studio {
         {
             return;
         }
-        let right = response
-            .ctx
-            .pointer_hover_pos()
-            .unwrap_or(response.rect.center())
-            .x
-            < response.ctx.content_rect().center().x;
         self.hover_info = Some(HoverInfo::device(
             channel.clone(),
             insert,
             kind,
             reading.name,
-            right,
+            Some(anchor_x(response)),
         ));
     }
 
@@ -707,6 +700,7 @@ impl Studio {
             && let Some(reading) = glass::for_control(
                 &t.kind,
                 &info.title,
+                &info.body,
                 self.doc
                     .as_ref()
                     .and_then(|d| d.project.tuning.as_deref())
@@ -720,10 +714,7 @@ impl Studio {
         let start = self.on_start();
         let width = workspace.width().min(if start { 368. } else { 320. });
         let height = workspace.height().min(if start { 90. } else { 112. });
-        let x = match info.side {
-            CardSide::Left => workspace.left(),
-            CardSide::Right => workspace.right() - width,
-        };
+        let x = info.card_x(workspace, width);
         let area = Area::new(egui::Id::unique("nada_info_view"))
             .constrain_to(workspace)
             .fixed_pos(egui::pos2(x, workspace.bottom() - height))
@@ -796,16 +787,12 @@ impl Studio {
         workspace: egui::Rect,
         info: &HoverInfo,
         target: &LensTarget,
-        reading: glass::Reading,
+        reading: glass::Reading<'_>,
     ) {
         use egui::{Align2, FontId, Rect, StrokeKind, pos2};
         let width = 392_f32.min(workspace.width());
         let height = 136_f32.min(workspace.height());
-        let x = if info.side == CardSide::Left {
-            workspace.left()
-        } else {
-            workspace.right() - width
-        };
+        let x = info.card_x(workspace, width);
         let id = egui::Id::unique("nada_info_view");
         let details = egui::Id::unique("lens_details");
         let ear_hold = id.with("hold");
@@ -987,6 +974,8 @@ impl Studio {
                 {
                     ear.request_focus();
                 }
+                let space =
+                    ear.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
                 let down = ear.is_pointer_button_down_on();
                 let pressed = down && ui.input(|i| i.pointer.primary_pressed());
                 let hold = ctx.data(|d| d.get_temp::<bool>(ear_hold).unwrap_or_default());
@@ -1012,7 +1001,9 @@ impl Studio {
                 let pinned = focused && !ui.input(|i| i.pointer.is_moving());
                 ctx.data_mut(|d| d.insert_temp(id.with("focus"), pinned));
                 (
-                    pressed || ear.clicked() && !ui.input(|i| i.pointer.primary_released()),
+                    pressed
+                        || space
+                        || ear.clicked() && !ui.input(|i| i.pointer.primary_released()),
                     extend,
                     hold && !down,
                     ask.clicked() && !self.agent_nada.busy(),
@@ -1092,6 +1083,26 @@ mod tests {
         assert_eq!(area.size(), vec2(392., 136.));
         assert!(ui.ctx.egui_wants_keyboard_input());
         assert!(!ui.ctx.text_edit_focused());
+        ui.draw(vec![Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(ui.studio.running);
+        assert!(matches!(
+            ui.studio.audition.owner(),
+            Some(AuditionOwner::EarGlimpse(_))
+        ));
+        assert_eq!(
+            ui.audio
+                .try_iter()
+                .filter(|c| matches!(c, AudioCommand::Glimpse { .. }))
+                .count(),
+            1
+        );
+
         ui.draw(vec![Event::Text("?".into())]);
         assert!(ui.studio.shortcuts_open);
         ui.draw(vec![Event::Text("?".into())]);
@@ -1256,6 +1267,7 @@ mod tests {
         studio.info_view = true;
         studio.main_mode = MainMode::Studio;
         let view = Rect::from_min_size(egui::Pos2::ZERO, vec2(1080., 620.));
+        let workspace = Rect::from_min_size(view.min, vec2(780., 620.));
         let id = egui::Id::unique("nada_info_view");
         let requests = crate::agent_nada::mock_worker(&mut studio);
         let session = studio.agent_nada.conversation.session_id();
@@ -1273,24 +1285,24 @@ mod tests {
                 },
                 |ui| {
                     studio.hover_info = None;
-                    for (x, title) in [(30.0, "Left control"), (1030.0, "Right control")] {
+                    for (x, title) in [(30.0, "Left control"), (500.0, "Right control")] {
                         let rect = Rect::from_center_size(egui::pos2(x, 480.0), vec2(40., 30.));
                         let response =
                             ui.interact(rect, egui::Id::unique(title), egui::Sense::click());
                         studio.note_hover(&response, title, "Control help", None);
                     }
-                    studio.show_info_view(&ctx, view, view.bottom());
+                    studio.show_info_view(&ctx, workspace, view.bottom());
                 },
             );
             output.textures_delta.clear();
             output
         };
         render(vec![]);
-        for (x, right) in [(30.0, true), (1030.0, false)] {
+        for (x, right) in [(30.0, true), (500.0, false)] {
             render(vec![Event::PointerMoved(egui::pos2(x, 480.))]);
             render(vec![]);
             let rect = egui::AreaState::load(&ctx, id).unwrap().rect();
-            assert_eq!(rect.center().x > view.center().x, right);
+            assert_eq!(rect.center().x > workspace.center().x, right);
         }
         let frame = render(vec![]);
         let link = text_rect(&frame, "Vraag hierover").center();
@@ -1330,7 +1342,7 @@ mod tests {
             title: "Info View".into(),
             body: "Read about the active control.".into(),
             tip: None,
-            side: CardSide::Right,
+            anchor_x: Some(0.),
             target: None,
         });
         let card = |ctx: &Context| {
@@ -1384,7 +1396,7 @@ mod tests {
     #[test]
     fn info_card_keeps_start_modes_and_projects_reachable() {
         for size in [vec2(1080., 620.), vec2(1280., 760.)] {
-            for side in [CardSide::Left, CardSide::Right] {
+            for anchor_x in [None, Some(0.)] {
                 let mut ui = TestUi::new();
                 ui.size = size;
                 ui.studio.info_view = true;
@@ -1392,7 +1404,7 @@ mod tests {
                     title: "Inktstreek".into(),
                     body: "Houd de streek vast om te luisteren. Laat los om een klank uit te laten waaieren. ".repeat(4),
                     tip: Some("Spatie".into()),
-                    side,
+                    anchor_x,
                     target: None,                });
                 ui.draw(vec![]);
                 let frame = ui.draw(vec![]);
@@ -1451,6 +1463,27 @@ mod tests {
     }
 
     #[test]
+    fn tijdskristal_lens_auditions_from_kweek_before_opening_a_document() {
+        let mut ui = TestUi::new();
+        ui.studio.switch_main_mode(MainMode::Kweek);
+        assert!(ui.studio.doc.is_none());
+        ui.studio.listen_lens(&HoverInfo {
+            title: "Tijdskristal".into(),
+            body: String::new(),
+            tip: None,
+            anchor_x: None,
+            target: Some(LensTarget {
+                kind: "orbit_rhythm".into(),
+                channel: None,
+                insert: None,
+                installed: false,
+            }),
+        });
+        assert!(ui.studio.audition.is(&AuditionOwner::Kweek));
+        assert!(ui.studio.kweek_orbit_glass().is_some());
+    }
+
+    #[test]
     fn tijdskristal_lens_cues_the_new_sam_before_the_original_pickup() {
         let mut ui = crate::test_ui::TestUi::new();
         let base = ui.open_empty_project();
@@ -1469,7 +1502,7 @@ mod tests {
             None,
             "orbit_rhythm",
             "Tijdskristal",
-            false,
+            None,
         ));
         let beat = ui.commands.try_iter().find_map(|command| match command {
             Command::PrepareEar { beat, .. } => Some(beat),

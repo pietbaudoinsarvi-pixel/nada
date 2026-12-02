@@ -12,6 +12,15 @@ pub(crate) const VERSTERKER: &str = "Versterker";
 pub(crate) const BAMBOEFLUIT: &str = "Bamboefluit";
 pub(crate) const FLUITTYPES: [(&str, &str); 2] = [("bansuri", "Open"), ("shakuhachi", "Donker")];
 
+pub(crate) const KIT_STYLES: [(&str, &str); 6] = [
+    ("midwest_emo", "Droge band"),
+    ("imagine_lovers", "Brede zaal"),
+    ("naruto_taiko", "Lage trommen"),
+    ("indian_sacred", "Vel en kruik"),
+    ("neural_ritual", "Levende vellen"),
+    ("psy_shpongle", "Glas en metaal"),
+];
+
 pub(crate) fn material_name(material: nada_core::devices::chimera::Archetype) -> &'static str {
     match material {
         nada_core::devices::chimera::Archetype::BansuriFlute => BAMBOEFLUIT,

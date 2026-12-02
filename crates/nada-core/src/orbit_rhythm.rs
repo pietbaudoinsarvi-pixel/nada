@@ -5,7 +5,7 @@ use crate::{
     project::{MAX_WRITTEN_EVENTS, NoteClip, parse_tuned_notes},
 };
 
-const MIN_ATTACK_GAP_FRAMES: u64 = (0.012 * SAMPLE_RATE as f64).ceil() as u64;
+pub(crate) const MIN_ATTACK_GAP_FRAMES: u64 = (0.012 * SAMPLE_RATE as f64).ceil() as u64;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::GOLDEN_RATIO;
 
@@ -238,7 +238,15 @@ pub fn generate(
     tempo_bpm: f64,
     settings: OrbitSettings,
 ) -> Result<(Vec<TunedNote>, OrbitReport), String> {
-    generate_at(0., source, length_beats, bar_beats, tempo_bpm, settings)
+    generate_at(
+        0.,
+        source,
+        length_beats,
+        bar_beats,
+        tempo_bpm,
+        settings,
+        true,
+    )
 }
 
 fn generate_at(
@@ -248,6 +256,7 @@ fn generate_at(
     bar_beats: f64,
     tempo_bpm: f64,
     settings: OrbitSettings,
+    octave: bool,
 ) -> Result<(Vec<TunedNote>, OrbitReport), String> {
     if source.is_empty() {
         return Err("Kies een lijn met minstens één noot.".into());
@@ -274,7 +283,7 @@ fn generate_at(
                 ..source_note
             };
             notes.push(note);
-            if accent > 0. {
+            if octave && accent > 0. {
                 notes.push(TunedNote {
                     pitch: note
                         .pitch
@@ -300,8 +309,7 @@ pub fn transform_clip(
     transform_clip_for_instrument(clip, bar_beats, tempo_bpm, settings, None)
 }
 
-/// Pitched instruments sound the upper octave. Pad instruments only double an
-/// accent when that MIDI pitch really has a sound assigned to it.
+/// Pitched instruments sound the upper octave. Drum kits accent the original piece.
 pub fn transform_clip_for_instrument(
     clip: &mut NoteClip,
     bar_beats: f64,
@@ -336,6 +344,7 @@ pub fn transform_clip_for_instrument(
         bar_beats,
         tempo_bpm,
         settings,
+        !matches!(instrument.map(|d| d.kind.as_str()), Some("drums" | "kit")),
     )?;
     if let Some(drums) = instrument.filter(|d| d.kind == "drums") {
         notes.retain(|note| drums.pads.contains_key(&note.pitch.to_string()));
@@ -514,7 +523,7 @@ mod tests {
         use crate::project::{Device, Pad};
         let kit = Device {
             kind: "drums".into(),
-            pads: [("62".into(), Pad::default())].into(),
+            pads: [("62".into(), Pad::default()), ("74".into(), Pad::default())].into(),
             ..Default::default()
         };
         let mut clip = NoteClip {
@@ -540,6 +549,26 @@ mod tests {
             })
             .collect();
         assert!(times.windows(2).all(|p| p[1] - p[0] >= 576));
+    }
+
+    #[test]
+    fn kit_collisions_accent_only_the_original_piece() {
+        let kit = crate::project::Device {
+            kind: "kit".into(),
+            ..Default::default()
+        };
+        let mut clip = NoteClip {
+            length_beats: 4.,
+            notes: "0 C2 0.25 0.5".into(),
+            ..Default::default()
+        };
+        let report =
+            transform_clip_for_instrument(&mut clip, 4., 120., Default::default(), Some(&kit))
+                .unwrap();
+        let notes = parse_tuned_notes(&clip.notes).unwrap();
+        assert!(report.collision_beats.contains(&0.));
+        assert!(notes[0].velocity > 0.5);
+        assert!(notes.iter().all(|note| note.pitch == 36));
     }
 
     #[test]
@@ -578,7 +607,7 @@ mod tests {
             converge: -0.641,
             ..Default::default()
         };
-        let (notes, _) = generate_at(origin, &seed(), cycle, 2., bpm, settings).unwrap();
+        let (notes, _) = generate_at(origin, &seed(), cycle, 2., bpm, settings, true).unwrap();
         let mut frames = Vec::new();
         for lap in 0..80 {
             frames.extend(

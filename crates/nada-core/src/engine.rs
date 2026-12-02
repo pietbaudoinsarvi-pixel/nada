@@ -116,6 +116,69 @@ impl DelayLine {
     }
 }
 
+// Keep the outgoing tap sounding while a live edit fills the new delay.
+// Crossfade here so downstream spatial and spectral buffers carry the transition.
+struct LiveDelay {
+    line: DelayLine,
+    outgoing: DelayLine,
+    remaining: u64,
+}
+
+impl LiveDelay {
+    fn new(frames: usize) -> Self {
+        Self {
+            line: DelayLine::new(frames),
+            outgoing: DelayLine::new(0),
+            remaining: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.line.clear();
+        self.remaining = 0;
+    }
+
+    fn inherit(&mut self, old: &mut Self) {
+        if self.line.len() == old.line.len() {
+            std::mem::swap(self, old);
+        } else {
+            // A second edit may arrive while the first delay is still cold.
+            let sounding = if old.remaining > TRANSITION {
+                &mut old.outgoing
+            } else {
+                &mut old.line
+            };
+            std::mem::swap(&mut self.outgoing, sounding);
+            self.start_transition();
+        }
+    }
+
+    fn start_transition(&mut self) {
+        self.remaining = self.line.len() as u64 + TRANSITION;
+    }
+
+    #[inline]
+    fn transition(&mut self, input: Frame, output: Frame) -> Frame {
+        if self.remaining == 0 {
+            return output;
+        }
+        let previous = self.outgoing.process(input);
+        let age = TRANSITION.saturating_sub(self.remaining);
+        self.remaining -= 1;
+        if age == 0 {
+            previous
+        } else {
+            mix(previous, output, fade(age as f64, TRANSITION as f64))
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: Frame) -> Frame {
+        let delayed = self.line.process(input);
+        self.transition(input, delayed)
+    }
+}
+
 struct Processor<T> {
     dsp: T,
     spec: &'static Spec,
@@ -430,7 +493,7 @@ struct Strip {
     effect_names: Vec<String>,
     tide_fx_warp: Vec<TideFxWarp>,
     bypassed: Vec<(bool, Gate)>,
-    bypass_delay: Vec<DelayLine>,
+    bypass_delay: Vec<LiveDelay>,
     ear: EarGlimpse,
     /// `(track_index, post_level_mute)` · `true` for managed `kamerband_adem` so muting the lead stops ducking.
     detectors: Vec<Option<(usize, bool)>>,
@@ -482,7 +545,7 @@ impl Strip {
         for effect in &mut self.effects {
             effect.dsp.clear();
         }
-        self.bypass_delay.iter_mut().for_each(DelayLine::clear);
+        self.bypass_delay.iter_mut().for_each(LiveDelay::clear);
         self.detector_pdc.iter_mut().for_each(DelayLine::clear);
         if let Some(depth) = &mut self.depth {
             depth.low = [0.0; 2];
@@ -678,7 +741,7 @@ impl Strip {
             };
             detector_pdc.push(DelayLine::new(det_delay));
             let lat = effect.dsp.latency_frames();
-            bypass_delay.push(DelayLine::new(lat));
+            bypass_delay.push(LiveDelay::new(lat));
             acc_latency += lat;
         }
 
@@ -906,7 +969,7 @@ impl Strip {
 
         fx.tick();
         let wet = self.ear.wet(idx, gate.next(!*bypassed));
-        let delayed_dry = dry_delay.process(frame);
+        let delayed_dry = dry_delay.line.process(frame);
         let aligned_det = detector.map(|(i, post_level_mute)| {
             let sig = if post_level_mute {
                 audible_dry[i]
@@ -980,6 +1043,7 @@ impl Strip {
         } else {
             delayed_dry
         };
+        let output = dry_delay.transition(frame, output);
         if let Some(tap) = &mut self.tap
             && tap.slot == Some(idx)
         {
@@ -1248,12 +1312,11 @@ struct NoteOn {
     clip_end: f64,
     /// Living-loop depth and seed; repeats after the first breathe.
     alive: f64,
+    shift_limit: u64,
     seed: u64,
 }
 
 impl NoteOn {
-    const MAX_SHIFT_S: f64 = 0.010;
-
     /// Frame shift, velocity and cents of this note on repeat `lap`.
     fn on(&self, lap: u64) -> (i64, f64, f32) {
         if self.alive == 0. || lap == 0 {
@@ -1261,7 +1324,7 @@ impl NoteOn {
         }
         let [t, v, c] = alive::breath(self.seed, lap).map(|x| x * self.alive);
         (
-            (t * Self::MAX_SHIFT_S * f64::from(SAMPLE_RATE)).round() as i64,
+            (t * self.shift_limit as f64).round() as i64,
             if self.velocity == 0. {
                 0.
             } else {
@@ -1282,11 +1345,7 @@ impl NoteOn {
 
     fn attack_before(&self, frame: u64, tempo: f64) -> Option<u64> {
         let clip_end = frame_at(self.clip_end, tempo);
-        let shift = if self.alive > 0. && self.repeat.is_some() {
-            (self.alive * Self::MAX_SHIFT_S * f64::from(SAMPLE_RATE)).ceil() as u64
-        } else {
-            0
-        };
+        let shift = (self.alive * self.shift_limit as f64).ceil() as u64;
         let limit = clip_end.min(frame.saturating_add(shift));
         if frame_at(self.beat, tempo) >= limit {
             return None;
@@ -1369,6 +1428,56 @@ fn samenslag_octave_stays_together_through_living_loop_repeats() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn living_orbits_keep_attack_order_and_twelve_ms_across_laps() {
+    use crate::orbit_rhythm::{MIN_ATTACK_GAP_FRAMES, OrbitRatio, OrbitSettings, transform_clip};
+    for tempo in [128., 140.] {
+        let mut project = Project::parse(
+            "alive=1.0\norder=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
+             [[tracks.keys.clips]]\nkind='notes'\nstart_beats=0.25\nlength_beats=256\n\
+             loop_beats=4\nnotes='0 F4 0.2 0.8'",
+        )
+        .unwrap();
+        project.tempo_bpm = tempo;
+        let Clip::Notes(clip) = &mut project.tracks.get_mut("keys").unwrap().clips[0] else {
+            unreachable!();
+        };
+        transform_clip(
+            clip,
+            4.,
+            tempo,
+            OrbitSettings {
+                ratio: OrbitRatio::Quartet4567,
+                density: 1.,
+                converge: 1.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+        let mut attacks: Vec<_> = engine.sources[0].notes.iter().collect();
+        attacks.dedup_by_key(|n| frame_at(n.beat, tempo));
+        assert!(attacks.len() > 10);
+        let mut previous = None;
+        let mut shifted = false;
+        for lap in 0..64 {
+            for attack in &attacks {
+                let at = attack.span(lap, tempo).0;
+                shifted |= attack.on(lap).0 != 0;
+                if let Some(prev) = previous {
+                    assert!(
+                        at >= prev + MIN_ATTACK_GAP_FRAMES,
+                        "{tempo} BPM, lap {lap}: {prev} to {at}"
+                    );
+                }
+                previous = Some(at);
+            }
+        }
+        assert!(shifted);
+    }
+}
+
 struct Source {
     strip: Strip,
     spatial_pad: DelayLine,
@@ -1382,14 +1491,12 @@ struct Source {
     shruti_follow: f32,
 }
 
-fn preceding_pitch(notes: &[NoteOn], attack: (u64, usize), tempo: f64) -> Option<u8> {
+fn preceding_pitch(notes: &[NoteOn], frame: u64, tempo: f64) -> Option<u8> {
     notes
         .iter()
         .enumerate()
         .filter_map(|(index, note)| {
-            // Attacks at the same frame are ordered by the scheduler's note index.
-            let limit = attack.0 + u64::from(index < attack.1);
-            note.attack_before(limit, tempo)
+            note.attack_before(frame, tempo)
                 .map(|frame| ((frame, index), note.pitch))
         })
         .max_by_key(|(key, _)| *key)
@@ -1431,6 +1538,7 @@ impl Source {
                 }
                 Clip::Notes(c) => {
                     let clip_end = c.start_beats + c.length_beats;
+                    let first_note = notes.len();
                     let mut onsets = BTreeMap::new();
                     for n in parse_tuned_notes(&c.notes)? {
                         let beat = c.start_beats + n.start_beats;
@@ -1461,8 +1569,19 @@ impl Source {
                             repeat: c.loop_beats,
                             clip_end,
                             alive,
+                            shift_limit: 0,
                             seed: alive::seed(name, index, at),
                         });
+                    }
+                    if let Some(period) = c.loop_beats.filter(|_| alive > 0.) {
+                        for note in &mut notes[first_note..] {
+                            note.shift_limit = alive::shift_limit(
+                                &onsets,
+                                frame_at(note.beat, tempo),
+                                period,
+                                tempo,
+                            );
+                        }
                     }
                 }
             }
@@ -1505,7 +1624,7 @@ impl Source {
     ) {
         self.last_pitch = shruti
             .is_active()
-            .then(|| preceding_pitch(&self.notes, (frame, 0), tempo))
+            .then(|| preceding_pitch(&self.notes, frame, tempo))
             .flatten();
         self.events.clear();
         if let Some(inst) = &mut self.strip.instrument {
@@ -1526,8 +1645,16 @@ impl Source {
                     if running && frame < end {
                         let (_, velocity, mut cents) = n.on(lap);
                         if shruti.is_active() && self.shruti_follow > 0.0 {
-                            let previous = preceding_pitch(&self.notes, (at, i), tempo);
-                            let dir = MelodicDir::between(previous, n.pitch);
+                            let previous = preceding_pitch(&self.notes, at, tempo);
+                            let anchor = self.notes[..i]
+                                .iter()
+                                .find(|other| {
+                                    other.pitch % 12 == n.pitch % 12
+                                        && other.attack_before(at.saturating_add(1), tempo)
+                                            == Some(at)
+                                })
+                                .map_or(n.pitch, |other| other.pitch);
+                            let dir = MelodicDir::between(previous, anchor);
                             cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
                         }
                         inst.dsp.note_on_ornament(
@@ -1675,6 +1802,9 @@ impl Source {
             } else {
                 &instrument.values
             };
+            let mut onset = None;
+            let mut previous = self.last_pitch;
+            let mut chord_degrees = [None; 12];
             while running && let Some(&Reverse((at, index, lap))) = self.events.peek() {
                 if at > pos {
                     break;
@@ -1696,10 +1826,20 @@ impl Source {
                             * c;
                         cents = (cents + drift as f32).clamp(-1200.0, 1200.0);
                     }
-                    let dir = MelodicDir::between(self.last_pitch.replace(n.pitch), n.pitch);
                     if shruti.is_active() && self.shruti_follow > 0.0 {
+                        if onset != Some(at) {
+                            onset = Some(at);
+                            previous = self.last_pitch;
+                            chord_degrees = [None; 12];
+                        }
+                        // Octave doublings share a degree even if the previous
+                        // melodic pitch lies between their two registers.
+                        let anchor =
+                            chord_degrees[usize::from(n.pitch % 12)].get_or_insert(n.pitch);
+                        let dir = MelodicDir::between(previous, *anchor);
                         cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
                     }
+                    self.last_pitch = Some(n.pitch);
                     instrument.dsp.note_on_ornament(
                         n.pitch,
                         cents,
@@ -1748,9 +1888,9 @@ pub struct Engine {
     returns: Vec<Strip>,
     inputs: Vec<Frame>,
     master: Strip,
-    track_pdc: Vec<DelayLine>,
-    return_pdc: Vec<DelayLine>,
-    direct_pdc: DelayLine,
+    track_pdc: Vec<LiveDelay>,
+    return_pdc: Vec<LiveDelay>,
+    direct_pdc: LiveDelay,
     total_latency: usize,
     spatial_delay: Ramp,
     pub(crate) listen_mode: ListenMode,
@@ -1902,7 +2042,7 @@ impl Engine {
         let max_track_lat = sources.iter().map(|s| s.strip.latency).max().unwrap_or(0);
         let track_pdc: Vec<_> = sources
             .iter()
-            .map(|s| DelayLine::new(max_track_lat - s.strip.latency))
+            .map(|s| LiveDelay::new(max_track_lat - s.strip.latency))
             .collect();
 
         let spatial_latency = if sources.iter().any(|s| s.strip.placed.is_some()) {
@@ -1925,9 +2065,9 @@ impl Engine {
         let max_ret_lat = returns.iter().map(|r| r.latency).max().unwrap_or(0);
         let return_pdc: Vec<_> = returns
             .iter()
-            .map(|r| DelayLine::new(max_ret_lat - r.latency))
+            .map(|r| LiveDelay::new(max_ret_lat - r.latency))
             .collect();
-        let direct_pdc = DelayLine::new(max_ret_lat);
+        let direct_pdc = LiveDelay::new(max_ret_lat);
 
         let master = Strip::bus(&project.master, &routing, post_track_lat + max_ret_lat)?;
         let total_latency = post_track_lat + max_ret_lat + master.latency;
@@ -2147,8 +2287,8 @@ impl Engine {
         }
         self.returns.iter_mut().for_each(Strip::clear_audio);
         self.master.clear_audio();
-        self.track_pdc.iter_mut().for_each(DelayLine::clear);
-        self.return_pdc.iter_mut().for_each(DelayLine::clear);
+        self.track_pdc.iter_mut().for_each(LiveDelay::clear);
+        self.return_pdc.iter_mut().for_each(LiveDelay::clear);
         self.direct_pdc.clear();
         self.inputs.fill([0.0; 2]);
         self.dry.fill([0.0; 2]);
@@ -2211,6 +2351,10 @@ impl Engine {
     }
     pub(crate) fn arm_field_meter(&mut self) {
         self.field_warp.metering = true;
+    }
+
+    pub(crate) fn discard_field_transfers(&mut self) {
+        self.field_warp.discard_transfers();
     }
 
     pub(crate) fn collect_field_transfers(

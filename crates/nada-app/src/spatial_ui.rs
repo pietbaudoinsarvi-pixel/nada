@@ -296,20 +296,17 @@ impl Studio {
         value: Option<TrackSpace>,
         commit: bool,
     ) {
-        let apply = || {
-            let mut project = doc.project.clone();
-            if let Some(track) = project.tracks.get_mut(name) {
-                track.space = value;
-            }
-            project
+        let mut project = doc.project.clone();
+        let Some(track) = project.tracks.get_mut(name) else {
+            return;
         };
-        if commit {
-            self.spatial_drag = None;
-            self.edit(doc, apply());
-        } else if let Some(space) = value {
-            self.spatial_drag = Some((name.into(), space));
-            self.preview(doc, apply);
-        }
+        track.space = value;
+        self.spatial_drag = if commit {
+            None
+        } else {
+            value.map(|s| (name.into(), s))
+        };
+        self.edit_heard_project(doc, project, commit);
     }
 
     fn space_at(&self, name: &str, doc: &Document) -> Option<TrackSpace> {
@@ -324,7 +321,14 @@ impl Studio {
         if !self.spatial_open {
             return;
         }
-        let Some(doc) = self.doc.clone() else { return };
+        let Some(saved) = self.doc.clone() else {
+            return;
+        };
+        let Some(doc) = self.heard_document(&saved) else {
+            self.close_richting(ctx);
+            self.error("Het voorstel kan niet worden geopend in Richting.");
+            return;
+        };
         let Some(Channel::Track(selected)) = self
             .track
             .clone()
