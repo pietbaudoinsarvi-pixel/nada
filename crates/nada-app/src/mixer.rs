@@ -662,6 +662,9 @@ impl Console<'_> {
                 FontId::proportional(9.5),
                 MUTED,
             );
+            if channel.name() == "vloeibare_snaar" {
+                crate::tutorial::spotlight(ui, crate::SpotlightTarget::RichtingPuck, puck.rect);
+            }
             crate::info_view::HoverInfo::richting(self.info, &puck, channel);
             if puck.clicked() {
                 self.actions
@@ -770,6 +773,9 @@ impl Console<'_> {
         let response = ui
             .interact(fader, id.with("gain"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeVertical);
+        if channel.name() == "warme_bas" {
+            crate::tutorial::spotlight(ui, crate::SpotlightTarget::MixerFader, fader);
+        }
         let gain_travel = Travel {
             pixels: self.fader_height,
             ..GAIN

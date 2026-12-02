@@ -1967,3 +1967,56 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 217
 
 > werk maar lekker door vanacht bedenk maar nieuwe dingen om te doen. perfectioneer verder hou het elegant volgens mijn definitie gebruik sparrondes goed ga zo door! bedenk gewoon nieuwe manieren om sounds te maken en nieuwe effecten en nieuwe engines/ritmemakers/ OJA nu weet ik het weer ik wil dat je ook Uitvind hoe je simuleerd dat een geluid ergens vandaan komt precies in een stereo beeld/koptelefoon. En dan zorgen we dat er van allerlei directionality instellingen zijn waarmee je uiteindelijk allerlei sporen ergens anders vandaan kan laten komen enzo (volgens mij had het ermee te maken dat er een miniscule vertraging zat tussen geluid aan de ene kant en aan de andere) Werk gewoon door verzin zelf ook helemaal nieuwe dingen en keep it elegant ;)
+
+### 218
+
+> die voel de grondtoon klinkt echt SUPER COOL meer van dat. MAar het is onduidelijk wat het effect is van je selectie hier. Misschien moet er een live tutorial ingebouwd zitten die interactief is in like 7 niveaus van complexiteit beginnend bij een beginner tutorial die jou een liedje laat maken en telkens aanwijst wat je moet doen eventueel met hints en open vragen etc maar helemaal gecatered naar de lerende mens die het programma wil kennen als zijn broekzak. Ieder leerniveau maakt echt een mooi nummer corresponderend aan de 7 chakra's
+
+### 219
+
+> en die ook uitlegd wat je nou precies voor effect teweegbrengt bij het selecteren van een bepaalde klank waar gaat die klank terugkomen?
+> Weet je hiphop heeft trouwens wel vette ritmes de moderne niet de oldschool. Als we nou hiphop combineren met onze nada shesha stijl engines dan komen daar denk ik mooie beats uit ook moderne hiphop drumkits die erin verwerkt zitten. maar bewaar dat maar voor als we de tutorial helemaal gemaakt en gefinetuned hebben.
+
+### 220
+
+> ok maar corresponderen die chakras ook met de jusit klankschaaltonen en hebben we een gelaagde neural library van klankschaalsamples die neurally gelaagd zijn en gewarped en die in een latent space kunnen gezet worden ala E8? etc? Je hebt zon youtube channel die gratis klankschaaltonen beschikbaar steld templesounds vgm. KAn je goede vinden en dat maken. Doe het uitgebreid en goed
+
+### 221
+
+> maar zijn die preciese frequenties wel echt PRECIES de goede chakra frequenties wel heel toevallig niet dat een ABCDEFG toon precies correspondeerd doe deep research daarop met codex agents
+
+### 222
+
+> De E8 engine moet ook ergens uitgebreid behandeld worden in de tutorials: Komt ALLES voor in de 7 tutorials. ALLE belangrijke engines en mechanics
+
+### 223
+
+> ja het mogen ook 14 stappen zijn twee per chakra
+> IS dat beter? Maak maar denk dat 14 beter is
+
+### 224
+
+> gewoon wel uitgebreid aanpakken net als eerst
+
+### 225
+
+> ok cool check ook nog andere traditionele indiase instrumenten en bedenk ook zelf nieuwe instrumenten die de chakras activeren. Doe het uitgebreid zet veel codex in
+
+### 226
+
+> kan je eens kijken met een kritisch oog vanuit jou of als je de grok cli aanroept en hem een paar checkrondes door de hele app te doen of hij nog wat interessants vind? Grok heeft andere gewichten en dat levert soms iets interessants op kijk breed naar wat hij zegt niet alleen code ook smaak en beoordeel zelf of het virtue heeft
+
+### 227
+
+> je hebt grok 4.6 ingeschakeld??
+> het moet 4.7 zijn
+> opxig
+> xhigh
+
+### 228
+
+> zijn er bij het maken van de tutorials nog dingen boven water gekomen die eigenlijk niet helemaal smooth of elegant zijn?
+
+### 229
+
+> Zet 7 neon sessies op. IEder personificeerd een ander kunstdiscipline waaronder poezie en schilderkunst. Vanuit hun patronen kijken ze naar onze kunst: Nada Shesha. Wat valt hun op wat hebben ze voor tips wat zouden ze anders doen? KAn je nog meer interessante invalshoeken bedenken laten we eerst het plan fijnstellen en dan pas de neon sessies opzetten

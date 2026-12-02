@@ -411,12 +411,13 @@ impl PreparedTake {
 enum AuditionSound {
     Wave(Arc<[Frame]>),
     Take(Arc<PreparedTake>),
+    Seamless(Arc<[Frame]>),
 }
 
 impl AuditionSound {
     fn len(&self) -> usize {
         match self {
-            Self::Wave(w) => w.len(),
+            Self::Wave(w) | Self::Seamless(w) => w.len(),
             Self::Take(t) => t.len(),
         }
     }
@@ -485,11 +486,17 @@ impl AuditionVoice {
                 return [0.; 2];
             }
             let sample = match frames {
-                AuditionSound::Wave(w) => w.get(self.cursor).copied().unwrap_or_default(),
+                AuditionSound::Wave(w) | AuditionSound::Seamless(w) => {
+                    w.get(self.cursor).copied().unwrap_or_default()
+                }
                 AuditionSound::Take(t) => t.sample(self.cursor, &mut self.span),
             };
-            let gain = if self.pair_tag == 0 { 0.5 } else { 1.0 }
-                * fade((frames.len() - self.cursor) as f64, EDGE as f64);
+            let edge = if matches!(frames, AuditionSound::Seamless(_)) {
+                1.
+            } else {
+                fade((frames.len() - self.cursor) as f64, EDGE as f64)
+            };
+            let gain = if self.pair_tag == 0 { 0.5 } else { 1.0 } * edge;
             let gain = if self.fade_age < self.fade_in {
                 let attack = fade(f64::from(self.fade_age), f64::from(self.fade_in));
                 self.fade_age += 1;
@@ -509,6 +516,35 @@ impl AuditionVoice {
 
 const PREVIEW_LANE: usize = 0;
 const CONTACT_LANE: usize = 1;
+const BED_CROSSFADE: u32 = SAMPLE_RATE / 5;
+
+#[derive(Default)]
+struct BedTransition {
+    outgoing: AuditionVoice,
+    remaining: u32,
+    cut: Declick,
+}
+
+impl BedTransition {
+    fn next(&mut self, incoming: Frame) -> Frame {
+        let mixed = if self.remaining > 0 {
+            let from = fade(f64::from(self.remaining), f64::from(BED_CROSSFADE));
+            self.remaining -= 1;
+            let old = self.outgoing.next();
+            std::array::from_fn(|c| old[c] * from + incoming[c] * (1. - from))
+        } else {
+            incoming
+        };
+        self.cut.process(mixed)
+    }
+
+    fn interrupt(&mut self) {
+        if self.remaining > 0 {
+            self.cut.start(EDGE);
+            self.remaining = 0;
+        }
+    }
+}
 
 struct PlayingGlimpse {
     owner: FxOwner,
@@ -534,6 +570,7 @@ struct Player {
     retired_sounds: Producer<AuditionSound>,
     retired_monitors: Producer<Consumer<Frame>>,
     auditions: [AuditionVoice; 2],
+    bed_transition: BedTransition,
     monitor_rx: Option<Consumer<Frame>>,
     monitor_enabled: Arc<AtomicBool>,
     monitor_gain: Arc<AtomicU32>,
@@ -564,6 +601,7 @@ impl Player {
         self.running = false;
         self.visuals.clear();
         self.current.engine.panic_silence();
+        self.bed_transition.interrupt();
         self.cut = Declick::default();
         for voice in &mut self.auditions {
             voice.cut.start(EDGE);
@@ -624,6 +662,7 @@ impl Player {
                         .engine
                         .begin_ear(owner, fx_index, duration_frames, hold)
                     {
+                        self.bed_transition.interrupt();
                         for voice in &mut self.auditions {
                             voice.cut.start(EDGE);
                             voice.cursor = usize::MAX;
@@ -669,6 +708,7 @@ impl Player {
                     }
                     if on && (!self.running || listen.is_some()) {
                         let preview = &mut self.auditions[PREVIEW_LANE];
+                        self.bed_transition.interrupt();
                         if preview.repeat {
                             preview.cut.start(EDGE);
                             preview.cursor = usize::MAX;
@@ -720,6 +760,16 @@ impl Player {
                     if voice.pair_tag != 0 || pair_tag != 0 {
                         self.cut.start(EDGE);
                     }
+                    let crossfade = matches!(sound, Some(AuditionSound::Seamless(_)))
+                        && matches!(&voice.sound, Some(AuditionSound::Seamless(w)) if voice.cursor < w.len());
+                    if lane == PREVIEW_LANE {
+                        self.bed_transition.interrupt();
+                    }
+                    if crossfade {
+                        // Reuse two fixed voices. The displaced tail retires on the control thread.
+                        std::mem::swap(voice, &mut self.bed_transition.outgoing);
+                        self.bed_transition.remaining = BED_CROSSFADE;
+                    }
                     voice.pair_tag = pair_tag;
                     if let Some(previous) = std::mem::replace(&mut voice.sound, sound) {
                         let _ = self.retired_sounds.push(previous);
@@ -731,7 +781,7 @@ impl Player {
                         0
                     };
                     voice.repeat = repeat;
-                    voice.fade_in = fade_in;
+                    voice.fade_in = if crossfade { 0 } else { fade_in };
                     voice.fade_age = 0;
                     voice.span = 0;
                 }
@@ -844,6 +894,7 @@ impl Player {
             for frame in block.iter_mut() {
                 let pair = self.auditions[PREVIEW_LANE].pair_tag;
                 let [preview, contact] = self.auditions.each_mut().map(AuditionVoice::next);
+                let preview = self.bed_transition.next(preview);
                 let mon = if mon_on {
                     self.monitor_rx
                         .as_mut()
@@ -1073,6 +1124,7 @@ impl Live {
             retired_sounds: sound_tx,
             retired_monitors: mon_tx,
             auditions: Default::default(),
+            bed_transition: Default::default(),
             monitor_rx: None,
             monitor_enabled,
             monitor_gain,
@@ -1314,6 +1366,18 @@ impl Live {
             sound: Some(AuditionSound::Wave(sound)),
             repeat: true,
             fade_in,
+        })
+    }
+
+    /// Play a worker-prepared seamless bed. Its first entrance blooms for 1.5 s;
+    /// changing beds crossfades the two moving waveforms for 200 ms.
+    pub fn audition_prepared_loop(&mut self, sound: Arc<[Frame]>) -> Result<(), String> {
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            pair_tag: 0,
+            sound: Some(AuditionSound::Seamless(sound)),
+            repeat: true,
+            fade_in: SAMPLE_RATE * 3 / 2,
         })
     }
 

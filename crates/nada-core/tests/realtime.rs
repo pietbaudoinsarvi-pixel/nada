@@ -68,6 +68,39 @@ fn callback(null: &mut nada_core::live::NullOutput, out: &mut [[f32; 2]]) {
 }
 
 #[test]
+fn prepared_beds_loop_at_full_level_and_crossfade_through_zero() {
+    let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
+    let (mut live, mut output) = nada_core::live::Live::null(engine);
+    let mut attack = vec![[0.; 2]; nada_core::SAMPLE_RATE as usize * 3 / 2 + 800];
+    live.audition_prepared_loop(vec![[0.4; 2]; 511].into())
+        .unwrap();
+    callback(&mut output, &mut attack);
+    assert!(attack[0][0].abs() < 1e-4);
+    assert!(attack[attack.len() - 600..].iter().all(|f| f[0] > 0.19));
+    let mut change = vec![[0.; 2]; nada_core::SAMPLE_RATE as usize / 5 + 1000];
+    live.audition_prepared_loop(vec![[-0.4; 2]; 517].into())
+        .unwrap();
+    callback(&mut output, &mut change);
+    assert!(change[0][0] > 0.19);
+    assert!(change.last().unwrap()[0] < -0.19);
+    assert!(change.iter().any(|f| f[0].abs() < 0.0001));
+    assert!(
+        change
+            .windows(2)
+            .all(|pair| (pair[1][0] - pair[0][0]).abs() < 0.001)
+    );
+    let mut block = [[0.; 2]; 256];
+    for i in 0..12 {
+        live.audition_prepared_loop(vec![[0.03 * i as f32; 2]; 507].into())
+            .unwrap();
+        callback(&mut output, &mut block);
+    }
+    live.panic().unwrap();
+    callback(&mut output, &mut block);
+    assert!(block[192..].iter().all(|f| *f == [0.; 2]));
+}
+
+#[test]
 fn transport_cuts_repeating_auditions_and_ignores_new_ones_while_running() {
     let engine = Engine::prepare(&Project::default(), Path::new("."), None).unwrap();
     let (mut live, mut output) = nada_core::live::Live::null(engine);

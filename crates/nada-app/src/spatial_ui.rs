@@ -300,6 +300,13 @@ impl Studio {
         let Some(track) = project.tracks.get_mut(name) else {
             return;
         };
+        if commit
+            && name == "vloeibare_snaar"
+            && track.space != value
+            && value.is_some_and(|s| s.angle_deg.abs() > 90.)
+        {
+            self.tutorial_action(StepGoal::Richting);
+        }
         track.space = value;
         self.spatial_drag = if commit {
             None
@@ -355,6 +362,9 @@ impl Studio {
                         close = ui.add(Keycap::new("Sluiten").small()).clicked();
                     });
                 });
+                if let Some(line) = self.tutorial_instruction() {
+                    ui.label(strong(line, 13.).color(GOLD));
+                }
                 if close {
                     return;
                 }
@@ -439,15 +449,16 @@ impl Studio {
                     for preset in SpacePreset::ALL {
                         let label = preset.label_nl();
                         let space = preset.space();
-                        if ui
-                            .add(
-                                Keycap::new(label)
-                                    .small()
-                                    .min_size(vec2(0., 22.))
-                                    .selected(value == Some(space)),
-                            )
-                            .clicked()
-                        {
+                        let key = ui.add(
+                            Keycap::new(label)
+                                .small()
+                                .min_size(vec2(0., 22.))
+                                .selected(value == Some(space)),
+                        );
+                        if preset == SpacePreset::BehindShoulder {
+                            spotlight(ui, SpotlightTarget::RichtingBehind, key.rect);
+                        }
+                        if key.clicked() {
                             self.set_space(&doc, &current, Some(space), true);
                         }
                     }

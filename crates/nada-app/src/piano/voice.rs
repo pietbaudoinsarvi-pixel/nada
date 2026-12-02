@@ -127,6 +127,9 @@ impl Studio {
             && let Clip::Notes(clip) = &mut project.tracks.get_mut(track).unwrap().clips[index]
         {
             clip.notes = self.voiced_notes(cached, value);
+            if project != doc.project {
+                self.tutorial_action(crate::StepGoal::Ornament);
+            }
         }
         self.piano_focus = true;
         self.edit(doc, project);

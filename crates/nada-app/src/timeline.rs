@@ -218,6 +218,13 @@ impl Studio {
         }
     }
 
+    pub(super) fn set_studio_view(&mut self, view: View) {
+        if view == View::Mixer {
+            self.tutorial_action(StepGoal::Mixer);
+        }
+        self.view = view;
+    }
+
     fn mixer_view(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let heard = self.heard_document(doc);
         self.feed_meters();
@@ -257,6 +264,11 @@ impl Studio {
                         if action.is_preview() {
                             self.preview(doc, || project);
                         } else {
+                            if matches!(&action, mixer::MixerAction::CommitGain(ch, _) if ch.name() == "warme_bas")
+                                && project != doc.project
+                            {
+                                self.tutorial_action(StepGoal::MixerEdit);
+                            }
                             self.edit(doc, project);
                         }
                     }
@@ -285,6 +297,7 @@ impl Studio {
                 })
             })
             .inner;
+        spotlight(ui, SpotlightTarget::Kamerband, menu.response.rect);
         self.note_hover(&menu.response, "Kamerband", HELP, None);
         if !self.info_view {
             menu.response.on_hover_text(HELP);
@@ -320,9 +333,14 @@ impl Studio {
                             View::Field => ("Klankveld", "Laat sporen elkaars klank en ritme beïnvloeden door ze te verbinden of dichter bij elkaar te brengen."),
                             View::Mixer => ("Mixer", "Geef elk spoor zijn plek met niveau, plaats in stereo en de hoeveelheid gedeeld effect."),
                         };
+                        spotlight(ui, match view {
+                            View::Mixer => SpotlightTarget::Mixer,
+                            View::Field => SpotlightTarget::Klankveld,
+                            View::Arrangement => SpotlightTarget::Tijdlijn,
+                        }, response.rect);
                         self.note_hover(&response, title, body, Some("M wisselt van weergave."));
                         if response.clicked() {
-                            self.view = view;
+                            self.set_studio_view(view);
                         }
                     }
                     ui.add_space(4.);
@@ -339,7 +357,7 @@ impl Studio {
                     }
                     ui.add_space(4.);
                     let mastering = self.master_job.is_some();
-                    ui.add_enabled_ui(!mastering, |ui| {
+                    let master = ui.add_enabled_ui(!mastering, |ui| {
                         ui.keycap_menu(
                             strong(
                                 if mastering { "Mastering…" } else { "AI Master" },
@@ -362,6 +380,7 @@ impl Studio {
                             "Analyze LUFS, true peak, stereo width & spectral balance and audition a live Before/After master",
                         );
                     });
+                    spotlight(ui, SpotlightTarget::AiMaster, master.response.rect);
                     if self.view == View::Mixer {
                         self.mix_breath_keycap(ui, "Klankbalans");
                         self.kamerband_menu(ui);
@@ -673,6 +692,7 @@ impl Studio {
                             })
                             .response
                             .on_hover_text("Maak van je partijen een heel stuk en beluister de vorm in PROEF.");
+                            spotlight(ui, SpotlightTarget::Vormgever, menu.rect);
                             self.note_lens_family(&menu,"Vormgever","Geef je partijen samen een spanningsboog.","shape");
                         });
                     });

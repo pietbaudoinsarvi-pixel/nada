@@ -107,7 +107,10 @@ impl Studio {
     ) {
         let mut project = doc.project.clone();
         match nada_core::rigs::apply_e8_quasicrystal_rhythm(&mut project, track, root.get(), 1) {
-            Ok(_) => self.edit(doc, project),
+            Ok(_) => {
+                self.tutorial_action(crate::StepGoal::E8);
+                self.edit(doc, project);
+            }
             Err(error) => self.error(error),
         }
     }

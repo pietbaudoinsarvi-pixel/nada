@@ -341,6 +341,9 @@ impl Studio {
                 glyphs::microphone(ui, idle_label, hover_title, input)
             })
             .inner;
+        if target == VoiceTarget::GuideStem {
+            crate::spotlight(ui, crate::SpotlightTarget::Voice, response.rect);
+        }
         self.note_hover(
             &response,
             hover_title,
@@ -398,6 +401,7 @@ impl Studio {
             self.cue
         };
         let project = self.doc.as_ref().map(|doc| doc.dir.clone());
+        self.cancel_start_sketch();
         self.stop_all_auditions();
         if self.running {
             self.set_transport(false);
@@ -410,6 +414,7 @@ impl Studio {
             self.voice_capture_failed(NO_MIC.into());
             return;
         }
+        self.capture_lesson = self.tutorial_entry();
         self.voice_mic.active = Some(ActiveVoiceCapture {
             target: target.clone(),
             started_at: Instant::now(),

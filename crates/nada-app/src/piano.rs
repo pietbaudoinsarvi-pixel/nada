@@ -461,6 +461,11 @@ impl Studio {
             match result {
                 Ok(summary) => {
                     if project != doc.project {
+                        self.tutorial_action(match motif {
+                            Some(LineShape::Orbit) => StepGoal::Tijdskristal,
+                            Some(_) => StepGoal::Ornament,
+                            None => StepGoal::LevendSpel,
+                        });
                         self.piano.cancel();
                         self.piano.selected.clear();
                         self.piano_focus = true;
@@ -1061,6 +1066,7 @@ impl Studio {
                     can_shape,
                     Keycap::new("Levend spel").primary().accent(GOLD),
                 );
+                spotlight(ui, SpotlightTarget::LevendSpel, response.rect);
                 self.note_hover(&response, "Levend spel", FEEL_HELP, None);
                 feel = response.clicked();
                 if !self.info_view {
@@ -1143,6 +1149,7 @@ impl Studio {
                 egui::InnerResponse::new(selected.and_then(|selected| selected.inner), response)
             })
             .inner;
+        spotlight(ui, SpotlightTarget::VormLijn, menu.response.rect);
         self.note_lens_family(&menu.response, LABEL, HELP, "motif");
         if !self.info_view {
             menu.response.on_hover_text(HELP);

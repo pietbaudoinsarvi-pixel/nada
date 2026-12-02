@@ -1450,6 +1450,7 @@ fn returning_to_start_waits_for_recorded_midi_to_save() {
             velocity: 0.8,
         }],
         count: None,
+        lesson: None,
         clip: None,
     });
     let frame = ui.draw(vec![]);
@@ -1704,6 +1705,7 @@ fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
     mastered.master.gain_db = -2.;
     let (send, rx) = mpsc::channel();
     ui.studio.master_job = Some(MasterJob {
+        origin: ui.studio.studio_action_origin(),
         rx,
         dir: doc.dir.clone(),
         source_text: doc.text.clone(),
@@ -1711,7 +1713,6 @@ fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
         from_pending: false,
         title: "Je eindmix",
         beat: 0.,
-        panic_generation: ui.studio.panic_generation,
     });
     ui.studio.panic_silence();
     send.send(Ok((

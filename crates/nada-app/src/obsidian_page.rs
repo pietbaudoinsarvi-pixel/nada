@@ -6,7 +6,7 @@ use nada_core::rigs::{SoundCraftSpec, build_crafted_track};
 
 #[path = "start_sculptor.rs"]
 pub(crate) mod sculptor;
-use sculptor::{FELT_STATES, Sculptor, StartPreview, seed_felt_state};
+use sculptor::{FELT_STATES, Sculptor, StartPreview, seed_felt_state, start_mood};
 
 #[derive(Default)]
 pub(crate) struct ObsidianState {
@@ -14,6 +14,7 @@ pub(crate) struct ObsidianState {
     pub(crate) plan: Option<nada_core::GuidePlan>,
     sculptor: Sculptor,
     preview: StartPreview,
+    previous_mood: Option<AscentLevel>,
     pub(crate) felt_state: Option<AscentLevel>,
     pub(crate) pending_image: Option<PathBuf>,
     pub(super) creating: bool,
@@ -23,6 +24,42 @@ pub(crate) struct ObsidianState {
 impl ObsidianState {
     pub(crate) fn crafted_spec(&self) -> SoundCraftSpec {
         self.sculptor.spec.clone()
+    }
+
+    fn takeaway(&self, font: egui::FontId) -> Option<egui::text::LayoutJob> {
+        let mood = start_mood(self.felt_state)?;
+        let mut line = egui::text::LayoutJob::default();
+        let mut add = |text: &str, color| {
+            line.append(
+                text,
+                0.,
+                egui::TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                },
+            )
+        };
+        add(&format!("Nu: {} · ", mood.name), BONE);
+        let previous = start_mood(self.previous_mood);
+        if let Some(old) = previous {
+            add(&format!("{} → ", old.key_nl), MUTED);
+        }
+        let changed = if previous.is_some() { GOLD } else { BONE };
+        add(mood.key_nl, changed);
+        add(" · ", MUTED);
+        if let Some(old) = previous {
+            add(&format!("{} → ", old.bpm), MUTED);
+        }
+        add(&format!("{} BPM", mood.bpm), changed);
+        add(
+            &format!(
+                " · {} en grondtoon · wordt je 1e spoor in Studio en Guide of startlijn in Kweek",
+                mood.sound
+            ),
+            BONE,
+        );
+        Some(line)
     }
 
     pub(crate) fn project(&self) -> Project {
@@ -43,7 +80,11 @@ impl ObsidianState {
             ..Project::default()
         };
         seed_felt_state(&mut project, self.felt_state);
-        build_crafted_track(&mut project, &sculptor.spec);
+        if let Some(mood) = start_mood(self.felt_state) {
+            mood.add_voice(&mut project, &sculptor.spec);
+        } else {
+            build_crafted_track(&mut project, &sculptor.spec);
+        }
         project
     }
 }
@@ -209,7 +250,7 @@ impl Studio {
         self.start_preview_tick(ui.ctx());
         let width = (bounds.width() - 42.).clamp(0., MAX_WIDTH);
         let stack = width < 660.;
-        let short = self.info_view && bounds.height() < 580.;
+        let short = bounds.height() < if self.info_view { 630. } else { 570. };
         let card_width = if stack {
             width
         } else {
@@ -238,17 +279,15 @@ impl Studio {
             .id_salt("start entry")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let slack = bounds.height() - card_height - 317.;
-                let center = (slack * 0.5).max(20.);
-                ui.add_space(if stack {
-                    28.
-                } else if short {
-                    8.
-                } else if self.info_view {
-                    center.min((slack - 118.).max(20.))
+                let slack = page_height - card_height - 350.;
+                ui.add_space(if short {
+                    6.
                 } else {
-                    center
+                    (slack * 0.32).clamp(16., 50.)
                 });
+                let mut trace_nodes = None;
+                let mut doors = Vec::with_capacity(3);
+                let trace = ui.painter().add(egui::Shape::Noop);
                 ui.vertical_centered(|ui| {
                     ui.label(strong("Nada Shesha", if short { 32. } else { 38. }));
                     ui.add_space(if short { 2. } else { 5. });
@@ -258,8 +297,8 @@ impl Studio {
                             .color(MUTED),
                     );
                     ui.add_space(if short { 12. } else { 22. });
-                    ui.add_enabled_ui(!self.obsidian.creating, |ui| {
-                        self.start_felt_states(ui, width);
+                    ui.add_enabled_ui(!self.obsidian.creating && !self.voice_mic.busy(), |ui| {
+                        trace_nodes = self.start_felt_states(ui, width);
                     });
                     ui.add_space(if short { 9. } else { 20. });
                     ui.allocate_ui_with_layout(
@@ -270,16 +309,25 @@ impl Studio {
                             ui.spacing_mut().item_spacing = vec2(GAP, if short { 4. } else { 13. });
                             ui.add_enabled_ui(!self.obsidian.creating, |ui| {
                                 let mut cards = |ui: &mut Ui| {
-                                    for ((mode, glyph, title, description, action), text) in
+                                    for ((mode, glyph, title, description, default_action), text) in
                                         START_MODES.into_iter().zip(&descriptions)
                                     {
-                                        let carry_sound =
-                                            self.obsidian.has_sketch && mode != MainMode::Kweek;
-                                        let action = if carry_sound {
-                                            "Verder met deze klank →"
-                                        } else {
-                                            action
-                                        };
+                                        let carry_sound = self.obsidian.has_sketch;
+                                        let action =
+                                            match (start_mood(self.obsidian.felt_state), mode) {
+                                                (Some(_), MainMode::Kweek) => {
+                                                    "Kweek vanuit deze sfeer →".into()
+                                                }
+                                                (Some(mood), _) => {
+                                                    format!("Verder met {} →", mood.name)
+                                                }
+                                                (None, _)
+                                                    if carry_sound && mode != MainMode::Kweek =>
+                                                {
+                                                    "Verder met deze klank →".into()
+                                                }
+                                                _ => default_action.to_owned(),
+                                            };
                                         let response = start_mode_card(
                                             ui,
                                             vec2(card_width, card_height),
@@ -287,8 +335,9 @@ impl Studio {
                                             glyph,
                                             title,
                                             text,
-                                            action,
+                                            &action,
                                         );
+                                        doors.push(response.rect.center_top());
                                         self.note_hover(
                                             &response,
                                             title,
@@ -326,7 +375,63 @@ impl Studio {
                         },
                     );
                 });
-                ui.add_space(if self.info_view { 4. } else { 26. });
+                if !stack
+                    && let Some((hero, card, gaps)) = trace_nodes
+                    && let (Some(first), Some(last)) = (doors.first(), doors.last())
+                {
+                    let right = card.center().x >= hero.center().x;
+                    let side = if right { 1. } else { -1. };
+                    let start = hero.center() + vec2(side * hero.width() * 0.5, 0.);
+                    let elbow = start.x + side * 24.;
+                    let neck = card.top() - 6.;
+                    let branch = first.y - 7.;
+                    let x = card.center().x;
+                    let rail_center = (first.x + last.x) * 0.5;
+                    let rail_half = (last.x - rail_center).max((x - rail_center).abs());
+                    let stroke = Stroke::new(1., GOLD.gamma_multiply(0.54));
+                    let mut shapes = vec![
+                        egui::Shape::line(
+                            vec![
+                                start,
+                                pos2(elbow, start.y),
+                                pos2(elbow, neck),
+                                pos2(card.center().x, neck),
+                                card.center_top(),
+                            ],
+                            stroke,
+                        ),
+                        egui::Shape::line_segment(
+                            [
+                                pos2(rail_center - rail_half, branch),
+                                pos2(rail_center + rail_half, branch),
+                            ],
+                            stroke,
+                        ),
+                    ];
+                    let mut y = card.bottom();
+                    for gap in gaps.map(|rect| rect.expand2(vec2(5., 2.))) {
+                        if gap.x_range().contains(x) && gap.top() > y && gap.bottom() < branch {
+                            shapes.push(egui::Shape::line_segment(
+                                [pos2(x, y), pos2(x, gap.top())],
+                                stroke,
+                            ));
+                            y = gap.bottom();
+                        }
+                    }
+                    shapes.push(egui::Shape::line_segment(
+                        [pos2(x, y), pos2(x, branch)],
+                        stroke,
+                    ));
+                    for point in doors {
+                        shapes.push(egui::Shape::line_segment(
+                            [pos2(point.x, branch), point],
+                            stroke,
+                        ));
+                        shapes.push(egui::Shape::circle_filled(point, 1.7, GOLD));
+                    }
+                    ui.painter().set(trace, egui::Shape::Vec(shapes));
+                }
+                ui.add_space(if self.info_view { 4. } else { 16. });
             });
 
         (self.info_view && !ui.ctx().any_popup_open()).then(|| {
@@ -340,7 +445,11 @@ impl Studio {
         })
     }
 
-    fn start_felt_states(&mut self, ui: &mut Ui, width: f32) {
+    fn start_felt_states(
+        &mut self,
+        ui: &mut Ui,
+        width: f32,
+    ) -> Option<(egui::Rect, egui::Rect, [egui::Rect; 2])> {
         let columns = if width >= 650. { 4 } else { 2 };
         let gap = 10.;
         let width = width.min(860.);
@@ -350,6 +459,8 @@ impl Studio {
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
                 ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let mut selected = None;
                 let reduced = ui.style().animation_time <= 0.;
                 let now = ui.input(|input| input.time) as f32;
                 let breath = if reduced {
@@ -360,7 +471,7 @@ impl Studio {
                 let light = ui.painter().add(egui::Shape::Noop);
                 let response = ui.add(
                     Keycap::selectable(
-                        self.grondtoon_active(),
+                        self.audition.is(&AuditionOwner::StartBed),
                         strong("Voel de grondtoon", 15.).color(BONE.lerp_to_gamma(GOLD, 0.32)),
                     )
                     .min_size(vec2(186., 36.))
@@ -402,8 +513,15 @@ impl Studio {
                         Stroke::new(0.85, GOLD.gamma_multiply(0.8)),
                     ));
                 }
+                let hero = response.rect;
                 if response.clicked() {
-                    self.toggle_grondtoon();
+                    if self.audition.is(&AuditionOwner::StartBed) {
+                        self.release_audition(&AuditionOwner::StartBed);
+                    } else {
+                        self.surprise_start(
+                            self.obsidian.felt_state.unwrap_or(AscentLevel::VasteGrond),
+                        );
+                    }
                 }
                 if !reduced {
                     ui.ctx()
@@ -423,10 +541,14 @@ impl Studio {
                 for row in FELT_STATES.chunks(columns) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
-                        for &(level, title, detail) in row {
+                        for mood in row {
+                            let (level, title, detail) = (mood.level, mood.name, mood.detail);
                             let (rect, response) =
                                 ui.allocate_exact_size(vec2(card, 52.), Sense::click());
                             let active = self.obsidian.felt_state == Some(level);
+                            if active {
+                                selected = Some(rect);
+                            }
                             response.widget_info(|| {
                                 egui::WidgetInfo::selected(
                                     egui::Role::Button,
@@ -463,28 +585,51 @@ impl Studio {
                             );
                             if response.on_hover_text(level.subtitle_nl()).clicked() {
                                 self.surprise_start(level);
+                                selected = Some(rect);
                             }
                         }
                     });
                 }
-                ui.add_space(3.);
-                if ui.small_keycap("Verras me").clicked() {
+                let (line, _) = ui.allocate_exact_size(vec2(width, 24.), Sense::hover());
+                let font = (width / 68.).clamp(9., 12.5);
+                let takeaway = self
+                    .obsidian
+                    .takeaway(egui::FontId::proportional(font))
+                    .map(|takeaway| {
+                        let galley = ui.painter().layout_job(takeaway);
+                        let rect = egui::Rect::from_center_size(line.center(), galley.size());
+                        ui.painter().galley(rect.min, galley, BONE);
+                        rect
+                    });
+                ui.add_space(10.);
+                let surprise = ui.small_keycap("Verras me");
+                if surprise.clicked() {
                     let alternatives = FELT_STATES
-                        .map(|(level, _, _)| level)
-                        .into_iter()
+                        .iter()
+                        .map(|mood| mood.level)
                         .filter(|level| Some(*level) != self.obsidian.felt_state)
                         .collect::<Vec<_>>();
                     let index = crate::vibes::fresh_salt() as usize % alternatives.len();
                     self.surprise_start(alternatives[index]);
                 }
+                selected.map(|card| {
+                    (
+                        hero,
+                        card,
+                        [takeaway.unwrap_or(egui::Rect::NOTHING), surprise.rect],
+                    )
+                })
             },
-        );
+        )
+        .inner
     }
 
     pub(crate) fn start_seed_project(&self) -> Project {
-        let mut project = Project::default();
-        seed_felt_state(&mut project, self.obsidian.felt_state);
-        project
+        if self.obsidian.felt_state.is_some() {
+            self.obsidian.project()
+        } else {
+            Project::default()
+        }
     }
 
     fn open_start_mode(&mut self, mode: MainMode) {
@@ -541,7 +686,7 @@ impl Studio {
     pub(crate) fn reset_start_audio(&mut self) {
         self.cancel_start_sketch();
         self.obsidian.creating = false;
-        self.obsidian.has_sketch = false;
+        self.obsidian.has_sketch = self.obsidian.felt_state.is_some();
     }
 
     pub(crate) fn start_create_failed(&mut self) {
@@ -616,6 +761,20 @@ impl Studio {
                 } else {
                     self.open_library_drawer(false);
                 }
+            }
+            let label = self.tutorial_link_label();
+            let tutorial = ui.add(Keycap::new(label.as_str()).left().min_size(vec2(
+                70. + label.chars().count() as f32 * 7., 27.)));
+            let nodes_x = tutorial.rect.right() - 45.;
+            let nodes_y = tutorial.rect.center().y;
+            let painter = ui.painter();
+            painter.hline(nodes_x..=nodes_x+33., nodes_y, Stroke::new(0.7, GOLD.gamma_multiply(0.5)));
+            for (i, complete) in self.prefs.tutorial_completed.iter().enumerate() {
+                let x = nodes_x + 5.5 * i as f32;
+                painter.circle_filled(pos2(x, nodes_y), 1.7, if *complete { GOLD } else { GOLD.gamma_multiply(0.58) });
+            }
+            if tutorial.on_hover_text("Zeven liedjes, van één toon tot een hele master.").clicked() {
+                self.open_tutorial_selector();
             }
         });
     }
@@ -714,40 +873,68 @@ mod tests {
         assert!(guide.right() < kweek.left() && kweek.right() < studio.left());
     }
 
+    fn wait_for_bed(ui: &mut TestUi) -> Arc<[nada_core::Frame]> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            ui.draw(vec![]);
+            for command in ui.audio.try_iter() {
+                match command {
+                    AudioCommand::GroundLoop(frames) => return frames,
+                    AudioCommand::Audition(None) => panic!("a mood change cut the current bed"),
+                    _ => {}
+                }
+            }
+            assert!(Instant::now() < deadline, "StartBed did not become audible");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
-    fn start_felt_state_reaches_each_door_and_the_ground_has_one_owner() {
+    fn start_bed_switches_without_stopping_and_keeps_the_takeaway_between_controls() {
+        let mut ui = at_start();
+        ui.studio.info_view = true;
+        click_text(&mut ui, "Voel de grondtoon");
+        let first = wait_for_bed(&mut ui);
+        assert!(ui.studio.audition.is(&AuditionOwner::StartBed));
+        click_text(&mut ui, "Zacht ontwaken");
+        let frame = ui.draw(vec![]);
+        let takeaway = text_rect(
+            &frame,
+            "Nu: Zacht ontwaken · C → D mineur · 68 → 78 BPM · Bamboefluit en grondtoon · wordt je 1e spoor in Studio en Guide of startlijn in Kweek",
+        );
+        let card = text_rect(&frame, "Rustige adem, langzaam open");
+        let surprise = text_rect(&frame, "Verras me");
+        let door = text_rect(&frame, "Kweek vanuit deze sfeer →");
+        assert!(takeaway.top() > card.bottom() && surprise.top() >= takeaway.bottom() + 8.);
+        assert!(door.top() > surprise.bottom());
+        let link = text_rect(&frame, "Leer Nada · 7 reizen");
+        assert!(link.bottom() < 650.);
+        let second = wait_for_bed(&mut ui);
+        for bed in [&first, &second] {
+            assert_eq!(bed.len(), 52 * nada_core::SAMPLE_RATE as usize / 10);
+            assert!(bed.iter().flatten().all(|sample| sample.is_finite()));
+            assert!(bed.iter().flatten().any(|sample| sample.abs() > 0.01));
+            assert!((bed[0][0] - bed[bed.len() - 1][0]).abs() < 0.02);
+        }
+        assert_ne!(first, second);
+        click_text(&mut ui, "Voel de grondtoon");
+        assert!(!ui.studio.audition.is(&AuditionOwner::StartBed));
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::Audition(None)))
+        );
+    }
+
+    #[test]
+    fn start_felt_state_reaches_each_door_with_the_heard_bamboo_voice() {
         for door in ["Guide", "Kweek", "Studio"] {
             let mut ui = at_start();
-            click_text(&mut ui, "Heldere focus");
-            click_text(&mut ui, "Voel de grondtoon");
-            assert!(ui.studio.grondtoon_active());
-            let loops: Vec<_> = ui
-                .audio
-                .try_iter()
-                .filter_map(|command| match command {
-                    AudioCommand::GroundLoop(anchor) => Some(anchor),
-                    _ => None,
-                })
-                .collect();
-            let [anchor] = loops.as_slice() else {
-                panic!("expected one living loop")
-            };
-            assert_eq!(
-                anchor.len(),
-                (5.2 * nada_core::SAMPLE_RATE as f32).round() as usize
-            );
-            assert!(anchor.iter().flatten().any(|sample| sample.abs() > 0.01));
-            click_text(&mut ui, "Voel de grondtoon");
-            assert!(!ui.studio.grondtoon_active());
-            assert_eq!(
-                ui.audio
-                    .try_iter()
-                    .filter(|command| matches!(command, AudioCommand::Audition(None)))
-                    .count(),
-                1
-            );
+            click_text(&mut ui, "Zacht ontwaken");
+            let seed = ui.studio.start_seed_project();
             click_text(&mut ui, door);
             let project = if door == "Kweek" {
+                assert_eq!(ui.studio.start_seed_project(), seed);
                 click_text(&mut ui, "Melodie");
                 click_text(&mut ui, "Glijdende stemlijn");
                 click_text(&mut ui, "Behoud");
@@ -765,13 +952,19 @@ mod tests {
                 let Command::NewStory(project, _, None) = ui.commands.try_recv().unwrap() else {
                     panic!("expected a seeded piece");
                 };
+                assert_eq!(*project, seed);
                 *project
             };
             assert_eq!(project.tuning.as_deref(), Some("22_shruti"));
-            assert_eq!(project.ascent, Some(AscentLevel::HelderZicht.unit()));
-            assert_eq!(
-                project.raga.as_deref(),
-                Some(AscentLevel::HelderZicht.raga_slug())
+            assert_eq!(project.ascent, Some(AscentLevel::VrijeStroming.unit()));
+            assert_eq!(project.key, "D minor");
+            assert_eq!(project.tempo_bpm, 78.);
+            assert_eq!(project.tanpura.unwrap().string.as_deref(), Some("sa_ma"));
+            assert!(
+                project
+                    .tracks
+                    .values()
+                    .any(|t| t.instrument.as_ref().is_some_and(|d| d.kind == "bansuri"))
             );
         }
     }

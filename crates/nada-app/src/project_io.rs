@@ -210,6 +210,7 @@ pub enum LaunchMode {
     New,
     Chimera,
     Showcase,
+    Journey(nada_core::journey::JourneyId),
     Paint,
     Void,
     StoryGuide,
@@ -640,7 +641,11 @@ impl Worker {
                 Ok(())
             }
             Command::NewStory(project, mode, voice) => {
-                let path = unique_studio_folder(&self.project_root, "Obsidian")?;
+                let name = match mode {
+                    LaunchMode::Journey(id) => format!("Reis {} · {}", id.number(), id.name_nl()),
+                    _ => "Obsidian".into(),
+                };
+                let path = unique_studio_folder(&self.project_root, &name)?;
                 new_story(&path, &project, voice.as_deref())?;
                 self.open(path, mode, emit)
             }

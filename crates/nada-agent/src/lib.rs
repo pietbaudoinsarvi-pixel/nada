@@ -451,12 +451,22 @@ impl StudioAction {
     }
 }
 
+/// Current listening lesson. Step numbers are one-based in the host protocol.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct JourneyContext {
+    pub id: nada_core::journey::JourneyId,
+    pub step: usize,
+    pub instruction_nl: String,
+    pub open_question_nl: String,
+}
+
 /// What the musician is looking at, so "this", "here" and "what I selected" resolve.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct StudioContext {
     /// The host is working on an in-memory sketch before a project has been opened.
     pub unsaved_sketch: bool,
+    pub journey: Option<JourneyContext>,
     pub surface: Option<String>,
     pub kweek_ground: Option<String>,
     pub story: Option<String>,
@@ -537,6 +547,12 @@ impl Direction {
         {
             lines.push(format!(
                 "Current GuidePlan (keep the musician's agreed choices): {plan}"
+            ));
+        }
+        if let Some(lesson) = &studio.journey {
+            lines.push(format!(
+                "Leer Nada, reis {} · {}, stap {}: {} Open luistervraag: {} Begeleid de maker in warm Nederlands. Benoem één hoorbaar detail uit het stuk, geef ruimte voor diens antwoord en laat een muzikale ingreep eerst in PROEF horen.",
+                lesson.id.number(), lesson.id.name_nl(), lesson.step, lesson.instruction_nl, lesson.open_question_nl
             ));
         }
         if studio.klankreis

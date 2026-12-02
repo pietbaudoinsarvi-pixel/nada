@@ -1,7 +1,7 @@
 mod gesture;
 
 use crate::{
-    Studio,
+    SpotlightTarget, StepGoal, Studio,
     audition::AuditionOwner,
     creative_preview::{self, SketchJob, sketch_beats},
     dialogs::{self, FileDialogJob},
@@ -11,6 +11,7 @@ use crate::{
     model::{self, Channel},
     painting_walk::PaintingWalk,
     project_io::{Command, Document, LaunchMode},
+    spotlight,
     theme::*,
     voice_mic::{VoicePhrase, VoiceTarget},
 };
@@ -1517,8 +1518,14 @@ impl Studio {
                     ground == self.kweek.ground,
                     NEON_BRIGHT,
                 );
+                if ground == Ground::Rhythm {
+                    spotlight(ui, SpotlightTarget::Ritme, tab.rect);
+                }
                 self.note_hover(&tab, ground.label(), ground.help(), None);
                 if tab.clicked() || tab.dnd_hover_payload::<Specimen>().is_some() {
+                    if ground == Ground::Rhythm && tab.clicked() {
+                        self.tutorial_action(StepGoal::KweekRitme);
+                    }
                     self.kweek.select(ground);
                 }
             }
@@ -1752,6 +1759,7 @@ impl Studio {
                     if ground == Ground::Rhythm {
                         let label = "Tijdskristal · samen op één tel";
                         let key = cockpit_led_button(ui, label, self.kweek.orbit_open, NEON);
+                        spotlight(ui, SpotlightTarget::Tijdskristal, key.rect);
                         self.note_lens_family(
                             &key,
                             "Tijdskristal",
@@ -1903,6 +1911,9 @@ impl Studio {
             before: Some(before),
         });
         self.kweek.orbit_playing = Some((orbit.chart, after_beat));
+        if self.kweek.orbit.ratio == OrbitRatio::Triangle345 {
+            self.tutorial_action(StepGoal::Tijdskristal);
+        }
     }
 
     fn orbit_controls(&mut self, ui: &mut Ui) {
@@ -2016,6 +2027,9 @@ impl Studio {
             let source = self.kweek_source();
             match self.orbit_candidate(&source) {
                 Ok((project, preview)) => {
+                    if self.kweek.orbit.ratio == OrbitRatio::Triangle345 {
+                        self.tutorial_action(StepGoal::Tijdskristal);
+                    }
                     self.kweek_audition_orbit(project.clone(), preview.clone());
                     self.stage_kweek(
                         source,

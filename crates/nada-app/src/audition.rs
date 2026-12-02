@@ -6,6 +6,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AuditionOwner {
     StartSketch,
+    StartBed,
+    Journey,
     SoundLab,
     AgentVoice(usize),
     GuideCard(String),
@@ -112,7 +114,7 @@ impl AuditionCoordinator {
         }
     }
 
-    fn begin(&mut self, duration: Option<Duration>) {
+    pub(super) fn begin(&mut self, duration: Option<Duration>) {
         let now = Instant::now();
         self.started = Some(now);
         self.deadline = duration.map(|duration| now + duration);
@@ -150,13 +152,11 @@ impl Studio {
     pub(crate) fn audition_loop(&mut self, owner: AuditionOwner, frames: Arc<[Frame]>) {
         self.claim_audition(owner);
         self.audition.begin(None);
-        self.audio(
-            if self.on_start() && self.audition.is(&AuditionOwner::VoiceGround) {
-                AudioCommand::GroundLoop(frames)
-            } else {
-                AudioCommand::AuditionLoop(frames)
-            },
-        );
+        self.audio(if self.audition.is(&AuditionOwner::StartBed) {
+            AudioCommand::GroundLoop(frames)
+        } else {
+            AudioCommand::AuditionLoop(frames)
+        });
     }
 
     pub(crate) fn release_audition(&mut self, owner: &AuditionOwner) {
@@ -179,6 +179,10 @@ impl Studio {
             return;
         };
         match owner {
+            AuditionOwner::Journey => {
+                self.end_journey_preview(end == AuditionEnd::ProjectReplacement);
+                return;
+            }
             AuditionOwner::EarGlimpse(_) => {
                 let Some(ear) = old.ear else { return };
                 if let Some(flag) = &ear.cancel_render {
@@ -224,7 +228,9 @@ impl Studio {
                 self.audio(AudioCommand::Key(pitch, None));
                 return;
             }
-            AuditionOwner::StartSketch if end != AuditionEnd::Finished => {
+            AuditionOwner::StartSketch | AuditionOwner::StartBed
+                if end != AuditionEnd::Finished =>
+            {
                 self.cancel_start_sketch()
             }
             AuditionOwner::SoundLab => self.cancel_sound_lab_preview(),

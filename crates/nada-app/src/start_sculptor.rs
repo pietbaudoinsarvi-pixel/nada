@@ -4,36 +4,129 @@ use nada_core::rigs::{CraftHarmony, CraftMelody, CraftRhythm, CraftTimbre, Organ
 use nada_core::songkits::{SongKitId, profile, songkit_essence};
 use std::sync::mpsc::TryRecvError;
 
-pub(super) const FELT_STATES: [(AscentLevel, &str, &str); 4] = [
-    (
-        AscentLevel::VasteGrond,
-        "Stil en geaard",
-        "Diepe grondtoon, alle tijd",
-    ),
-    (
-        AscentLevel::VrijeStroming,
-        "Zacht ontwaken",
-        "Rustige adem, langzaam open",
-    ),
-    (
-        AscentLevel::WarmHart,
-        "Warme beweging",
-        "Lichte pols, warme hartslag",
-    ),
-    (
-        AscentLevel::HelderZicht,
-        "Heldere focus",
-        "Luchtig, ruim en helder",
-    ),
+use nada_core::{Engine, Frame, SAMPLE_RATE, nada_yoga::add_tanpura_track, project::TanpuraConfig};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) struct StartMood {
+    pub level: AscentLevel,
+    pub name: &'static str,
+    pub detail: &'static str,
+    pub key: &'static str,
+    pub key_nl: &'static str,
+    pub bpm: u8,
+    pub sound: &'static str,
+    timbre: CraftTimbre,
+    ground_db: f64,
+    voice_db: f64,
+    phrase: &'static str,
+}
+
+pub(super) const FELT_STATES: [StartMood; 4] = [
+    StartMood {
+        level: AscentLevel::VasteGrond,
+        name: "Stil en geaard",
+        detail: "Diepe grondtoon, alle tijd",
+        key: "C",
+        key_nl: "C",
+        bpm: 68,
+        sound: "Warme bas",
+        timbre: CraftTimbre::WarmBass,
+        ground_db: 0.,
+        voice_db: -5.,
+        phrase: "0 C2 2.8 0.55\n3.2 G2 0.85 0.36\n5.5 C3 1.5 0.42",
+    },
+    StartMood {
+        level: AscentLevel::VrijeStroming,
+        name: "Zacht ontwaken",
+        detail: "Rustige adem, langzaam open",
+        key: "D minor",
+        key_nl: "D mineur",
+        bpm: 78,
+        sound: "Bamboefluit",
+        timbre: CraftTimbre::BambooAir,
+        ground_db: -2.,
+        voice_db: -4.,
+        phrase: "0.35 D4 1.65 0.48\n2.25 F4 0.85 0.38\n3.18 G4 2.5 0.52\n6.15 D4 1.6 0.38",
+    },
+    StartMood {
+        level: AscentLevel::WarmHart,
+        name: "Warme beweging",
+        detail: "Lichte pols, warme hartslag",
+        key: "F",
+        key_nl: "F",
+        bpm: 86,
+        sound: "Viltpiano",
+        timbre: CraftTimbre::FeltPiano,
+        ground_db: 3.,
+        voice_db: -1.,
+        phrase: "0 F3 2.4 0.48\n0.75 C4 1.7 0.39\n2.85 G4 1.8 0.46\n4.55 A4 1.5 0.38\n6.1 F4 1.75 0.42",
+    },
+    StartMood {
+        level: AscentLevel::HelderZicht,
+        name: "Heldere focus",
+        detail: "Luchtig, ruim en helder",
+        key: "A",
+        key_nl: "A",
+        bpm: 96,
+        sound: "Fluisterende stem",
+        timbre: CraftTimbre::OrganicVoice,
+        ground_db: 3.,
+        voice_db: -1.,
+        phrase: "0.25 G#4 2.4 0.43\n3 D#5 1.5 0.32\n5 C#5 1.35 0.40\n6.55 A4 1.4 0.33",
+    },
 ];
 
+pub(super) fn start_mood(state: Option<AscentLevel>) -> Option<&'static StartMood> {
+    FELT_STATES.iter().find(|mood| Some(mood.level) == state)
+}
+
 pub(crate) fn seed_felt_state(project: &mut Project, state: Option<AscentLevel>) {
-    if let Some(level) = state {
-        if project.key.is_empty() {
-            project.key = "D minor".into();
-        }
-        set_project_ascent(project, level);
+    if let Some(mood) = start_mood(state) {
+        project.key = mood.key.into();
+        project.tempo_bpm = mood.bpm.into();
+        set_project_ascent(project, mood.level);
         project.tuning = Some(TuningSystem::Shruti22.slug().into());
+        let profile = mood.level.profile();
+        project.tanpura = Some(TanpuraConfig {
+            enabled: true,
+            string: Some(profile.tanpura.slug().into()),
+            jawari: Some(profile.jawari_openness.into()),
+            level_db: Some(mood.ground_db),
+        });
+    }
+}
+
+impl StartMood {
+    fn configure(&self, sculptor: &mut Sculptor) {
+        sculptor.spec = SoundCraftSpec::default();
+        sculptor.select(self.timbre);
+        sculptor.spec.role_name = Some(self.sound.into());
+        sculptor.agree_key(self.key.into());
+        sculptor.agree_tempo(self.bpm.into());
+    }
+
+    fn arrangement(&self) -> Project {
+        let mut project = Project::default();
+        seed_felt_state(&mut project, Some(self.level));
+        let mut sculptor = Sculptor::default();
+        self.configure(&mut sculptor);
+        self.add_voice(&mut project, &sculptor.spec);
+        project
+    }
+
+    pub(super) fn add_voice(&self, project: &mut Project, spec: &SoundCraftSpec) {
+        let name = build_crafted_track(project, spec);
+        if let Some(track) = project.tracks.get_mut(&name) {
+            track.shruti_follow = Some(1.);
+            track.gain_db = self.voice_db;
+            track.clips = vec![Clip::Notes(NoteClip {
+                length_beats: 16.,
+                loop_beats: Some(8.),
+                notes: self.phrase.into(),
+                ..Default::default()
+            })];
+        }
+        add_tanpura_track(project);
     }
 }
 
@@ -465,47 +558,133 @@ impl Sculptor {
 pub(super) struct StartPreview {
     pending: bool,
     job: Option<SketchJob>,
+    requested_bed: Option<usize>,
+    prefetch_stopped: bool,
+    bed_generation: Arc<AtomicU64>,
+    bed_job: Option<(usize, u64, SketchJob)>,
+    bed_cache: [Option<Arc<[Frame]>>; FELT_STATES.len()],
 }
 
 impl StartPreview {
     pub(super) fn cancel(&mut self) {
-        *self = Self::default();
+        self.bed_generation.fetch_add(1, Ordering::Relaxed);
+        self.requested_bed = None;
+        self.prefetch_stopped = true;
+        self.pending = false;
+        self.job = None;
+        // Keep the worker slot occupied until the interrupted render exits.
     }
+}
+
+impl Drop for StartPreview {
+    fn drop(&mut self) {
+        self.bed_generation.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn render_bed(
+    project: Project,
+    generation: &AtomicU64,
+    ticket: u64,
+) -> Result<Arc<[Frame]>, String> {
+    let mut engine = Engine::prepare(&project, std::path::Path::new("."), None)?;
+    let len = SAMPLE_RATE as usize * 52 / 10;
+    let seam = SAMPLE_RATE as usize / 2;
+    let mut frames = vec![[0.; 2]; len + seam];
+    for block in frames.chunks_mut(1024) {
+        if generation.load(Ordering::Relaxed) != ticket {
+            return Err("Beluisteren onderbroken.".into());
+        }
+        engine.render(block);
+    }
+    // The sample following the loop's final sample becomes its first sample.
+    // The overlapping half-second lets the opening gesture rejoin naturally.
+    for i in 0..seam {
+        let t = i as f32 / seam as f32;
+        let mix = t * t * (3. - 2. * t);
+        frames[i] = std::array::from_fn(|c| frames[len + i][c] * (1. - mix) + frames[i][c] * mix);
+    }
+    frames.truncate(len);
+    Ok(frames.into())
 }
 
 impl Studio {
     pub(super) fn surprise_start(&mut self, level: AscentLevel) {
-        let sculptor = &mut self.obsidian.sculptor;
-        let (timbre, rhythm, feeling) = match level {
-            AscentLevel::VasteGrond => (
-                CraftTimbre::WarmBass,
-                CraftRhythm::OshoStillnessPauses,
-                Feeling::Hypnosis,
-            ),
-            AscentLevel::VrijeStroming => (
-                CraftTimbre::BambooAir,
-                CraftRhythm::BreathingPulse,
-                Feeling::Glide,
-            ),
-            AscentLevel::WarmHart => (
-                CraftTimbre::FeltPiano,
-                CraftRhythm::LooseHumanSwing,
-                Feeling::Memory,
-            ),
-            _ => (
-                CraftTimbre::OrganicVoice,
-                CraftRhythm::BreathingPulse,
-                Feeling::Hope,
-            ),
+        let Some(index) = FELT_STATES.iter().position(|mood| mood.level == level) else {
+            return;
         };
-        sculptor.spec.soul = None;
-        sculptor.select(timbre);
-        sculptor.spec.rhythm = rhythm;
-        sculptor.feel(feeling);
+        FELT_STATES[index].configure(&mut self.obsidian.sculptor);
+        if self.obsidian.felt_state != Some(level) {
+            self.obsidian.previous_mood = self.obsidian.felt_state;
+        }
         self.obsidian.felt_state = Some(level);
         self.obsidian.has_sketch = true;
-        self.claim_audition(AuditionOwner::StartSketch);
-        self.obsidian.preview.pending = true;
+        self.claim_audition(AuditionOwner::StartBed);
+        let preview = &mut self.obsidian.preview;
+        preview.prefetch_stopped = false;
+        preview.requested_bed = Some(index);
+        if preview
+            .bed_job
+            .as_ref()
+            .is_some_and(|(working, _, _)| *working != index && preview.bed_cache[index].is_none())
+        {
+            preview.bed_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(frames) = preview.bed_cache[index].clone() {
+            preview.requested_bed = None;
+            self.audition_loop(AuditionOwner::StartBed, frames);
+        }
+    }
+
+    fn start_bed_tick(&mut self, ctx: &Context) {
+        let preview = &mut self.obsidian.preview;
+        if let Some((index, ticket, job)) = &preview.bed_job {
+            let result = match job.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Disconnected) => Err("Klank kon niet worden voorbereid.".into()),
+                Err(TryRecvError::Empty) => return,
+            };
+            let current = *ticket == preview.bed_generation.load(Ordering::Relaxed);
+            let index = *index;
+            preview.bed_job = None;
+            if current {
+                let requested = preview.requested_bed == Some(index);
+                if requested {
+                    preview.requested_bed = None;
+                }
+                match result {
+                    Ok(frames) => {
+                        preview.bed_cache[index] = Some(frames.clone());
+                        if requested && self.audition.is(&AuditionOwner::StartBed) {
+                            self.audition_loop(AuditionOwner::StartBed, frames);
+                        }
+                    }
+                    Err(error) if requested => {
+                        self.release_audition(&AuditionOwner::StartBed);
+                        self.notice(error);
+                    }
+                    Err(_) => preview.prefetch_stopped = true,
+                }
+            }
+        }
+        let preview = &mut self.obsidian.preview;
+        let next = preview.requested_bed.or_else(|| {
+            (!preview.prefetch_stopped)
+                .then(|| preview.bed_cache.iter().position(Option::is_none))
+                .flatten()
+        });
+        if let Some(index) = next {
+            let generation = preview.bed_generation.clone();
+            let ticket = generation.load(Ordering::Relaxed);
+            let ctx = ctx.clone();
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let project = FELT_STATES[index].arrangement();
+                let _ = send.send(render_bed(project, &generation, ticket));
+                ctx.request_repaint();
+            });
+            preview.bed_job = Some((index, ticket, receive));
+        }
     }
 
     pub(crate) fn apply_start_sound(&mut self, sound: &nada_agent::CockpitAction) {
@@ -556,6 +735,8 @@ impl Studio {
             && !self.obsidian.creating
             && !self.voice_mic.busy()
         {
+            self.obsidian.felt_state = None;
+            self.obsidian.previous_mood = None;
             self.obsidian.has_sketch = true;
             self.claim_audition(AuditionOwner::StartSketch);
             self.obsidian.preview.pending = true;
@@ -563,6 +744,13 @@ impl Studio {
     }
 
     pub(super) fn start_preview_tick(&mut self, ctx: &Context) {
+        if (self.audition.owner().is_none() || self.audition.is(&AuditionOwner::StartBed))
+            && !self.voice_mic.busy()
+            && !self.obsidian.creating
+        {
+            self.start_bed_tick(ctx);
+            return;
+        }
         let owner = AuditionOwner::StartSketch;
         if !self.audition.is(&owner) || self.voice_mic.busy() {
             return;
@@ -587,6 +775,82 @@ impl Studio {
                 }
                 Err(TryRecvError::Empty) => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_ui::TestUi;
+
+    #[test]
+    fn four_moods_have_their_own_tuned_instrument_and_playable_ground() {
+        let mut ui = TestUi::new();
+        for (mood, (kind, string)) in FELT_STATES.iter().zip([
+            ("guitar", "sa_pa"),
+            ("bansuri", "sa_ma"),
+            ("chimera", "sa_pa"),
+            ("chimera", "sa_ni"),
+        ]) {
+            ui.studio.surprise_start(mood.level);
+            let project = ui.studio.start_seed_project();
+            project.validate().unwrap();
+            let voice = &project.tracks[&project.order[0]];
+            assert_eq!(voice.shruti_follow, Some(1.));
+            assert_eq!(voice.instrument.as_ref().unwrap().kind, kind);
+            assert_eq!(
+                project.tanpura.as_ref().unwrap().string.as_deref(),
+                Some(string)
+            );
+            let frames = render_bed(project, &AtomicU64::new(0), 0).unwrap();
+            let mut energy = 0.;
+            for &sample in frames.iter().flatten() {
+                assert!(sample.is_finite() && sample.abs() < 0.9);
+                energy += f64::from(sample).powi(2);
+            }
+            assert!(
+                (energy / (2 * frames.len()) as f64).sqrt() > 0.01,
+                "{}",
+                mood.name
+            );
+        }
+    }
+
+    #[test]
+    fn old_bed_generation_cannot_restart_after_a_mode_change_capture_or_silence() {
+        for leave in [
+            (|ui: &mut TestUi| ui.studio.panic_silence()) as fn(&mut TestUi),
+            |ui| ui.studio.switch_main_mode(MainMode::Kweek),
+            |ui| {
+                ui.open_empty_project();
+                ui.studio.record(true);
+            },
+        ] {
+            let mut ui = TestUi::new();
+            ui.studio.surprise_start(AscentLevel::VrijeStroming);
+            let preview = &mut ui.studio.obsidian.preview;
+            let old = preview.bed_generation.load(Ordering::Relaxed);
+            let (send, receive) = std::sync::mpsc::channel();
+            preview.bed_job = Some((1, old, receive));
+
+            leave(&mut ui);
+            assert!(!ui.studio.audition.is(&AuditionOwner::StartBed));
+            assert_ne!(
+                ui.studio
+                    .obsidian
+                    .preview
+                    .bed_generation
+                    .load(Ordering::Relaxed),
+                old
+            );
+            send.send(Ok(vec![[0.7; 2]; 20].into())).unwrap();
+            ui.studio.start_preview_tick(&ui.ctx);
+            assert!(
+                !ui.audio
+                    .try_iter()
+                    .any(|command| matches!(command, AudioCommand::GroundLoop(_)))
+            );
         }
     }
 }

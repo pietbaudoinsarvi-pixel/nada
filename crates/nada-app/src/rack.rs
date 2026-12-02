@@ -356,18 +356,19 @@ fn deep_pill(ui: &mut Ui, open: bool, deep_automated: bool) -> Response {
 
 impl Studio {
     pub(super) fn studio_sound_lab_button(&mut self, ui: &mut Ui, doc: &Arc<Document>, name: &str) {
-        if ui
+        let key = ui
             .add(Keycap::selectable(
                 self.studio_sound_lab,
                 strong("Klanklab", 12.).color(BONE),
             ))
-            .on_hover_text("Vorm de klank van dit spoor")
-            .clicked()
-        {
+            .on_hover_text("Vorm de klank van dit spoor");
+        spotlight(ui, SpotlightTarget::Klanklab, key.rect);
+        if key.clicked() {
             if self.studio_sound_lab {
                 self.close_sound_lab();
             } else {
                 self.open_sound_lab(doc, crate::sound_lab::LabTarget::Track(name.to_owned()));
+                self.tutorial_action(StepGoal::Klanklab);
             }
             self.studio_sound_lab = !self.studio_sound_lab;
         }
@@ -1007,6 +1008,7 @@ Click to audition · Drop a sound to replace"
                     open,
                     self.glyph_motion(crate::glyphs::Glyph::E8),
                 );
+                spotlight(ui, SpotlightTarget::Sterrenkaart, link.rect);
                 self.note_hover(
                     &link,
                     "Sterrenkaart",
@@ -1030,6 +1032,9 @@ Click to audition · Drop a sound to replace"
                             let next = &mut channel.fx_mut(&mut project)[i];
                             write_visual_param(next, "root", f64::from(root.get()));
                             write_visual_param(next, "morph", 0.);
+                            if project != doc.project {
+                                self.tutorial_action(StepGoal::E8);
+                            }
                             self.edit(doc, project);
                         }
                         Some(Choice::Rhythm(root)) => {
@@ -1524,7 +1529,7 @@ Inner tint · Stereo spread",
     }
 
     fn add_effect(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
-        ui.keycap_menu("+ Effect", |ui| {
+        let menu = ui.keycap_menu("+ Effect", |ui| {
             for s in specs().iter().filter(|s| s.is_effect()) {
                 match s.name {
                     "neural_amp" => {
@@ -1537,6 +1542,9 @@ Inner tint · Stereo spread",
                     _ => {}
                 }
                 let key = ui.keycap(pretty(s.name));
+                if s.name == "prism" {
+                    spotlight(ui, SpotlightTarget::Prisma, key.rect);
+                }
                 if key.hovered()
                     && self.info_view
                     && let Some(base) = info_view::glass::reading(s.name)
@@ -1549,6 +1557,9 @@ Inner tint · Stereo spread",
                     let name = unique(s.name, |name| {
                         effects.iter().any(|fx| fx.name.as_deref() == Some(name))
                     });
+                    if s.name == "prism" {
+                        self.tutorial_action(StepGoal::Prisma);
+                    }
                     effects.push(Device {
                         name: Some(name),
                         kind: s.name.into(),
@@ -1559,6 +1570,7 @@ Inner tint · Stereo spread",
                 }
             }
         });
+        spotlight(ui, SpotlightTarget::AddEffect, menu.response.rect);
     }
 
     fn sends(&mut self, ui: &mut Ui, doc: &Arc<Document>, channel: &Channel) {
@@ -1711,6 +1723,11 @@ Inner tint · Stereo spread",
         let mut updated = None;
         let mut select_lane = false;
         let (rect, _) = ui.allocate_exact_size(vec2(70., 62.), Sense::hover());
+        match (knob.kind, p.name) {
+            ("scanned", "tension") => spotlight(ui, SpotlightTarget::Scanned, rect),
+            ("prism", "sieve") => spotlight(ui, SpotlightTarget::Prisma, rect),
+            _ => {}
+        }
         {
             let ui = &mut ui.new_child(
                 UiBuilder::new()
@@ -1945,6 +1962,14 @@ Inner tint · Stereo spread",
         {
             let mut project = doc.project.clone();
             knob.write(&mut project, next);
+            if project != doc.project {
+                match knob.kind {
+                    "e8" => self.tutorial_action(StepGoal::E8),
+                    "prism" => self.tutorial_action(StepGoal::Prisma),
+                    "scanned" => self.tutorial_action(StepGoal::Scanned),
+                    _ => {}
+                }
+            }
             self.edit(doc, project);
         }
     }

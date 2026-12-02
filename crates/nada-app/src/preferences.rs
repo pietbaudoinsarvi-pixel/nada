@@ -24,6 +24,13 @@ pub struct Preferences {
     pub info_view: bool,
     pub reduced_motion: bool,
     pub organism_keys: bool,
+    #[serde(default)]
+    pub tutorial_completed: [bool; 7],
+    #[serde(default)]
+    pub tutorial_depth_completed: [bool; 7],
+    pub tutorial_resume: Option<(u8, usize)>,
+    /// Saved work belonging to the current journey, including the musician's edits.
+    pub tutorial_project_dir: Option<PathBuf>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -44,6 +51,10 @@ impl Default for Preferences {
             info_view: true,
             reduced_motion: false,
             organism_keys: false,
+            tutorial_completed: [false; 7],
+            tutorial_depth_completed: [false; 7],
+            tutorial_resume: None,
+            tutorial_project_dir: None,
         }
     }
 }

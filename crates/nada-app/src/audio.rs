@@ -714,9 +714,7 @@ impl Audio {
                             live.audition(sound)?;
                         }
                         AudioCommand::AuditionLoop(sound) => live.audition_loop(sound)?,
-                        AudioCommand::GroundLoop(sound) => {
-                            live.audition_loop_with_attack(sound, SAMPLE_RATE * 3 / 2)?
-                        }
+                        AudioCommand::GroundLoop(sound) => live.audition_prepared_loop(sound)?,
                         AudioCommand::AuditionContact(sound) => live.contact(Some(sound))?,
                         _ => unreachable!(),
                     }

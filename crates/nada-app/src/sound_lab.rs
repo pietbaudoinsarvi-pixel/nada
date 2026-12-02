@@ -2392,6 +2392,9 @@ impl Studio {
         self.poll_sound_lab(ui.ctx(), doc);
         let playing = self.audition.is(&AuditionOwner::SoundLab);
         let ground = self.grondtoon_active();
+        if let Some(line) = self.tutorial_instruction() {
+            ui.label(strong(line, 13.).color(GOLD));
+        }
         match lab_header(
             ui,
             &mut self.sound_lab,

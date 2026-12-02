@@ -1005,7 +1005,7 @@ fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
             pending: Some(change(&proposed)),
             studio_actions: vec![action],
         },
-        ui.studio.panic_generation,
+        ui.studio.studio_action_origin(),
     );
     assert!(ui.studio.pending_change.is_none());
     assert!(
@@ -1375,4 +1375,54 @@ fn one_agent_turn_balances_and_masters_the_same_proposal() {
     );
     assert!(!ui.studio.can_keep_proef());
     assert_eq!(draft.original_text, doc.text);
+}
+
+#[test]
+fn journey_question_and_example_voice_work_in_the_existing_conversation_without_a_provider() {
+    use nada_core::journey::{JourneyEdition, JourneyId, build_journey};
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(build_journey(JourneyId::Stem, JourneyEdition::Starter).unwrap());
+    ui.studio
+        .loaded(doc.clone(), true, LaunchMode::Journey(JourneyId::Stem));
+    ui.studio.tutorial_example_voice();
+    let next = ui.studio.doc.as_ref().unwrap();
+    assert_eq!(
+        next.project.tracks["bamboefluit"].instrument,
+        doc.project.tracks["koor"].instrument
+    );
+    assert!(ui.studio.editor == Editor::Notes);
+    assert!(ui.studio.running);
+
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio.tutorial_reset();
+    ui.studio.prefs.tutorial_resume = Some((5, 4));
+    ui.studio.open_tutorial_selector();
+    ui.draw(vec![]);
+    click_text(&mut ui, "Hervat · stap 5");
+    ui.studio.loaded(doc.clone(), true, LaunchMode::Normal);
+    ui.studio.tutorial_ask(&ui.ctx, false);
+    let (request, channel) = requests.try_recv().unwrap();
+    let lesson = request.direction.studio.journey.unwrap();
+    assert_eq!(lesson.id, JourneyId::Stem);
+    assert_eq!(lesson.step, 5);
+    assert_eq!(request.prompt, lesson.open_question_nl);
+    channel
+        .send(cloud::Reply::Done(Err("API-sleutel ontbreekt.".into())))
+        .unwrap();
+    ui.studio.poll(&ui.ctx);
+    let proof = ui.studio.pending_change.as_ref().unwrap();
+    let proposed = Project::parse(&proof.proposed_text).unwrap();
+    assert_ne!(
+        proposed.tracks["bamboefluit"].clips,
+        doc.project.tracks["bamboefluit"].clips
+    );
+    assert_eq!(proof.original_text, doc.text);
+    assert!(ui.studio.hear_after && ui.studio.agent_drawer_visible());
+    let saved = ui.studio.agent_nada.conversation.visible_turns();
+    assert!(
+        saved
+            .last()
+            .is_some_and(|(q, a)| q == &lesson.open_question_nl && a.contains("slotlettergreep"))
+    );
 }

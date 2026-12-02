@@ -263,6 +263,7 @@ impl Studio {
                         .corner_light(filled.then_some(GOLD)),
                     )
                     .on_disabled_hover_text(unavailable);
+                spotlight(ui, SpotlightTarget::Momenten, key.rect);
                 self.note_hover(&key, &title, if enabled { help } else { unavailable }, None);
                 if filled && enabled {
                     key.context_menu(|ui| {
@@ -303,6 +304,7 @@ impl Studio {
             enabled,
             Keycap::selectable(auditioning_balance, label).small(),
         );
+        spotlight(ui, SpotlightTarget::Klankbalans, key.rect);
         self.note_hover(&key, label, EXPLANATION, None);
         let clicked = key.clicked();
         if !self.info_view {
@@ -428,6 +430,7 @@ impl Studio {
                     self.agent_drawer_visible() || self.agent_nada.busy(),
                     activity,
                 );
+                spotlight(ui, SpotlightTarget::AgentNada, agent.rect);
                 self.note_hover(
                     &agent,
                     "Agent Nada",
@@ -657,6 +660,10 @@ impl Studio {
                         });
                         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                             close = ui.keycap("Sluiten (Esc)").clicked();
+                            if ui.keycap("Leer Nada · 7 reizen").clicked() {
+                                close = true;
+                                self.open_tutorial_selector();
+                            }
                         });
                     });
                     ui.columns(2, |columns| {
@@ -719,12 +726,20 @@ impl Studio {
                         glyphs::button(ui, mark, label, mode == self.main_mode, 0.0)
                     })
                     .inner;
+                match mode {
+                    MainMode::Studio => spotlight(ui, SpotlightTarget::Studio, tab.rect),
+                    MainMode::Kweek => spotlight(ui, SpotlightTarget::Kweek, tab.rect),
+                    MainMode::Guide => {}
+                }
                 self.note_hover(&tab, label, help, None);
                 if tab.clicked() {
                     self.switch_main_mode(mode);
                 }
             }
             ui.separator();
+            if ui.add(Keycap::new("7 reizen").small()).on_hover_text("Leer Nada · 7 reizen").clicked() {
+                self.open_tutorial_selector();
+            }
             self.visuals_toggle(ui);
             if let Some(doc) = self.doc.clone() {
                 let keys = glyphs::button(ui, Mark::OrganismKeys, "Levende toetsen", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
@@ -846,7 +861,7 @@ impl Studio {
                     },
                 );
                 ui.add_space(if narrow { 4. } else { 8. });
-                ui.keycap_menu(strong("Project", 13.), |ui| {
+                let projects = ui.keycap_menu(strong("Project", 13.), |ui| {
                     if ui.add_enabled(!self.pending, Keycap::new("Nieuw")).clicked() {
                         let ctx = ui.ctx().clone();
                         self.return_to_start(&ctx);
@@ -857,10 +872,11 @@ impl Studio {
                         ("Opslaan als…", ProjectAction::SaveAs, self.doc.is_some()),
                         ("Exporteren…  Ctrl+Shift+R", ProjectAction::Export, self.doc.is_some()),
                     ] {
-                        if ui
-                            .add_enabled(enabled, Keycap::new(name))
-                            .clicked()
-                        {
+                        let key = ui.add_enabled(enabled, Keycap::new(name));
+                        if matches!(operation, ProjectAction::Export) {
+                            spotlight(ui, SpotlightTarget::ProjectExport, key.rect);
+                        }
+                        if key.clicked() {
                             self.project_dialog(operation);
                             ui.close();
                         }
@@ -894,12 +910,14 @@ impl Studio {
                         }
                     }
                 });
+                if projects.inner.is_none() { spotlight(ui, SpotlightTarget::ProjectExport, projects.response.rect); }
                 if self.main_mode == crate::MainMode::Kweek {
                     if self.doc.is_some() {
                         ui.separator();
                         let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
                 let play = glyphs::button(ui, Mark::Play, if is_proof { "Luister" } else { "Stuk" }, self.running, 0.0);
-                        self.note_hover(&play, "Afspelen", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
+                        spotlight(ui, SpotlightTarget::Play, play.rect);
+                self.note_hover(&play, "Afspelen", "Luister naar het stuk terwijl je in Kweek werkt.", Some("Spatie"));
                         if play.clicked() {
                             self.play(!self.running);
                         }
@@ -919,6 +937,7 @@ impl Studio {
                             self.history(true);
                         }
                         let stillness = crate::stillness::moon_button(ui, true);
+                        spotlight(ui, SpotlightTarget::Luisterstilte, stillness.rect);
                         self.note_hover(&stillness, "Luisterstilte", "Luister naar je stuk en vang de laatste vier seconden geluid.", Some("Tab"));
                         if stillness.clicked() {
                             self.enter_stillness();
@@ -949,6 +968,7 @@ impl Studio {
                 ui.separator();
                 let is_proof = (self.pending_change.is_some() && self.hear_after) || self.audition.guide_card().is_some();
                 let play = glyphs::button(ui, Mark::Play, if is_proof { "Luister" } else { "Stuk" }, self.running, 0.0);
+                spotlight(ui, SpotlightTarget::Play, play.rect);
                 self.note_hover(&play, "Afspelen", "Luister vanaf de huidige positie naar alle hoorbare sporen.", Some("Spatie"));
                 if play.clicked() {
                     self.play(!self.running);
@@ -964,7 +984,9 @@ impl Studio {
                     self.panic_silence();
                 }
                 let recording = self.take.is_some() || self.audio_capture == Some(false);
-                if glyph_button(ui, Glyph::Record, recording, "Opnemen · R").clicked()
+                let record = glyph_button(ui, Glyph::Record, recording, "Opnemen · R");
+                spotlight(ui, SpotlightTarget::Voice, record.rect);
+                if record.clicked()
                 {
                     self.record(false);
                 }
@@ -1108,7 +1130,8 @@ impl Studio {
                             }
                             self.bewaar_spel(ui);
                             let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
-                            self.note_hover(&stillness, "Luisterstilte", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
+                            spotlight(ui, SpotlightTarget::Luisterstilte, stillness.rect);
+                        self.note_hover(&stillness, "Luisterstilte", "Luister met alleen de beweging van het geluid en raak de klank rechtstreeks aan.", Some("Tab"));
                             if stillness.clicked() {
                                 self.enter_stillness();
                             }
@@ -1358,7 +1381,7 @@ impl Studio {
                         Clip::Notes(_) => format!("Frase {}", index + 1),
                     })
                 });
-                let track_label = display_nl::track_words_nl(track.name());
+                let track_label = display_nl::human_label(track.name());
                 let heading = phrase.map_or_else(
                     || track_label.to_string(),
                     |phrase| format!("{track_label} · {phrase}"),
@@ -1383,7 +1406,13 @@ impl Studio {
                     ("Noten", Editor::Notes),
                     ("Paint", Editor::Paint),
                 ] {
-                    if tab(ui, text, self.editor == editor).clicked() {
+                    let key = tab(ui, text, self.editor == editor);
+                    match editor {
+                        Editor::Devices => spotlight(ui, SpotlightTarget::Rack, key.rect),
+                        Editor::Notes => spotlight(ui, SpotlightTarget::Noten, key.rect),
+                        _ => {}
+                    }
+                    if key.clicked() {
                         if self.editor == Editor::Notes
                             && editor != Editor::Notes
                             && let Some(pitch) = self.piano.pressed_key()
@@ -2219,16 +2248,7 @@ impl Studio {
     pub(crate) fn start_export(&mut self, ctx: &Context, settings: dialogs::ExportSettings) {
         let range =
             (settings.scope == dialogs::ExportScope::Range).then(|| self.loop_range.clone());
-        self.start_export_with_range_from(ctx, settings, range, true);
-    }
-
-    pub(crate) fn start_export_with_range(
-        &mut self,
-        ctx: &Context,
-        settings: dialogs::ExportSettings,
-        range: Option<std::ops::Range<f64>>,
-    ) {
-        self.start_export_with_range_from(ctx, settings, range, false);
+        self.start_export_with_range_from(ctx, settings, range, true, self.tutorial_entry());
     }
 
     pub(crate) fn start_export_with_range_from(
@@ -2237,6 +2257,7 @@ impl Studio {
         mut settings: dialogs::ExportSettings,
         range: Option<std::ops::Range<f64>>,
         from_dialog: bool,
+        lesson: Option<StepSnapshot>,
     ) {
         let Some(doc) = &self.doc else {
             return;
@@ -2253,11 +2274,15 @@ impl Studio {
         if self.master_job.is_some() || self.export_job.is_some() {
             if from_dialog {
                 self.pending_exports_after_master
-                    .retain(|(_, _, dlg)| !*dlg);
+                    .retain(|queued| !queued.from_dialog);
             }
             let waiting_master = self.master_job.is_some();
-            self.pending_exports_after_master
-                .push_back((settings, range, from_dialog));
+            self.pending_exports_after_master.push_back(QueuedExport {
+                settings,
+                range,
+                from_dialog,
+                lesson,
+            });
             self.notice(if waiting_master {
                 "Export start automatisch zodra je mix klaar is…"
             } else {
@@ -2585,7 +2610,7 @@ impl Studio {
                     ))
                 }
             })();
-            let _ = send.send(ExportReply::Done(result));
+            let _ = send.send(ExportReply::Done(result, lesson));
             ctx.request_repaint();
         });
     }
@@ -2599,7 +2624,7 @@ impl Studio {
                 }
                 dialogs::ExportDialogAction::Cancel => {
                     self.pending_exports_after_master
-                        .retain(|(_, _, dlg)| !*dlg);
+                        .retain(|queued| !queued.from_dialog);
                     if self.export_job.is_some() {
                         self.notice("The export finishes in the background");
                     }
@@ -2607,7 +2632,7 @@ impl Studio {
                 dialogs::ExportDialogAction::None => {
                     if ctx.input(|i| i.key_pressed(Key::Escape)) && state.progress.is_none() {
                         self.pending_exports_after_master
-                            .retain(|(_, _, dlg)| !*dlg);
+                            .retain(|queued| !queued.from_dialog);
                     } else {
                         self.export = Some(state);
                     }

@@ -34,6 +34,7 @@ mod stillness;
 mod test_ui;
 mod theme;
 mod timeline;
+mod tutorial;
 mod vibes;
 mod visuals;
 mod voice_mic;
@@ -46,6 +47,7 @@ use crate::{
     preferences::Preferences,
     project_io::{Command, Document, Event, LaunchMode},
     theme::*,
+    tutorial::{SpotlightTarget, StepGoal, StepSnapshot, spotlight},
 };
 use eframe::egui::{self, Context, Key, Modifiers, Panel, Ui, Vec2, ViewportBuilder, vec2};
 use nada_agent::PendingChange;
@@ -154,6 +156,7 @@ struct CaptureNotes {
     channel: String,
     start: f64,
     count: Option<CountIn>,
+    lesson: Option<StepSnapshot>,
     held: BTreeMap<(u8, u32), (f64, f64)>,
     notes: Vec<nada_core::TunedNote>,
     clip: Option<usize>,
@@ -177,12 +180,27 @@ struct StageJob {
 
 enum ExportReply {
     Progress(f32),
-    Done(Result<String, String>),
+    Done(Result<String, String>, Option<StepSnapshot>),
+}
+
+struct QueuedExport {
+    settings: dialogs::ExportSettings,
+    range: Option<Range<f64>>,
+    from_dialog: bool,
+    lesson: Option<StepSnapshot>,
 }
 
 type MixResult = (Option<String>, String, Option<[f64; 4]>);
 
+#[derive(Clone, Copy)]
+struct StudioActionOrigin {
+    panic_generation: u64,
+    lesson: Option<StepSnapshot>,
+    agent: bool,
+}
+
 struct MasterJob {
+    origin: StudioActionOrigin,
     rx: Receiver<Result<MixResult, String>>,
     dir: PathBuf,
     from_pending: bool,
@@ -190,7 +208,6 @@ struct MasterJob {
     source_project: Project,
     title: &'static str,
     beat: f64,
-    panic_generation: u64,
 }
 
 enum MixAnalysis {
@@ -218,7 +235,7 @@ struct PostLoadActions {
     actions: Vec<nada_agent::StudioAction>,
     alt_fx: Option<String>,
     expect_reset: bool,
-    panic_generation: u64,
+    origin: StudioActionOrigin,
 }
 
 fn next_barrier_tag() -> u64 {
@@ -235,6 +252,7 @@ enum MainMode {
 }
 
 struct Studio {
+    tutorial: tutorial::Tutorial,
     doc: Option<Arc<Document>>,
     moments: MomentBank,
     file: Sender<Command>,
@@ -309,8 +327,7 @@ struct Studio {
     settings: bool,
     export: Option<dialogs::ExportDialogState>,
     export_job: Option<Receiver<ExportReply>>,
-    pending_exports_after_master:
-        VecDeque<(dialogs::ExportSettings, Option<std::ops::Range<f64>>, bool)>,
+    pending_exports_after_master: VecDeque<QueuedExport>,
     master_job: Option<MasterJob>,
     compass_job: Option<CompassJob>,
     pulse: bool,
@@ -331,11 +348,11 @@ struct Studio {
     sound_lab: sound_lab::SoundLab,
     studio_sound_lab: bool,
     pending_post_load_actions: Option<PostLoadActions>,
-    pending_record: Option<String>,
+    pending_record: Option<(String, Option<StepSnapshot>)>,
     songkits_open: bool,
     songkits: songkits_ui::SongKitsState,
     stillness: bool,
-    remainder: Option<(u64, bool)>,
+    remainder: Option<(u64, bool, Option<StepSnapshot>)>,
     threshold: stillness::Threshold,
     stillness_state: stillness::StillnessState,
     shortcuts_open: bool,
@@ -348,6 +365,7 @@ struct Studio {
     panic_generation: u64,
     keep_conflict: Option<String>,
     capture_started: Option<Instant>,
+    capture_lesson: Option<StepSnapshot>,
     /// An edit made while the previous one is still saving; saved as soon as that one lands.
     queued: bool,
     saved: Option<Arc<Document>>,
@@ -383,6 +401,7 @@ impl Studio {
         playback: Receiver<AudioEvent>,
     ) -> Self {
         Self {
+            tutorial: Default::default(),
             doc: None,
             moments: MomentBank::default(),
             file,
@@ -495,6 +514,7 @@ impl Studio {
             panic_generation: 0,
             keep_conflict: None,
             capture_started: None,
+            capture_lesson: None,
             queued: false,
             saved: None,
             selection_before_rename: None,
@@ -646,7 +666,7 @@ impl Studio {
                         "Kruisklank staat klaar · luister met Spatie en schuif over het klankveld om de klank te vormen",
                     );
                 }
-                LaunchMode::Showcase => {
+                LaunchMode::Showcase | LaunchMode::Journey(_) => {
                     self.main_mode = MainMode::Studio;
                     self.pulse = false;
                     self.snap = false;
@@ -750,13 +770,16 @@ impl Studio {
         }
         self.audio(AudioCommand::OrganismProject(Some(doc.clone())));
         self.send_selected_track();
+        if reset {
+            self.tutorial_loaded(&doc, mode);
+        }
         if reset && mode == LaunchMode::StoryGuide {
             self.open_agent_nada();
         }
         if !self.pending
-            && let Some(rec) = self.pending_record.take()
+            && let Some((rec, lesson)) = self.pending_record.take()
         {
-            self.start_record_mode(&rec);
+            self.start_record_mode(&rec, lesson);
         }
     }
 
@@ -772,18 +795,21 @@ impl Studio {
                 }
                 Event::Loaded(..) => {}
                 Event::RemainderFailed(tag, error) => {
-                    if self.remainder.is_some_and(|(pending, _)| pending == tag) {
+                    if self.remainder.is_some_and(|(pending, ..)| pending == tag) {
                         self.cancel_remainder();
                         self.error(error);
                     }
                 }
                 Event::Remainder { tag, kept, name } => {
-                    if let Some((_, in_temple)) =
-                        self.remainder.filter(|(pending, _)| *pending == tag)
+                    if let Some((_, in_temple, lesson)) =
+                        self.remainder.filter(|(pending, ..)| *pending == tag)
                     {
                         self.remainder = None;
                         if in_temple {
                             self.stillness_state.capture_result(kept);
+                            if kept {
+                                self.tutorial_confirm_from(lesson, StepGoal::Shesha);
+                            }
                         }
                         if !kept {
                             self.notice("De laatste 4 seconden waren stil.");
@@ -820,7 +846,7 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.autoplay_change(post.panic_generation);
+                                            self.autoplay_change(post.origin.panic_generation);
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -840,7 +866,7 @@ impl Studio {
                                     &post.actions,
                                     post.alt_fx.as_deref(),
                                     restored_draft,
-                                    post.panic_generation,
+                                    post.origin,
                                 );
                             }
                         }
@@ -876,7 +902,7 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.autoplay_change(post.panic_generation);
+                                            self.autoplay_change(post.origin.panic_generation);
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -890,7 +916,7 @@ impl Studio {
                             } else if self.pending_change.is_some() {
                                 // `Command::Barrier` restored the committed engine on error;
                                 // re-sync the audio engine to match the retained preview's Before/After state!
-                                if post.panic_generation == self.panic_generation {
+                                if post.origin.panic_generation == self.panic_generation {
                                     self.hear_change(self.hear_after);
                                 }
                             }
@@ -902,7 +928,7 @@ impl Studio {
                                     &post.actions,
                                     post.alt_fx.as_deref(),
                                     restored_draft,
-                                    post.panic_generation,
+                                    post.origin,
                                 );
                             }
                         }
@@ -997,6 +1023,7 @@ impl Studio {
                         panic_generation == self.panic_generation,
                     ) {
                         Ok(()) => {
+                            self.tutorial_confirm_from(self.capture_lesson, StepGoal::Voice);
                             self.guide.voice_sound = Some(name);
                             self.notice("Je stemopname staat klaar in PROEF.");
                         }
@@ -1116,6 +1143,7 @@ impl Studio {
                         self.voice_captured(take, ctx);
                     } else {
                         self.audio_capture = None;
+                        self.tutorial_confirm_from(self.capture_lesson, StepGoal::Voice);
                         let command = Command::Record(take);
                         if self.project_replacement.is_some() {
                             let tag = next_barrier_tag();
@@ -1127,7 +1155,7 @@ impl Studio {
                     }
                 }
                 AudioEvent::Remainder(tag, frames) => {
-                    if self.remainder.is_some_and(|(pending, _)| pending == tag)
+                    if self.remainder.is_some_and(|(pending, ..)| pending == tag)
                         && let Some(base) = self.doc.clone()
                         && self
                             .file
@@ -1156,8 +1184,8 @@ impl Studio {
             let from_pending = job.from_pending;
             let source_text = job.source_text.clone();
             let source_project = job.source_project.clone();
-            let (title, beat) = (job.title, job.beat);
-            let autoplay = job.panic_generation == self.panic_generation;
+            let (title, beat, origin) = (job.title, job.beat, job.origin);
+            let autoplay = origin.panic_generation == self.panic_generation;
             self.master_job = None;
             match result {
                 Ok((None, summary, _)) => {
@@ -1204,7 +1232,10 @@ impl Studio {
                                 wrote_full_project: false,
                             };
                             self.pending_change = Some(Box::new(change));
-                            self.announce_proef_at(title, summary, beat, autoplay);
+                            self.announce_proef_at(title, summary, beat, autoplay, origin.lesson);
+                            if origin.agent {
+                                self.confirm_fresh_agent_proof(origin.lesson, Some(&source_text));
+                            }
                             if let Some(summary) =
                                 self.guide.proef.as_mut().and_then(|p| p.summary.as_mut())
                             {
@@ -1231,12 +1262,16 @@ impl Studio {
 
     fn drain_queued_exports(&mut self, ctx: &Context) {
         while self.master_job.is_none() && self.export_job.is_none() {
-            let Some((settings, range, from_dialog)) =
-                self.pending_exports_after_master.pop_front()
-            else {
+            let Some(request) = self.pending_exports_after_master.pop_front() else {
                 break;
             };
-            self.start_export_with_range_from(ctx, settings, range, from_dialog);
+            self.start_export_with_range_from(
+                ctx,
+                request.settings,
+                request.range,
+                request.from_dialog,
+                request.lesson,
+            );
         }
     }
 
@@ -1246,7 +1281,12 @@ impl Studio {
         doc: &Arc<Document>,
         style: nada_core::master::MasterStyle,
     ) -> bool {
-        self.run_mix_analysis(ctx, doc, MixAnalysis::Master(style), self.panic_generation)
+        self.run_mix_analysis(
+            ctx,
+            doc,
+            MixAnalysis::Master(style),
+            self.studio_action_origin(),
+        )
     }
 
     fn run_mix_analysis(
@@ -1254,7 +1294,7 @@ impl Studio {
         ctx: &Context,
         doc: &Arc<Document>,
         analysis: MixAnalysis,
-        panic_generation: u64,
+        origin: StudioActionOrigin,
     ) -> bool {
         if self.master_job.is_some() {
             self.notice("Je mix wordt al beluisterd.");
@@ -1290,7 +1330,7 @@ impl Studio {
         {
             if matches!(analysis, MixAnalysis::Master(_) | MixAnalysis::Finish(..))
                 && !self.hear_after
-                && panic_generation == self.panic_generation
+                && origin.panic_generation == self.panic_generation
             {
                 self.notice(format!(
                     "Kies Voorstel in PROEF om {title} op je voorstel te gebruiken."
@@ -1311,6 +1351,7 @@ impl Studio {
         let repaint = ctx.clone();
         let (send, recv) = std::sync::mpsc::channel();
         self.master_job = Some(MasterJob {
+            origin,
             rx: recv,
             dir: dir.clone(),
             from_pending,
@@ -1318,7 +1359,6 @@ impl Studio {
             source_project: source_project.clone(),
             title,
             beat,
-            panic_generation,
         });
         self.notice(progress);
         std::thread::spawn(move || {
@@ -1378,8 +1418,9 @@ impl Studio {
         &mut self,
         ctx: &Context,
         mut outcome: nada_agent::Outcome,
-        panic_generation: u64,
+        origin: StudioActionOrigin,
     ) {
+        let panic_generation = origin.panic_generation;
         let autoplay = panic_generation == self.panic_generation;
         // Plan-only turns can land directly. If a plan travels with audible edits,
         // keep the whole candidate together in the existing A/B preview.
@@ -1500,7 +1541,7 @@ impl Studio {
                 &actions,
                 None,
                 turn_created_pending,
-                panic_generation,
+                origin,
             );
         }
     }
@@ -1521,6 +1562,14 @@ impl Studio {
         };
         let beats = |b: f64| (b * 1000.).round() / 1000.;
         nada_agent::StudioContext {
+            journey: self.tutorial_context().map(|(id, step, question)| {
+                nada_agent::JourneyContext {
+                    id,
+                    step: step + 1,
+                    instruction_nl: self.tutorial_instruction().unwrap_or(question).into(),
+                    open_question_nl: question.into(),
+                }
+            }),
             unsaved_sketch: false,
             selected_device,
             selected_track: self.track.as_ref().map(|t| t.name().to_owned()),
@@ -1574,6 +1623,14 @@ impl Studio {
         }
     }
 
+    fn studio_action_origin(&self) -> StudioActionOrigin {
+        StudioActionOrigin {
+            panic_generation: self.panic_generation,
+            lesson: self.tutorial_entry(),
+            agent: false,
+        }
+    }
+
     /// Execute live DAW interface, transport, mode, workflow, mastering, and export actions
     /// requested by the assistant via `control_studio`.
     fn apply_studio_actions_inner(
@@ -1587,7 +1644,7 @@ impl Studio {
             actions,
             offline_alt_fx,
             false,
-            self.panic_generation,
+            self.studio_action_origin(),
         );
     }
 
@@ -1597,8 +1654,9 @@ impl Studio {
         actions: &[nada_agent::StudioAction],
         offline_alt_fx: Option<&str>,
         turn_created_pending: bool,
-        panic_generation: u64,
+        origin: StudioActionOrigin,
     ) {
+        let panic_generation = origin.panic_generation;
         let autoplay = panic_generation == self.panic_generation;
         // When `new_project`, `undo`, or `redo` appears in the turn, run that worker command FIRST
         // behind an exact `Command::Barrier(tag, ...)` and defer any remaining actions/mutations/drafts
@@ -1660,7 +1718,7 @@ impl Studio {
                     actions: stripped,
                     alt_fx: offline_alt_fx.map(str::to_owned),
                     expect_reset: kind == "new",
-                    panic_generation,
+                    origin,
                 });
             } else {
                 self.pending_post_load_actions = None;
@@ -1820,7 +1878,7 @@ impl Studio {
             }
             if let Some(still) = action.stillness {
                 if still {
-                    self.enter_stillness();
+                    self.enter_stillness_from(origin.lesson);
                 } else {
                     self.stillness = false;
                     ctx.set_cursor_icon(egui::CursorIcon::Default);
@@ -1881,7 +1939,7 @@ impl Studio {
                 deferred_post_ops.push(DeferredPostOp::Record(rec.clone()));
             }
             if action.capture_remainder == Some(true) {
-                self.capture_remainder();
+                self.capture_remainder_from(origin.lesson);
             }
             if let Some(auto) = &action.show_automation {
                 deferred_post_ops.push(DeferredPostOp::ShowAutomation(
@@ -2227,7 +2285,7 @@ impl Studio {
                 if let Some(raw) = finish {
                     let style = nada_core::master::MasterStyle::parse(raw)?;
                     let analysis = MixAnalysis::Finish(style, Box::new(project));
-                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
+                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, origin);
                     return Ok((None, None, None));
                 }
                 if mix_breath {
@@ -2253,7 +2311,7 @@ impl Studio {
                         title,
                         beat: orbit_beat.unwrap_or(beat),
                     };
-                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
+                    master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, origin);
                     return Ok((None, None, None));
                 }
                 let summary = (!summaries.is_empty()).then(|| summaries.join(" "));
@@ -2291,6 +2349,10 @@ impl Studio {
                                 summary,
                                 orbit_beat.unwrap_or(beat),
                                 autoplay,
+                                origin.lesson.filter(|_| {
+                                    room_band.and_then(RoomFeel::from_slug)
+                                        == Some(RoomFeel::Aranyageya)
+                                }),
                             );
                         } else {
                             let name = if shape.is_some() {
@@ -2309,6 +2371,12 @@ impl Studio {
                                 summary,
                                 orbit_beat.unwrap_or(0.),
                                 autoplay,
+                                origin.lesson.filter(|_| {
+                                    shape.is_none_or(|value| {
+                                        nada_core::arranger::VormBoog::from_slug(value)
+                                            == Some(nada_core::arranger::VormBoog::SamavedaKoor)
+                                    })
+                                }),
                             );
                         }
                     } else {
@@ -2475,19 +2543,19 @@ impl Studio {
                     self.seek(beat);
                 }
                 DeferredPostOp::Transport(tr) => match tr.as_str() {
-                    "play" if autoplay => self.play(true),
+                    "play" if autoplay => self.play_from(true, origin.lesson),
                     "stop" => self.play(false),
-                    "toggle" if autoplay => self.play(!self.running),
+                    "toggle" if autoplay => self.play_from(!self.running, origin.lesson),
                     _ => {}
                 },
                 DeferredPostOp::Record(rec) => {
                     if rec == "stop" {
                         self.pending_record = None;
-                        self.start_record_mode("stop");
+                        self.start_record_mode("stop", origin.lesson);
                     } else if self.pending || self.queued {
-                        self.pending_record = Some(rec);
+                        self.pending_record = Some((rec, origin.lesson));
                     } else {
-                        self.start_record_mode(&rec);
+                        self.start_record_mode(&rec, origin.lesson);
                     }
                 }
             }
@@ -2505,8 +2573,7 @@ impl Studio {
             && let Some(style) = deferred_master
             && let Some(doc) = self.doc.clone()
         {
-            master_blocked =
-                !self.run_mix_analysis(ctx, &doc, MixAnalysis::Master(style), panic_generation);
+            master_blocked = !self.run_mix_analysis(ctx, &doc, MixAnalysis::Master(style), origin);
         }
 
         if !master_blocked
@@ -2550,7 +2617,7 @@ impl Studio {
                         nada_core::export::unique_export_path(&doc.dir, default_name)
                     });
                 let explicit_range = use_loop.then(|| self.loop_range.clone());
-                self.start_export_with_range(
+                self.start_export_with_range_from(
                     ctx,
                     dialogs::ExportSettings {
                         scope,
@@ -2562,6 +2629,8 @@ impl Studio {
                         unnamed_default,
                     },
                     explicit_range,
+                    false,
+                    origin.lesson,
                 );
             }
         }
@@ -2649,7 +2718,7 @@ impl Studio {
         ctx: &Context,
         prompt: &str,
         error: &str,
-        panic_generation: u64,
+        origin: StudioActionOrigin,
     ) -> Option<String> {
         let err_low = error.to_ascii_lowercase();
         // Never mask real rate-limit, quota, billing, or 5xx API errors behind offline keywords!
@@ -2761,7 +2830,7 @@ impl Studio {
                 std::slice::from_ref(&action),
                 None,
                 false,
-                panic_generation,
+                origin,
             );
             return Some(
                 "Je bent nu in Studio met je hele arrangement intact.\n\
@@ -2798,7 +2867,7 @@ impl Studio {
                 std::slice::from_ref(&off_action),
                 None,
                 false,
-                panic_generation,
+                origin,
             );
             return Some("DAW-instelling direct bijgewerkt.".into());
         }
@@ -3115,7 +3184,7 @@ impl Studio {
             std::slice::from_ref(&action),
             offline_alt_fx,
             false,
-            panic_generation,
+            origin,
         );
 
         // Build concrete project-aware Dutch tips right from the live arrangement!
@@ -3191,6 +3260,7 @@ impl Studio {
         summary: String,
         beat: f64,
         autoplay: bool,
+        lesson: Option<StepSnapshot>,
     ) {
         let previous = self.guide.proef.as_ref().filter(|proof| {
             self.pending_change
@@ -3208,6 +3278,17 @@ impl Studio {
         );
         if autoplay {
             self.hear_change(true);
+        }
+        if let Some(action) = match name {
+            "Klankbalans" => Some(StepGoal::Klankbalans),
+            "Kamerband" => Some(StepGoal::Kamerband),
+            "Vormgever" => Some(StepGoal::Vormgever),
+            "Tijdskristal" => Some(StepGoal::Tijdskristal),
+            "Stemvormen" => Some(StepGoal::Ornament),
+            "AI Master" | "Je eindmix" => Some(StepGoal::Finish),
+            _ => None,
+        } {
+            self.tutorial_confirm_from(lesson, action);
         }
         self.notice(format!("{name} staat klaar in PROEF."));
     }
@@ -3529,7 +3610,7 @@ impl Studio {
         }
     }
 
-    fn start_record_mode(&mut self, rec: &str) {
+    fn start_record_mode(&mut self, rec: &str, lesson: Option<StepSnapshot>) {
         match rec {
             "stop" => {
                 self.finish_voice_mic();
@@ -3543,17 +3624,17 @@ impl Studio {
             "notes" => {
                 self.capture_mode = CaptureMode::Notes;
                 if self.audio_capture.is_none() && self.take.is_none() {
-                    self.record(false);
+                    self.record_from(false, lesson);
                 }
             }
             "audio" => {
                 self.capture_mode = CaptureMode::Audio;
                 if self.audio_capture.is_none() && self.take.is_none() {
-                    self.record(false);
+                    self.record_from(false, lesson);
                 }
             }
             "sketch" if self.audio_capture.is_none() && self.take.is_none() => {
-                self.record(true);
+                self.record_from(true, lesson);
             }
             _ => {}
         }
@@ -3692,11 +3773,12 @@ impl Studio {
                         state.progress = Some(p);
                     }
                 }
-                ExportReply::Done(result) => {
+                ExportReply::Done(result, lesson) => {
                     self.export_job = None;
                     match result {
                         Ok(text) => {
                             self.export = None;
+                            self.tutorial_confirm_from(lesson, StepGoal::Finish);
                             self.notice(text);
                         }
                         Err(error) => {
@@ -3848,6 +3930,7 @@ impl Studio {
                     self.guide.detour = None;
                 }
                 self.edit(&doc, project);
+                self.tutorial_action(StepGoal::Moment);
                 self.notice(format!("Moment {} geladen", slot.label()));
             }
             Err(error) => self.error(error),
@@ -3890,6 +3973,7 @@ impl Studio {
             return;
         }
         self.start_requested = false;
+        self.tutorial_reset();
         self.panic_silence();
         self.reset_guide_modules();
         self.close_sound_lab();
@@ -3926,6 +4010,12 @@ impl Studio {
         if project == base.project {
             self.send(Command::Restore);
         } else {
+            if self.tutorial_active()
+                && self.view == View::Field
+                && project.links.len() > base.project.links.len()
+            {
+                self.tutorial_action(StepGoal::KlankveldLink);
+            }
             // The next edit starts from what the interface already shows.
             self.doc = Some(Arc::new(base.with_project(project.clone())));
             self.refresh_grondtoon();
@@ -3943,9 +4033,13 @@ impl Studio {
         let active = reine_klank(&doc.project);
         let help = "Stem de tonen op de grondtoon, zodat samenklanken rustiger klinken.";
         let response = gold_switch(ui, "Reine klank", active);
+        spotlight(ui, SpotlightTarget::ReineKlank, response.rect);
         self.note_hover(&response, "Reine klank", help, None);
         if response.on_hover_text(help).clicked() {
             let mut project = doc.project.clone();
+            if !active {
+                self.tutorial_action(StepGoal::ReineKlank);
+            }
             project.tuning = (!active).then(|| TuningSystem::Shruti22.slug().into());
             self.edit(doc, project);
         }
@@ -4003,7 +4097,12 @@ impl Studio {
         ));
     }
     fn play(&mut self, on: bool) {
+        self.play_from(on, self.tutorial_entry());
+    }
+
+    fn play_from(&mut self, on: bool, lesson: Option<StepSnapshot>) {
         if on {
+            self.tutorial_confirm_from(lesson, StepGoal::Play);
             self.stop_all_auditions();
         } else if self.audition.guide_card().is_some()
             || matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_)))
@@ -4122,6 +4221,10 @@ impl Studio {
     }
 
     fn record(&mut self, sketch: bool) {
+        self.record_from(sketch, self.tutorial_entry());
+    }
+
+    fn record_from(&mut self, sketch: bool, lesson: Option<StepSnapshot>) {
         if self.obsidian.creating || self.start_requested {
             return;
         }
@@ -4161,6 +4264,7 @@ impl Studio {
             if !sketch && self.running {
                 self.play(false);
             }
+            self.capture_lesson = lesson;
             self.audio(AudioCommand::Capture(
                 Some(doc),
                 if sketch { None } else { name },
@@ -4194,13 +4298,14 @@ impl Studio {
             self.select(Channel::Track(name.clone()), clip);
             self.locate(start);
             if count.is_none() {
-                self.play(true);
+                self.play_from(true, lesson);
                 self.notice("Noten opnemen…");
             }
             self.take = Some(CaptureNotes {
                 channel: name,
                 start,
                 count,
+                lesson,
                 held: BTreeMap::new(),
                 notes: Vec::new(),
                 clip,
@@ -4440,7 +4545,10 @@ impl Studio {
     }
 
     fn advance_count(&mut self, ctx: &Context) {
-        let Some(count) = self.take.as_mut().and_then(|take| take.count.as_mut()) else {
+        let Some(take) = self.take.as_mut() else {
+            return;
+        };
+        let Some(count) = take.count.as_mut() else {
             return;
         };
         let now = Instant::now();
@@ -4455,8 +4563,9 @@ impl Studio {
             self.audition_oneshot(AuditionOwner::CountIn, click);
             self.notice(format!("Aftellen · {remaining}"));
         } else {
-            self.take.as_mut().unwrap().count = None;
-            self.play(true);
+            let lesson = take.lesson;
+            take.count = None;
+            self.play_from(true, lesson);
             self.notice("Noten opnemen…");
         }
     }
@@ -4467,6 +4576,7 @@ impl Studio {
 
     fn workspace_keys(&self, ctx: &Context) -> bool {
         !self.shortcuts_open
+            && !self.tutorial_selector_open()
             && !self.text_owned_keys
             && !ctx.text_edit_focused()
             && !ctx.any_popup_open()
@@ -4705,11 +4815,12 @@ impl Studio {
                     self.snap = !self.snap;
                 }
                 if pressed(Key::M) {
-                    self.view = match self.view {
+                    let view = match self.view {
                         View::Arrangement => View::Field,
                         View::Field => View::Mixer,
                         View::Mixer => View::Arrangement,
                     };
+                    self.set_studio_view(view);
                 }
                 // Ableton Live: Shift+Tab flips between Device rack and Piano roll.
                 if combo(Modifiers::SHIFT, Key::Tab) {
@@ -4983,16 +5094,22 @@ fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.crossing_threshold()
+        tutorial::register_targets(&ctx, self.tutorial_active());
+        if !self.tutorial_selector_open()
+            && self.crossing_threshold()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.escape_stillness(&ctx);
-        } else {
+        } else if !self.tutorial_selector_open() {
             self.voice_mic_escape(&ctx);
             self.atlas_shortcuts(&ctx);
         }
         self.studio_ui(ui);
         self.shortcuts_overlay(&ctx);
+        if !self.tutorial_selector_open() && !self.shortcuts_open {
+            self.tutorial_paint_spotlight(&ctx);
+        }
+        self.tutorial_selector(&ctx);
     }
 }
 
@@ -5006,7 +5123,7 @@ impl Studio {
         self.finish_return_to_start(&ctx);
         self.finish_project_replacement();
         self.paint_tick(&ctx);
-        if !self.shortcuts_open {
+        if !self.shortcuts_open && !self.tutorial_selector_open() {
             self.agent_shortcut(&ctx);
         }
         self.settle_light(&ctx);
@@ -5087,8 +5204,15 @@ impl Studio {
             }
         }
         self.agent_drawer(ui);
+        if !self.stillness && self.tutorial_active() {
+            Panel::top("tutorial_coach")
+                .exact_size(tutorial::COACH_HEIGHT)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| self.tutorial_coach(ui));
+        }
         let mut workspace = ui.available_rect_before_wrap();
         if let Some(bottom_bar_top) = self.stillness_frame(ui) {
+            self.tutorial_stillness_cue(&ctx);
             self.visuals_listen(false);
             self.show_info_view(&ctx, workspace, bottom_bar_top);
             self.dialogs(&ctx);

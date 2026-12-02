@@ -23,6 +23,7 @@ Nada Shesha · Sounds from another universe
 
 nada                       (open the studio)
 nada new <dir>
+nada journey <dir> <1..7> [--finished]
 nada check <dir>
 nada plan <dir|project.toml>
 nada validate-action <action.json>
@@ -513,11 +514,11 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
             }
         }
-        "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
-        | "orbit" | "space" | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp"
-        | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound"
-        | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" | "feel" | "motif"
-        | "chant" => {}
+        "new" | "journey" | "check" | "render" | "play" | "measure" | "compass" | "balance"
+        | "room" | "orbit" | "space" | "arrange" | "finish" | "master" | "distill" | "cadence"
+        | "warp" | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask"
+        | "sound" | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" | "feel"
+        | "motif" | "chant" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -546,6 +547,30 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         }
     }
     match command {
+        "journey" => {
+            use nada_core::journey::{JourneyEdition, JourneyId, build_journey};
+            let id = args
+                .next()
+                .and_then(|n| n.to_str()?.parse().ok())
+                .and_then(JourneyId::from_number)
+                .ok_or("journey requires a number from 1 through 7")?;
+            let edition = match args.next() {
+                None => JourneyEdition::Starter,
+                Some(flag) if flag == "--finished" && args.next().is_none() => {
+                    JourneyEdition::Finished
+                }
+                _ => return Err("journey accepts <1..7> followed by optional --finished".into()),
+            };
+            let project = build_journey(id, edition)?;
+            nada_core::new_project_from_text(&dir, &project.to_text()?)?;
+            println!(
+                "Reis {} · {} · {}",
+                id.number(),
+                id.name_nl(),
+                dir.display()
+            );
+            return Ok(());
+        }
         "render" => return render(&dir, RenderOptions::parse(args)?),
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
@@ -1600,6 +1625,26 @@ mod tests {
         run([OsString::from(command), dir.0.as_os_str().to_owned()]
             .into_iter()
             .chain(options.iter().map(OsString::from)))
+    }
+
+    #[test]
+    fn journey_creates_the_requested_edition_and_preserves_existing_work() {
+        use nada_core::journey::{JourneyEdition, JourneyId, build_journey};
+        let dir = TestDir::new("journey");
+        for bad in [
+            &["0"][..],
+            &["8"],
+            &["5", "--unknown"],
+            &["5", "--finished", "extra"],
+        ] {
+            assert!(run_in_project(&dir, "journey", bad).is_err());
+            assert!(!dir.0.join(PROJECT_FILE).exists());
+        }
+        run_in_project(&dir, "journey", &["5", "--finished"]).unwrap();
+        let finished = build_journey(JourneyId::Stem, JourneyEdition::Finished).unwrap();
+        assert_eq!(nada_core::load(&dir.0).unwrap(), finished);
+        assert!(run_in_project(&dir, "journey", &["2"]).is_err());
+        assert_eq!(nada_core::load(&dir.0).unwrap(), finished);
     }
 
     #[test]

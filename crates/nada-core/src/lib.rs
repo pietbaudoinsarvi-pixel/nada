@@ -10,6 +10,7 @@ pub mod export;
 pub mod field_warp;
 mod history;
 pub mod human_feel;
+pub mod journey;
 pub mod library;
 pub mod listening_compass;
 pub mod live;

@@ -7,6 +7,7 @@ use nada_agent::{
 use std::{fs, io, path::Path, sync::mpsc::TryRecvError};
 
 const INPUT_ID: &str = "agent_nada_input";
+const STEM_PROOF_PROMPT: &str = "Geef de zanglijn meer ademruimte door de laatste noot van de bamboefluit iets in te korten. Zet de wijziging klaar in PROEF.";
 
 #[path = "agent_masters.rs"]
 mod masters;
@@ -89,6 +90,7 @@ enum AgentPhase {
 }
 
 struct AgentJob {
+    lesson: Option<StepSnapshot>,
     rx: Receiver<cloud::Reply>,
     cancel: Arc<AtomicBool>,
     started_at: Instant,
@@ -456,6 +458,178 @@ impl Studio {
         }
     }
 
+    pub(super) fn tutorial_example_voice(&mut self) {
+        let Some(doc) = self.doc.clone() else { return };
+        let Some((id, _, _)) = self.tutorial_context() else {
+            return;
+        };
+        if id != nada_core::journey::JourneyId::Stem || self.is_recording_any() {
+            return;
+        }
+        let mut project = doc.project.clone();
+        let name = "bamboefluit".to_string();
+        let Some(voice) = project.tracks.values().find_map(|track| {
+            track
+                .instrument
+                .as_ref()
+                .filter(|d| d.kind == "chimera")
+                .cloned()
+        }) else {
+            self.notice("Kies een opname of probeer de zangreis opnieuw.");
+            return;
+        };
+        let Some(lead) = project.tracks.get_mut(&name) else {
+            return;
+        };
+        lead.instrument = Some(voice);
+        if project != doc.project {
+            self.edit(&doc, project);
+        }
+        self.select(Channel::Track(name), Some(0));
+        self.editor = Editor::Notes;
+        self.seek(0.);
+        self.play(true);
+        self.tutorial_action(StepGoal::Voice);
+    }
+
+    pub(super) fn tutorial_ask(&mut self, ctx: &Context, ask_for_proof: bool) {
+        let Some((id, _, question)) = self.tutorial_context() else {
+            return;
+        };
+        let prompt = if ask_for_proof {
+            STEM_PROOF_PROMPT
+        } else {
+            question
+        };
+        self.open_agent_nada();
+        self.sync_agent_provider();
+        if self.agent_nada.busy() {
+            return;
+        }
+        if self.agent_configured() {
+            self.ask_agent_nada(ctx, prompt.into());
+            return;
+        }
+        let entry = self.tutorial_entry();
+        let can_stage = ask_for_proof && self.pending_change.is_none();
+        let answer = self.journey_listening_proof(id, ask_for_proof);
+        if can_stage {
+            self.confirm_fresh_agent_proof(entry, None);
+        }
+        self.agent_nada
+            .conversation
+            .record_local_reply(prompt, &answer);
+        self.agent_nada.messages.push(AgentTurn {
+            prompt: prompt.into(),
+            answer,
+            ..Default::default()
+        });
+        if let Some(dir) = self.doc.as_ref().map(|doc| doc.dir.clone()) {
+            self.save_agent_chat(&dir);
+        }
+    }
+
+    fn journey_listening_proof(
+        &mut self,
+        id: nada_core::journey::JourneyId,
+        ask_for_proof: bool,
+    ) -> String {
+        use nada_core::{
+            journey::JourneyId::*,
+            project::{SpacePreset, parse_tuned_notes},
+        };
+        if self.pending_change.is_some() {
+            if ask_for_proof {
+                return "Bewaar het huidige voorstel of gooi het weg. Dan kan ik een nieuwe proef voor de slottoon maken.".into();
+            }
+            self.hear_change(true);
+            return "Je huidige voorstel speelt. Wissel in PROEF even naar het origineel. Welke klank zou je bij de tweede luisterbeurt willen houden?".into();
+        }
+        let Some(doc) = self.doc.clone() else {
+            return "Open je reis om samen te luisteren.".into();
+        };
+        let mut project = doc.project.clone();
+        let track = match id {
+            Aarde => "warme_bas",
+            Vuur => "kala",
+            Lucht => "koor",
+            Licht => "glasdraad",
+            Water | Stem | Stilte => "bamboefluit",
+        };
+        let Some(part) = project.tracks.get_mut(track) else {
+            return "Kies een lijn die je wilt horen.".into();
+        };
+        let mut beat = 0.;
+        let answer = match id {
+            Aarde => {
+                part.gain_db = (part.gain_db - 4.).max(-72.);
+                "Ik zet de bas iets zachter. Hoor je nu een tweede, kleinere hartslag onder de eerste?"
+            }
+            Lucht => {
+                part.space = Some(SpacePreset::BehindShoulder.space());
+                "Het koor klinkt achter je schouder. Waar hoor je de fluit als je je ogen sluit?"
+            }
+            Licht => {
+                part.mute = !part.mute;
+                "Vergelijk de snaar met en zonder de glasdraad. Welke boventoon hoor je langer?"
+            }
+            Water | Vuur | Stem | Stilte => {
+                let Some(Clip::Notes(line)) = part.clips.first_mut() else {
+                    return "Kies een frase met noten voor deze vergelijking.".into();
+                };
+                let Ok(mut notes) = parse_tuned_notes(&line.notes) else {
+                    return "Deze frase heeft geen leesbare noten.".into();
+                };
+                let Some(last) = notes.last_mut() else {
+                    return "Kies een frase met een hoorbare slottoon.".into();
+                };
+                let answer = match id {
+                    Vuur => {
+                        notes.remove(1.min(notes.len() - 1));
+                        "Eén slag valt weg. Trekt de volgende aanslag je nu eerder naar de eerste tel?"
+                    }
+                    Water => {
+                        last.length_beats *= 0.6;
+                        "De fluit laat haar laatste toon eerder los. Hoor je in die ruimte de snaar doorzingen?"
+                    }
+                    Stem if ask_for_proof => {
+                        last.length_beats *= 0.7;
+                        "De slottoon stopt iets eerder. Hoor je hoeveel ademruimte er overblijft?"
+                    }
+                    Stem => {
+                        last.velocity *= 0.7;
+                        "De slotlettergreep landt zachter. Hoeveel van de aanzet wil je in je eigen stem behouden?"
+                    }
+                    _ => {
+                        last.length_beats *= 0.5;
+                        "De laatste adem eindigt eerder. Luister hoe lang de ruimte daarna nog klinkt."
+                    }
+                };
+                beat = line.start_beats
+                    + if id == Vuur {
+                        0.
+                    } else {
+                        notes.last().map_or(0., |n| (n.start_beats - 2.).max(0.))
+                    };
+                line.notes = notes
+                    .iter()
+                    .map(|n| n.to_line())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                answer
+            }
+        };
+        let proof = guide::ProefSummary {
+            title: "Luistervraag",
+            text: answer.into(),
+            band_deltas: None,
+        };
+        match self.stage_project_proef(&doc, project, beat, None, Some(proof)) {
+            Ok(()) => answer.into(),
+            Err(problem) => problem,
+        }
+    }
+
     pub(super) fn ask_agent_nada(&mut self, ctx: &Context, prompt: String) -> bool {
         let prompt = prompt.trim();
         if prompt.is_empty() || self.agent_nada.busy() || self.agent_idea_pending() {
@@ -509,6 +683,7 @@ impl Studio {
             ..Default::default()
         });
         self.agent_nada.job = Some(AgentJob {
+            lesson: self.tutorial_entry(),
             rx,
             cancel,
             provider,
@@ -554,7 +729,8 @@ impl Studio {
         context.surface = Some(surface.into());
         context.active_masters = self.agent_nada.active_masters.clone();
         context.klankreis = self.agent_nada.klankreis;
-        context.tanpura_active |= self.grondtoon_active();
+        context.tanpura_active |=
+            self.grondtoon_active() || self.audition.is(&AuditionOwner::StartBed);
         if self.doc.is_none() {
             let seed = self.start_seed_project();
             context.tuning = seed.tuning;
@@ -616,14 +792,25 @@ impl Studio {
                     }
                 }
                 cloud::Reply::Done(reply) => {
+                    let entry = job.lesson;
                     let from_sketch = job.from_sketch;
                     let panic_generation = job.panic_generation;
+                    let origin = StudioActionOrigin {
+                        panic_generation,
+                        lesson: entry,
+                        agent: true,
+                    };
                     let stale = job.refining_from.as_ref().is_some_and(|text| {
                         self.pending_change
                             .as_ref()
                             .is_none_or(|change| change.proposed_text != *text)
                     });
                     self.agent_nada.job = None;
+                    let previous_proof = self
+                        .pending_change
+                        .as_ref()
+                        .filter(|_| self.tutorial_waiting_for_agent(entry))
+                        .map(|change| change.proposed_text.clone());
                     match reply {
                         Ok(completed) => {
                             let (conversation, mut outcome) = completed.take();
@@ -671,7 +858,7 @@ impl Studio {
                                 }
                                 outcome.studio_actions.clear();
                             }
-                            self.finish_agent_outcome(ctx, outcome, panic_generation);
+                            self.finish_agent_outcome(ctx, outcome, origin);
                             if stale && let Some(turn) = self.agent_nada.messages.last_mut() {
                                 turn.result = "Het voorstel is intussen gewijzigd.".into();
                             }
@@ -686,16 +873,27 @@ impl Studio {
                                 .last()
                                 .map(|turn| turn.prompt.clone())
                             {
-                                let local = (!from_sketch && !stale)
-                                    .then(|| {
-                                        self.apply_offline_studio_fallback(
-                                            ctx,
-                                            &prompt,
-                                            &error,
-                                            panic_generation,
-                                        )
-                                    })
-                                    .flatten();
+                                let ask_for_proof = prompt == STEM_PROOF_PROMPT;
+                                let lesson = self.tutorial_context().filter(|(_, _, q)| {
+                                    *q == prompt
+                                        || (ask_for_proof && self.tutorial_waiting_for_agent(entry))
+                                });
+                                let local = if let Some((id, _, _)) = lesson.filter(|_| {
+                                    self.tutorial_entry() == entry
+                                        && !stale
+                                        && panic_generation == self.panic_generation
+                                }) {
+                                    let answer = self.journey_listening_proof(id, ask_for_proof);
+                                    Some(answer)
+                                } else {
+                                    (!from_sketch && !stale)
+                                        .then(|| {
+                                            self.apply_offline_studio_fallback(
+                                                ctx, &prompt, &error, origin,
+                                            )
+                                        })
+                                        .flatten()
+                                };
                                 if let Some(answer) = &local {
                                     self.agent_nada
                                         .conversation
@@ -715,6 +913,7 @@ impl Studio {
                             }
                         }
                     }
+                    self.confirm_fresh_agent_proof(entry, previous_proof.as_deref());
                 }
             }
         }
@@ -1156,6 +1355,10 @@ impl Studio {
     fn agent_composer(&mut self, ui: &mut Ui, guide: bool, compact: bool) {
         let ctx = ui.ctx().clone();
         let studio = self.agent_studio_context(None);
+        let track_label = studio
+            .selected_track
+            .as_deref()
+            .map(display_nl::human_label);
         let detail = {
             studio
                 .hovered_title
@@ -1163,7 +1366,7 @@ impl Studio {
                 .filter(|_| self.agent_nada.pinned_info.is_some())
                 .or(studio.kweek_ground.as_deref())
                 .or(studio.guide_step.as_deref().filter(|_| studio.guided_mode))
-                .or(studio.selected_track.as_deref())
+                .or(track_label.as_deref())
                 .or(studio.hovered_title.as_deref())
         };
         let surface = studio.surface.as_deref().unwrap_or("Studio");
