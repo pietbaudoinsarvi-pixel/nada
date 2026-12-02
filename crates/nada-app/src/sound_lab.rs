@@ -12,10 +12,10 @@ use nada_core::{
     e8_ontology::RootId,
     library::{AssetSource, LibraryError, LibraryId, LibraryOrigin, LoadMode},
     nada_yoga::{parse_tonic_pc, tuned_pads_for_level},
-    project::{Sound, Track, parse_tuned_notes, resolve_target},
+    project::{Device, Sound, Track, parse_tuned_notes, resolve_target},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec,
-        build_crafted_note, build_crafted_track, crafted_tone_pads,
+        build_crafted_note, build_crafted_solo, build_crafted_track, crafted_tone_pads,
     },
     songkits::{SongKitId, songkit_essence},
 };
@@ -52,6 +52,7 @@ struct PhraseSettings {
     spec: SoundCraftSpec,
     key: String,
     tempo: f64,
+    prisms: Vec<(usize, Device)>,
 }
 
 struct LabRender {
@@ -111,11 +112,20 @@ impl SoundLab {
         }
     }
 
-    fn phrase_settings(&self) -> PhraseSettings {
+    fn phrase_settings(&self, doc: &Document) -> PhraseSettings {
         PhraseSettings {
             spec: self.spec.clone(),
             key: self.key.clone(),
             tempo: self.tempo,
+            prisms: self
+                .target
+                .as_ref()
+                .and_then(|target| target.resolve(&doc.project).1)
+                .into_iter()
+                .flat_map(|name| doc.project.tracks[name].fx.iter().enumerate())
+                .filter(|(_, fx)| fx.kind == "prism" && !fx.bypass)
+                .map(|(slot, fx)| (slot, fx.clone()))
+                .collect(),
         }
     }
 
@@ -585,6 +595,8 @@ impl Studio {
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 ctx.request_repaint_after(wait);
             } else if lab.job.is_none() {
+                let solo_phrase =
+                    (preview == Preview::Phrase && !lab.in_mix).then(|| lab.phrase_settings(doc));
                 let mut project = Project {
                     tempo_bpm: lab.tempo,
                     time_signature: doc.project.time_signature,
@@ -617,7 +629,8 @@ impl Studio {
                         project = mixed;
                     }
                     Preview::Phrase => {
-                        build_crafted_track(&mut project, &lab.spec);
+                        let settings = solo_phrase.as_ref().unwrap();
+                        build_crafted_solo(&mut project, &settings.spec, &settings.prisms);
                         project.master.gain_db += body_trim(&lab.spec);
                     }
                 }
@@ -638,8 +651,7 @@ impl Studio {
                                 project,
                                 matches!(preview, Preview::Note(..)),
                             ),
-                            solo_phrase: (preview == Preview::Phrase && !lab.in_mix)
-                                .then(|| lab.phrase_settings()),
+                            solo_phrase,
                             against_ground: ground && matches!(preview, Preview::Note(..)),
                         });
                     }
@@ -654,7 +666,7 @@ impl Studio {
 
     fn save_library_craft(&mut self, doc: &Document) {
         let lab = &self.sound_lab;
-        let settings = lab.phrase_settings();
+        let settings = lab.phrase_settings(doc);
         let mut project = Project {
             tempo_bpm: lab.tempo,
             time_signature: doc.project.time_signature,
@@ -662,7 +674,7 @@ impl Studio {
             sounds: lab.source_project(doc).sounds,
             ..Default::default()
         };
-        let track = build_crafted_track(&mut project, &lab.spec);
+        let track = build_crafted_solo(&mut project, &settings.spec, &settings.prisms);
         project.tracks.get_mut(&track).unwrap().gain_db += body_trim(&lab.spec);
         let tracks = project.order.clone();
         let detail = project.tracks[&track].instrument.as_ref().map_or_else(
@@ -783,10 +795,11 @@ impl Studio {
     }
 }
 
-const ENGINES: [(CraftEngine, &str); 7] = [
+const ENGINES: [(CraftEngine, &str); 8] = [
     (CraftEngine::Chimera, "Kruisklank · vier klanken mengen"),
     (CraftEngine::GuitarNeural, "Midwest Emo-gitaar"),
     (CraftEngine::Kala, "Levend slagwerk"),
+    (CraftEngine::Scanned, "Vloeibare snaar"),
     (CraftEngine::Bansuri, crate::display_nl::BAMBOEFLUIT),
     (CraftEngine::Synth, "Analoge dubbelklank"),
     (CraftEngine::Kit, "Slagwerk uit zes werelden"),
@@ -1199,6 +1212,7 @@ fn machine_controls(
                 112.,
             );
         }
+        CraftEngine::Scanned => {}
         CraftEngine::Bansuri => {
             combo(
                 ui,
@@ -1876,7 +1890,7 @@ impl<'a> Dial<'a> {
     }
 }
 
-fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
+fn macro_knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
     let dial = Dial::percent;
     frame(ui, 66., false, |ui| {
         ui.columns(8, |columns| {
@@ -1902,6 +1916,16 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             }
         });
     });
+}
+
+fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
+    let dial = Dial::percent;
+    let scanned = spec.engine == CraftEngine::Scanned;
+    let extra_id = ui.make_persistent_id("scanned_more");
+    let mut extra = ui.data(|d| d.get_temp::<bool>(extra_id).unwrap_or_default());
+    if !scanned {
+        macro_knobs(ui, spec, home);
+    }
     frame(ui, 66., false, |ui| {
         let dials = match spec.engine {
             CraftEngine::Chimera => [
@@ -1939,6 +1963,12 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
                 dial("Afwisseling", &mut spec.mutation, home.mutation),
                 dial("Diepte", &mut spec.depth, home.depth),
             ],
+            CraftEngine::Scanned => [
+                dial("Spanning", &mut spec.scanned_tension, home.scanned_tension),
+                dial("Demping", &mut spec.scanned_damping, home.scanned_damping),
+                dial("Strijk", &mut spec.scanned_excite, home.scanned_excite),
+                dial("Zwaarte", &mut spec.scanned_gravity, home.scanned_gravity),
+            ],
             CraftEngine::Kit => [
                 dial(
                     "Klank-evolutie",
@@ -1957,9 +1987,21 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             ],
         };
         let chimera = spec.engine == CraftEngine::Chimera;
-        ui.columns(8, |columns| {
+        ui.columns(if scanned { 5 } else { 8 }, |columns| {
             for (ui, dial) in columns.iter_mut().zip(dials) {
                 dial.ui(ui);
+            }
+            if scanned
+                && columns[4]
+                    .add(
+                        Keycap::selectable(extra, if extra { "Minder" } else { "Meer" })
+                            .small()
+                            .disclosure(),
+                    )
+                    .clicked()
+            {
+                extra = !extra;
+                columns[4].data_mut(|d| d.insert_temp(extra_id, extra));
             }
             if chimera {
                 columns[4].with_layout(Layout::top_down(Align::Center), |ui| {
@@ -1990,6 +2032,9 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             }
         });
     });
+    if scanned && extra {
+        macro_knobs(ui, spec, home);
+    }
 }
 
 struct Effect<'a> {
@@ -2337,7 +2382,12 @@ impl Studio {
             .map(|at| at.elapsed().as_secs_f32());
         let mut state = std::mem::take(&mut self.sound_lab);
         let before = (state.spec.clone(), state.key.clone(), state.tempo);
-        frame(ui, 79., false, |ui| {
+        let motor_height = if state.spec.engine == CraftEngine::Scanned {
+            40.
+        } else {
+            79.
+        };
+        frame(ui, motor_height, false, |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
             machine_controls(self, ui, &mut state.spec, &mut state.key, &mut state.tempo);
         });
@@ -2649,15 +2699,28 @@ mod tests {
     }
 
     #[test]
+    fn klanklab_solo_keeps_active_prism_settings_at_their_rack_slot() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let base = ui.open_empty_project();
+        let project = Project::parse(
+            "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
+             [[tracks.keys.fx]]\nkind='prism'\nname='bright'\nparams={warp=0.8}\n\
+             [[tracks.keys.fx]]\nkind='prism'\nname='quiet'\nbypass=true",
+        )
+        .unwrap();
+        let doc = base.with_project(project);
+        let lab = SoundLab::new(LabTarget::Track("keys".into()), &doc);
+        let settings = lab.phrase_settings(&doc);
+        let mut solo = Project::default();
+        let track = build_crafted_solo(&mut solo, &settings.spec, &settings.prisms);
+        let rack = &solo.tracks[&track].fx;
+        assert_eq!(rack[0], doc.project.tracks["keys"].fx[0]);
+        assert_eq!(rack.iter().filter(|fx| fx.kind == "prism").count(), 1);
+        solo.validate().unwrap();
+    }
+
+    #[test]
     fn klanklab_star_round_trips_the_full_craft_snapshot() {
-        use crate::library_ui::tests::{
-            click as click_at, click_star, document, fixture_project, ui,
-        };
-        let mut ui = ui();
-        let doc = document(&mut ui, &fixture_project());
-        let track = doc.project.order[0].clone();
-        ui.studio.open_sound_lab(&doc, LabTarget::Track(track));
-        ui.studio.studio_sound_lab = true;
         let mut spec = SoundCraftSpec {
             engine: CraftEngine::Chimera,
             chimera_morph_x: 0.37,
@@ -2671,6 +2734,29 @@ mod tests {
             ..Default::default()
         };
         spec.chimera_corners[2] = Archetype::QuantumCello.key().into();
+        let string = SoundCraftSpec {
+            engine: CraftEngine::Scanned,
+            scanned_tension: 0.72,
+            scanned_damping: 0.39,
+            scanned_excite: 0.54,
+            scanned_gravity: 0.27,
+            scanned_glide_ms: 324.,
+            ..spec.clone()
+        };
+        for sound in [spec, string] {
+            check_library_snapshot(sound);
+        }
+    }
+
+    fn check_library_snapshot(spec: SoundCraftSpec) {
+        use crate::library_ui::tests::{
+            click as click_at, click_star, document, fixture_project, ui,
+        };
+        let mut ui = ui();
+        let doc = document(&mut ui, &fixture_project());
+        let track = doc.project.order[0].clone();
+        ui.studio.open_sound_lab(&doc, LabTarget::Track(track));
+        ui.studio.studio_sound_lab = true;
         ui.studio.sound_lab.spec.clone_from(&spec);
         ui.studio.sound_lab.key = "F major".into();
         ui.studio.sound_lab.tempo = 97.;
@@ -2702,6 +2788,24 @@ mod tests {
         assert_eq!(ui.studio.sound_lab.tempo, 97.);
         assert!(ui.studio.audition.is(&AuditionOwner::SoundLab));
         assert!(!ui.studio.sounds_open);
+    }
+
+    #[test]
+    fn scanned_motor_loads_its_four_string_controls() {
+        let mut ui = studio_lab();
+        click(&mut ui, "Kies een klank");
+        click(&mut ui, "Vloeibare snaar");
+        assert_eq!(ui.studio.sound_lab.spec.engine, CraftEngine::Scanned);
+        let frame = ui.draw(vec![]);
+        for label in [
+            "Vloeibare snaar",
+            "Spanning",
+            "Demping",
+            "Strijk",
+            "Zwaarte",
+        ] {
+            text_rect(&frame, label);
+        }
     }
 
     #[test]

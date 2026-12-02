@@ -168,7 +168,7 @@ pub(crate) fn definitions() -> Value {
                 "sound": sound_schema(),
                 "mode": {"type":"string","enum":["guide","studio","kweek"],"description":"Switch workspace while keeping the arrangement intact."},
                 "view": {"type":"string","enum":["arrangement","field","mixer"],"description":"Switch the Studio main view (Canvas arrangement, Field orbital warp, or Mixer)."},
-                "editor": {"type":"string","enum":["devices","notes","conversation","paint"],"description":"Open a Studio editor tab, or use conversation to open Agent Nada."},
+                "editor": {"type":"string","enum":["devices","notes","conversation","paint"],"description":"Open a Studio editor tab. Choose devices with select_track to show Vloeibare snaar (scanned) or Klankprisma (prism) in the Rack. Use conversation to open Agent Nada."},
                 "select_track": {"type":"string","description":"Select a track by name, 'master', or 'return:<name>'."},
                 "guide_focus": {"type":"string","description":"Focus a Guide step or tool ('spark','arrangement','voice','field','master','warp','cadence','next','prev','blueprint', or any instrument/effect name like 'reverb','mirror','guitar','kala')."},
                 "mentor_level": {"type":"string","enum":["verkenner","bouwer","alchemist"],"description":"Set the adaptive Guide mentor level."},
@@ -195,6 +195,7 @@ pub(crate) fn definitions() -> Value {
                 "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
                 "samavikara":{"type":"string","enum":nada_core::samaveda::SamavikaraOp::ALL.map(|op| op.slug()),"description":"Shape a melody or its breath timing on select_track or the selected track."},
                 "chant_school":{"type":"string","enum":nada_core::samaveda::ChantSchool::ALL.map(|s| s.slug()),"description":"Set the piece’s voice contour and tremor."},
+                "orbit_rhythm": orbit_schema(),
                 "space": space_schema(),
                 "listen_mode": {"type":"string","enum":["koptelefoon","speakers"],"description":"Choose the studio listening output while retaining all placements."},
                 "room_band": {"type":"string","enum":ROOM_BAND_FEELS,"description":"Place the band in a shared acoustic space that breathes around the lead and offer a Before/After audition in the app."},
@@ -631,6 +632,19 @@ const ARRANGE_SHAPES: [&str; 4] = ["rustige_reis", "band", "spiraal", "samaveda"
 const ROOM_BAND_FEELS: [&str; 5] = ["hout", "zaal", "mist", "gramageya", "aranyageya"];
 const FINISH_STYLES: [&str; 4] = ["streaming", "club", "vinyl", "cinema"];
 
+fn orbit_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "description":"Tijdskristal. Shape the selected note clip, or all note clips on select_track. Leave a control out to use its musical default.",
+        "properties":{
+            "ratio":{"type":"string","enum":nada_core::orbit_rhythm::OrbitRatio::ALL},
+            "converge":{"type":"number","minimum":-1,"maximum":1},
+            "density":{"type":"number","minimum":0,"maximum":1},
+            "collision":{"type":"number","minimum":0,"maximum":1}
+        }
+    })
+}
+
 fn space_schema() -> Value {
     let mut schema = json!({
         "type":"object", "additionalProperties": false, "required":["track"],
@@ -653,6 +667,9 @@ fn space_schema() -> Value {
 }
 
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
+    if let Some(orbit) = input.get("orbit_rhythm") {
+        check_action_shape(orbit, &orbit_schema(), "orbit_rhythm")?;
+    }
     if let Some(space) = input.get("space") {
         check_action_shape(space, &space_schema(), "space")?;
     }
@@ -840,6 +857,10 @@ fn validate_cockpit(sound: &CockpitAction, path: &str) -> Result<()> {
 
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
+    if let Some(orbit) = action.orbit_rhythm {
+        orbit.validate()?;
+        parts.push(format!("Tijdskristal · {}", orbit.ratio.label_nl()));
+    }
     if let Some(space) = &action.space {
         space.validate()?;
         parts.push(format!("space={}", space.track));

@@ -15,6 +15,7 @@ use nada_core::samaveda::{SamavikaraOp, apply_samavikara_project};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LineShape {
+    Orbit,
     Motif(MotifOp),
     Voice(SamavikaraOp),
 }
@@ -22,6 +23,7 @@ enum LineShape {
 impl LineShape {
     fn label(self) -> &'static str {
         match self {
+            Self::Orbit => "Tijdskristal",
             Self::Motif(MotifOp::Mirror) => "Spiegel toonhoogte",
             Self::Motif(MotifOp::Reverse) => "Speel achterstevoren",
             Self::Motif(MotifOp::DoubleBreath) => "Dubbele adem",
@@ -37,13 +39,41 @@ impl LineShape {
         MotifOp::ALL
             .into_iter()
             .map(Self::Motif)
+            .chain([Self::Orbit])
             .chain(SamavikaraOp::ALL.into_iter().map(Self::Voice))
             .find(|shape| shape.label() == label)
     }
 
-    fn apply(self, project: &mut Project, track: &str, index: usize) -> Result<String, String> {
+    fn apply(
+        self,
+        project: &mut Project,
+        track: &str,
+        index: usize,
+    ) -> Result<(String, Option<nada_core::orbit_rhythm::OrbitReport>), String> {
         let op = match self {
-            Self::Voice(op) => return apply_samavikara_project(project, track, Some(index), op),
+            Self::Orbit => {
+                let bar = project.beats_per_bar();
+                let part = project.tracks.get_mut(track).ok_or("Kies een spoor.")?;
+                let Some(Clip::Notes(line)) = part.clips.get_mut(index) else {
+                    return Err("Kies een notenclip.".into());
+                };
+                let report = nada_core::orbit_rhythm::transform_clip_for_instrument(
+                    line,
+                    bar,
+                    project.tempo_bpm,
+                    Default::default(),
+                    part.instrument.as_ref(),
+                )?;
+                project.validate()?;
+                return Ok((
+                    "Tijdskristal volgt de tonen van je lijn.".into(),
+                    Some(report),
+                ));
+            }
+            Self::Voice(op) => {
+                return apply_samavikara_project(project, track, Some(index), op)
+                    .map(|s| (s, None));
+            }
             Self::Motif(op) => op,
         };
         let clips = &mut project
@@ -71,7 +101,7 @@ impl LineShape {
         let summary = transform_clip_bounded(&mut shaped, op, cap)?;
         clips[index] = Clip::Notes(shaped);
         project.validate()?;
-        Ok(summary)
+        Ok((summary, None))
     }
 }
 
@@ -81,6 +111,7 @@ struct LineGhost {
     index: usize,
     shape: LineShape,
     notes: Vec<nada_core::TunedNote>,
+    orbit: Option<nada_core::orbit_rhythm::OrbitReport>,
     pitch_range: [f32; 2],
     end: f64,
 }
@@ -336,18 +367,21 @@ impl Roll {
         if cents == 0. || rect.width() <= 26. {
             return;
         }
-        let label = if cents.abs() < 0.5 {
-            format!("{cents:+}c")
-        } else {
-            format!("{cents:+.0}c")
-        };
         painter.with_clip_rect(rect.intersect(self.grid)).text(
             pos2(rect.left() + 3., rect.center().y),
             Align2::LEFT_CENTER,
-            label,
+            cent_label(cents),
             FontId::proportional(self.row_height.clamp(8., 10.)),
             INK,
         );
+    }
+}
+
+fn cent_label(cents: f32) -> String {
+    if cents.abs() < 0.5 {
+        format!("{cents:+}c")
+    } else {
+        format!("{cents:+.0}c")
     }
 }
 
@@ -410,7 +444,9 @@ impl Studio {
         {
             let mut project = doc.project.clone();
             let result = if let Some(shape) = motif {
-                shape.apply(&mut project, track, index).map(Some)
+                shape
+                    .apply(&mut project, track, index)
+                    .map(|(summary, _)| Some(summary))
             } else {
                 let mut shaped = clip.clone();
                 humanize_clip(
@@ -450,8 +486,13 @@ impl Studio {
                 let mut next = doc.project.clone();
                 let mut pitch_range = [f32::from(notes.low), f32::from(notes.high)];
                 let mut end = clip.loop_beats.unwrap_or(clip.length_beats);
+                if shape == LineShape::Orbit {
+                    end = end.min(clip.length_beats);
+                }
                 let mut notes = Vec::new();
-                if shape.apply(&mut next, track, index).is_ok() {
+                let mut orbit = None;
+                if let Ok((_, report)) = shape.apply(&mut next, track, index) {
+                    orbit = report;
                     let collect = |line: &NoteClip, notes: &mut Vec<_>| {
                         if let Ok(parsed) = nada_core::project::parse_tuned_notes(&line.notes) {
                             notes.extend(parsed.into_iter().map(|mut n| {
@@ -482,6 +523,7 @@ impl Studio {
                     end = end.max(n.start_beats + n.length_beats);
                 }
                 self.piano.line_ghost = Some(LineGhost {
+                    orbit,
                     pitch_range,
                     end,
                     source: Arc::downgrade(doc),
@@ -746,20 +788,62 @@ impl Studio {
             );
         }
         if let Some(ghost) = &self.piano.line_ghost {
-            let glass = ui.painter_at(roll.grid);
+            let mut bounds = roll.grid;
+            if ghost.orbit.is_some() {
+                bounds.max.x = bounds.max.x.min(roll.x(ghost.end));
+            }
+            let glass = ui.painter_at(bounds);
             let school = nada_core::samaveda::ChantSchool::from_project(&doc.project);
-            for n in &ghost.notes {
+            // Work back from the right so cent labels never cover the next
+            // attack on their pitch row, even when the roll is zoomed out.
+            let mut next_attack = [bounds.right(); 128];
+            for n in ghost.notes.iter().rev() {
                 let rect = roll.note_rect(Note {
                     start_beats: n.start_beats,
                     pitch: n.pitch,
                     length_beats: n.length_beats,
                     velocity: n.velocity,
                 });
-                if !rect.intersects(roll.grid) {
+                if !rect.intersects(bounds) {
                     continue;
                 }
-                glass.rect_filled(rect, 2., NEON.gamma_multiply(0.45));
-                glass.rect_stroke(rect, 2., Stroke::new(1.25, NEON), StrokeKind::Inside);
+                if let Some(report) = &ghost.orbit {
+                    let radius = (rect.height() * 0.45).clamp(2.8, 4.5);
+                    let head = pos2(rect.left() + radius + 1., rect.center().y);
+                    if rect.right() > head.x + radius {
+                        glass.hline(head.x + radius..=rect.right(), head.y, (1., NEON));
+                    }
+                    glass.circle(head, radius, OBSIDIAN, Stroke::new(1.25, NEON));
+                    if report
+                        .collision_beats
+                        .binary_search_by(|b| b.total_cmp(&n.start_beats))
+                        .is_ok()
+                    {
+                        glass.circle_filled(head, 2., GOLD);
+                    }
+                    let row = &mut next_attack[usize::from(n.pitch)];
+                    let label_left = head.x + radius + 4.;
+                    if n.cents != 0. && rect.left() >= bounds.left() {
+                        let label = glass.layout_no_wrap(
+                            cent_label(n.cents),
+                            FontId::proportional(roll.row_height.clamp(8., 10.)),
+                            NEON_BRIGHT,
+                        );
+                        if label_left + label.size().x + 3. <= *row {
+                            let at = pos2(label_left, head.y - label.size().y * 0.5);
+                            glass.rect_filled(
+                                Rect::from_min_size(at, label.size()).expand2(vec2(2., 0.)),
+                                2.,
+                                OBSIDIAN,
+                            );
+                            glass.galley(at, label, NEON_BRIGHT);
+                        }
+                    }
+                    *row = rect.left();
+                } else {
+                    glass.rect_filled(rect, 2., NEON.gamma_multiply(0.45));
+                    glass.rect_stroke(rect, 2., Stroke::new(1.25, NEON), StrokeKind::Inside);
+                }
                 if !n.ornament.is_none() {
                     let duration = (60. * n.length_beats / doc.project.tempo_bpm) as f32;
                     let points = (0..=24)
@@ -775,7 +859,9 @@ impl Studio {
                         .collect();
                     glass.add(egui::Shape::line(points, Stroke::new(1.1, NEON)));
                 }
-                roll.paint_cents(&glass, rect, n.cents);
+                if ghost.orbit.is_none() {
+                    roll.paint_cents(&glass, rect, n.cents);
+                }
             }
         }
         ui.allocate_rect(area, Sense::hover());
@@ -800,6 +886,24 @@ impl Studio {
             None
         };
         Some((next, anchors))
+    }
+
+    pub(super) fn orbit_glass(
+        &self,
+    ) -> Option<(&nada_core::orbit_rhythm::OrbitReport, f64, Option<f64>)> {
+        let doc = self.doc.as_ref()?;
+        let ghost = self.piano.line_ghost.as_ref()?;
+        let report = ghost.orbit.as_ref()?;
+        let (_, _, clip, _) = self.selected_notes(doc)?;
+        let local = self.position.beat - clip.start_beats;
+        Some((
+            report,
+            doc.project.beats_per_bar(),
+            (self.running && (0.0..clip.length_beats).contains(&local)).then(|| {
+                clip.loop_beats
+                    .map_or(local, |period| local.rem_euclid(period))
+            }),
+        ))
     }
 
     pub(super) fn lens_ladder(&self, title: &str, motion: bool) -> info_view::glass::Ladder {
@@ -868,7 +972,7 @@ impl Studio {
         data
     }
 
-    fn selected_notes<'a>(
+    pub(super) fn selected_notes<'a>(
         &self,
         doc: &'a Document,
     ) -> Option<(&'a str, usize, &'a NoteClip, &'a project_io::Notes)> {
@@ -993,20 +1097,23 @@ impl Studio {
                 let active = egui::Popup::is_id_open(ui.ctx(), ui.next_auto_id().with("popup"));
                 let response = ui.add(Keycap::selectable(active, LABEL).disclosure());
                 let selected = egui::Popup::menu(&response).gap(4.).show(|ui| {
-                    for op in MotifOp::ALL {
-                        let shape = LineShape::Motif(op);
+                    for shape in MotifOp::ALL.into_iter().map(LineShape::Motif).chain([LineShape::Orbit]) {
+                        let (help, family) = match shape {
+                            LineShape::Motif(op) => (op.help_nl(), "motif"),
+                            _ => ("Laat drie ritmes door je tonen lopen. Gouden kernen markeren waar ze samenvallen.", "orbit_rhythm"),
+                        };
                         let label = shape.label();
                         let key = ui.add(Keycap::new(label).left().min_size(vec2(145., 0.)));
-                        self.note_lens_family(&key, label, op.help_nl(), "motif");
+                        self.note_lens_family(&key, label, help, family);
                         if key.hovered() || (self.piano.hover_shape.is_none() && key.has_focus()) {
                             self.piano.hover_shape = Some(shape);
                         }
                         if key.clicked() {
                             ui.close();
-                            return Some(LineShape::Motif(op));
+                            return Some(shape);
                         }
                         if !self.info_view {
-                            key.on_hover_text(op.help_nl());
+                            key.on_hover_text(help);
                         }
                     }
                     if melodic {
@@ -2166,6 +2273,7 @@ mod lens_tests {
         for shape in MotifOp::ALL
             .into_iter()
             .map(LineShape::Motif)
+            .chain([LineShape::Orbit])
             .chain(SamavikaraOp::ALL.into_iter().map(LineShape::Voice))
         {
             let frame = app.draw(vec![]);
@@ -2177,6 +2285,35 @@ mod lens_tests {
                 "{}",
                 shape.label()
             );
+            if let Some(report) = &ghost.orbit {
+                let heads: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Circle(c)
+                            if c.stroke.color == NEON
+                                && c.fill == OBSIDIAN
+                                && s.clip_rect.contains(c.center) =>
+                        {
+                            Some(c.center)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(heads.len(), ghost.notes.len());
+                let cores = frame.shapes.iter().filter(|s| matches!(&s.shape, Shape::Circle(c) if c.fill == GOLD && c.radius == 2. && heads.contains(&c.center))).count();
+                assert!(!report.collision_beats.is_empty());
+                assert_eq!(
+                    cores,
+                    ghost
+                        .notes
+                        .iter()
+                        .filter(|n| report.collision_beats.contains(&n.start_beats))
+                        .count()
+                );
+                assert_eq!(app.studio.doc.as_ref().unwrap().project, project);
+                continue;
+            }
             let visible = frame
                 .shapes
                 .iter()

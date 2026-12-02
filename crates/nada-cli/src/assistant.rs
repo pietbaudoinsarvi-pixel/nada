@@ -150,6 +150,10 @@ fn apply_cli_project_actions(
             eprintln!("{summary}");
             mutated = true;
         }
+        if let Some(summary) = action.apply_orbit(project, target)? {
+            eprintln!("{summary}");
+            mutated = true;
+        }
         if let Some(summary) = action.apply_chant(project, target)? {
             eprintln!("{summary}");
             mutated = true;
@@ -242,6 +246,7 @@ fn finalize_cli_ask_inner(
                 || a.changes_klankreis()
                 || a.chant_school.is_some()
                 || a.samavikara.is_some()
+                || a.orbit_rhythm.is_some()
                 || a.mix_breath == Some(true)
                 || a.space.is_some()
                 || a.listen_mode.is_some()

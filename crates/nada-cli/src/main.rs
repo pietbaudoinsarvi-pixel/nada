@@ -2,6 +2,7 @@ mod assistant;
 mod library;
 mod live;
 mod measure;
+mod orbit;
 mod space;
 mod yoga;
 
@@ -42,6 +43,7 @@ nada balance <dir>
 nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school <school>] [--track <name>]
 nada feel <dir> [--preset <adem|hand|zang|adem_zang>]
 nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>
+nada orbit <dir> [--track <name>] [--ratio 345|579|4567|phi] [--converge -1..1] [--density 0..1] [--collision 0..1]
 nada space <dir> <track> [--angle -180..180] [--height -60..90] [--distance 0.25..12] [--orbit 0..1] [--doppler 0..1]
                          [--preset oor|voor|achter|boven|rondom] [--off] [--listen koptelefoon|speakers]
 nada room <dir> [--feel <hout|zaal|mist|gramageya|aranyageya>] [--amount <0.15..1.0>]
@@ -512,9 +514,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
         }
         "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
-        | "space" | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link"
-        | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan"
-        | "apply-action" | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" | "chant" => {}
+        | "orbit" | "space" | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp"
+        | "link" | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound"
+        | "plan" | "apply-action" | "shruti" | "tanpura" | "sadhana" | "feel" | "motif"
+        | "chant" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -547,6 +550,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         "shruti" | "tanpura" | "sadhana" => return yoga::run(command, &dir, args),
+        "orbit" => return orbit::run(&dir, args),
         "space" => return space::run(&dir, args),
         "motif" => return motif(&dir, args),
         "apply-action" => {
@@ -1712,6 +1716,56 @@ notes = ""
             })
             .collect();
         assert_eq!(clips, [(8., 4., false), (0., 8., false), (12., 2., true)]);
+    }
+
+    #[test]
+    fn orbit_cli_matches_agent_draft_and_undo_restores_the_microtonal_clip() {
+        use nada_agent::StudioAction;
+        let dir = TestDir::new("orbit");
+        let text = r#"
+order = ["fluit"]
+[tracks.fluit.instrument]
+kind = "bansuri"
+[[tracks.fluit.clips]]
+kind = "notes"
+start_beats = 0.125
+length_beats = 8
+loop_beats = 4
+notes = "0 D4-13.686286c 0.45 0.72"
+"#;
+        nada_core::new_project_from_text(&dir.0, text).unwrap();
+        let mut expected = nada_core::Project::parse(text).unwrap();
+        let action = StudioAction::parse_json(r#"{"select_track":"fluit","orbit_rhythm":{"ratio":"phi","converge":-0.7,"density":1,"collision":0.83}}"#).unwrap();
+        action.apply_orbit(&mut expected, None).unwrap();
+        run_in_project(
+            &dir,
+            "orbit",
+            &[
+                "--track",
+                "fluit",
+                "--ratio",
+                "phi",
+                "--converge",
+                "-0.7",
+                "--density",
+                "1",
+                "--collision",
+                "0.83",
+            ],
+        )
+        .unwrap();
+        assert_eq!(nada_core::load(&dir.0).unwrap(), expected);
+        for bad in [
+            &["--density", "1.01"][..],
+            &["--ratio", "777"],
+            &["--converge", "NaN"],
+        ] {
+            assert!(run_in_project(&dir, "orbit", bad).is_err());
+        }
+        assert!(StudioAction::parse_json(r#"{"orbit_rhythm":{"density":2}}"#).is_err());
+        assert_eq!(nada_core::load(&dir.0).unwrap(), expected);
+        nada_core::undo(&dir.0).unwrap();
+        assert_eq!(fs::read_to_string(dir.0.join(PROJECT_FILE)).unwrap(), text);
     }
 
     #[test]

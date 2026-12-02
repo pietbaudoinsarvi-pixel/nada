@@ -220,6 +220,8 @@ impl Studio {
     ) -> Option<&CausalProbe> {
         use nada_core::live::ProbeFamily as F;
         let family = match kind {
+            "scanned" => F::Scanned,
+            "prism" => F::Prism,
             "space" => F::Spatial,
             "memory" => F::Memory,
             "gravity" => F::Gravity,
@@ -310,22 +312,35 @@ impl Studio {
         };
         let mut project = doc.project.clone();
         let mut anchors = None;
-        if matches!(t.kind.as_str(), "samaveda" | "motif") {
+        if t.kind == "orbit_rhythm" && self.main_mode == MainMode::Kweek {
+            match self.orbit_candidate(&project) {
+                Ok((candidate, preview)) => project = preview.audible_project(candidate),
+                Err(error) => {
+                    self.notice(error);
+                    return;
+                }
+            }
+            beat = 0.;
+        } else if matches!(t.kind.as_str(), "samaveda" | "motif" | "orbit_rhythm") {
             let Some((candidate, paired)) = self.lens_line_project(&info.title) else {
                 self.notice("Kies een notenclip met een frase voor deze vergelijking.");
                 return;
             };
-            if let Some(Clip::Notes(c)) = self
-                .track
-                .as_ref()
-                .and_then(|ch| ch.track(&doc.project))
-                .and_then(|t| t.clips.get(self.clip?))
-            {
-                beat = c.start_beats
-                    + nada_core::project::parse_notes(&c.notes)
-                        .ok()
-                        .and_then(|n| n.iter().map(|n| n.start_beats).min_by(f64::total_cmp))
-                        .unwrap_or(0.);
+            if let Some((track, index, clip, _)) = self.selected_notes(&doc) {
+                let first = |c: &NoteClip| {
+                    nada_core::project::parse_notes(&c.notes)
+                        .ok()?
+                        .iter()
+                        .map(|n| c.start_beats + n.start_beats)
+                        .min_by(f64::total_cmp)
+                };
+                beat = first(clip).unwrap_or(clip.start_beats);
+                if t.kind == "orbit_rhythm"
+                    && let Some(Clip::Notes(transformed)) = candidate.tracks[track].clips.get(index)
+                    && let Some(at) = first(transformed)
+                {
+                    beat = beat.min(at);
+                }
             }
             project = candidate;
             anchors = paired;
@@ -416,6 +431,7 @@ impl Studio {
                 return;
             };
             let (key, value) = match t.kind.as_str() {
+                "scanned" => ("excite", 0.88),
                 "tanpura" => ("jawari", 0.9),
                 "chimera" => ("faces", 8.),
                 "kit" => ("neural_morph", 0.85),
@@ -870,7 +886,35 @@ impl Studio {
                 let width = (f.width() * 0.3925).min(146.);
                 let glass_rect =
                     Rect::from_min_size(pos2(f.left(), f.top() + 26.), vec2(width, 60.));
-                glass::paint_plot(&p, glass_rect, &target.kind, probe.as_ref(), true, &plot);
+                let inset = if matches!(target.kind.as_str(), "orbit_rhythm" | "scanned" | "prism")
+                {
+                    Rect::from_center_size(
+                        glass_rect.center(),
+                        vec2(134_f32.min(glass_rect.width()), 37.),
+                    )
+                } else {
+                    glass_rect
+                };
+                if target.kind == "orbit_rhythm" {
+                    let chart = if self.main_mode == MainMode::Kweek {
+                        self.kweek_orbit_glass()
+                    } else {
+                        self.orbit_glass()
+                    };
+                    if let Some(data) = chart {
+                        glass::orbit(&p, inset, Some(data));
+                    } else {
+                        let doc = self.doc.as_ref();
+                        let bar = doc.map_or(4., |d| d.project.beats_per_bar());
+                        let tempo = doc.map_or(120., |d| d.project.tempo_bpm);
+                        let report =
+                            nada_core::orbit_rhythm::bar_report(bar, tempo, Default::default())
+                                .ok();
+                        glass::orbit(&p, inset, report.as_ref().map(|r| (r, bar, None)));
+                    }
+                } else {
+                    glass::paint_plot(&p, inset, &target.kind, probe.as_ref(), true, &plot);
+                }
                 if preview_phase > 0. {
                     let pane = glass_rect.shrink(6.);
                     p.vline(
@@ -1404,5 +1448,33 @@ mod tests {
         let loaded: Preferences = serde_json::from_str(&saved).unwrap();
         assert!(!loaded.info_view);
         assert!(loaded.organism_keys);
+    }
+
+    #[test]
+    fn tijdskristal_lens_cues_the_new_sam_before_the_original_pickup() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let base = ui.open_empty_project();
+        let project = Project::parse(
+            "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
+                 [[tracks.keys.clips]]\nkind='notes'\nstart_beats=8\nlength_beats=4\n\
+                 notes='1 C4+12c 0.5 0.8'",
+        )
+        .unwrap();
+        let track = Channel::Track("keys".into());
+        ui.studio.doc = Some(Arc::new(base.with_project(project)));
+        ui.studio.main_mode = MainMode::Studio;
+        ui.studio.select(track.clone(), Some(0));
+        ui.studio.listen_lens(&HoverInfo::device(
+            track,
+            None,
+            "orbit_rhythm",
+            "Tijdskristal",
+            false,
+        ));
+        let beat = ui.commands.try_iter().find_map(|command| match command {
+            Command::PrepareEar { beat, .. } => Some(beat),
+            _ => None,
+        });
+        assert_eq!(beat, Some(8.));
     }
 }

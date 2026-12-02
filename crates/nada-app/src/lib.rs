@@ -2125,6 +2125,7 @@ impl Studio {
             .rev()
             .find_map(|action| action.finish_mix.as_deref());
         let mix_breath = actions.iter().any(|action| action.mix_breath == Some(true));
+        let orbit = actions.iter().any(|a| a.orbit_rhythm.is_some());
         let chant = actions
             .iter()
             .any(|a| a.chant_school.is_some() || a.samavikara.is_some());
@@ -2135,6 +2136,7 @@ impl Studio {
         if (shape.is_some()
             || spatial
             || chant
+            || orbit
             || finish.is_some()
             || mix_breath
             || room_band.is_some()
@@ -2165,6 +2167,7 @@ impl Studio {
                     action.apply_klankreis(&mut project);
                 }
                 let mut summaries = Vec::new();
+                let mut orbit_beat = None;
                 let mut target = match self.track.as_ref() {
                     Some(Channel::Track(name)) => Some((name.as_str(), self.clip)),
                     _ => None,
@@ -2180,6 +2183,12 @@ impl Studio {
                     }
                     if let Some(summary) = action.apply_space(&mut project)? {
                         summaries.push(summary);
+                    }
+                    if let Some((summary, beat)) =
+                        action.apply_orbit_with_cue(&mut project, target)?
+                    {
+                        summaries.push(summary);
+                        orbit_beat = Some(orbit_beat.map_or(beat, |first: f64| first.min(beat)));
                     }
                     if let Some(summary) = action.apply_chant(&mut project, target)? {
                         summaries.push(summary);
@@ -2199,7 +2208,7 @@ impl Studio {
                     let style = nada_core::master::MasterStyle::parse(raw)?;
                     let analysis = MixAnalysis::Finish(style, Box::new(project));
                     master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
-                    return Ok((None, None));
+                    return Ok((None, None, None));
                 }
                 if mix_breath {
                     let (title, beat) = if room_band.is_some() {
@@ -2222,21 +2231,24 @@ impl Studio {
                         summaries,
                         master: deferred_master.take(),
                         title,
-                        beat,
+                        beat: orbit_beat.unwrap_or(beat),
                     };
                     master_blocked = !self.run_mix_analysis(ctx, &doc, analysis, panic_generation);
-                    return Ok((None, None));
+                    return Ok((None, None, None));
                 }
                 let summary = (!summaries.is_empty()).then(|| summaries.join(" "));
                 let text = (project != before)
                     .then(|| project_io::edited_project_text(text, &before, &project))
                     .transpose()?;
-                Ok((text, summary))
+                Ok((text, summary, orbit_beat))
             })();
             match staged {
-                Ok((Some(proposed_text), summary)) => {
+                Ok((Some(proposed_text), summary, orbit_beat)) => {
                     if let Some(change) = &mut self.pending_change {
                         Self::revise_change(change, &mut self.guide.proef, proposed_text);
+                        if let Some((beat, proof)) = orbit_beat.zip(self.guide.proef.as_mut()) {
+                            proof.beat = beat;
+                        }
                     } else {
                         self.pending_change = Some(Box::new(PendingChange {
                             dir: doc.dir.clone(),
@@ -2254,18 +2266,30 @@ impl Studio {
                             } else {
                                 self.cue
                             };
-                            self.announce_proef_at("Kamerband", summary, beat, autoplay);
+                            self.announce_proef_at(
+                                "Kamerband",
+                                summary,
+                                orbit_beat.unwrap_or(beat),
+                                autoplay,
+                            );
                         } else {
                             let name = if shape.is_some() {
                                 "Vormgever"
                             } else if spatial {
                                 "Richting"
+                            } else if orbit {
+                                "Tijdskristal"
                             } else if chant {
                                 "Stemvormen"
                             } else {
                                 "Klankbalans"
                             };
-                            self.announce_proef_at(name, summary, 0., autoplay);
+                            self.announce_proef_at(
+                                name,
+                                summary,
+                                orbit_beat.unwrap_or(0.),
+                                autoplay,
+                            );
                         }
                     } else {
                         self.keep_conflict = None;
@@ -2273,8 +2297,8 @@ impl Studio {
                         self.notice("Luister hoe de klankreis je stuk verandert.");
                     }
                 }
-                Ok((None, Some(summary))) => self.notice(summary),
-                Ok((None, None)) => {}
+                Ok((None, Some(summary), _)) => self.notice(summary),
+                Ok((None, None, _)) => {}
                 Err(error) => {
                     master_blocked = true;
                     self.error(error);
@@ -2288,7 +2312,13 @@ impl Studio {
                     .listen_mode = mode;
                 working_doc.get_or_insert(doc);
             }
-        } else if shape.is_some() || finish.is_some() || chant || spatial || monitor.is_some() {
+        } else if shape.is_some()
+            || finish.is_some()
+            || chant
+            || orbit
+            || spatial
+            || monitor.is_some()
+        {
             self.notice("Open eerst een stuk.");
         } else if room_band.is_some() {
             self.notice("Open een stuk om de band samen in één ruimte te zetten.");

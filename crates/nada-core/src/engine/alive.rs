@@ -4,12 +4,12 @@
 /// The golden ratio conjugate, the most irrational step there is.
 const PHI: f64 = 0.618_033_988_749_894_9;
 
-/// A stable seed for one note or clip of a track.
-pub(super) fn seed(track: &str, clip: usize, note: usize) -> u64 {
+/// A stable seed for an onset or clip of a track.
+pub(super) fn seed(track: &str, clip: usize, onset: u64) -> u64 {
     let name = track.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
-    mix(name ^ mix(clip as u64) ^ mix(note as u64).rotate_left(29))
+    mix(name ^ mix(clip as u64) ^ mix(onset).rotate_left(29))
 }
 
 /// Three values in -1..1 for repeat `lap`. Each is a Weyl sequence with its own

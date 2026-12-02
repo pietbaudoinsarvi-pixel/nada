@@ -327,6 +327,7 @@ enum TideInstKind {
     Kala,
     Chimera,
     Bansuri,
+    Scanned,
     Guitar,
     Synth,
     Kit,
@@ -694,6 +695,7 @@ impl Strip {
             Some("bansuri") => TideInstKind::Bansuri,
             Some("guitar") => TideInstKind::Guitar,
             Some("synth") => TideInstKind::Synth,
+            Some("scanned") => TideInstKind::Scanned,
             Some("kit") => TideInstKind::Kit,
             _ => TideInstKind::None,
         };
@@ -702,9 +704,8 @@ impl Strip {
             .map(|e| {
                 let slot = |name: &str| e.spec.params.iter().position(|p| p.name == name);
                 match e.spec.name {
-                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis" | "bridge" => {
-                        slot("mix").map_or(TideFxWarp::None, TideFxWarp::ExperimentalMix)
-                    }
+                    "memory" | "gravity" | "erosion" | "mirror" | "symbiosis" | "bridge"
+                    | "prism" => slot("mix").map_or(TideFxWarp::None, TideFxWarp::ExperimentalMix),
                     "neural_amp" => match (slot("morph"), slot("mutate"), slot("feedback")) {
                         (Some(morph), Some(mutate), Some(feedback)) => TideFxWarp::NeuralAmp {
                             morph,
@@ -1338,6 +1339,36 @@ impl NoteOn {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn samenslag_octave_stays_together_through_living_loop_repeats() {
+    let mut project = Project::parse(
+        "tempo_bpm=120\nalive=1.0\norder=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
+         [[tracks.keys.clips]]\nkind='notes'\nstart_beats=0.25\nlength_beats=10\n\
+         loop_beats=1.000007\nnotes='0 C4+14c 0.2 0.8'",
+    )
+    .unwrap();
+    let [Clip::Notes(clip)] = &mut project.tracks.get_mut("keys").unwrap().clips[..] else {
+        unreachable!();
+    };
+    crate::orbit_rhythm::transform_clip(clip, 4., project.tempo_bpm, Default::default()).unwrap();
+    // Include a third tone whose onset differs by a fraction of a frame.
+    clip.notes.push_str("\n0.000001 G4-2c 0.2 0.6");
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let notes = &engine.sources[0].notes;
+    let pair = &notes[..2];
+    assert_eq!(pair[0].pitch + 12, pair[1].pitch);
+    let third = notes.last().unwrap();
+    for lap in 1..10 {
+        let at = pair[0].span(lap, project.tempo_bpm).0;
+        let cents = pair[0].on(lap).2;
+        assert_eq!(at, pair[1].span(lap, project.tempo_bpm).0, "lap {lap}");
+        assert_eq!(cents, pair[1].on(lap).2, "lap {lap}");
+        assert_eq!(at, third.span(lap, project.tempo_bpm).0, "lap {lap}");
+        assert!((cents - pair[0].cents - (third.on(lap).2 - third.cents)).abs() < 3e-6);
+    }
+}
+
 struct Source {
     strip: Strip,
     spatial_pad: DelayLine,
@@ -1400,12 +1431,21 @@ impl Source {
                 }
                 Clip::Notes(c) => {
                     let clip_end = c.start_beats + c.length_beats;
-                    for (note, n) in parse_tuned_notes(&c.notes)?.into_iter().enumerate() {
+                    let mut onsets = BTreeMap::new();
+                    for n in parse_tuned_notes(&c.notes)? {
                         let beat = c.start_beats + n.start_beats;
-                        if frame_at(beat, tempo) >= frame_at(clip_end, tempo) {
+                        let at = frame_at(beat, tempo);
+                        if at >= frame_at(clip_end, tempo) {
                             continue;
                         }
-                        events.push(Reverse((frame_at(beat, tempo), notes.len(), 0)));
+                        // Keep notes that share an onset together even when a
+                        // fractional loop period changes rounding on later laps.
+                        let beat = if alive > 0. && c.loop_beats.is_some() {
+                            *onsets.entry(at).or_insert(beat)
+                        } else {
+                            beat
+                        };
+                        events.push(Reverse((at, notes.len(), 0)));
                         notes.push(NoteOn {
                             ornament: n.ornament,
                             school: if n.ornament.is_none() {
@@ -1421,7 +1461,7 @@ impl Source {
                             repeat: c.loop_beats,
                             clip_end,
                             alive,
-                            seed: alive::seed(name, index, note),
+                            seed: alive::seed(name, index, at),
                         });
                     }
                 }
@@ -1606,6 +1646,11 @@ impl Source {
                                     (eff_vals[7] * (1.0 - 0.22 * w * c)).clamp(200.0, 18000.0);
                             }
                         }
+                    }
+                    TideInstKind::Scanned => {
+                        use crate::devices::knobs::scanned::Slot;
+                        let pressure = &mut eff_vals[Slot::excite as usize];
+                        *pressure += (1.0 - *pressure) * 0.4 * w * c;
                     }
                     TideInstKind::Synth => {
                         // detune_cents=1, cutoff_hz=2, resonance=5

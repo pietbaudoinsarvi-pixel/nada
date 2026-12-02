@@ -1,7 +1,7 @@
 //! The same causal drawing lives on the rack face and under the listening lens.
 //! The etched contour is the reference. Only a tagged audio snapshot moves the ink.
 use super::*;
-use egui::{Align2, FontId, Painter, Pos2, Rect, StrokeKind, pos2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, StrokeKind, pos2};
 
 pub(crate) struct Reading {
     pub name: &'static str,
@@ -12,6 +12,33 @@ pub(crate) struct Reading {
 
 pub(crate) fn reading(kind: &str) -> Option<Reading> {
     let (name, beats, detail) = match kind {
+        "scanned" => (
+            "Vloeibare snaar",
+            [
+                "De strijk zet de ring in beweging",
+                "De kraal leest de snaar",
+                "Onder een lange toon",
+            ],
+            "De gouden kraal leest een ring van 64 gekoppelde massa’s. Een hogere spanning trekt iedere plooi sneller naar haar buren.",
+        ),
+        "prism" => (
+            "Klankprisma",
+            [
+                "De aanslag schiet rechtdoor",
+                "De boventonen waaieren uit",
+                "In de staart van een akkoord",
+            ],
+            "De gouden naalden volgen de sterkste deeltonen. Spreiding buigt ze en Waas houdt hun glans vast na de aanslag.",
+        ),
+        "orbit_rhythm" => (
+            "Tijdskristal",
+            [
+                "Elke kring tikt zijn eigen ritme",
+                "De slagen schuiven naar elkaar",
+                "Goud klinkt samen",
+            ],
+            "Iedere rij rolt één omloop uit. Een gedeelde kolom klinkt als één sterkere aanslag met een octaaf erboven.",
+        ),
         "space" => (
             "Richting",
             [
@@ -217,6 +244,15 @@ pub(crate) fn reading(kind: &str) -> Option<Reading> {
         beats,
         detail,
         significance: match kind {
+            "scanned" => {
+                Some("Een snaar smelt onder je strijk. Hij buigt traag terug. Zo klinkt geduld.")
+            }
+            "prism" => Some(
+                "Eén klank valt uiteen in kleuren. Ze waaieren open. Je hoort wat er altijd al in zat.",
+            ),
+            "orbit_rhythm" => Some(
+                "Ritmes lopen langs elkaar. Soms vallen ze samen. Dat moment voelt als thuiskomen.",
+            ),
             "space" => Some(
                 "Een klank stapt uit je hoofd. Hij draait om je heen. Je voelt weer waar je staat.",
             ),
@@ -626,6 +662,209 @@ fn paint_spatial(p: &Painter, field: Rect, probe: Option<&CausalProbe>) {
     }
 }
 
+fn invention_glass(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, 4., COOL_STUDIO_STEEL);
+    theme::recessed_bevel(p, rect, 4.);
+    let lip = rect.shrink(2.);
+    let sheen = [
+        lip.left_top(),
+        lip.left_top() + vec2(lip.width() * 0.32, 0.),
+        lip.left_top() + vec2(lip.width() * 0.17, lip.height() * 0.40),
+        lip.left_top() + vec2(0., lip.height() * 0.52),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        sheen.to_vec(),
+        Color32::from_white_alpha(6),
+        Stroke::NONE,
+    ));
+    p.hline(
+        lip.left() + 2. ..=lip.center().x,
+        lip.top(),
+        (0.7, STEEL_SPECULAR.gamma_multiply(0.25)),
+    );
+}
+
+fn liquid_ring(p: &Painter, rect: Rect, probe: Option<&CausalProbe>) {
+    invention_glass(p, rect);
+    let field = rect.shrink(3.);
+    let center = field.center();
+    let rx = field.width() * 0.45;
+    let ry = (field.height() * (13. / 31.)).min(rx * 0.75);
+    let at = |phase: f32, live: bool| {
+        let index = phase.rem_euclid(1.) * 14.;
+        let u = index as usize % 14;
+        let deflection = if live {
+            probe.map_or(0., |p| {
+                let x = egui::lerp(p.state[u]..=p.state[(u + 1) % 14], index.fract());
+                (2. * x - 1.).clamp(-1., 1.) * 4.
+            })
+        } else {
+            0.
+        };
+        let (sin, cos) = (phase * std::f32::consts::TAU).sin_cos();
+        center + vec2((rx + deflection) * cos, (ry + deflection) * sin)
+    };
+    for (live, stroke) in [
+        (false, Stroke::new(1.0, BRONZE.gamma_multiply(0.68))),
+        (true, Stroke::new(3.2, NEON.gamma_multiply(0.16))),
+        (true, Stroke::new(1.1, NEON.gamma_multiply(0.82))),
+    ] {
+        let contour = (0..=64).map(|i| at(i as f32 / 64., live)).collect();
+        p.add(egui::Shape::line(contour, stroke));
+    }
+    let reflection = (0..=14)
+        .map(|i| at(0.53 + 0.21 * i as f32 / 14., true))
+        .collect();
+    p.add(egui::Shape::line(
+        reflection,
+        Stroke::new(0.8, STEEL_SPECULAR.gamma_multiply(0.72)),
+    ));
+    let contact = at(0., true);
+    p.line_segment(
+        [contact - vec2(1., 4.), contact + vec2(2., 3.)],
+        (1.3, NEON),
+    );
+    if let Some(q) = probe.filter(|q| q.flags & nada_core::live::PROBE_SIGNAL != 0) {
+        let energy = q.state[15];
+        p.circle_filled(contact, 3. + 3. * energy, GOLD.gamma_multiply(0.4 * energy));
+        let bead = at(q.state[14], true);
+        let tangent = (bead - at(q.state[14] - 0.002, true)).normalized();
+        p.line_segment(
+            [bead - 6. * tangent, bead],
+            (1.6, GOLD.gamma_multiply(0.76)),
+        );
+        p.circle_filled(bead, 4., GOLD.gamma_multiply(0.2));
+        p.circle_filled(bead, 2.1, GOLD);
+    }
+}
+
+fn crystal(p: &Painter, rect: Rect, probe: Option<&CausalProbe>) {
+    invention_glass(p, rect);
+    let r = rect.shrink(4.);
+    let at = |x, y| pos2(egui::lerp(r.x_range(), x), egui::lerp(r.y_range(), y));
+    let pane = |pts: &[(f32, f32)], ink, edge| {
+        p.add(egui::Shape::convex_polygon(
+            pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            ink,
+            Stroke::new(0.8, edge),
+        ));
+    };
+    pane(
+        &[(0., 0.36), (0.5, 0.12), (0.53, 0.86), (0., 0.64)],
+        BRONZE.gamma_multiply(0.18),
+        Color32::TRANSPARENT,
+    );
+    pane(
+        &[(0.40, 0.76), (0.53, 0.05), (0.61, 0.83)],
+        NEON.gamma_multiply(0.13),
+        STEEL_SPECULAR.gamma_multiply(0.75),
+    );
+    pane(
+        &[(0.53, 0.05), (0.64, 0.30), (0.61, 0.83)],
+        STEEL_SPECULAR.gamma_multiply(0.18),
+        STEEL_SPECULAR.gamma_multiply(0.55),
+    );
+    pane(
+        &[(0.40, 0.76), (0.54, 0.59), (0.61, 0.83)],
+        BRONZE.gamma_multiply(0.24),
+        STEEL_SPECULAR.gamma_multiply(0.38),
+    );
+    p.line_segment(
+        [at(0.53, 0.05), at(0.54, 0.59)],
+        (0.9, STEEL_SPECULAR.gamma_multiply(0.83)),
+    );
+    p.line_segment(
+        [at(0.53, 0.05), at(0.64, 0.30)],
+        (1.25, STEEL_SPECULAR.gamma_multiply(0.94)),
+    );
+    let cut = probe.map_or(0.5, |p| p.state[14]);
+    let y = 0.76 - 0.52 * cut;
+    p.line_segment([at(0.01, y), at(0.55, y)], (1., NEON));
+    if let Some(q) = probe {
+        let warp = 2. * q.state[12] - 1.;
+        for pair in q.state[..12]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|v| v[1] > 0.)
+        {
+            let freq = pair[0];
+            let spread = ((freq - 0.5) * (1.2 + 0.55 * warp) + 0.24 * warp).clamp(-0.49, 0.49);
+            let start = at(0.57, 0.52 + (freq - 0.5) * 0.22);
+            let end = at(0.77 + 0.21 * pair[1].sqrt(), 0.5 - spread);
+            p.line_segment([start, end], (1., GOLD.gamma_multiply(0.6 + 0.4 * pair[1])));
+        }
+        if q.state[15] > 0. && q.flags & nada_core::live::PROBE_SIGNAL != 0 {
+            p.line_segment([at(0.49, 0.50), at(0.78, 0.50)], (1.5, GOLD));
+        }
+    }
+}
+
+pub(crate) fn orbit(
+    p: &Painter,
+    rect: Rect,
+    data: Option<(&nada_core::orbit_rhythm::OrbitReport, f64, Option<f64>)>,
+) {
+    invention_glass(p, rect);
+    let radius = (rect.height() * 0.44).min(16.).min(rect.width() * 0.19);
+    let center = pos2(rect.left() + radius + 5., rect.center().y);
+    let strip = Rect::from_min_max(
+        pos2(center.x + radius + 7., rect.top() + 4.),
+        rect.right_bottom() - vec2(5., 4.),
+    );
+    let n = data.map_or(3, |(r, _, _)| r.lane_ticks.len());
+    let first = data.map_or(0., |(report, bar, play)| {
+        if report
+            .lane_ticks
+            .iter()
+            .filter_map(|row| row.last())
+            .any(|&b| b >= bar)
+        {
+            (play.unwrap_or(0.).max(0.) / bar).floor() * bar
+        } else {
+            0.
+        }
+    });
+    if let Some((report, bar, _)) = data {
+        let start = report.collision_beats.partition_point(|b| *b < first);
+        for &beat in report.collision_beats[start..]
+            .iter()
+            .take_while(|&&b| b < first + bar)
+        {
+            let x = egui::lerp(strip.x_range(), ((beat - first) / bar) as f32);
+            p.vline(x, strip.y_range(), (1., GOLD.gamma_multiply(0.48)));
+        }
+    }
+    let landed = data.is_some_and(|(_, bar, beat)| beat.is_some_and(|b| b.rem_euclid(bar) < 0.14));
+    let spoke_ink = if landed {
+        GOLD
+    } else {
+        GOLD.gamma_multiply(0.45)
+    };
+    p.line_segment([center, center - vec2(0., radius + 1.)], (1.2, spoke_ink));
+    for lane in 0..n {
+        let r = radius * (0.375 + 0.625 * lane as f32 / (n - 1).max(1) as f32);
+        p.circle_stroke(center, r, (1., NEON.gamma_multiply(0.70)));
+        let y = egui::lerp(strip.y_range(), (lane as f32 + 0.5) / n as f32);
+        p.hline(strip.x_range(), y, (0.6, MUTED.gamma_multiply(0.58)));
+        if let Some((report, bar, _)) = data {
+            let row = &report.lane_ticks[lane];
+            let start = row.partition_point(|b| *b < first);
+            for b in row[start..].iter().take_while(|b| **b < first + bar) {
+                let phase = ((b - first) / bar) as f32;
+                let x = egui::lerp(strip.x_range(), phase);
+                let collision = report
+                    .collision_beats
+                    .binary_search_by(|v| v.total_cmp(b))
+                    .is_ok();
+                let color = if collision { GOLD } else { NEON };
+                p.vline(x, y - 2.6..=y + 2.6, (1., color));
+                let (s, c) = (phase * std::f32::consts::TAU).sin_cos();
+                p.circle_filled(center + r * vec2(s, -c), 1.2, color);
+            }
+        }
+    }
+}
 pub(crate) fn paint_plot(
     p: &Painter,
     rect: Rect,
@@ -634,6 +873,12 @@ pub(crate) fn paint_plot(
     legends: bool,
     plot: &Plot,
 ) {
+    match kind {
+        "scanned" => return liquid_ring(p, rect, probe),
+        "prism" => return crystal(p, rect, probe),
+        "orbit_rhythm" => return orbit(p, rect, None),
+        _ => {}
+    }
     let compact = rect.width() < 30.;
     let rim = if compact { 2. } else { 4. };
     p.rect(

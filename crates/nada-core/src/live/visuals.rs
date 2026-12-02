@@ -33,6 +33,8 @@ pub enum ProbeFamily {
     Compressor,
     NeuralAmp,
     Spatial,
+    Scanned,
+    Prism,
 }
 
 /// A full address includes the deck generation. Zero is reserved for an unarmed probe.
@@ -85,8 +87,11 @@ pub struct CausalProbe {
     /// E8: resonance, phase coherence, both root IDs / 239 and twelve field cells
     /// averaged over spatial bins (all 32 raw cells are available in VisualTelemetry.v).
     /// Chimera: sounding XY. Tanpura: cycle, string / 3, breath phase, bridge bloom.
+    /// Scanned: fourteen bipolar ring displacements mapped to 0..=1, pickup phase, bow contact.
     /// Kit: six bipolar reservoir cells mapped to 0..=1, normalized last piece index.
     /// Kala: six node glows, cycle phase and downbeat flash.
+    /// Prism: six pairs of normalized log frequency and peak level. Lane 12 is bipolar
+    /// warp mapped to 0..1, lane 14 the sieve cutoff level and lane 15 the transient bypass.
     pub state: [f32; 16],
     pub wet: f32,
     pub gr_db: f32,

@@ -180,6 +180,7 @@ pub struct StudioAction {
     /// Analyze the piece and propose a psychoacoustic mix balance.
     #[serde(default)]
     pub mix_breath: Option<bool>,
+    pub orbit_rhythm: Option<nada_core::orbit_rhythm::OrbitSettings>,
     pub samavikara: Option<nada_core::samaveda::SamavikaraOp>,
     pub chant_school: Option<nada_core::samaveda::ChantSchool>,
     pub space: Option<SpaceAction>,
@@ -286,14 +287,117 @@ impl std::str::FromStr for Boldness {
 }
 
 impl StudioAction {
+    fn melody_target(
+        &self,
+        project: &Project,
+        selection: Option<(&str, Option<usize>)>,
+        eligible: impl Fn(&str, &nada_core::project::Track) -> bool,
+    ) -> Result<(String, Option<usize>)> {
+        use nada_core::project::Clip;
+        let selected = match self.select_track.as_deref() {
+            Some(name) => Some((
+                name,
+                selection
+                    .filter(|(active, _)| *active == name)
+                    .and_then(|(_, clip)| clip),
+            )),
+            None => selection,
+        };
+        selected
+            .or_else(|| {
+                project.order.iter().find_map(|name| {
+                    let t = &project.tracks[name];
+                    (eligible(name, t)
+                        && t.clips
+                            .iter()
+                            .any(|c| matches!(c, Clip::Notes(n) if !n.notes.trim().is_empty())))
+                    .then_some((name.as_str(), None))
+                })
+            })
+            .map(|(name, clip)| (name.to_owned(), clip))
+            .ok_or_else(|| "Kies een spoor met een melodie.".into())
+    }
+
+    /// Keep a selected clip scoped. Without a clip selection, shape the named track.
+    pub fn apply_orbit(
+        &self,
+        project: &mut Project,
+        selection: Option<(&str, Option<usize>)>,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .apply_orbit_with_cue(project, selection)?
+            .map(|(summary, _)| summary))
+    }
+
+    /// Return the summary and the first transformed clip's beat on the timeline.
+    pub fn apply_orbit_with_cue(
+        &self,
+        project: &mut Project,
+        selection: Option<(&str, Option<usize>)>,
+    ) -> Result<Option<(String, f64)>> {
+        use nada_core::{orbit_rhythm::transform_clip_for_instrument, project::Clip};
+        let Some(settings) = self.orbit_rhythm else {
+            return Ok(None);
+        };
+        let (name, selected) = self.melody_target(project, selection, |_, _| true)?;
+        let mut next = project.clone();
+        let bar = next.beats_per_bar();
+        let track = next
+            .tracks
+            .get_mut(&name)
+            .ok_or_else(|| format!("Onbekend spoor {name:?}."))?;
+        let mut first_beat = f64::INFINITY;
+        let mut collisions = 0;
+        let mut written = 0;
+        for (index, clip) in track.clips.iter_mut().enumerate() {
+            if selected.is_some_and(|target| target != index) {
+                continue;
+            }
+            if let Clip::Notes(notes) = clip
+                && !notes.notes.trim().is_empty()
+            {
+                let report = transform_clip_for_instrument(
+                    notes,
+                    bar,
+                    next.tempo_bpm,
+                    settings,
+                    track.instrument.as_ref(),
+                )?;
+                written += notes.notes.lines().count();
+                if written > nada_core::project::MAX_WRITTEN_EVENTS {
+                    return Err(
+                        "Deze herhaling is te lang om uit te schrijven. Kies één kortere clip."
+                            .into(),
+                    );
+                }
+                collisions += report.collision_beats.len();
+                first_beat = first_beat.min(notes.start_beats);
+            }
+        }
+        if !first_beat.is_finite() {
+            return Err("Kies een clip met een melodie.".into());
+        }
+        next.validate()?;
+        *project = next;
+        Ok(Some((
+            format!(
+                "Tijdskristal · {name} · {} · {collisions} keer samen",
+                settings.ratio.label_nl()
+            ),
+            first_beat,
+        )))
+    }
+
     /// Apply both voice choices as a single draft. An explicit track overrides the host selection.
     pub fn apply_chant(
         &self,
         project: &mut Project,
         selection: Option<(&str, Option<usize>)>,
     ) -> Result<Option<String>> {
-        use nada_core::mix_breath::{TrackMixRole, classify_track_role};
-        use nada_core::{project::Clip, samaveda::apply_samavikara_project};
+        use nada_core::{
+            mix_breath::{TrackMixRole, classify_track_role},
+            samaveda::apply_samavikara_project,
+        };
         if self.chant_school.is_none() && self.samavikara.is_none() {
             return Ok(None);
         }
@@ -304,31 +408,12 @@ impl StudioAction {
             summary.push(format!("Stemkleur · {}", school.label_nl()));
         }
         if let Some(op) = self.samavikara {
-            let selected = match self.select_track.as_deref() {
-                Some(name) => Some((
-                    name,
-                    selection
-                        .filter(|(active, _)| *active == name)
-                        .and_then(|(_, clip)| clip),
-                )),
-                None => selection,
-            };
-            let (name, clip) = selected
-                .or_else(|| {
-                    draft.order.iter().find_map(|name| {
-                        let t = &draft.tracks[name];
-                        (!matches!(
-                            classify_track_role(name, t),
-                            TrackMixRole::Foundation | TrackMixRole::Rhythm
-                        ) && t
-                            .clips
-                            .iter()
-                            .any(|c| matches!(c, Clip::Notes(n) if !n.notes.trim().is_empty())))
-                        .then_some((name.as_str(), None))
-                    })
-                })
-                .ok_or("Kies een spoor met een melodie.")?;
-            let name = name.to_owned();
+            let (name, clip) = self.melody_target(&draft, selection, |name, t| {
+                !matches!(
+                    classify_track_role(name, t),
+                    TrackMixRole::Foundation | TrackMixRole::Rhythm
+                )
+            })?;
             summary.push(apply_samavikara_project(&mut draft, &name, clip, op)?);
         }
         draft.validate()?;

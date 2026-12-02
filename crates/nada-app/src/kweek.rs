@@ -22,6 +22,7 @@ use nada_core::{
     library::{
         AssetSource, Library, LibraryEntry, LibraryId, LibraryOrigin, LoadMode, PreparedImport,
     },
+    orbit_rhythm::{self, OrbitRatio, OrbitReport, OrbitSettings},
     project::{AudioClip, Clip, NoteClip, Setting, parse_tuned_notes},
     rigs::{
         apply_e8_composition_arc, apply_e8_drum_warp, apply_e8_quasicrystal_rhythm, apply_e8_world,
@@ -941,6 +942,7 @@ struct Tray {
     painting: bool,
     keeping: bool,
     gesture_comparison: Option<gesture::GestureComparison>,
+    orbit: Option<OrbitPreview>,
 }
 
 impl Tray {
@@ -957,9 +959,41 @@ impl Tray {
     }
 }
 
+#[derive(Clone)]
+struct OrbitChart {
+    bar: f64,
+    tempo: f64,
+    report: OrbitReport,
+}
+
+#[derive(Clone)]
+pub(super) struct OrbitPreview {
+    track: String,
+    chart: OrbitChart,
+}
+
+impl OrbitPreview {
+    pub(super) fn audible_project(&self, mut project: Project) -> Project {
+        for (name, track) in &mut project.tracks {
+            if name != &self.track {
+                track.solo = false;
+            }
+        }
+        for bus in project.returns.values_mut() {
+            bus.solo = false;
+        }
+        project
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Kweek {
     ground: Ground,
+    orbit_open: bool,
+    orbit: OrbitSettings,
+    orbit_chart: Option<(OrbitSettings, OrbitChart)>,
+    orbit_playing: Option<OrbitChart>,
+    orbit_viewport: Option<egui::Rect>,
     gesture: gesture::GesturePad,
     tone: Tone,
     pub painting: Option<PaintingWalk>,
@@ -1024,11 +1058,18 @@ impl Studio {
     pub(crate) fn clear_kweek_request(&mut self) {
         self.kweek.request = None;
         self.kweek.hearing_original = false;
+        self.kweek.orbit_playing = None;
+        self.kweek.orbit_viewport = None;
         // Drain an in-flight job before launching another to keep rendering bounded.
     }
 
     fn kweek_audition(&mut self, project: Project) {
         self.kweek_audition_from(project, 0.);
+    }
+
+    fn kweek_audition_orbit(&mut self, project: Project, preview: OrbitPreview) {
+        self.kweek_audition(preview.audible_project(project));
+        self.kweek.orbit_playing = Some(preview.chart);
     }
 
     fn kweek_audition_from(&mut self, project: Project, preview_beat: f64) {
@@ -1168,6 +1209,7 @@ impl Studio {
             painting,
             keeping: false,
             gesture_comparison: None,
+            orbit: None,
         });
     }
 
@@ -1694,6 +1736,19 @@ impl Studio {
                     Ground::Tone => unreachable!(),
                 };
                 ui.horizontal_wrapped(|ui| {
+                    if ground == Ground::Rhythm {
+                        let label = "Tijdskristal · samen op één tel";
+                        let key = cockpit_led_button(ui, label, self.kweek.orbit_open, NEON);
+                        self.note_lens_family(
+                            &key,
+                            "Tijdskristal",
+                            "Laat ritmes langs elkaar lopen tot ze samen landen.",
+                            "orbit_rhythm",
+                        );
+                        if key.clicked() {
+                            self.kweek.orbit_open = !self.kweek.orbit_open;
+                        }
+                    }
                     for &(label, next, help) in methods {
                         let link = cockpit_button(ui, label, false);
                         self.note_hover(&link, label, help, None);
@@ -1702,6 +1757,9 @@ impl Studio {
                         }
                     }
                 });
+                if ground == Ground::Rhythm && self.kweek.orbit_open {
+                    self.orbit_controls(ui);
+                }
                 if matches!(ground, Ground::Rhythm | Ground::Form) {
                     self.kweek_physics_actions(ui, ground);
                 }
@@ -1715,6 +1773,191 @@ impl Studio {
             let source = self.kweek_source();
             match sprout(self.habitat(&source), action) {
                 Ok(offspring) => self.stage_kweek(source, offspring, false),
+                Err(error) => self.error(error),
+            }
+        }
+    }
+
+    pub(super) fn orbit_candidate(
+        &self,
+        source: &Project,
+    ) -> Result<(Project, OrbitPreview), String> {
+        let seed = seed(self.habitat(source), Specimen(Ground::Rhythm, Line::Own));
+        let bar = source.beats_per_bar();
+        let (notes, report) = orbit_rhythm::generate(
+            &seed.notes,
+            bar * 2.,
+            bar,
+            source.tempo_bpm,
+            self.kweek.orbit,
+        )?;
+        let mut project = source.clone();
+        let mut instrument = model::device("kala", &project.sounds);
+        instrument
+            .params
+            .insert("autonomous".into(), Setting::Switch(false));
+        instrument
+            .params
+            .insert("matter".into(), Setting::Choice("bronze".into()));
+        let name = model::add_track(&mut project, "Tijdskristal", Some(instrument));
+        let track = project
+            .tracks
+            .get_mut(&name)
+            .ok_or("Het ritmespoor ontbreekt.")?;
+        track.gain_db = -12.;
+        track.clips.push(Clip::Notes(NoteClip {
+            length_beats: bar * 2.,
+            notes: notes
+                .iter()
+                .map(TunedNote::to_line)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ..Default::default()
+        }));
+        project.validate()?;
+        Ok((
+            project,
+            OrbitPreview {
+                track: name,
+                chart: OrbitChart {
+                    bar,
+                    tempo: source.tempo_bpm,
+                    report,
+                },
+            },
+        ))
+    }
+
+    pub(super) fn kweek_orbit_glass(&self) -> Option<(&OrbitReport, f64, Option<f64>)> {
+        if let Some(chart) = &self.kweek.orbit_playing {
+            let beat = self
+                .kweek_audition_beat(chart.tempo)
+                .filter(|beat| *beat < 2. * chart.bar);
+            return Some((&chart.report, chart.bar, beat));
+        }
+        let (_, chart) = self.kweek.orbit_chart.as_ref()?;
+        Some((&chart.report, chart.bar, None))
+    }
+
+    fn orbit_controls(&mut self, ui: &mut Ui) {
+        let doc = self.kweek_document();
+        let (bar, tempo) = doc.as_ref().map_or_else(
+            || {
+                let project = self.start_seed_project();
+                (project.beats_per_bar(), project.tempo_bpm)
+            },
+            |d| (d.project.beats_per_bar(), d.project.tempo_bpm),
+        );
+        let mut play = false;
+        let panel = titanium_panel(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(12., 3.);
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(small("Verhouding"));
+                    let key = ui.add(Keycap::new(self.kweek.orbit.ratio.label_nl()).disclosure());
+                    egui::Popup::menu(&key).show(|ui| {
+                        for ratio in OrbitRatio::ALL {
+                            if ui
+                                .add(Keycap::selectable(
+                                    self.kweek.orbit.ratio == ratio,
+                                    ratio.label_nl(),
+                                ))
+                                .clicked()
+                            {
+                                self.kweek.orbit.ratio = ratio;
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let home = OrbitSettings::default();
+                for (label, value, initial, min) in [
+                    (
+                        "Samenval",
+                        &mut self.kweek.orbit.converge,
+                        home.converge,
+                        -1.,
+                    ),
+                    ("Dichtheid", &mut self.kweek.orbit.density, home.density, 0.),
+                    (
+                        "Samenslag",
+                        &mut self.kweek.orbit.collision,
+                        home.collision,
+                        0.,
+                    ),
+                ] {
+                    ui.vertical(|ui| {
+                        ui.label(small(label));
+                        let mut unit = ((*value - min) / (1. - min)) as f32;
+                        if titanium_dial(
+                            ui,
+                            &mut unit,
+                            ((initial - min) / (1. - min)) as f32,
+                            label,
+                        )
+                        .changed()
+                        {
+                            *value = min + f64::from(unit) * (1. - min);
+                        }
+                    });
+                }
+                let settings = self.kweek.orbit;
+                if self
+                    .kweek
+                    .orbit_chart
+                    .as_ref()
+                    .is_none_or(|(s, c)| (*s, c.bar, c.tempo) != (settings, bar, tempo))
+                {
+                    self.kweek.orbit_chart = orbit_rhythm::bar_report(bar, tempo, settings)
+                        .ok()
+                        .map(|report| (settings, OrbitChart { bar, tempo, report }));
+                }
+                if let Some(data) = self.kweek_orbit_glass() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(134., 37.), Sense::hover());
+                    crate::info_view::glass::orbit(ui.painter(), rect, Some(data));
+                    self.note_lens_family(
+                        &response,
+                        "Tijdskristal",
+                        "Goud markeert de gedeelde slagen.",
+                        "orbit_rhythm",
+                    );
+                }
+                play = glyphs::button(
+                    ui,
+                    Glyph::Play,
+                    "Hoor het ritme",
+                    self.kweek.orbit_playing.is_some(),
+                    0.,
+                )
+                .clicked();
+            });
+        });
+        if self.kweek.orbit_playing.is_some() {
+            let viewport = ui.clip_rect();
+            let changed = self.kweek.orbit_viewport.replace(viewport) != Some(viewport);
+            if changed && !viewport.contains_rect(panel.response.rect) {
+                ui.scroll_to_rect_animation(
+                    panel.response.rect,
+                    None,
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+        }
+        if play {
+            let source = self.kweek_source();
+            match self.orbit_candidate(&source) {
+                Ok((project, preview)) => {
+                    self.kweek_audition_orbit(project.clone(), preview.clone());
+                    self.stage_kweek(
+                        source,
+                        vec![Offspring {
+                            label: "Tijdskristal",
+                            project,
+                        }],
+                        false,
+                    );
+                    self.kweek.tray.as_mut().unwrap().orbit = Some(preview);
+                }
                 Err(error) => self.error(error),
             }
         }
@@ -1972,11 +2215,13 @@ impl Studio {
     }
 
     fn kweek_tray(&mut self, ui: &mut Ui) {
+        let orbit_heard = self.kweek.orbit_playing.is_some();
         let Some(tray) = &mut self.kweek.tray else {
             return;
         };
         let preview_beat = tray.preview_beat;
         let mut audition = None;
+        let mut orbit = None;
         let mut keep = false;
         let mut discard = false;
         let mut star = None;
@@ -2004,7 +2249,8 @@ impl Studio {
             let playing = self.audition.is(&AuditionOwner::Kweek);
             let comparison = &mut tray.gesture_comparison;
             let before = comparison.as_ref().is_some_and(|state| !state.after);
-            let after = comparison.as_ref().is_some_and(|state| state.after);
+            let after = (orbit_heard && tray.orbit.is_some())
+                || comparison.as_ref().is_some_and(|state| state.after);
             if cockpit_led_button(ui, "Voor", playing && before, GOLD).clicked() {
                 audition = Some(tray.source.clone());
                 if let Some(state) = comparison {
@@ -2014,6 +2260,7 @@ impl Studio {
             }
             if cockpit_led_button(ui, "Na", playing && after, GOLD).clicked() {
                 audition = Some(tray.offspring[tray.choice].project.clone());
+                orbit.clone_from(&tray.orbit);
                 if let Some(state) = comparison {
                     state.after = true;
                 }
@@ -2071,7 +2318,11 @@ impl Studio {
             self.release_audition(&AuditionOwner::Kweek);
             self.kweek.tray = None;
         } else if let Some(project) = audition {
-            self.kweek_audition_from(project, preview_beat);
+            if let Some(preview) = orbit {
+                self.kweek_audition_orbit(project, preview);
+            } else {
+                self.kweek_audition_from(project, preview_beat);
+            }
         }
         ui.add_space(10.);
     }
@@ -2166,6 +2417,32 @@ mod tests {
         assert!(ui.studio.audition.is(&AuditionOwner::GuideCrafter));
         assert!(ui.studio.kweek.job.is_none());
         assert!(ui.audio.try_recv().is_err());
+    }
+
+    #[test]
+    fn tijdskristal_audition_keeps_the_sounding_report_and_ignores_mix_solos() {
+        let mut ui = crate::test_ui::TestUi::new();
+        let source = Project::parse("order=['oud']\n[tracks.oud]\nsolo=true").unwrap();
+        let (candidate, orbit) = ui.studio.orbit_candidate(&source).unwrap();
+        let name = orbit.track.clone();
+        let report = orbit.chart.report.clone();
+        ui.studio.kweek_audition_orbit(candidate.clone(), orbit);
+        assert!(candidate.tracks["oud"].solo);
+        let (heard, beat) = ui.studio.kweek.request.as_ref().unwrap();
+        assert_eq!(*beat, 0.);
+        assert!(!heard.tracks["oud"].solo && !heard.tracks[&name].mute);
+
+        let settings = OrbitSettings {
+            ratio: OrbitRatio::Quartet4567,
+            ..Default::default()
+        };
+        ui.studio.kweek.orbit = settings;
+        let (_, updated) = ui.studio.orbit_candidate(&source).unwrap();
+        assert_ne!(updated.chart.report, report);
+        ui.studio.kweek.orbit_chart = Some((settings, updated.chart));
+        assert_eq!(ui.studio.kweek_orbit_glass().unwrap().0, &report);
+        ui.studio.release_audition(&AuditionOwner::Kweek);
+        assert_ne!(ui.studio.kweek_orbit_glass().unwrap().0, &report);
     }
 
     #[test]
@@ -2440,6 +2717,7 @@ notes = "0.2 36 0.7 0.8\n2.8 36 0.4 0.7"
             painting: false,
             keeping: false,
             gesture_comparison: None,
+            orbit: None,
         };
         let project = tray.candidate(&source).unwrap();
         assert_eq!(tray.offspring[0].label, "Later invallen");

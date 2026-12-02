@@ -3,6 +3,7 @@ use super::chimera::{AttackCorner, ChimeraEngine, ChimeraParams, OrbitShape, Tim
 use super::guitar::{GuitarEngine, GuitarParams, GuitarStyle};
 use super::kala::{KalaEngine, KalaLaw, KalaMatter, KalaParams, KalaSnapshot};
 use super::kit::{KitEngine, KitParams, KitStyle};
+use super::scanned::{POLYPHONY, Ring};
 use super::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
@@ -17,6 +18,7 @@ struct Voice {
     active: bool,
     sustained: bool,
     age: u64,
+    onset_order: u32,
     gate: u64,
     velocity: f64,
     ratio: f64,
@@ -91,6 +93,7 @@ enum Kind {
     Drums(Option<(Vec<Option<Arc<SamplerWave>>>, &'static Sinc)>),
     Texture(Vec<Cloud>, Option<(Arc<SamplerWave>, &'static Sinc)>),
     Synth,
+    Scanned(Box<[Ring; POLYPHONY]>),
     /// Voices here only track gates and sequence events; the engine renders.
     Chimera(Box<ChimeraEngine>),
     /// Struck percussion engine: voices ring out naturally on note-off.
@@ -189,6 +192,21 @@ impl Instrument {
     pub(crate) fn probe_state(&self, p: &[f64], state: &mut [f32; 16]) -> crate::live::ProbeFamily {
         use crate::live::ProbeFamily as F;
         match &self.kind {
+            Kind::Scanned(rings) => {
+                let latest = self
+                    .voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.active)
+                    .min_by_key(|(_, v)| (v.age >= v.gate, v.age));
+                if let Some((i, _)) = latest {
+                    rings[i].probe(state);
+                } else {
+                    state[..14].fill(0.5);
+                    state[14..].fill(0.);
+                }
+                F::Scanned
+            }
             Kind::Chimera(e) => {
                 let (x, y) = e.sounding_xy(&chimera_params(p));
                 state[..2].copy_from_slice(&[x, y]);
@@ -219,6 +237,7 @@ impl Instrument {
         self.previous_ratio = None;
         self.pitch_bend = Ramp::new(0.0);
         match &mut self.kind {
+            Kind::Scanned(rings) => rings.fill(Ring::default()),
             Kind::Texture(clouds, _) => clouds.fill(Cloud::default()),
             Kind::Chimera(engine) => engine.clear(),
             Kind::Kala(engine) => **engine = KalaEngine::new(),
@@ -242,6 +261,7 @@ impl Instrument {
         let count = match kind {
             "texture" => 8,
             "synth" => 16,
+            "scanned" => POLYPHONY,
             _ => 32,
         };
         let corners = corners.filter(|_| kind == "chimera");
@@ -251,6 +271,7 @@ impl Instrument {
                 Kind::Sampler(wave, sinc)
             }
             "synth" => Kind::Synth,
+            "scanned" => Kind::Scanned(Box::default()),
             "drums" => Kind::Drums(pad_waves),
             "texture" => Kind::Texture(vec![Cloud::default(); count], sample),
             "chimera" => Kind::Chimera(Box::new(ChimeraEngine::with_corners(
@@ -433,10 +454,10 @@ impl Instrument {
                 .pads
                 .get(pitch as usize)
                 .and_then(|slot| slot.map(|(sound, _)| sound)),
-            Kind::Synth => None,
+            Kind::Synth | Kind::Scanned(_) => None,
             _ => self.sound,
         };
-        if sound.is_none() && !matches!(self.kind, Kind::Synth) {
+        if sound.is_none() && !matches!(self.kind, Kind::Synth | Kind::Scanned(_)) {
             return;
         }
         let count = match self.kind {
@@ -458,17 +479,28 @@ impl Instrument {
             }
         }
         let voices = &self.voices[..count];
-        let index = voices.iter().position(|v| !v.active).unwrap_or_else(|| {
+        let scanned = matches!(self.kind, Kind::Scanned(_));
+        let Some(index) = voices.iter().position(|v| !v.active).or_else(|| {
             voices
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, v)| v.age)
-                .unwrap()
-                .0
-        });
+                .max_by_key(|(_, v)| {
+                    let order = if scanned {
+                        self.serial.wrapping_sub(v.onset_order)
+                    } else {
+                        0
+                    };
+                    (v.age, order)
+                })
+                .map(|(i, _)| i)
+        }) else {
+            return;
+        };
         let root = sound.and_then(|s| roots.get(s)).copied().unwrap_or(60);
         let ratio = 2f64.powf((pitch as f64 - f64::from(root) + f64::from(cents) * 0.01) / 12.);
-        self.serial = self.serial.wrapping_add(0x9e3779b9);
+        self.serial = self
+            .serial
+            .wrapping_add(if scanned { 1 } else { 0x9e3779b9 });
         let mut phase_rng = self.serial.max(1);
         let mut next_unit = || {
             phase_rng ^= phase_rng << 13;
@@ -505,6 +537,7 @@ impl Instrument {
             } else {
                 duration
             },
+            onset_order: self.serial,
             initial_ratio: self.previous_ratio.unwrap_or(ratio),
             event,
             rng: self.serial.max(1),
@@ -514,6 +547,9 @@ impl Instrument {
             ..Default::default()
         };
         self.previous_ratio = Some(ratio);
+        if let Kind::Scanned(rings) = &mut self.kind {
+            rings[index].strike(velocity as f32);
+        }
         if let Kind::Texture(clouds, _) = &mut self.kind {
             clouds[index] = Cloud {
                 rng: self.serial.max(1),
@@ -597,6 +633,7 @@ impl Instrument {
         // The prepared instrument owns the new sample indices and pad targets.
         match (&mut self.kind, &mut old.kind) {
             (Kind::Texture(a, _), Kind::Texture(b, _)) => std::mem::swap(a, b),
+            (Kind::Scanned(a), Kind::Scanned(b)) => std::mem::swap(a, b),
             // Same corners: the playing engine carries on.
             (Kind::Chimera(a), Kind::Chimera(b)) => std::mem::swap(a, b),
             (Kind::Kala(a), Kind::Kala(b)) => std::mem::swap(a, b),
@@ -743,6 +780,20 @@ impl Instrument {
                         wave.as_ref().map(|(w, s)| (w.as_ref(), *s)),
                         bend_ratio,
                     ),
+                    Kind::Scanned(rings) => {
+                        use knobs::scanned::Slot::*;
+                        let hz = 261.6255653 * gliding(slot, p[glide_ms as usize]) * bend_ratio;
+                        let level = envelope(
+                            slot,
+                            p[attack_ms as usize],
+                            p[decay_ms as usize],
+                            p[sustain as usize],
+                            p[release_ms as usize],
+                        );
+                        let finger_down = slot.age < slot.gate && !slot.sustained;
+                        let x = rings[i].sample(p, hz, finger_down, slot.velocity as f32);
+                        [level * x; 2]
+                    }
                     Kind::Synth => synth_frame(slot, p, tempo, bend_ratio),
                     Kind::Chimera(_)
                     | Kind::Kala(_)

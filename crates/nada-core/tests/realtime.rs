@@ -1731,3 +1731,47 @@ fn spatial_live_probe_mode_edits_and_panic_are_allocation_free() {
     assert_eq!(level(&frames), 0.);
     assert_eq!(live.visual_telemetry().probe.spatial, Default::default());
 }
+
+#[test]
+fn scanned_voices_prism_hops_live_probes_and_panic_are_allocation_free() {
+    use nada_core::live::{DeviceIdentity, Live, ProbeFamily, ProbeOwner};
+    let project = Project::parse("order=['ring']\n[tracks.ring.instrument]\nkind='scanned'\n[[tracks.ring.fx]]\nkind='prism'\nname='facet'\nparams={warp=0.4,smear=0.9}").unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut stream) = Live::null(engine);
+    let mut frames = [[0.; 2]; 251];
+    let owner = ProbeOwner::Track(0);
+    for (id, family) in [
+        (
+            DeviceIdentity::Instrument {
+                kind: "scanned".into(),
+            },
+            ProbeFamily::Scanned,
+        ),
+        (
+            DeviceIdentity::Effect {
+                name: "facet".into(),
+                kind: "prism".into(),
+            },
+            ProbeFamily::Prism,
+        ),
+    ] {
+        let slot = live.resolve_device(owner, &id).unwrap();
+        let tag = live.watch_probe(Some(owner), slot);
+        let mut peak = 0.0_f32;
+        for pitch in 56..68 {
+            live.note_on("ring", pitch, 0.7).unwrap();
+            callback(&mut stream, &mut frames);
+            peak = peak.max(level(&frames));
+        }
+        let probe = live.visual_telemetry().probe;
+        assert_eq!((probe.tag, probe.family), (tag, family as u8));
+        assert!(peak > 0.001 && probe.state.iter().all(|v| v.is_finite()));
+        for pitch in 56..68 {
+            live.note_off("ring", pitch).unwrap();
+        }
+        callback(&mut stream, &mut frames);
+        live.panic().unwrap();
+        callback(&mut stream, &mut frames);
+        assert_eq!(level(&frames), 0.);
+    }
+}

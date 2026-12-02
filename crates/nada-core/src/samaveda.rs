@@ -10,7 +10,10 @@ pub use yoni::{AnchorKind, YoniAnchor, extract_yoni, uha_adapt};
 use crate::{
     Project, SAMPLE_RATE,
     nada_yoga::parse_tonic_pc,
-    project::{Clip, Device, NoteClip, Setting, TidePoint, Track, TunedNote, parse_tuned_notes},
+    project::{
+        Clip, Device, MAX_WRITTEN_EVENTS, NoteClip, Setting, TidePoint, Track, TunedNote,
+        parse_tuned_notes,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -598,10 +601,6 @@ fn clip_bounds(c: &Clip) -> (f64, f64) {
     }
 }
 
-// Looped clips may represent up to 2^53 frames without expanding. A document
-// edit that writes individual timeline events must stay within an interactive
-// memory budget (about 4 MB of note events per command).
-const MAX_WRITTEN_EVENTS: usize = 100_000;
 fn reserve_events(budget: &mut usize, cycles: u64, per_cycle: usize) -> Result<(), String> {
     let events = usize::try_from(cycles)
         .ok()

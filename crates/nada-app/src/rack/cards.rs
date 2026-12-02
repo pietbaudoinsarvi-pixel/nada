@@ -17,6 +17,20 @@ type ChimeraPreview = Arc<([String; 4], ChimeraEngine)>;
 type AmpPreview = Arc<([String; 2], NeuralAmpProcessor)>;
 
 impl Studio {
+    pub(super) fn causal_card(
+        &mut self,
+        ui: &mut Ui,
+        channel: &Channel,
+        slot: Option<usize>,
+        kind: &str,
+    ) {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::click());
+        let probe = self.rack_probe(channel, slot, kind);
+        info_view::glass::paint(ui.painter(), rect, kind, probe.as_ref(), true);
+        self.rack_lens_hover(&response, channel, slot, kind, &pretty(kind), true);
+    }
+
     pub(super) fn tanpura_display<'a>(
         &mut self,
         ui: &mut Ui,

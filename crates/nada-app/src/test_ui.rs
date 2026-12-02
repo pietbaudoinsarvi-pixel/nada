@@ -1982,3 +1982,63 @@ fn agent_listen_mode_alone_switches_live_without_starting_transport() {
         AudioCommand::SetListenMode(nada_core::ListenMode::Speakers)
     )));
 }
+
+#[test]
+fn agent_tijdskristal_cues_the_first_clip_it_transforms() {
+    let mut ui = TestUi::new();
+    let base = ui.open_empty_project();
+    let text = "order=['first','chosen']\n[tracks.first.instrument]\nkind='synth'\n\
+                [[tracks.first.clips]]\nkind='notes'\nstart_beats=2\nlength_beats=4\n\
+                notes='1 C4 0.25 0.8'\n[tracks.chosen.instrument]\nkind='synth'\n\
+                [[tracks.chosen.clips]]\nkind='notes'\nstart_beats=16\nlength_beats=4\n\
+                notes='1 E4 0.25 0.8'\n\
+                [[tracks.chosen.clips]]\nkind='notes'\nstart_beats=8\nlength_beats=4\n\
+                notes='1 G4 0.25 0.8'";
+    let doc = base.with_committed(text.into(), Project::parse(text).unwrap());
+    ui.studio.doc = Some(Arc::new(doc));
+    ui.studio.select(Channel::Track("first".into()), Some(0));
+    let action =
+        nada_agent::StudioAction::parse_json(r#"{"select_track":"chosen","orbit_rhythm":{}}"#)
+            .unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    assert_eq!(ui.studio.guide.proef.as_ref().unwrap().beat, 8.);
+}
+
+#[test]
+fn string_and_prism_show_their_controls_and_listening_lens_in_the_rack() {
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let base = ui.open_empty_project();
+    let project = Project::parse("order=['Snaren']\n[tracks.Snaren.instrument]\nkind='scanned'\n[[tracks.Snaren.fx]]\nname='prism'\nkind='prism'").unwrap();
+    ui.studio.doc = Some(Arc::new(base.with_project(project)));
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.agent_nada.open = false;
+    ui.studio.select(Channel::Track("Snaren".into()), None);
+    ui.studio.editor = Editor::Devices;
+    ui.studio.info_view = true;
+    let out = ui.draw(vec![]);
+    for label in [
+        "Vloeibare snaar",
+        "Spanning",
+        "Demping",
+        "Strijk",
+        "Zwaarte",
+        "Klankprisma",
+        "Filter",
+        "Waas",
+        "Spreiding",
+        "Mix",
+    ] {
+        text_rect(&out, label);
+    }
+    let pos = text_rect(&out, "Klankprisma").center();
+    for _ in 0..3 {
+        ui.draw(vec![UiEvent::PointerMoved(pos)]);
+    }
+    let out = ui.draw(vec![]);
+    text_rect(
+        &out,
+        "Eén klank valt uiteen in kleuren. Ze waaieren open. Je hoort wat er altijd al in zat.",
+    );
+}

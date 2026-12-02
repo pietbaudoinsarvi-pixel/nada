@@ -11,6 +11,8 @@ mod instruments;
 pub mod kala;
 pub mod kit;
 pub mod neural_amp;
+mod prism;
+mod scanned;
 mod sinc;
 pub mod tanpura;
 pub(crate) use e8::RAMP_FRAMES as E8_RAMP_FRAMES;
@@ -283,6 +285,17 @@ devices! {
         attack_ms("ms", 5., 800., 55., "Sets how softly each breath enters.", log),
         release_ms("ms", 20., 3000., 280., "Sets how smoothly the bamboo note fades.", log),
     }
+    Instrument scanned "Read a slowly flexing, bowed loop of string at the pitch of each key." {
+        tension("fraction", 0., 1., 0.45, "Tightens the coupling between neighbouring masses so the pluck travels faster."),
+        damping("fraction", 0., 1., 0.35, "Slows the motion and softens ripples in the string."),
+        excite("fraction", 0., 1., 0.40, "Adds continuous bow pressure while a key is held."),
+        gravity("fraction", 0., 1., 0.30, "Pulls each point back toward its resting position."),
+        attack_ms("ms", 0., 2000., 9., "Sets how gently the pickup fades in.", log),
+        decay_ms("ms", 0., 3000., 280., "Sets the time from the strike to the held level.", log),
+        sustain("fraction", 0., 1., 0.78, "Sets the pickup level of a held note."),
+        release_ms("ms", 0., 4000., 560., "Sets how long the pickup hears the unbowed string.", log),
+        glide_ms("ms", 0., 1600., 0., "Glides to the next pickup pitch in this time.", log),
+    }
     Instrument tanpura "Physical-model four-string living ground tone with warm bridge shimmer." {
         tuning("choice", 0., 2., 0., "Tunes the first string to the low fifth, fourth or leading tone just below the two middle ground-tone strings.", ["sa_pa", "sa_ma", "sa_ni"]),
         jawari("", 0., 1., 0.62, "Opens the curved bridge shimmer into a brighter bloom of upper harmonics."),
@@ -436,6 +449,12 @@ devices! {
         drift("fraction", 0., 1., 0.15, "Sets slow excursions along the Coxeter clock and reinforced neighboring paths."),
         memory("fraction", 0., 1., 0.40, "Sets how much the last three spectral notes answer a returning pitch."),
         gain_db("dB", -12., 12., 0., "Trims the output while the resonance is active."),
+    }
+    Effect prism "Separate a sound into partials, bend their pitches and leave a crystalline afterglow." {
+        sieve("fraction", 0., 1., 0.45, "Narrow the spectrum toward its eight strongest partials."),
+        smear("fraction", 0., 1., 0.35, "Let fading partials linger after the attack."),
+        warp("fraction", -1., 1., 0., "Draw partials down or fan them upward while keeping their phase relationships."),
+        mix("fraction", 0., 1., 0.65, "Blend the crystal rays with the time-aligned original."),
     }
     Effect bridge "Couple a sound to a resonant wooden bridge and damp it on release." {
         contact("fraction", 0., 1., 0.35, "Presses the vibrating body into a curved bridge for a woody buzz."),

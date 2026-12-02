@@ -218,6 +218,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "randomness",
             "freeze",
         ]),
+        "scanned" => Some(&["tension", "damping", "excite", "gravity"]),
         "chimera" => Some(&[
             "body_warp",
             "formant_shift",
@@ -292,6 +293,7 @@ fn deep_key(channel: &Channel, path: &str) -> String {
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
+        "scanned" | "prism" => (4, 296.),
         "chimera" | "kala" | "bansuri" | "tanpura" | "sampler" | "texture" | "eq"
         | "compressor" | "neural_amp" => (6, 444.),
         "synth" => {
@@ -602,6 +604,9 @@ impl Studio {
                 }
                 let shown = if matches!(d.kind.as_str(), "sampler" | "texture") {
                     self.sample_display(ui, doc, channel, d)
+                } else if d.kind == "scanned" {
+                    self.causal_card(ui, channel, None, &d.kind);
+                    self.device_with_drag(channel, "instrument", d)
                 } else if d.kind == "chimera" {
                     self.chimera_display(ui, doc, channel, d)
                 } else if d.kind == "kala" {
@@ -983,19 +988,8 @@ Click to audition · Drop a sound to replace"
                     shown
                 }
                 "neural_amp" => self.neural_amp_display(ui, doc, channel, i, effect, &path),
-                "gravity" | "memory" | "erosion" | "mirror" | "symbiosis" | "bridge" => {
-                    let (r, g) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::click());
-                    let live = self.rack_probe(channel, Some(i), &effect.kind);
-                    info_view::glass::paint(ui.painter(), r, &effect.kind, live.as_ref(), true);
-                    self.rack_lens_hover(
-                        &g,
-                        channel,
-                        Some(i),
-                        &effect.kind,
-                        &pretty(&effect.kind),
-                        true,
-                    );
+                "prism" | "gravity" | "memory" | "erosion" | "mirror" | "symbiosis" | "bridge" => {
+                    self.causal_card(ui, channel, Some(i), &effect.kind);
                     self.device_with_drag(channel, &path, effect)
                 }
                 _ => std::borrow::Cow::Borrowed(effect),

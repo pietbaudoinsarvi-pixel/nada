@@ -587,6 +587,11 @@ pub struct Note {
     pub velocity: f64,
 }
 
+/// Looped clips may represent up to 2^53 frames without expanding. A document
+/// edit that writes individual timeline events must stay within an interactive
+/// memory budget (about 4 MB of note events per command).
+pub const MAX_WRITTEN_EVENTS: usize = 100_000;
+
 /// A note event including continuous per-note microtonal detune in cents (`-1200..=1200`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct TunedNote {

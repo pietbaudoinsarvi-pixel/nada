@@ -477,17 +477,19 @@ pub enum CraftEngine {
     GuitarNeural,
     Kala,
     Bansuri,
+    Scanned,
     Synth,
     Kit,
 }
 
 impl CraftEngine {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Auto,
         Self::Chimera,
         Self::GuitarNeural,
         Self::Kala,
         Self::Bansuri,
+        Self::Scanned,
         Self::Synth,
         Self::Kit,
     ];
@@ -498,6 +500,7 @@ impl CraftEngine {
             Self::Chimera => "Chimera",
             Self::GuitarNeural => "Gitaar met neurale versterker",
             Self::Kala => "Levend slagwerk",
+            Self::Scanned => "Vloeibare snaar",
             Self::Bansuri => "Bamboefluit",
             Self::Synth => "Analoge synth",
             Self::Kit => "Drums en percussie",
@@ -561,6 +564,11 @@ pub struct SoundCraftSpec {
     pub amp_cabinet: String,
     pub kala_matter: String,
     pub kala_law: String,
+    pub scanned_tension: f64,
+    pub scanned_damping: f64,
+    pub scanned_excite: f64,
+    pub scanned_gravity: f64,
+    pub scanned_glide_ms: f64,
     pub bansuri_style: String,
     pub synth_wave_a: String,
     pub synth_wave_b: String,
@@ -576,6 +584,9 @@ pub struct SoundCraftSpec {
     pub role_name: Option<String>,
 }
 
+const CRAFT_WARMTH: f64 = 0.65;
+const CRAFT_GRIT: f64 = 0.15;
+const CRAFT_RELEASE: f64 = 0.55;
 const CRAFT_CUTOFF: f64 = 0.72;
 const CRAFT_RESONANCE: f64 = 0.24;
 const CRAFT_ATTACK: f64 = 0.18;
@@ -591,8 +602,8 @@ impl Default for SoundCraftSpec {
         Self {
             engine: CraftEngine::Auto,
             timbre: CraftTimbre::default(),
-            warmth: 0.65,
-            grit: 0.15,
+            warmth: CRAFT_WARMTH,
+            grit: CRAFT_GRIT,
             filter_cutoff: CRAFT_CUTOFF,
             filter_resonance: CRAFT_RESONANCE,
             attack: CRAFT_ATTACK,
@@ -600,7 +611,7 @@ impl Default for SoundCraftSpec {
             depth: 0.25,
             rhythm: CraftRhythm::default(),
             density: 0.5,
-            feel_release: 0.55,
+            feel_release: CRAFT_RELEASE,
             melody: CraftMelody::default(),
             space: 0.35,
             harmony: CraftHarmony::default(),
@@ -637,6 +648,11 @@ impl Default for SoundCraftSpec {
             amp_cabinet: "open_1x12".into(),
             kala_matter: "obsidian".into(),
             kala_law: "mycelium".into(),
+            scanned_tension: 0.45,
+            scanned_damping: 0.35,
+            scanned_excite: 0.4,
+            scanned_gravity: 0.3,
+            scanned_glide_ms: 120.0,
             bansuri_style: "bansuri".into(),
             synth_wave_a: "saw".into(),
             synth_wave_b: "pulse".into(),
@@ -697,6 +713,24 @@ fn craft_range(kind: &str, name: &str, value: f64, fallback: f64) -> f64 {
     } else {
         fallback
     }
+}
+
+// Keep the dry ring's full ADSR accessible in Klanklab. With a held bow the
+// attack starts bright and settles into a warmer body. Grit keeps that initial
+// strike in front for longer, warmth lifts the bowed sustain. Each curve maps
+// the dial's home to the registry default and both endpoints to the rack limits.
+fn scanned_envelope_range(name: &str) -> (f64, f64) {
+    let p = craft_param("scanned", name).expect("scanned envelope control");
+    (p.default, p.max)
+}
+
+fn map_home_curve(
+    value: f64,
+    (home, max): (f64, f64),
+    (target_home, target_max): (f64, f64),
+) -> f64 {
+    let exponent = (target_home / target_max).ln() / (home / max).ln();
+    target_max * unit(value / max).powf(exponent)
 }
 
 fn read_craft_param(device: &Device, param: &Param) -> f64 {
@@ -830,6 +864,25 @@ impl SoundCraftSpec {
                 spec.attack = unit(1.0 - (number("sub_weight") - 0.14 - 0.38 * spec.warmth) / 0.35);
                 false
             }
+            "scanned" => {
+                spec.engine = CraftEngine::Scanned;
+                spec.scanned_tension = number("tension");
+                spec.scanned_damping = number("damping");
+                spec.scanned_excite = number("excite");
+                spec.scanned_gravity = number("gravity");
+                let dial = |name, home| {
+                    map_home_curve(number(name), scanned_envelope_range(name), (home, 1.))
+                };
+                spec.attack = dial("attack_ms", CRAFT_ATTACK);
+                spec.grit = dial("decay_ms", CRAFT_GRIT);
+                spec.warmth = dial("sustain", CRAFT_WARMTH);
+                spec.feel_release = dial("release_ms", CRAFT_RELEASE);
+                let glide = number("glide_ms");
+                if glide > 0. {
+                    spec.scanned_glide_ms = glide;
+                }
+                glide > 0.
+            }
             "bansuri" => {
                 spec.engine = CraftEngine::Bansuri;
                 spec.bansuri_style = choice("style");
@@ -891,7 +944,9 @@ impl SoundCraftSpec {
         let (resonance, base_resonance) = shape("resonance", 0.707);
         spec.filter_cutoff = unit(CRAFT_CUTOFF + (cutoff / base_cutoff).log2() / 8.0);
         spec.filter_resonance = unit(CRAFT_RESONANCE + (resonance - base_resonance) / 2.0);
-        if craft_param(&instrument.kind, "attack_ms").is_some() {
+        if spec.engine != CraftEngine::Scanned
+            && craft_param(&instrument.kind, "attack_ms").is_some()
+        {
             spec.attack = unit(
                 CRAFT_ATTACK
                     + ((number("attack_ms") + 1.0) / (base("attack_ms") + 1.0)).log2() / 4.0,
@@ -1595,7 +1650,7 @@ fn crafted_notes(spec: &SoundCraftSpec, root: u8, scale: &[u8; 7]) -> String {
                 | CraftTimbre::KalaWaterIce
         ),
         CraftEngine::GuitarNeural => !spec.plays_bass() && spec.guitar_voicing() == "single",
-        CraftEngine::Chimera | CraftEngine::Synth => true,
+        CraftEngine::Chimera | CraftEngine::Synth | CraftEngine::Scanned => true,
         _ => false,
     };
     let steps: &[f64] = match spec.rhythm {
@@ -2013,6 +2068,35 @@ fn explicit_crafted_instrument(
                 ],
             ),
         ),
+        CraftEngine::Scanned => {
+            let envelope =
+                |name, dial, home| map_home_curve(dial, (home, 1.), scanned_envelope_range(name));
+            (
+                "scanned",
+                device(
+                    "scanned",
+                    &[
+                        ("tension", unit(spec.scanned_tension)),
+                        ("damping", unit(spec.scanned_damping)),
+                        ("excite", unit(spec.scanned_excite)),
+                        ("gravity", unit(spec.scanned_gravity)),
+                        ("attack_ms", envelope("attack_ms", attack, CRAFT_ATTACK)),
+                        ("decay_ms", envelope("decay_ms", grit, CRAFT_GRIT)),
+                        ("sustain", envelope("sustain", warmth, CRAFT_WARMTH)),
+                        ("release_ms", envelope("release_ms", release, CRAFT_RELEASE)),
+                        (
+                            "glide_ms",
+                            if glide {
+                                craft_range("scanned", "glide_ms", spec.scanned_glide_ms, 120.0)
+                            } else {
+                                0.0
+                            },
+                        ),
+                    ],
+                    &[],
+                ),
+            )
+        }
         CraftEngine::Bansuri => (
             "bansuri",
             device(
@@ -2095,6 +2179,22 @@ pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> Stri
     build_crafted_part(project, spec, None)
 }
 
+/// Keep active prism inserts at their rack positions when auditioning a crafted phrase.
+pub fn build_crafted_solo(
+    project: &mut Project,
+    spec: &SoundCraftSpec,
+    prisms: &[(usize, Device)],
+) -> String {
+    let name = build_crafted_track(project, spec);
+    let rack = &mut project.tracks.get_mut(&name).unwrap().fx;
+    for (slot, prism) in prisms {
+        append_named_fx(rack, prism.clone());
+        let last = rack.len() - 1;
+        rack[(*slot).min(last)..].rotate_right(1);
+    }
+    name
+}
+
 /// Play a single pad through the same instrument, inserts and companion layers as a crafted track.
 pub fn build_crafted_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u8) -> String {
     build_crafted_part(project, spec, Some(pitch.min(127)))
@@ -2110,7 +2210,11 @@ fn shape_crafted_instrument(instrument: &mut Device, fx: &mut Vec<Device>, spec:
     };
     let cutoff_delta = delta(spec.filter_cutoff, CRAFT_CUTOFF);
     let resonance_delta = delta(spec.filter_resonance, CRAFT_RESONANCE);
-    let attack_delta = delta(spec.attack, CRAFT_ATTACK);
+    let attack_delta = if instrument.kind == "scanned" {
+        0.
+    } else {
+        delta(spec.attack, CRAFT_ATTACK)
+    };
     if cutoff_delta == 0.0 && resonance_delta == 0.0 && attack_delta == 0.0 {
         return;
     }
@@ -3309,6 +3413,7 @@ mod tests {
                     ("filter_mode", "low_pass_24"),
                 ][..],
             ),
+            (CraftEngine::Scanned, "scanned", &[][..]),
             (CraftEngine::Kit, "kit", &[("style", "neural_ritual")][..]),
         ] {
             let mut project = Project {
@@ -3333,6 +3438,10 @@ mod tests {
                 chimera_orbit_shape: "figure8".into(),
                 chimera_orbit_depth: 0.42,
                 chimera_faces: 8,
+                scanned_tension: 0.33,
+                scanned_damping: 0.61,
+                scanned_excite: 0.82,
+                scanned_gravity: 0.19,
                 guitar_strum_ms: 31.0,
                 amp_a: "tweed_grit".into(),
                 amp_b: "high_gain_wavenet".into(),
@@ -3381,6 +3490,75 @@ mod tests {
             for (actual, expected) in rebuilt.fx.iter().zip(&track.fx) {
                 assert_craft_device_eq(actual, expected);
             }
+        }
+    }
+
+    #[test]
+    fn scanned_rack_envelope_survives_the_lab_and_its_macros_shape_the_dry_pad() {
+        let rack = device(
+            "scanned",
+            &[
+                ("attack_ms", 1560.),
+                ("decay_ms", 2400.),
+                ("sustain", 0.14),
+                ("release_ms", 3750.),
+                ("glide_ms", 713.),
+            ],
+            &[],
+        );
+        let spec = SoundCraftSpec::from_track(&Track {
+            instrument: Some(rack.clone()),
+            ..Default::default()
+        });
+        let mut project = Project::default();
+        let name = build_crafted_track(&mut project, &spec);
+        let rebuilt = project.tracks[&name].instrument.as_ref().unwrap();
+        for p in crate::devices::spec("scanned").unwrap().params {
+            assert!(
+                (read_craft_param(rebuilt, p) - read_craft_param(&rack, p)).abs() < 1e-8,
+                "{}",
+                p.name
+            );
+        }
+
+        let dry_pad = |spec: &SoundCraftSpec| {
+            let mut project = Project::default();
+            let name = build_crafted_note(&mut project, spec, 60);
+            let track = project.tracks.get_mut(&name).unwrap();
+            track.fx.clear();
+            // The same gate in each run isolates the actual envelope from phrase length.
+            let Clip::Notes(notes) = &mut track.clips[0] else {
+                unreachable!()
+            };
+            notes.notes = "0 C4 0.5 0.8".into();
+            notes.length_beats = 0.5;
+            render_craft(&project)
+        };
+        let base = SoundCraftSpec {
+            engine: CraftEngine::Scanned,
+            ..Default::default()
+        };
+        let original = dry_pad(&base);
+        for changed in [
+            SoundCraftSpec {
+                warmth: 0.1,
+                ..base.clone()
+            },
+            SoundCraftSpec {
+                grit: 0.7,
+                ..base.clone()
+            },
+            SoundCraftSpec {
+                feel_release: 0.1,
+                ..base.clone()
+            },
+        ] {
+            let delta = dry_pad(&changed)
+                .iter()
+                .zip(&original)
+                .map(|(a, b)| (a[0] - b[0]).abs())
+                .fold(0., f32::max);
+            assert!(delta > 1e-4);
         }
     }
 

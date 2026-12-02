@@ -72,6 +72,8 @@ pub(crate) fn track_words_nl(text: &str) -> Cow<'_, str> {
         let word = part.trim_end_matches(['_', '-']);
         let label = match word {
             "bansuri" | "Bansuri" => "bamboefluit",
+            "scanned" => "Vloeibare snaar",
+            "prism" => "Klankprisma",
             "kala" | "Kala" => "levend ritme",
             "tanpura" | "Tanpura" => "grondtoon",
             "tabla" | "Tabla" => "handtrom",
@@ -101,6 +103,7 @@ pub(crate) fn human_label(text: &str) -> String {
 
 pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static str {
     match track.instrument.as_ref().map(|device| device.kind.as_str()) {
+        Some("scanned") => "Snaar",
         Some("bansuri") => "Fluit",
         Some("guitar") => "Gitaar",
         Some("tanpura") => "4 snaren",
@@ -124,6 +127,14 @@ pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
         ("guitar", "ring") => Some("Meeklinken"),
         ("guitar", "damping") => Some("Demping"),
         ("guitar", "body_res") => Some("Klankkast"),
+        ("scanned", "tension") => Some("Spanning"),
+        ("scanned", "damping") => Some("Demping"),
+        ("scanned", "excite") => Some("Strijk"),
+        ("scanned", "gravity") => Some("Zwaarte"),
+        ("prism", "sieve") => Some("Filter"),
+        ("prism", "smear") => Some("Waas"),
+        ("prism", "warp") => Some("Spreiding"),
+        ("prism", "mix") => Some("Mix"),
         ("bansuri", "style") => Some("Fluittype"),
         ("bansuri", "breath") => Some("Ademlucht"),
         ("bansuri", "chiff") => Some("Luchtaanzet"),
@@ -271,6 +282,20 @@ pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
 
 pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
     match (device_kind, knob) {
+        ("scanned", "tension") => {
+            "Trek de ring strakker zodat een plooi sneller langs de snaar trekt."
+        }
+        ("scanned", "damping") => "Rem het natrillen van de snaar af.",
+        ("scanned", "excite") => {
+            "Strijk steviger langs het raakpunt terwijl je de toets vasthoudt."
+        }
+        ("scanned", "gravity") => "Trek de snaar sneller terug naar haar ruststand.",
+        ("prism", "sieve") => {
+            "Laat de zwakkere deeltonen wijken tot alleen de helderste naalden overblijven."
+        }
+        ("prism", "smear") => "Laat de uitklank van de deeltonen langer hangen.",
+        ("prism", "warp") => "Buig de deeltonen omlaag of omhoog rond de oorspronkelijke klank.",
+        ("prism", "mix") => "Meng de oorspronkelijke aanslag met het geslepen geluid.",
         ("bansuri", "chiff") => "Voegt een zacht luchtstootje toe aan het begin van de toon.",
         ("bansuri", "overblow") => "Laat sterk aangeblazen tonen hoger en helderder meeklinken.",
         ("guitar", "style") => {

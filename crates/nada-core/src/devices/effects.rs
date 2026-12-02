@@ -6,6 +6,7 @@ use super::experimental::{
     SymbiosisProcessor,
 };
 use super::neural_amp::{CabinetKind, CrossRoute, NamModel, NeuralAmpParams, NeuralAmpProcessor};
+use super::prism::Prism;
 use super::{
     RATE, Svf, amp, blend, compressor, delay, eq, filter, knobs, limiter, lowpass, modulation,
     reverb, saturation, width,
@@ -113,6 +114,7 @@ enum State {
     Mirror(Box<MirrorProcessor>),
     Symbiosis(Box<SymbiosisProcessor>),
     Bridge(Bridge),
+    Prism(Box<Prism>),
     E8(Box<E8>),
 }
 
@@ -154,6 +156,10 @@ impl Effect {
                 let (a, b) = fx.populations();
                 state[..2].copy_from_slice(&[a * 0.5, b * 0.5]);
                 F::Symbiosis
+            }
+            State::Prism(fx) => {
+                *state = fx.geometry();
+                F::Prism
             }
             State::Bridge(fx) => {
                 state[..4].copy_from_slice(&fx.geometry());
@@ -212,6 +218,7 @@ impl Effect {
             State::Erosion(state) => **state = ErosionProcessor::new(RATE as f32),
             State::Mirror(state) => state.clear(),
             State::Symbiosis(state) => state.clear(),
+            State::Prism(state) => state.clear(),
             State::Bridge(state) => *state = Bridge::new(),
             State::E8(state) => state.clear(),
         }
@@ -238,6 +245,7 @@ impl Effect {
             "erosion" => State::Erosion(Box::new(ErosionProcessor::new(RATE as f32))),
             "mirror" => State::Mirror(Box::new(MirrorProcessor::new(RATE as f32))),
             "symbiosis" => State::Symbiosis(Box::new(SymbiosisProcessor::new(RATE as f32))),
+            "prism" => State::Prism(Box::new(Prism::new())),
             "bridge" => State::Bridge(Bridge::new()),
             "e8" => State::E8(Box::new(E8::new())),
             "neural_amp" => State::NeuralAmp(Box::default()),
@@ -263,6 +271,7 @@ impl Effect {
     /// Algorithmic latency in 48 kHz frames for delay compensation (PDC).
     pub(crate) fn latency_frames(&self) -> usize {
         match &self.0 {
+            State::Prism(_) => super::prism::SIZE,
             State::Limiter(_) => LOOKAHEAD_FRAMES,
             State::Saturation(sat) if sat.oversample => SAT_LATENCY_FRAMES,
             State::NeuralAmp(amp) => amp.latency_frames(),
@@ -424,6 +433,7 @@ impl Effect {
                 };
                 fx.process_frame(input, detector, &knobs)
             }
+            State::Prism(fx) => fx.process(input, params),
             State::Bridge(fx) => fx.process(input, detector, params, false),
             State::E8(fx) => fx.process(input, params),
         }
