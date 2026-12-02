@@ -32,6 +32,18 @@ pub(crate) fn zap(x: f32) -> f32 {
     }
 }
 
+// Unity slope below the knee. The curved branch matches its first two
+// derivatives there and approaches full scale smoothly at maximum pressure.
+pub(crate) fn drum_clip(x: f32, amount: f32) -> f32 {
+    let knee = 0.66;
+    if amount <= 0. || x.abs() <= knee {
+        return x;
+    }
+    let over = x.abs() - knee;
+    let rounded = knee + over / (1. + (over / (1. - knee)).powi(2)).sqrt();
+    rounded.copysign(x) * amount + x * (1. - amount)
+}
+
 /// 1st-order Anti-Derivative Anti-Aliasing (ADAA) hyperbolic tangent.
 /// Uses f64 antiderivatives internally so small-signal drum/guitar tails have zero
 /// f32 `ln(cosh(x))` cancellation noise down to -160 dBFS, with zero heap allocations.

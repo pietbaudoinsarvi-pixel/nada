@@ -283,7 +283,7 @@ impl Studio {
                 ui.add_space(if short {
                     6.
                 } else {
-                    (slack * 0.32).clamp(16., 50.)
+                    (slack * 0.32).clamp(0., 50.)
                 });
                 let mut trace_nodes = None;
                 let mut doors = Vec::with_capacity(3);
@@ -735,6 +735,8 @@ impl Studio {
                     ("Adem-reis (Reine klank)", Command::Showcase(ShowcaseKind::AdemReis)),
                     ("Discipline (6 tegen 7)", Command::Showcase(ShowcaseKind::Discipline)),
                     ("Avondtrio (Kamerband)", Command::Showcase(ShowcaseKind::Avondtrio)),
+                    ("Nachtbrons (Donkere trap · 142 BPM)", Command::Showcase(ShowcaseKind::Nachtbrons)),
+                    ("Mond in de Zak (Alt-rap · 100 BPM)", Command::Showcase(ShowcaseKind::MondInDeZak)),
                 ] {
                     if ui.add(Keycap::new(label).left().min_size(vec2(176., 24.))).clicked() {
                         if let Command::Showcase(kind) = command {
@@ -1098,6 +1100,14 @@ mod tests {
             ("Adem-reis (Reine klank)", Some(ShowcaseKind::AdemReis)),
             ("Discipline (6 tegen 7)", Some(ShowcaseKind::Discipline)),
             ("Avondtrio (Kamerband)", Some(ShowcaseKind::Avondtrio)),
+            (
+                "Nachtbrons (Donkere trap · 142 BPM)",
+                Some(ShowcaseKind::Nachtbrons),
+            ),
+            (
+                "Mond in de Zak (Alt-rap · 100 BPM)",
+                Some(ShowcaseKind::MondInDeZak),
+            ),
         ];
         for (label, kind) in examples {
             let mut ui = at_start();
@@ -1145,6 +1155,18 @@ mod tests {
                 assert_eq!(ui.studio.main_mode, MainMode::Studio);
                 assert!(!ui.studio.obsidian.creating);
             }
+            if matches!(
+                kind,
+                Some(ShowcaseKind::Nachtbrons | ShowcaseKind::MondInDeZak)
+            ) {
+                assert!(ui.studio.running && ui.studio.looping, "{label}");
+                assert!(
+                    ui.audio
+                        .try_iter()
+                        .any(|c| matches!(c, AudioCommand::Play(true)))
+                );
+                continue;
+            }
             ui.draw(vec![egui::Event::Key {
                 key: Key::Space,
                 physical_key: None,
@@ -1168,7 +1190,8 @@ mod tests {
                 send_event.send(event).unwrap()
             })
             .unwrap();
-        let Event::Loaded(doc, true, LaunchMode::Showcase) = receive_event.try_recv().unwrap()
+        let Event::Loaded(doc, true, LaunchMode::Showcase(ShowcaseKind::AdemReis)) =
+            receive_event.try_recv().unwrap()
         else {
             panic!("expected a fresh showcase");
         };

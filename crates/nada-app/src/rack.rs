@@ -231,7 +231,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "attack_graft",
             "breath",
         ]),
-        "kala" => Some(&["law", "matter", "cohesion", "tension", "body", "alive"]),
+        "kala" => Some(&["law", "matter", "tegenstem", "cohesion", "tension", "body"]),
         "guitar" => Some(&["style", "voicing", "strum_ms", "grit", "twang", "ring"]),
         "bansuri" => Some(&[
             "style",
@@ -244,7 +244,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
         "tanpura" => Some(&[
             "tuning", "jawari", "jiva_gap", "cycle_s", "sympathy", "breath",
         ]),
-        "kit" => Some(&[
+        "kit" if param_value(device, "style") < 6. => Some(&[
             "style",
             "punch",
             "tone",
@@ -252,6 +252,7 @@ fn primary_params(device: &Device) -> Option<&'static [&'static str]> {
             "room",
             "neural_morph",
         ]),
+        "kit" => Some(&["style", "punch", "tone", "snare_wire", "gain_db", "clip"]),
         "neural_amp" => Some(&["input_db", "morph", "feedback", "sag", "mutate", "cabinet"]),
         "eq" => Some(&[
             "low_db",
@@ -294,12 +295,17 @@ fn deep_key(channel: &Channel, path: &str) -> String {
     format!("{channel:?}:{path}")
 }
 
+const KALA_LAW_EXTRA_WIDTH: f32 = 12.;
+const KIT_STYLE_EXTRA_WIDTH: f32 = 36.;
+
 fn card_columns(device: &Device, deep: bool) -> (usize, f32) {
     match device.kind.as_str() {
         "drums" => (1, 488.),
         "scanned" | "prism" | "kielwater" | "kantelglas" | "mondzijde" | "na_je_hand" => (4, 296.),
-        "chimera" | "kala" | "bansuri" | "tanpura" | "sampler" | "texture" | "eq"
-        | "compressor" | "neural_amp" => (6, 444.),
+        "kala" => (6, 444. + KALA_LAW_EXTRA_WIDTH),
+        "kit" => (5, 370. + KIT_STYLE_EXTRA_WIDTH),
+        "chimera" | "bansuri" | "tanpura" | "sampler" | "texture" | "eq" | "compressor"
+        | "neural_amp" => (6, 444.),
         "synth" => {
             if deep {
                 (6, 444.)
@@ -534,6 +540,58 @@ impl Studio {
         if let Channel::Track(name) = &channel {
             self.library_track_drop(&rack.response, name);
         }
+    }
+
+    /// Keep the drum transient and the pitched tail within reach while editing hats.
+    pub(super) fn pocket_rack(&mut self, ui: &mut Ui, doc: &Arc<Document>, kit: &str, bass: &str) {
+        card(ui, 148., |ui| {
+            let drum = doc.project.tracks[kit].instrument.as_ref().unwrap();
+            let style = match drum.params.get("style") {
+                Some(Setting::Choice(slug)) => knob_choice("kit", slug),
+                _ => knob_choice("kit", "midwest_emo"),
+            };
+            ui.label(strong(style, 14.).color(GOLD));
+            let channel = Channel::Track(kit.into());
+            let clip = spec("kit")
+                .unwrap()
+                .params
+                .iter()
+                .find(|p| p.name == "clip")
+                .unwrap();
+            let bass_channel = Channel::Track(bass.into());
+            ui.horizontal(|ui| {
+                self.knob_rows(
+                    ui,
+                    doc,
+                    &channel,
+                    Slot::Instrument,
+                    drum,
+                    "instrument",
+                    &[clip],
+                    1,
+                );
+                ui.vertical(|ui| {
+                    for (name, part) in [("Slag", &channel), ("Bas", &bass_channel)] {
+                        ui.label(small(name));
+                        meter(ui, self.peak(part), vec2(59., 9.));
+                    }
+                });
+            });
+            ui.separator();
+            ui.label(strong("Sub-808", 14.).color(NEON_BRIGHT))
+                .on_hover_text(bass);
+            let sub = doc.project.tracks[bass].instrument.as_ref().unwrap();
+            self.knobs(
+                ui,
+                doc,
+                &bass_channel,
+                Slot::Instrument,
+                sub,
+                "instrument",
+                2,
+                false,
+            );
+        });
     }
 
     fn instrument(
@@ -1774,7 +1832,12 @@ Inner tint · Stereo spread",
         let id = knob_id(knob.channel, knob.path);
         let mut updated = None;
         let mut select_lane = false;
-        let (rect, _) = ui.allocate_exact_size(vec2(70., 62.), Sense::hover());
+        let extra_width = match (knob.kind, p.name) {
+            ("kala", "law") => KALA_LAW_EXTRA_WIDTH,
+            ("kit", "style") => KIT_STYLE_EXTRA_WIDTH,
+            _ => 0.,
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(70. + extra_width, 62.), Sense::hover());
         match (knob.kind, p.name) {
             ("scanned", "tension") => spotlight(ui, SpotlightTarget::Scanned, rect),
             ("prism", "smear") => spotlight(ui, SpotlightTarget::Prisma, rect),
@@ -1839,8 +1902,14 @@ Inner tint · Stereo spread",
                             info.tip = Some(format!(
                                 "{} = {}. {}",
                                 title_text,
-                                display_value(p, value),
-                                p.description
+                                match p.control {
+                                    Control::Choice(choices) =>
+                                        choice_at(knob.kind, choices, value),
+                                    Control::Switch =>
+                                        if value == 0. { "Uit" } else { "Aan" }.into(),
+                                    _ => display_value(p, value),
+                                },
+                                help
                             ));
                         }
                         return;
@@ -1878,11 +1947,10 @@ Inner tint · Stereo spread",
                 }
                 Control::Choice(choices) => {
                     ui.add_space(6.);
-                    let current = choices.get(value as usize).copied().unwrap_or(choices[0]);
                     let r = ComboBox::from_id_salt("choice")
-                        .width(62.)
+                        .width(62. + extra_width)
                         .selected_text(
-                            egui::RichText::new(knob_choice(knob.kind, current)).size(10.5),
+                            egui::RichText::new(choice_at(knob.kind, choices, value)).size(10.5),
                         )
                         .truncate()
                         .show_ui(ui, |ui| {
@@ -1930,7 +1998,11 @@ Inner tint · Stereo spread",
                         if ui.input(|i| i.modifiers.shift) {
                             delta_at_cursor(
                                 ui,
-                                with_display_unit(p, &format!("{:+.2}", next - drag.original)),
+                                format!(
+                                    "{}{value}",
+                                    if next >= drag.original { "+" } else { "" },
+                                    value = display_value(p, next - drag.original)
+                                ),
                             );
                         }
                         if next != previous {
@@ -1991,8 +2063,8 @@ Inner tint · Stereo spread",
                             Ok(value) if p.accepts(value) => updated = Some(value),
                             _ => self.error(format!(
                                 "{title_text} loopt van {} tot {}.",
-                                with_display_unit(p, &p.min.to_string()),
-                                with_display_unit(p, &p.max.to_string())
+                                display_value(p, p.min),
+                                display_value(p, p.max)
                             )),
                         }
                     }
@@ -2023,7 +2095,7 @@ fn knob_id(channel: &Channel, path: &str) -> Id {
     Id::unique(("parameter", channel, path))
 }
 
-fn param_value(d: &Device, key: &str) -> f64 {
+pub(super) fn param_value(d: &Device, key: &str) -> f64 {
     let param = spec(&d.kind)
         .unwrap()
         .params
@@ -2287,6 +2359,13 @@ fn card(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) -> Response {
     .response
 }
 
+fn choice_at(kind: &str, choices: &[&str], value: f64) -> String {
+    knob_choice(
+        kind,
+        choices.get(value as usize).copied().unwrap_or(choices[0]),
+    )
+}
+
 pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
     use nada_core::bowl_latent::SacredTuning;
     let tuning = match choice {
@@ -2313,6 +2392,13 @@ pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
             .map_or(choice, |(_, label)| label)
             .into();
     }
+    if kind == "mondzijde"
+        && let Some((_, label)) = crate::display_nl::LETTERKLANKEN
+            .iter()
+            .find(|(slug, _)| *slug == choice)
+    {
+        return (*label).into();
+    }
     if kind == "symbiosis" {
         return match choice {
             "predator" => "Jager",
@@ -2333,6 +2419,12 @@ pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
         .into();
     }
     if kind == "kala" {
+        if let Some((_, label)) = crate::display_nl::TEGENSTEM_CHOICES
+            .iter()
+            .find(|(slug, _)| *slug == choice)
+        {
+            return (*label).into();
+        }
         let word = match choice {
             "cycle" => "Kringloop",
             "weave" => "Vlechtwerk",
@@ -2359,6 +2451,8 @@ pub(super) fn pretty(text: &str) -> String {
         return r.name.to_owned();
     }
     match text {
+        "sub808" => return "Sub-808".into(),
+        "drum_clip" => return "Drumpieken".into(),
         "guitar" => return "Gitaar".into(),
         "texture" => return "Textuur".into(),
         "drums" => return "Slagwerk".into(),
@@ -2406,6 +2500,7 @@ fn has_deep_automation(
 }
 
 fn display_value(param: &Param, value: f64) -> String {
+    let value = value * display_scale(param);
     let decimals = if param.is_discrete() || value.abs() >= 100. {
         0
     } else if value.abs() >= 1. {
@@ -2420,6 +2515,14 @@ fn display_value(param: &Param, value: f64) -> String {
         value.as_str()
     };
     with_display_unit(param, value)
+}
+
+fn display_scale(param: &Param) -> f64 {
+    if param.unit == "%" && param.max == 1. {
+        100.
+    } else {
+        1.
+    }
 }
 
 fn display_suffix(param: &Param) -> &str {
@@ -2437,7 +2540,7 @@ fn display_suffix(param: &Param) -> &str {
 fn with_display_unit(param: &Param, value: &str) -> String {
     match display_suffix(param) {
         "" => value.into(),
-        "°" => format!("{value}°"),
+        suffix @ ("°" | "%") => format!("{value}{suffix}"),
         suffix => format!("{value} {suffix}"),
     }
 }
@@ -2447,7 +2550,8 @@ fn parse_display_value(param: &Param, text: &str) -> Result<f64, std::num::Parse
     text.strip_suffix(display_suffix(param))
         .unwrap_or(text)
         .trim_end()
-        .parse()
+        .parse::<f64>()
+        .map(|value| value / display_scale(param))
 }
 
 #[cfg(test)]
@@ -2466,6 +2570,23 @@ mod tests {
         assert_eq!(display_value(param("side"), 1.), "1");
         assert_eq!(knob_label_nl(glass.name, "root"), "E8-ster");
         assert_eq!(knob_choice(glass.name, "nada_yoga"), "Reine klank");
+    }
+
+    #[test]
+    fn bass_rack_exposes_four_dutch_controls_and_edits_normalized_percentages() {
+        let sub = spec("sub808").unwrap();
+        assert_eq!(
+            sub.params
+                .iter()
+                .map(|p| knob_label_nl(sub.name, p.name))
+                .collect::<Vec<_>>(),
+            ["Glijden", "Klap", "Korrel", "Lengte"]
+        );
+        let grit = sub.params.iter().find(|p| p.name == "grit").unwrap();
+        assert_eq!(display_value(grit, 0.35), "35%");
+        assert_eq!(parse_display_value(grit, "35%"), Ok(0.35));
+        assert_eq!(knob_choice("kit", "fluister_groove"), "Fluister-Groove");
+        assert_eq!(knob_choice("kala", "vrij"), "Vrij");
     }
 
     fn eq() -> Device {

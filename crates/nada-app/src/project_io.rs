@@ -209,7 +209,7 @@ pub enum LaunchMode {
     Normal,
     New,
     Chimera,
-    Showcase,
+    Showcase(ShowcaseKind),
     Journey(nada_core::journey::JourneyKey),
     Paint,
     Void,
@@ -755,7 +755,7 @@ impl Worker {
                     let _ = fs::remove_dir_all(&path);
                     return Err(error);
                 }
-                self.open(path, LaunchMode::Showcase, emit)
+                self.open(path, LaunchMode::Showcase(kind), emit)
             }
             Command::NewPaint => {
                 let path = unique_studio_folder(&self.project_root, "Painted")?;
@@ -824,10 +824,31 @@ impl Worker {
             }
             Command::ListenChange(draft, beat, generation, receipt) => {
                 let (doc, original) = self.current.as_ref().ok_or("Open a project first.")?;
-                let engine = match &draft {
-                    Some(text) => Session::for_studio(&doc.dir, text)?.engine(None)?,
-                    None => original.engine(None)?,
+                use nada_core::{
+                    journey::{journey_voice_onset, journey_voice_track},
+                    live::ListenReceipt,
                 };
+                let staged = draft
+                    .as_ref()
+                    .map(|text| Session::for_studio(&doc.dir, text))
+                    .transpose()?;
+                let session = staged.as_ref().unwrap_or(original);
+                let voice = if matches!(receipt, Some(ListenReceipt::Voice(_))) {
+                    Some(journey_voice_track(&original.project).ok_or("Het stemspoor ontbreekt.")?)
+                } else {
+                    None
+                };
+                let beat = if let Some(name) = voice {
+                    session
+                        .project
+                        .tracks
+                        .get(name)
+                        .and_then(journey_voice_onset)
+                        .ok_or("De stemlijn heeft nog geen klank.")?
+                } else {
+                    beat
+                };
+                let engine = session.engine(voice)?;
                 self.audio
                     .send(AudioCommand::ListenChange {
                         engine: Box::new(engine),
@@ -836,7 +857,7 @@ impl Worker {
                         receipt,
                     })
                     .map_err(|e| e.to_string())?;
-                self.previewed = draft.is_some();
+                self.previewed = draft.is_some() || voice.is_some();
                 Ok(())
             }
             Command::Keep(take) => self.keep(take, emit),

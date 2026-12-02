@@ -1273,7 +1273,12 @@ impl Studio {
         {
             self.snap = !self.snap;
         }
-        if action(ui, "Metronoom", self.metronome)
+        let click_label = if ui.ctx().content_rect().width() <= 1320. {
+            "Telklik"
+        } else {
+            "Metronoom"
+        };
+        if action(ui, click_label, self.metronome)
             .on_hover_text("Metronoom tijdens het afspelen")
             .clicked()
         {

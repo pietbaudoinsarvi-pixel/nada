@@ -84,6 +84,9 @@ impl Setting {
                 .position(|x| x == w)
                 .map(|i| i as f64)
                 .ok_or_else(|| format!("choose one of {}", words.join(", "))),
+            (Self::Number(n), Control::Choice(_)) if p.name == "tegenstem" && p.accepts(*n) => {
+                Ok(*n)
+            }
             (_, Control::Choice(words)) => Err(format!("choose one of {}", words.join(", "))),
             (Self::Switch(b), Control::Switch) => Ok(f64::from(*b)),
             (Self::Number(n), _) => Ok(*n),
@@ -362,8 +365,29 @@ record!(Track {
     fx: Vec<Device> = Vec::new(), false;
     sends: BTreeMap<String,f64> = BTreeMap::new(), false;
     clips: Vec<Clip> = Vec::new(), false;
+    #[serde(skip_serializing_if = "Option::is_none")]
+    roll_accent: Option<RollAccent> = None, false;
     automation: Automation = BTreeMap::new(), false;
 });
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RollAccent {
+    pub source_track: String,
+}
+
+impl Decode for RollAccent {
+    fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        let fields = Fields::new(value, path, errors)?;
+        // Early Slag 3 files could also store the clip index and span on the lane.
+        fields.check_names(
+            &["source_track", "source_clip", "start_beats", "end_beats"],
+            errors,
+        );
+        Some(Self {
+            source_track: fields.read("source_track", true, errors)?,
+        })
+    }
+}
 
 impl Track {
     /// Amount of project-scale intonation applied in addition to the note's own cents.

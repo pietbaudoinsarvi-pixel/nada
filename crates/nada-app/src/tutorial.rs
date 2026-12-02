@@ -1058,26 +1058,66 @@ impl Studio {
         entry: Option<StepSnapshot>,
         previous: Option<&str>,
     ) {
-        if self.tutorial_waiting_for_agent(entry)
-            && let Some(change) = &self.pending_change
-            && let Some(doc) = self.doc.as_ref().filter(|doc| doc.dir == change.dir)
-            && let Ok(proposed) = Project::parse(&change.proposed_text)
-            && proposed != doc.project
-            && previous
-                .and_then(|text| Project::parse(text).ok())
-                .is_none_or(|old| proposed != old)
-        {
-            let run = self.tutorial.run.as_mut().unwrap();
-            run.voice_proof = Some(change.proposed_text.clone());
-            run.proof_ready = true;
-            if self
-                .guide
-                .proef
-                .as_ref()
-                .is_none_or(|proof| proof.text != change.proposed_text)
-            {
-                self.prepare_proef(self.position.beat, None, None);
+        let Some(run) = self
+            .tutorial
+            .run
+            .as_ref()
+            .filter(|_| self.tutorial_waiting_for_agent(entry))
+        else {
+            return;
+        };
+        let Some(change) = &self.pending_change else {
+            return;
+        };
+        let Some(doc) = self.doc.as_ref().filter(|doc| doc.dir == change.dir) else {
+            return;
+        };
+        let Ok(proposed) = Project::parse(&change.proposed_text) else {
+            return;
+        };
+        let old = previous.and_then(|text| Project::parse(text).ok());
+        if proposed == doc.project || old.as_ref() == Some(&proposed) {
+            return;
+        }
+
+        let mut beat = self.position.beat;
+        let voice_proof = run.key == JourneyKey::new(JourneyId::Stem, JourneyLevel::Diepte);
+        if voice_proof {
+            use nada_core::journey::journey_voice_onset;
+            let Some(name) = router::voice_track(&doc.project) else {
+                return;
+            };
+            let original = &doc.project.tracks[name];
+            let Some(voice) = proposed.tracks.get(name).filter(|voice| {
+                *voice != original
+                    && !voice.mute
+                    && old.as_ref().and_then(|p| p.tracks.get(name)) != Some(*voice)
+            }) else {
+                return;
+            };
+            let Some(start) = journey_voice_onset(original) else {
+                return;
+            };
+            if journey_voice_onset(voice).is_none() {
+                return;
             }
+            beat = start;
+        }
+
+        let run = self.tutorial.run.as_mut().unwrap();
+        run.voice_proof = voice_proof.then(|| change.proposed_text.clone());
+        run.proof_ready = true;
+        if let Some(proof) = self
+            .guide
+            .proef
+            .as_mut()
+            .filter(|p| p.text == change.proposed_text)
+        {
+            if voice_proof {
+                proof.beat = beat;
+            }
+        } else {
+            self.prepare_proef(beat, None, None);
         }
     }
 
@@ -2855,7 +2895,7 @@ pub(crate) mod curriculum_tests {
     }
 
     #[test]
-    fn stem_agent_step_confirms_a_new_proof_only() {
+    fn stem_agent_step_requires_a_fresh_voice_edit_instead_of_a_tempo_edit() {
         let mut ui = TestUi::new();
         let (root, doc) = journey_fixture(
             &mut ui,
@@ -2872,14 +2912,21 @@ pub(crate) mod curriculum_tests {
             None,
             Some(project.clone()),
             Some({
-                let mut revised = project;
+                let mut revised = project.clone();
                 revised.tempo_bpm += 4.;
                 revised
             }),
+            Some({
+                let mut revised = project;
+                let voice = router::voice_track(&doc.project).unwrap();
+                revised.tracks.get_mut(voice).unwrap().gain_db -= 3.;
+                revised
+            }),
         ] {
+            let voice = router::voice_track(&doc.project).unwrap();
             let expected = response
                 .as_ref()
-                .is_some_and(|p| p.tempo_bpm == doc.project.tempo_bpm + 8.);
+                .is_some_and(|p| p.tracks[voice] != doc.project.tracks[voice]);
             ui.studio.tutorial_ask(&ui.ctx, true);
             let (request, reply) = mock.try_recv().unwrap();
             assert!(request.prompt.contains("PROEF"));

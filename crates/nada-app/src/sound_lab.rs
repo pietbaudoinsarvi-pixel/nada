@@ -50,6 +50,8 @@ enum Preview {
 
 #[derive(Clone, PartialEq)]
 struct LabRack {
+    instrument: Option<Device>,
+    initial: SoundCraftSpec,
     fx: Vec<Device>,
     guitar: bool,
 }
@@ -133,6 +135,8 @@ impl SoundLab {
         let name = self.target.as_ref()?.resolve(&doc.project).1?;
         let track = &doc.project.tracks[name];
         Some(LabRack {
+            instrument: track.instrument.clone(),
+            initial: SoundCraftSpec::from_track(track),
             fx: track.fx.clone(),
             guitar: is_guitar(track),
         })
@@ -227,7 +231,7 @@ fn lab_tone_pads(key: &str, project: &Project) -> [(u8, f32); 6] {
 
 fn build_lab_solo(project: &mut Project, settings: &PhraseSettings) -> String {
     let name = build_crafted_track(project, &settings.spec);
-    merge_preview_rack(project, &name, settings.rack.as_ref());
+    merge_preview_rack(project, &name, &settings.spec, settings.rack.as_ref());
     name
 }
 
@@ -239,7 +243,7 @@ fn build_lab_note(
     rack: Option<&LabRack>,
 ) {
     let name = build_crafted_note(project, spec, pitch);
-    merge_preview_rack(project, &name, rack);
+    merge_preview_rack(project, &name, spec, rack);
     if reine_klank(project) {
         let track = project.tracks.get_mut(&name).unwrap();
         // The pad gives an exact interval. The engine must not apply a second offset.
@@ -332,12 +336,27 @@ fn is_guitar(track: &Track) -> bool {
         .is_some_and(|d| d.kind == "guitar")
 }
 
-fn merge_preview_rack(project: &mut Project, name: &str, rack: Option<&LabRack>) {
+fn merge_preview_rack(
+    project: &mut Project,
+    name: &str,
+    spec: &SoundCraftSpec,
+    rack: Option<&LabRack>,
+) {
     let Some(rack) = rack else { return };
+    let instrument = rack.instrument.as_ref().and_then(|original| {
+        nada_core::rigs::patch_crafted_instrument(project, original, &rack.initial, spec)
+    });
     let track = project.tracks.get_mut(name).unwrap();
+    if let Some(instrument) = instrument {
+        track.instrument = Some(instrument);
+    }
     let mut fx = rack.fx.clone();
     let manage_amp = rack.guitar || is_guitar(track);
-    merge_crafted_fx(&mut fx, std::mem::take(&mut track.fx), manage_amp);
+    let bass = track
+        .instrument
+        .as_ref()
+        .is_some_and(|d| d.kind == "sub808");
+    merge_crafted_fx(&mut fx, std::mem::take(&mut track.fx), manage_amp, bass);
     let sidechains: Vec<_> = fx.iter().filter_map(|fx| fx.sidechain.clone()).collect();
     track.fx = fx;
     // External sidechains are silent in solo, but keep their rack routing intact.
@@ -349,7 +368,12 @@ fn merge_preview_rack(project: &mut Project, name: &str, rack: Option<&LabRack>)
     }
 }
 
-fn merge_crafted_fx(existing: &mut Vec<Device>, mut crafted: Vec<Device>, manage_amp: bool) {
+fn merge_crafted_fx(
+    existing: &mut Vec<Device>,
+    mut crafted: Vec<Device>,
+    manage_amp: bool,
+    keep_acoustics: bool,
+) {
     let managed = [
         "bridge", "filter", "reverb", "memory", "erosion", "mirror", "gravity", "e8",
     ];
@@ -372,7 +396,7 @@ fn merge_crafted_fx(existing: &mut Vec<Device>, mut crafted: Vec<Device>, manage
             *old = crafted.remove(slot);
             true
         } else {
-            false
+            keep_acoustics && matches!(old.kind.as_str(), "bridge" | "reverb")
         }
     });
     existing.extend(crafted);
@@ -380,7 +404,11 @@ fn merge_crafted_fx(existing: &mut Vec<Device>, mut crafted: Vec<Device>, manage
 
 fn merge_crafted(existing: &mut Track, crafted: Track) {
     let manage_amp = is_guitar(existing) || is_guitar(&crafted);
-    merge_crafted_fx(&mut existing.fx, crafted.fx, manage_amp);
+    let bass = crafted
+        .instrument
+        .as_ref()
+        .is_some_and(|d| d.kind == "sub808");
+    merge_crafted_fx(&mut existing.fx, crafted.fx, manage_amp, bass);
     existing.instrument = crafted.instrument;
     existing.depth = crafted.depth;
     existing.chaos = crafted.chaos;
@@ -427,6 +455,18 @@ fn install_sound(
     let old_tide = project.tide.clone();
     let first_crafted = project.order.len();
     let crafted = build_crafted_track(&mut project, &spec);
+    if let Some(source) = linked.as_ref().and_then(|name| project.tracks.get(name))
+        && let Some(instrument) = source.instrument.as_ref().and_then(|original| {
+            nada_core::rigs::patch_crafted_instrument(
+                &project,
+                original,
+                &SoundCraftSpec::from_track(source),
+                &spec,
+            )
+        })
+    {
+        project.tracks.get_mut(&crafted).unwrap().instrument = Some(instrument);
+    }
     let companions = project.order.split_off(first_crafted + 1);
     let companions: Vec<_> = companions
         .into_iter()
@@ -876,14 +916,15 @@ impl Studio {
     }
 }
 
-const ENGINES: [(CraftEngine, &str); 12] = [
+const ENGINES: [(CraftEngine, &str); 13] = [
     (CraftEngine::Chimera, "Kruisklank · vier klanken mengen"),
     (CraftEngine::GuitarNeural, "Midwest Emo-gitaar"),
     (CraftEngine::Kala, "Levend slagwerk"),
     (CraftEngine::Scanned, "Vloeibare snaar"),
     (CraftEngine::Bansuri, crate::display_nl::BAMBOEFLUIT),
     (CraftEngine::Synth, "Analoge dubbelklank"),
-    (CraftEngine::Kit, "Slagwerk uit zes werelden"),
+    (CraftEngine::Kit, "Slagwerk uit negen werelden"),
+    (CraftEngine::Sub808, "Sub-808"),
     (CraftEngine::Auto, "Kies een klank"),
     (CraftEngine::Kielwater, "Kielwater"),
     (CraftEngine::Kantelglas, "Kantelglas"),
@@ -1025,7 +1066,7 @@ fn string_menu(
         value,
         choices
             .iter()
-            .map(|&(key, label)| (key.to_owned(), label, key)),
+            .map(|&(key, label)| (key.to_owned(), label, "")),
         &fallback,
         width,
     )
@@ -1296,8 +1337,19 @@ fn machine_controls(
                 ],
                 112.,
             );
+            combo(
+                ui,
+                "Tegenstem",
+                &mut spec.kala_tegenstem,
+                crate::display_nl::TEGENSTEM_CHOICES.map(|(slug, label)| {
+                    (slug.to_owned(), label, crate::display_nl::TEGENSTEM_HELP)
+                }),
+                "Vrij",
+                86.,
+            );
         }
-        CraftEngine::Scanned
+        CraftEngine::Sub808
+        | CraftEngine::Scanned
         | CraftEngine::Kielwater
         | CraftEngine::Kantelglas
         | CraftEngine::Mondzijde
@@ -1717,37 +1769,45 @@ fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec, energy: f32) {
         .on_hover_text("Sleep tussen donker en dichtbij, helder en snel, of zacht en ruim.");
 }
 
+fn lab_waveform(scope: &mut Ui, lab: &SoundLab, elapsed: Option<f32>, detail: bool) {
+    let (_, plot, painter) = graph(
+        scope,
+        if detail {
+            "Oscilloscoop"
+        } else {
+            "Geluidsgolf"
+        },
+        false,
+    );
+    let middle = plot.center().y;
+    for (bin, amplitude) in lab.waveform.iter().enumerate() {
+        let x = egui::lerp(plot.x_range(), bin as f32 / (WAVEFORM_BINS - 1) as f32);
+        let h = amplitude.clamp(0., 1.).sqrt() * plot.height() * 0.47;
+        painter.vline(
+            x,
+            (middle - h)..=(middle + h),
+            Stroke::new(1.2, NEON_BRIGHT),
+        );
+    }
+    if let Some(elapsed) = elapsed {
+        playhead(scope, plot, &painter, elapsed, lab.seconds);
+    } else if lab.waveform.is_empty() {
+        painter.hline(plot.x_range(), middle, Stroke::new(1., LINE));
+    }
+}
+
 fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>, energy: f32) {
     let detail = ui.input(|input| input.modifiers.shift);
+    if lab.spec.engine == CraftEngine::Sub808 {
+        lab_waveform(ui, lab, elapsed, detail);
+        return;
+    }
     ui.columns(5, |columns| {
         let [scope, field, filter, envelope, morph] = columns else {
             unreachable!()
         };
         klanklichaam(field, &mut lab.spec, energy);
-        let (_, plot, painter) = graph(
-            scope,
-            if detail {
-                "Oscilloscoop"
-            } else {
-                "Geluidsgolf"
-            },
-            false,
-        );
-        let middle = plot.center().y;
-        for (bin, amplitude) in lab.waveform.iter().enumerate() {
-            let x = egui::lerp(plot.x_range(), bin as f32 / (WAVEFORM_BINS - 1) as f32);
-            let h = amplitude.clamp(0., 1.).sqrt() * plot.height() * 0.47;
-            painter.vline(
-                x,
-                (middle - h)..=(middle + h),
-                Stroke::new(1.2, NEON_BRIGHT),
-            );
-        }
-        if let Some(elapsed) = elapsed {
-            playhead(scope, plot, &painter, elapsed, lab.seconds);
-        } else if lab.waveform.is_empty() {
-            painter.hline(plot.x_range(), middle, Stroke::new(1., LINE));
-        }
+        lab_waveform(scope, lab, elapsed, detail);
 
         let spec = &mut lab.spec;
         let (response, plot, painter) = graph(
@@ -2003,9 +2063,10 @@ fn macro_knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
 fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
     let dial = Dial::percent;
     let scanned = spec.engine == CraftEngine::Scanned;
+    let bass = spec.engine == CraftEngine::Sub808;
     let extra_id = ui.make_persistent_id("scanned_more");
     let mut extra = ui.data(|d| d.get_temp::<bool>(extra_id).unwrap_or_default());
-    if !scanned {
+    if !scanned && !bass {
         macro_knobs(ui, spec, home);
     }
     frame(ui, 66., false, |ui| {
@@ -2051,6 +2112,18 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
                 dial("Strijk", &mut spec.scanned_excite, home.scanned_excite),
                 dial("Zwaarte", &mut spec.scanned_gravity, home.scanned_gravity),
             ],
+            CraftEngine::Sub808 => [
+                dial("Glijden", &mut spec.sub808_glide_ms, home.sub808_glide_ms)
+                    .scale(0., 400., "ms"),
+                dial("Klap", &mut spec.attack, home.attack),
+                dial("Korrel", &mut spec.grit, home.grit),
+                dial(
+                    "Lengte",
+                    &mut spec.sub808_release_ms,
+                    home.sub808_release_ms,
+                )
+                .scale(40., 2400., "ms"),
+            ],
             CraftEngine::Kit => [
                 dial(
                     "Klank-evolutie",
@@ -2069,9 +2142,19 @@ fn knobs(ui: &mut Ui, spec: &mut SoundCraftSpec, home: &SoundCraftSpec) {
             ],
         };
         let chimera = spec.engine == CraftEngine::Chimera;
-        ui.columns(if scanned { 5 } else { 8 }, |columns| {
+        let count = if bass {
+            4
+        } else if scanned {
+            5
+        } else {
+            8
+        };
+        ui.columns(count, |columns| {
             for (ui, dial) in columns.iter_mut().zip(dials) {
                 dial.ui(ui);
+            }
+            if spec.engine == CraftEngine::Kit {
+                dial("Druk", &mut spec.kit_clip, home.kit_clip).ui(&mut columns[4]);
             }
             if scanned
                 && columns[4]
@@ -2467,8 +2550,10 @@ impl Studio {
             .map(|at| at.elapsed().as_secs_f32());
         let mut state = std::mem::take(&mut self.sound_lab);
         let before = (state.spec.clone(), state.key.clone(), state.tempo);
-        let motor_height = if state.spec.engine == CraftEngine::Scanned
-            || state.spec.engine.sacred_kind().is_some()
+        let motor_height = if matches!(
+            state.spec.engine,
+            CraftEngine::Scanned | CraftEngine::Sub808
+        ) || state.spec.engine.sacred_kind().is_some()
         {
             40.
         } else {
@@ -3170,6 +3255,51 @@ mod tests {
         ui.studio.sound_lab.remember();
         assert!(!ui.studio.sound_lab.step(1));
         assert_eq!(ui.studio.sound_lab.slots[1], Some(second));
+    }
+
+    #[test]
+    fn changing_only_tegenstem_preserves_klei_in_preview_and_on_the_track() {
+        use nada_core::nada_yoga::{ShowcaseKind, build_showcase_project};
+        use nada_core::project::Setting;
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        let project = build_showcase_project(ShowcaseKind::MondInDeZak).unwrap();
+        let doc = Arc::new(base.with_project(project));
+        ui.studio.doc = Some(doc.clone());
+        ui.studio
+            .open_sound_lab(&doc, LabTarget::Track("Klei".into()));
+        let lab = &mut ui.studio.sound_lab;
+        lab.spec.kala_tegenstem = "3/2".into();
+
+        let mut expected = doc.project.tracks["Klei"].instrument.clone().unwrap();
+        assert_eq!(expected.params["decay_ms"], Setting::Number(135.));
+        assert_eq!(expected.params["sub_weight"], Setting::Number(0.));
+        expected
+            .params
+            .insert("tegenstem".into(), Setting::Choice("3/2".into()));
+
+        let settings = lab.phrase_settings(&doc);
+        let mut preview = Project {
+            tempo_bpm: lab.tempo,
+            key: lab.key.clone(),
+            ..Default::default()
+        };
+        let track = build_lab_solo(&mut preview, &settings);
+        assert_eq!(preview.tracks[&track].instrument.as_ref(), Some(&expected));
+        let mut pad = Project {
+            tempo_bpm: lab.tempo,
+            key: lab.key.clone(),
+            ..Default::default()
+        };
+        build_lab_note(&mut pad, &lab.spec, 65, 0., settings.rack.as_ref());
+        assert_eq!(
+            pad.tracks[&pad.order[0]].instrument.as_ref(),
+            Some(&expected)
+        );
+
+        assert!(ui.studio.apply_sound_lab(&doc));
+        let project = &ui.studio.doc.as_ref().unwrap().project;
+        assert_eq!(project.tracks["Klei"].instrument.as_ref(), Some(&expected));
     }
 
     #[test]

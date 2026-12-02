@@ -672,7 +672,30 @@ impl Studio {
                         "Kruisklank staat klaar · luister met Spatie en schuif over het klankveld om de klank te vormen",
                     );
                 }
-                LaunchMode::Showcase | LaunchMode::Journey(_) => {
+                LaunchMode::Showcase(
+                    kind @ (nada_core::nada_yoga::ShowcaseKind::Nachtbrons
+                    | nada_core::nada_yoga::ShowcaseKind::MondInDeZak),
+                ) => {
+                    self.main_mode = MainMode::Studio;
+                    self.pulse = true;
+                    self.snap = false;
+                    self.looping = true;
+                    self.set_loop();
+                    if kind == nada_core::nada_yoga::ShowcaseKind::Nachtbrons {
+                        self.editor = Editor::Notes;
+                        self.piano.fit_phrase();
+                    } else if let Some(name) = doc.project.order.iter().find(|name| {
+                        doc.project.tracks[*name]
+                            .instrument
+                            .as_ref()
+                            .is_some_and(|d| d.kind == "kala")
+                    }) {
+                        self.select(Channel::Track(name.clone()), None);
+                    }
+                    self.play(true);
+                    self.notice(format!("{} speelt · Spatie om te pauzeren", kind.title()));
+                }
+                LaunchMode::Showcase(_) | LaunchMode::Journey(_) => {
                     self.main_mode = MainMode::Studio;
                     self.pulse = false;
                     self.snap = false;
@@ -3570,12 +3593,13 @@ impl Studio {
             let receipt = original_tag
                 .map(|tag| {
                     if voice_comparison {
-                        ListenReceipt::Audible(tag)
+                        ListenReceipt::Voice(tag)
                     } else {
                         ListenReceipt::Rendered(tag)
                     }
                 })
-                .or_else(|| after_tag.map(ListenReceipt::Audible));
+                .or_else(|| after_tag.map(ListenReceipt::Voice))
+                .or_else(|| voice_comparison.then(|| ListenReceipt::Voice(next_barrier_tag())));
             self.send(Command::ListenChange(
                 draft,
                 beat,

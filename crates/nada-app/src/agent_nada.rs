@@ -408,7 +408,7 @@ impl Studio {
 
     pub(super) fn open_agent_nada(&mut self) {
         self.return_to_agent_chat();
-        self.agent_nada.open = !self.on_start() && self.main_mode != MainMode::Guide;
+        self.agent_nada.open = self.on_start() || self.main_mode != MainMode::Guide;
         if self.agent_nada.open && self.sounds_open {
             self.set_sounds_drawer(false);
         }
@@ -588,9 +588,16 @@ impl Studio {
             Vuur => "kala",
             Lucht => "koor",
             Licht => "kantelglas",
-            Water | Stem | Stilte => "bamboefluit",
+            Stem => {
+                let Some(voice) = nada_core::journey::journey_voice_track(&project) else {
+                    return "Neem eerst een stemzin op of kies de voorbeeldstem.".into();
+                };
+                voice
+            }
+            Water | Stilte => "bamboefluit",
         };
-        let Some(part) = project.tracks.get_mut(track) else {
+        let track = track.to_owned();
+        let Some(part) = project.tracks.get_mut(&track) else {
             return "Kies een lijn die je wilt horen.".into();
         };
         let mut beat = 0.;
@@ -615,7 +622,48 @@ impl Studio {
                 }
                 "Hoor hoe de glasrand op een andere ster zingt. Welke kant houd je?"
             }
-            Water | Vuur | Stem | Stilte => {
+            Stem => {
+                let Some(line) = part.clips.iter_mut().max_by(|a, b| {
+                    let start = |clip: &Clip| match clip {
+                        Clip::Notes(c) => c.start_beats,
+                        Clip::Audio(c) => c.start_beats,
+                    };
+                    start(a).total_cmp(&start(b))
+                }) else {
+                    return "Kies een frase met een hoorbare slottoon.".into();
+                };
+                beat = match line {
+                    Clip::Notes(line) => {
+                        let Ok(mut notes) = parse_tuned_notes(&line.notes) else {
+                            return "Deze frase heeft geen leesbare noten.".into();
+                        };
+                        let Some(last) = notes
+                            .iter_mut()
+                            .max_by(|a, b| a.start_beats.total_cmp(&b.start_beats))
+                        else {
+                            return "Kies een frase met een hoorbare slottoon.".into();
+                        };
+                        last.velocity *= 0.7;
+                        let at = line.start_beats + (last.start_beats - 2.).max(0.);
+                        line.notes = notes
+                            .iter()
+                            .map(|note| note.to_line())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        at
+                    }
+                    Clip::Audio(line) => {
+                        let end = line.start_beats + line.length_beats;
+                        line.fade_out_ms = (line.fade_out_ms + 160.)
+                            .min(600_000.)
+                            .min(line.length_beats * 60_000. / project.tempo_bpm * 0.5)
+                            .max(line.fade_out_ms);
+                        (end - 2.).max(line.start_beats)
+                    }
+                };
+                "De slotlettergreep landt zachter. Hoeveel van de aanzet wil je in je eigen stem behouden?"
+            }
+            Water | Vuur | Stilte => {
                 let Some(Clip::Notes(line)) = part.clips.first_mut() else {
                     return "Kies een frase met noten voor deze vergelijking.".into();
                 };
@@ -633,10 +681,6 @@ impl Studio {
                     Water => {
                         last.length_beats *= 0.6;
                         "De fluit laat haar laatste toon eerder los. Hoor je in die ruimte de snaar doorzingen?"
-                    }
-                    Stem => {
-                        last.velocity *= 0.7;
-                        "De slotlettergreep landt zachter. Hoeveel van de aanzet wil je in je eigen stem behouden?"
                     }
                     _ => {
                         last.length_beats *= 0.5;
@@ -985,7 +1029,7 @@ impl Studio {
     }
 
     pub(super) fn agent_drawer_visible(&self) -> bool {
-        self.agent_nada.open && !self.on_start() && self.main_mode != MainMode::Guide
+        self.agent_nada.open && (self.on_start() || self.main_mode != MainMode::Guide)
     }
 
     pub(super) fn guide_composer_compact(&self, ui: &Ui) -> bool {

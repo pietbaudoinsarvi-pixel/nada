@@ -342,6 +342,23 @@ pub fn journey_voice_track(project: &Project) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// First score position where the voice can sound.
+pub fn journey_voice_onset(track: &Track) -> Option<f64> {
+    track
+        .clips
+        .iter()
+        .filter_map(|clip| match clip {
+            Clip::Audio(a) => Some(a.start_beats),
+            Clip::Notes(n) => crate::project::parse_tuned_notes(&n.notes)
+                .ok()?
+                .into_iter()
+                .filter(|note| note.velocity > 0.)
+                .map(|note| n.start_beats + note.start_beats)
+                .min_by(f64::total_cmp),
+        })
+        .min_by(f64::total_cmp)
+}
+
 /// Soften hard consonants and even out the syllables with local, editable inserts.
 pub fn smooth_journey_voice(project: &mut Project) -> Result<f64, String> {
     let name = journey_voice_track(project)
@@ -351,18 +368,7 @@ pub fn smooth_journey_voice(project: &mut Project) -> Result<f64, String> {
         .tracks
         .get_mut(&name)
         .ok_or("Het stemspoor ontbreekt.")?;
-    let beat = track
-        .clips
-        .iter()
-        .filter_map(|clip| match clip {
-            Clip::Audio(a) => Some(a.start_beats),
-            Clip::Notes(n) => crate::project::parse_tuned_notes(&n.notes)
-                .ok()?
-                .first()
-                .map(|note| n.start_beats + note.start_beats),
-        })
-        .min_by(f64::total_cmp)
-        .ok_or("De stemlijn heeft nog geen klank.")?;
+    let beat = journey_voice_onset(track).ok_or("De stemlijn heeft nog geen klank.")?;
     for mut insert in [
         device(
             "eq",

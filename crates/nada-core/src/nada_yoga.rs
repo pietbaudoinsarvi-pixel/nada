@@ -9,6 +9,8 @@
 //!   *Volle stroom* -> *Terug naar rust*) and exact 3-fold `TihaiSolver`
 //! - Seamless offline `render_tanpura_loop` powered by `AdharaShadjaEngine`
 
+mod hiphop;
+
 use crate::Frame;
 use crate::arranger::{VormBoog, arrange_project};
 use crate::devices::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
@@ -987,6 +989,8 @@ pub enum ShowcaseKind {
     AdemReis,
     Discipline,
     Avondtrio,
+    Nachtbrons,
+    MondInDeZak,
 }
 
 impl ShowcaseKind {
@@ -995,6 +999,8 @@ impl ShowcaseKind {
             Self::AdemReis => "Adem-reis",
             Self::Discipline => "Discipline",
             Self::Avondtrio => "Avondtrio",
+            Self::Nachtbrons => "Nachtbrons",
+            Self::MondInDeZak => "Mond in de Zak",
         }
     }
 }
@@ -1005,6 +1011,8 @@ pub fn build_showcase_project(kind: ShowcaseKind) -> Result<Project, String> {
         ShowcaseKind::AdemReis => ("D minor", 92.0),
         ShowcaseKind::Discipline => ("E minor", 112.0),
         ShowcaseKind::Avondtrio => ("D dorian", 94.0),
+        ShowcaseKind::Nachtbrons => ("F minor", 142.0),
+        ShowcaseKind::MondInDeZak => ("F minor", 100.0),
     };
     let mut project = Project {
         key: key.into(),
@@ -1012,6 +1020,8 @@ pub fn build_showcase_project(kind: ShowcaseKind) -> Result<Project, String> {
         ..Project::default()
     };
     match kind {
+        ShowcaseKind::Nachtbrons => hiphop::nachtbrons(&mut project)?,
+        ShowcaseKind::MondInDeZak => hiphop::mond_in_de_zak(&mut project)?,
         ShowcaseKind::AdemReis => {
             let flute = device(
                 "bansuri",

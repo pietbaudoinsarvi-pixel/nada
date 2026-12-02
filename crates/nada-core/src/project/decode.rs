@@ -88,6 +88,9 @@ scalar!(f64, "a number", |v: &Value| v
 scalar!(u8, "an integer in 0..255", |v: &Value| v
     .as_integer()
     .and_then(|n| u8::try_from(n).ok()));
+scalar!(usize, "a nonnegative integer", |v: &Value| v
+    .as_integer()
+    .and_then(|n| usize::try_from(n).ok()));
 
 impl<T: Decode> Decode for Option<T> {
     fn decode(v: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {

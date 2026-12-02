@@ -60,6 +60,8 @@ pub struct KalaParams {
     pub body: f32,
     pub alive: f32,
     pub speed_hz: f32,
+    /// 0: free Hz, 1: one cycle per four beats, 2: three per eight, 3: three per two.
+    pub tegenstem: u8,
     pub density: f32,
     pub sub_weight: f32,
     pub pocket_sway: f32,
@@ -78,6 +80,7 @@ impl Default for KalaParams {
             body: 0.55,
             alive: 0.65,
             speed_hz: 2.0,
+            tegenstem: 0,
             density: 0.55,
             sub_weight: 0.45,
             pocket_sway: 0.35,
@@ -619,6 +622,38 @@ impl Default for Weave {
 }
 
 impl Weave {
+    fn locked(p: &KalaParams, pulse: LockedPulse) -> [Option<usize>; 2] {
+        let ratio = [
+            3. + 2. * f64::from(p.tension),
+            2. + 2. * f64::from(p.tension),
+        ];
+        let offset = Self::default().phase;
+        let swing = f64::from(p.pocket_sway * p.alive) * 0.085;
+        let boundary = |lane: usize, step: i64| {
+            let swing = if step.rem_euclid(2) == 1 { swing } else { 0. };
+            (step as f64 - offset[lane] + if lane == 0 { swing } else { -swing }) / ratio[lane]
+        };
+        let latest = |lane: usize, position: f64| {
+            let step = (position * ratio[lane] + offset[lane] + swing).floor() as i64;
+            step - i64::from(boundary(lane, step) > position)
+        };
+        let gap = (0.008 * f64::from(pulse.hz)).min(0.85 / (ratio[0] + ratio[1]));
+        std::array::from_fn(|lane| {
+            let step = latest(lane, pulse.position);
+            let mut at = boundary(lane, step);
+            if lane == 1 {
+                // Leave the lead strike space on either side of a collision.
+                let first = latest(0, at + gap);
+                let lead = boundary(0, first);
+                if (lead - at).abs() < gap {
+                    at = lead + gap;
+                }
+            }
+            (at > pulse.position - pulse.step && at <= pulse.position)
+                .then(|| 2 * (step - 1).rem_euclid(3) as usize + lane)
+        })
+    }
+
     fn advance(&mut self, p: &KalaParams) -> Option<usize> {
         self.sway = (self.sway + DT * 0.53).fract();
         let ratio = [3.0 + 2.0 * p.tension, 2.0 + 2.0 * p.tension];
@@ -773,6 +808,24 @@ impl Default for Swarm {
 }
 
 impl Swarm {
+    fn locked(p: &KalaParams, pulse: LockedPulse) -> [bool; NODES] {
+        let offsets = Self::default().phase;
+        let phase = |position: f64, node: usize| {
+            let relative =
+                offsets[node] + position * f64::from(DETUNE[node] * (0.81 + 0.35 * p.alive));
+            let turn = relative.round();
+            let delta = relative - turn;
+            let breath = 1. - 2. * ((position / 16. + 0.1).rem_euclid(1.) - 0.5).abs();
+            // The six clocks pull toward the master during each swell, then
+            // spread again. The pull leaves phase continuous at each turn.
+            let lock = 0.85 * f64::from(p.cohesion) * breath * (1. - 2. * delta.abs());
+            position + turn + delta * (1. - lock)
+        };
+        std::array::from_fn(|i| {
+            phase(pulse.position, i).floor() > phase(pulse.position - pulse.step, i).floor()
+        })
+    }
+
     fn advance(&mut self, p: &KalaParams) -> [bool; NODES] {
         if self.tick == 0 {
             // Kuramoto mean field: Im(Z * exp(-i * theta)), with Z the mean
@@ -941,6 +994,61 @@ impl Mycelium {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LockedPulse {
+    hz: f32,
+    position: f64,
+    step: f64,
+    previous: f64,
+    phase: f64,
+    downbeat: bool,
+    phrase_start: bool,
+}
+
+impl LockedPulse {
+    fn at(mode: u8, bpm: f64, frame: u64, beats_per_bar: f64) -> Option<Self> {
+        let phrase_beats = 2. * beats_per_bar;
+        let reset = mode == 2 && phrase_beats.is_finite() && phrase_beats > 0.;
+        let ratio = match mode {
+            1 => 0.25,
+            2 if reset => 3. / phrase_beats,
+            2 => 0.375,
+            3 => 1.5,
+            _ => return None,
+        };
+        if !bpm.is_finite() || bpm <= 0. {
+            return None;
+        }
+        // Use the sequencer's round-to-nearest-sample convention, including a
+        // downbeat whose exact musical time falls between two audio samples.
+        let step = bpm / (60. * f64::from(RATE));
+        let beat = (frame as f64 + 0.5) * step;
+        let previous_beat = beat - step;
+        let phrase_start =
+            reset && (beat / phrase_beats).floor() != (previous_beat / phrase_beats).floor();
+        let phase_at = |beat: f64| {
+            let elapsed = if reset {
+                beat.rem_euclid(phrase_beats)
+            } else {
+                beat
+            };
+            (elapsed * ratio).rem_euclid(1.)
+        };
+        let previous = phase_at(previous_beat);
+        let phase = phase_at(beat);
+        let downbeat = phrase_start || phase < previous;
+        Some(Self {
+            hz: (bpm * ratio / 60.) as f32,
+            position: beat * ratio,
+            step: step * ratio,
+            previous,
+            phase: if downbeat { 0. } else { phase },
+            downbeat,
+            phrase_start,
+        })
+    }
+}
+
 /// Fixed-storage percussion engine. Internally generated events and acoustic tails
 /// use the audio sample clock, including while the transport is stopped.
 pub struct KalaEngine {
@@ -1078,9 +1186,26 @@ impl KalaEngine {
     /// Render one stereo sample. The current controls apply to hits queued since
     /// the previous sample, up to the newest 12. Playback gates autonomous strikes.
     pub fn render_frame(&mut self, params: &KalaParams, transport_running: bool) -> Frame {
-        let p = params.bounded();
+        self.render_at_transport(params, transport_running, 120., self.clock, 4.)
+    }
+
+    /// The sample address is the transport's musical position, including seeks
+    /// and loop wraps. Free playback deliberately ignores both clock arguments.
+    pub fn render_at_transport(
+        &mut self,
+        params: &KalaParams,
+        transport_running: bool,
+        bpm: f64,
+        frame: u64,
+        beats_per_bar: f64,
+    ) -> Frame {
+        let mut p = params.bounded();
+        let pulse = LockedPulse::at(p.tegenstem, bpm, frame, beats_per_bar);
+        if let Some(pulse) = pulse {
+            p.speed_hz = pulse.hz;
+        }
         self.anchor = p.pitch_hz;
-        if p.law != self.law {
+        if p.law != self.law || transport_running && pulse.is_some_and(|p| p.phrase_start) {
             self.law = p.law;
             match p.law {
                 KalaLaw::Cycle => self.cycle = Cycle::default(),
@@ -1109,7 +1234,43 @@ impl KalaEngine {
         {
             self.move_nodes(&p, time_speed);
         }
-        if autonomous {
+        if let Some(pulse) = pulse.filter(|_| transport_running) {
+            self.cycle.phase = pulse.phase;
+            if autonomous {
+                match p.law {
+                    KalaLaw::Cycle => {
+                        // Entering in mid-phrase (including a seek) still gives
+                        // the cycle its offbeats before its first turnaround.
+                        if self.cycle.offbeats[0].phase == 0. && !pulse.downbeat {
+                            self.cycle.phrase(&p, &mut self.rng);
+                        }
+                        self.cycle_events(&p, pulse.previous, pulse.downbeat);
+                    }
+                    // Anchor the parent stone to transport; its physical bounce
+                    // or travelling descendants remain free to answer it.
+                    KalaLaw::Drop | KalaLaw::Mycelium => {
+                        if pulse.downbeat {
+                            self.drop_wait = 0.;
+                            self.mycelium.seed_wait = 0.;
+                            self.advance_law(&p, time_speed);
+                        }
+                    }
+                    KalaLaw::Weave => {
+                        for node in Weave::locked(&p, pulse).into_iter().flatten() {
+                            self.locked_strike(&p, frame, node, p.density, 0.32, 0.71);
+                        }
+                    }
+                    KalaLaw::Swarm => {
+                        for (node, fire) in Swarm::locked(&p, pulse).into_iter().enumerate() {
+                            if fire {
+                                let chance = p.density * lerp(1.36, 1.0, node as f32 / 5.0);
+                                self.locked_strike(&p, frame, node, chance, 0.34, 0.61);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if autonomous {
             self.advance_law(&p, time_speed);
         }
         self.advance_descendants(&p, time_speed, autonomous);
@@ -1224,6 +1385,24 @@ impl KalaEngine {
         }
     }
 
+    fn locked_strike(
+        &mut self,
+        p: &KalaParams,
+        frame: u64,
+        node: usize,
+        chance: f32,
+        soft: f32,
+        hard: f32,
+    ) {
+        // Timing and density use the transport address, even after a jump.
+        let seed = (frame ^ (frame >> 32)) as u32;
+        let mut rng =
+            Rng(seed.wrapping_mul(0x9e37_79b9) ^ (node as u32 + 1).wrapping_mul(0x85eb_ca6b));
+        if rng.unit() < chance {
+            self.strike(self.node_hit(node, lerp(soft, hard, rng.unit())), p, None);
+        }
+    }
+
     fn advance_law(&mut self, p: &KalaParams, time_speed: [f32; NODES]) {
         match p.law {
             KalaLaw::Cycle => self.advance_cycle(p),
@@ -1280,6 +1459,10 @@ impl KalaEngine {
             &mut self.cycle.phase,
             f64::from(p.speed_hz) / f64::from(RATE),
         );
+        self.cycle_events(p, previous, sam);
+    }
+
+    fn cycle_events(&mut self, p: &KalaParams, previous: f64, sam: bool) {
         let phase = if sam { 1.0 } else { self.cycle.phase };
         for event in self.cycle.offbeats {
             if previous < event.phase
@@ -1438,6 +1621,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn free_hz_ignores_tempo_meter_and_sample_address_bit_for_bit() {
+        for law in LAWS {
+            let mut reference = KalaEngine::new();
+            let mut transported = KalaEngine::new();
+            let p = KalaParams {
+                law,
+                ..Default::default()
+            };
+            for i in 0..8192 {
+                let running = i % 1024 < 900;
+                let free = reference.render_frame(&p, running);
+                let actual =
+                    transported.render_at_transport(&p, running, 155., i % 137 + 71023, 3.);
+                assert_eq!(actual.map(f32::to_bits), free.map(f32::to_bits), "{law:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn counterpulse_lands_on_transport_downbeats_after_seeks_and_every_two_bars() {
+        for mode in 1..=3 {
+            let mut engine = KalaEngine::new();
+            let p = KalaParams {
+                tegenstem: mode,
+                speed_hz: 15.,
+                matter: KalaMatter::Clay,
+                ..Default::default()
+            };
+            for bpm in [92., 100., 155.] {
+                let frames_per_beat = 60. * f64::from(RATE) / bpm;
+                for (beats_per_bar, bar) in [(4., 0), (4., 8), (3., 58)] {
+                    let ratio = match mode {
+                        1 => 0.25,
+                        2 => 3. / (2. * beats_per_bar),
+                        _ => 1.5,
+                    };
+                    let start_beat = beats_per_bar * f64::from(bar);
+                    for offset in [0., 0.5, 1.5, 2.] {
+                        let frame = ((start_beat + offset) * frames_per_beat).round() as u64;
+                        engine.render_at_transport(&p, true, bpm, frame, beats_per_bar);
+                        let beats = if mode == 2 {
+                            offset
+                        } else {
+                            start_beat + offset
+                        };
+                        let expected = (beats * ratio).fract();
+                        assert!(
+                            (engine.cycle.phase - expected).abs() <= 2. * ratio / frames_per_beat
+                        );
+                        if expected == 0. {
+                            assert_eq!(engine.cycle.phase, 0.);
+                            assert_eq!(engine.cycle.sam, Some(engine.clock - 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_pulse_accents_sound_evenly_through_the_two_bar_seam() {
+        let bpm = 120.;
+        let frames_per_beat = 60. * f64::from(RATE) / bpm;
+        let p = KalaParams {
+            tegenstem: 2,
+            law: KalaLaw::Cycle,
+            matter: KalaMatter::Clay,
+            ..Default::default()
+        };
+        for beats_per_bar in [3., 4.] {
+            let gap = (2. * beats_per_bar / 3. * frames_per_beat).round() as u64;
+            let mut engine = KalaEngine::new();
+            let mut onsets = Vec::new();
+            let mut peak = 0.0_f32;
+            for frame in 0..4 * gap + 128 {
+                let audio = engine.render_at_transport(&p, true, bpm, frame, beats_per_bar);
+                if engine.cycle.sam == Some(frame) {
+                    if !onsets.is_empty() {
+                        assert!(peak > 0.001);
+                    }
+                    onsets.push(frame);
+                    peak = 0.;
+                }
+                if onsets.last().is_some_and(|&at| frame - at < 128) {
+                    peak = peak.max(audio[0].abs()).max(audio[1].abs());
+                }
+            }
+            assert!(peak > 0.001);
+            assert_eq!(onsets, [0, gap, 2 * gap, 3 * gap, 4 * gap]);
+        }
+    }
+
+    #[test]
     fn manual_impacts_are_visible_and_audible_with_transport_stopped() {
         for midi in [false, true] {
             let mut engine = KalaEngine::new();
@@ -1594,6 +1870,42 @@ mod tests {
             }
         }
         panic!("Sam did not wrap");
+    }
+
+    #[test]
+    fn locked_weave_and_swarm_keep_the_same_onsets_after_seek_and_wrap() {
+        for law in [KalaLaw::Weave, KalaLaw::Swarm] {
+            for tegenstem in [1, 2, 3] {
+                let p = KalaParams {
+                    law,
+                    tegenstem,
+                    density: 0.73,
+                    ..Default::default()
+                };
+                let mut engine = KalaEngine::new();
+                let mut capture = |range: std::ops::Range<u64>, running| {
+                    let mut onsets = Vec::new();
+                    for frame in range {
+                        let previous = engine.ripple_next;
+                        engine.render_at_transport(&p, running, 127.0, frame, 4.);
+                        let count = engine.ripple_next.wrapping_sub(previous);
+                        if count > 0 {
+                            onsets.push((frame, count));
+                        }
+                    }
+                    onsets
+                };
+                let start = 71_381;
+                let end = start + 2 * SECOND as u64;
+                capture(0..start, true);
+                let straight = capture(start..end, true);
+                assert!(straight.len() >= 2, "{law:?}, {tegenstem}");
+                assert_eq!(capture(start..end, true), straight, "{law:?} after wrap");
+                assert!(capture(end..end + 2048, false).is_empty());
+                capture(371..589, true);
+                assert_eq!(capture(start..end, true), straight, "{law:?} after seek");
+            }
+        }
     }
 
     #[test]
@@ -2035,6 +2347,7 @@ mod tests {
                 body: f32::INFINITY,
                 alive: 1.0,
                 speed_hz: 16.0,
+                tegenstem: 0,
                 density: 1.0,
                 sub_weight: f32::MIN_POSITIVE,
                 pocket_sway: f32::NEG_INFINITY,

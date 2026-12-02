@@ -147,6 +147,11 @@ pub fn rename_channel(p: &mut Project, channel: &Channel, name: &str) -> Option<
                 .iter_mut()
                 .filter(|t| *t == old)
                 .for_each(|t| *t = name.into());
+            for accent in p.tracks.values_mut().filter_map(|t| t.roll_accent.as_mut()) {
+                if &accent.source_track == old {
+                    accent.source_track = name.into();
+                }
+            }
             for fx in p
                 .tracks
                 .values_mut()

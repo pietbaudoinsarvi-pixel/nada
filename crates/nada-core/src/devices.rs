@@ -15,6 +15,7 @@ mod prism;
 pub mod sacred;
 mod scanned;
 mod sinc;
+pub(crate) mod sub808;
 pub mod tanpura;
 pub(crate) use e8::RAMP_FRAMES as E8_RAMP_FRAMES;
 pub(crate) use effects::Effect;
@@ -191,6 +192,12 @@ devices! {
         reverse_probability("fraction", 0., 1., 0., "Sets the chance that a grain runs backwards."),
         freeze("switch", 0., 1., 0., "Freezes the grain playhead position for infinite evolving clouds.", switch),
     }
+    Instrument sub808 "Monophonic sine bass with a pitched attack, overlapping slides and asymmetric harmonics." {
+        glide_ms("ms", 0., 400., 85., "Time for an overlapping note to reach its pitch.", log),
+        punch("%", 0., 1., 0.5, "Sets the depth and duration of the falling attack pitch."),
+        grit("%", 0., 1., 0.35, "Drives the enveloped sine into even and odd harmonics."),
+        release_ms("ms", 40., 2400., 360., "Time for the released bass to fall by 60 dB.", log),
+    }
     Instrument synth "Blend oscillators and shape their overtones with a filter." {
         osc_mix("fraction", 0., 1., 0.35, "Blends the first oscillator into the second."),
         detune_cents("cents", -100., 100., 7., "Tunes the second oscillator relative to the first."),
@@ -258,6 +265,7 @@ devices! {
         pitch_hz("Hz", 40., 880., 110., "Tunes the root of the six nodes; each node sits on a fixed ratio above or below it.", log),
         decay_ms("ms", 30., 3000., 420., "Sets how long each strike rings.", log),
         autonomous("switch", 0., 1., 1., "Lets Kala play by itself while the transport runs. Off, it only answers notes and stones.", switch),
+        tegenstem("", 0., 3., 0., "Sets the pulse relative to transport BPM: free Hz, one cycle in four beats, three across two bars, or three in two beats.", ["vrij", "1/4", "3/8", "3/2"]),
     }
     Instrument guitar "Excite a physical string and hear the wood and bridge respond." {
         style("style", 0., 3., 0., "Chooses the string world: twinkly Midwest Emo clean electric, sharp Japanese shamisen, warm indie bass, or aggressive overdriven Midwest Emo / post-hardcore pickup bite.", ["midwest_emo", "shamisen", "warm_bass", "emo_drive"]),
@@ -373,7 +381,7 @@ devices! {
         autonomous("switch", 0., 1., 1., "Plucks by itself while transport runs. With this off, only held notes start a cycle.", switch),
     }
     Instrument kit "Play a collection of resonant drums and percussion bodies." {
-        style("style", 0., 5., 0., "Chooses the percussion world: midwest_emo, imagine_lovers, naruto_taiko, indian_sacred (Tabla Bayan/Dayan, Mridangam, Ghatam, Dhol, Kanjira, Ghungroo), neural_ritual (evolving 6-neuron reservoir kit), or psy_shpongle.", ["midwest_emo", "imagine_lovers", "naruto_taiko", "indian_sacred", "neural_ritual", "psy_shpongle"]),
+        style("style", 0., 8., 0., "Chooses the percussion world: midwest_emo, imagine_lovers, naruto_taiko, indian_sacred (Tabla Bayan/Dayan, Mridangam, Ghatam, Dhol, Kanjira, Ghungroo), neural_ritual (evolving 6-neuron reservoir kit), psy_shpongle, nacht_808 (trap snare and clap flam), fluister_groove (warm wood), or metaal_en_glas (tight drill hats and glass).", ["midwest_emo", "imagine_lovers", "naruto_taiko", "indian_sacred", "neural_ritual", "psy_shpongle", "nacht_808", "fluister_groove", "metaal_en_glas"]),
         punch("fraction", 0., 1., 0.62, "Adds transient snap and chest weight."),
         tone("tone", -1., 1., 0., "Tilts the whole kit darker (negative) or brighter (positive)."),
         snare_wire("fraction", 0., 1., 0.55, "Sets snare wire sizzle and clap air."),
@@ -381,6 +389,10 @@ devices! {
         taiko_depth("fraction", 0., 1., 0.65, "Sets the low-end boom of O-Daiko (MIDI 74, or 50 in naruto_taiko), Tabla Bayan (58), and Dhol (65)."),
         neural_morph("fraction", 0., 1., 0.25, "Engages the 6-neuron Echo-State percussion reservoir so hits breathe, saturate, and evolve organically across bars."),
         gain_db("dB", -24., 18., 0., "Sets the overall kit level."),
+        clip("%", 0., 1., 0., "Rounds drum peaks above a soft knee. Zero bypasses the clipper."),
+    }
+    Effect drum_clip "Round the combined peaks of kick and bass on a drum return or master." {
+        clip("%", 0., 1., 0., "Rounds peaks above a soft knee while leaving quieter hits at their original level."),
     }
     Effect eq "Give selected frequency regions more or less presence." {
         low_db("dB", -24., 24., 0., "Boosts or cuts the bass below the low shelf frequency."),

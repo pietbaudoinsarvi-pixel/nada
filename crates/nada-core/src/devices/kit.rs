@@ -1,6 +1,6 @@
 //! Built-in multi-world, Indian sacred, and neural-organic percussion engine for Nada Shesha.
 //!
-//! Six deeply layered drum & percussion worlds (zero external WAVs required, and pairs
+//! Nine deeply layered drum & percussion worlds (zero external WAVs required, and pairs
 //! seamlessly with `kala`, `drums` samples, and Lyria-generated percussion layers):
 //! - `midwest_emo`: warm acoustic indie/emo maple kit
 //! - `imagine_lovers`: punchy progressive trance / Nordic synth-pop kit
@@ -19,7 +19,7 @@
 //! 64 Mridangam, 65 Dhol, 66 Kanjira, 67 Ghungroo, 68..73 alien shots, and 74..76 Taiko/Hyoshigi.
 
 use crate::Frame;
-use crate::dsp::{AdAaTanh, SvfMono, zap};
+use crate::dsp::{AdAaTanh, SvfMono, drum_clip, zap};
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
@@ -33,6 +33,73 @@ pub enum KitStyle {
     IndianSacred,
     NeuralRitual,
     PsyShpongle,
+    Nacht808,
+    FluisterGroove,
+    MetaalEnGlas,
+}
+
+// All three profiles drive the same oscillators, filters, choke and steal paths.
+struct HipHopKit {
+    snare: (f32, f32, f32), // shell Hz, shell decay s, wire decay s
+    hat: (f32, f32, f32),   // closed/open decay s, tone multiplier
+    choke_s: f32,
+}
+
+impl KitStyle {
+    /// Index in the device registry's ordered style choices.
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            1 => Self::ImagineLovers,
+            2 => Self::NarutoTaiko,
+            3 => Self::IndianSacred,
+            4 => Self::NeuralRitual,
+            5 => Self::PsyShpongle,
+            6 => Self::Nacht808,
+            7 => Self::FluisterGroove,
+            8 => Self::MetaalEnGlas,
+            _ => Self::MidwestEmo,
+        }
+    }
+
+    /// The actual drum voice triggered by a MIDI key on this kit.
+    pub fn piece(self, pitch: u8) -> Piece {
+        map_piece(pitch, self)
+    }
+
+    // Onset and settled pitch in Hz, sweep and decay in seconds, beater level.
+    fn kick(self) -> (f32, f32, f32, f32, f32) {
+        match self {
+            Self::MidwestEmo => (178., 52., 0.022, 0.18, 0.26),
+            Self::ImagineLovers => (242., 46., 0.017, 0.22, 0.38),
+            Self::PsyShpongle => (310., 48., 0.013, 0.19, 0.44),
+            Self::NarutoTaiko => (142., 44., 0.032, 0.42, 0.22),
+            Self::NeuralRitual | Self::IndianSacred => (195., 49., 0.024, 0.26, 0.30),
+            Self::Nacht808 => (213., 55., 0.012, 0.080, 0.44),
+            Self::FluisterGroove => (133., 58., 0.017, 0.061, 0.12),
+            Self::MetaalEnGlas => (254., 51., 0.010, 0.069, 0.48),
+        }
+    }
+
+    fn hip_hop(self) -> Option<&'static HipHopKit> {
+        match self {
+            Self::Nacht808 => Some(&HipHopKit {
+                snare: (218., 0.052, 0.071),
+                hat: (0.020, 0.105, 1.04),
+                choke_s: 0.008,
+            }),
+            Self::FluisterGroove => Some(&HipHopKit {
+                snare: (261., 0.046, 0.028),
+                hat: (0.015, 0.065, 0.83),
+                choke_s: 0.009,
+            }),
+            Self::MetaalEnGlas => Some(&HipHopKit {
+                snare: (244., 0.039, 0.052),
+                hat: (0.012, 0.085, 1.11),
+                choke_s: 0.008,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -45,10 +112,11 @@ pub struct KitParams {
     pub taiko_depth: f32,
     pub neural_morph: f32,
     pub gain_db: f32,
+    pub clip: f32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Piece {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece {
     Kick,
     Snare,
     BrushSnare,
@@ -88,10 +156,27 @@ enum Piece {
     BreathGongHalo,
 }
 
+impl Piece {
+    fn dry_in_hip_hop(self) -> bool {
+        matches!(
+            self,
+            Self::Kick
+                | Self::Snare
+                | Self::Rim
+                | Self::BrushSnare
+                | Self::Clap
+                | Self::ClosedHat
+                | Self::PedalHat
+                | Self::OpenHat
+        )
+    }
+}
+
 fn map_piece(pitch: u8, style: KitStyle) -> Piece {
     // Dedicated ethnic / Indian / never-existed alien shots ALWAYS available in every kit style!
     // Standard Western GM 50 (High Tom) & 52 (Chinese Crash) stay Western except in NarutoTaiko.
     match pitch {
+        56 if style == KitStyle::MetaalEnGlas => return Piece::GlassImplosion,
         50 if style == KitStyle::NarutoTaiko => return Piece::TaikoDeep,
         52 if style == KitStyle::NarutoTaiko => return Piece::TaikoHigh,
         56 if style == KitStyle::NarutoTaiko => return Piece::Hyoshigi,
@@ -369,12 +454,16 @@ impl HitVoice {
             Piece::QuantumRimFracture => -0.34,
             Piece::BreathGongHalo => 0.18,
         };
+        if style.hip_hop().is_some() && piece.dry_in_hip_hop() {
+            self.pan = 0.;
+        }
         let base_dur = match piece {
             Piece::Kick => match style {
                 KitStyle::ImagineLovers | KitStyle::PsyShpongle => 0.36,
                 KitStyle::MidwestEmo | KitStyle::NeuralRitual => 0.34,
                 KitStyle::NarutoTaiko => 0.65,
                 KitStyle::IndianSacred => 0.50,
+                KitStyle::Nacht808 | KitStyle::FluisterGroove | KitStyle::MetaalEnGlas => 0.30,
             },
             Piece::Snare => 0.36,
             Piece::BrushSnare => 0.26,
@@ -436,15 +525,7 @@ impl HitVoice {
 
         let mut sig = match self.piece {
             Piece::Kick => {
-                let (f_start, f_end, sweep_ms, decay_s, click_amt) = match p.style {
-                    KitStyle::MidwestEmo => (178.0, 52.0, 0.022, 0.18, 0.26),
-                    KitStyle::ImagineLovers => (242.0, 46.0, 0.017, 0.22, 0.38),
-                    KitStyle::PsyShpongle => (310.0, 48.0, 0.013, 0.19, 0.44),
-                    KitStyle::NarutoTaiko => (142.0, 44.0, 0.032, 0.42, 0.22),
-                    KitStyle::NeuralRitual | KitStyle::IndianSacred => {
-                        (195.0, 49.0, 0.024, 0.26, 0.30)
-                    }
-                };
+                let (f_start, f_end, sweep_ms, decay_s, click_amt) = p.style.kick();
                 let hz = (f_end + (f_start - f_end) * (-t / sweep_ms).exp()) * tone_mul.sqrt();
                 self.phase = (self.phase + hz / RATE).fract();
                 let body = (TAU * self.phase).sin() * (-t / (decay_s * self.tail_bloom)).exp();
@@ -460,7 +541,7 @@ impl HitVoice {
                     KitStyle::ImagineLovers => (222.0, 0.09, 0.19),
                     KitStyle::NarutoTaiko => (176.0, 0.14, 0.16),
                     KitStyle::NeuralRitual => (208.0, 0.13, 0.21),
-                    _ => (205.0, 0.11, 0.18),
+                    style => style.hip_hop().map_or((205.0, 0.11, 0.18), |kit| kit.snare),
                 };
                 let hz = (shell_hz + 140.0 * (-t / 0.008).exp()) * tone_mul;
                 self.phase = (self.phase + hz / RATE).fract();
@@ -472,9 +553,15 @@ impl HitVoice {
                 let wire = wire_hp
                     * (-t / (wire_decay * self.tail_bloom)).exp()
                     * (0.45 + 0.65 * p.snare_wire);
-                let (_, crack, _) = self.svf2.process(n, 1900.0 * vel_bright, 1.6);
-                let crack = crack * (-t / 0.006).exp() * (0.45 + 0.5 * p.punch);
-                self.shaper.process((shell + wire + crack) * 1.2) * 0.78
+                let (_, crack_band, _) = self.svf2.process(n, 1900.0 * vel_bright, 1.6);
+                let crack = crack_band * (-t / 0.006).exp() * (0.45 + 0.5 * p.punch);
+                // One delayed hand layer on the snare itself. Its event stays on-grid.
+                let clap = if p.style == KitStyle::Nacht808 && t >= 0.010 {
+                    (0.85 * crack_band + 0.30 * wire_hp) * (-(t - 0.010) / 0.034).exp()
+                } else {
+                    0.
+                };
+                self.shaper.process((shell + wire + crack + clap) * 1.2) * 0.78
             }
             Piece::Rim => {
                 let hz = 420.0 * tone_mul;
@@ -501,16 +588,19 @@ impl HitVoice {
             }
             Piece::ClosedHat | Piece::OpenHat => {
                 let modes = [4032., 5291., 7023., 8657., 10730., 13280.];
-                let metal = metal_modes(&mut self.metal_phases, modes, tone_mul);
+                let profile = p.style.hip_hop();
+                let hat_tone = tone_mul * self.tuning_ratio * profile.map_or(1., |k| k.hat.2);
+                // Keep the highest partial below Nyquist even for hand-edited cents.
+                let metal = metal_modes(&mut self.metal_phases, modes, hat_tone.min(1.75));
                 let mix = metal * 0.075 + n * 0.45;
-                let (_, _, hp) = self.svf1.process(mix, 7200.0 * tone_mul * vel_bright, 0.9);
+                let (_, _, hp) = self.svf1.process(mix, 7200.0 * hat_tone * vel_bright, 0.9);
                 let decay = if self.piece == Piece::ClosedHat {
                     match p.style {
                         KitStyle::ImagineLovers | KitStyle::PsyShpongle => 0.026,
-                        _ => 0.036,
+                        _ => profile.map_or(0.036, |k| k.hat.0),
                     }
                 } else {
-                    0.22 * self.tail_bloom
+                    profile.map_or(0.22, |k| k.hat.1) * self.tail_bloom
                 };
                 hp * (-t / decay).exp() * 0.52
             }
@@ -790,7 +880,11 @@ impl HitVoice {
             }
             Piece::GlassImplosion => {
                 // Vacuum reverse-suck collapsing into a sudden razor-clean obsidian crystal snap!
-                let snap_t = 0.085;
+                let snap_t = if p.style == KitStyle::MetaalEnGlas {
+                    0.
+                } else {
+                    0.085
+                };
                 if t < snap_t {
                     let ramp = (t / snap_t).powi(3);
                     let (_, air, _) = self.svf1.process(n, 1600.0 + 5200.0 * ramp, 2.2);
@@ -801,7 +895,13 @@ impl HitVoice {
                     self.phase = (self.phase + hz / RATE).fract();
                     self.phase2 = (self.phase2 + (hz * 1.618) / RATE).fract();
                     let crystal = ((TAU * self.phase).sin() + 0.72 * (TAU * self.phase2).sin())
-                        * (-dt / (0.14 * self.tail_bloom)).exp();
+                        * (-dt
+                            / (if p.style == KitStyle::MetaalEnGlas {
+                                0.043
+                            } else {
+                                0.14
+                            } * self.tail_bloom))
+                            .exp();
                     let (_, crack, _) = self.svf2.process(n, 4600.0, 1.5);
                     self.shaper
                         .process((crystal * 0.85 + crack * (-dt / 0.004).exp() * 0.75) * 1.2)
@@ -1043,7 +1143,8 @@ impl KitEngine {
         if matches!(piece, Piece::ClosedHat | Piece::PedalHat) {
             for v in &mut self.voices {
                 if v.active && v.piece == Piece::OpenHat {
-                    v.duration_s = (v.age_s + 0.015).min(v.duration_s);
+                    let choke = style.hip_hop().map_or(0.015, |kit| kit.choke_s);
+                    v.duration_s = (v.age_s + choke).min(v.duration_s);
                 }
             }
         }
@@ -1086,21 +1187,31 @@ impl KitEngine {
     pub fn render_frame(&mut self, params: &KitParams) -> Frame {
         self.last_style = params.style;
         self.last_morph = params.neural_morph;
-        let mut sum = [0.0f32; 2];
+        let modern = params.style.hip_hop().is_some();
+        let mut room_input = [0.; 2];
+        let mut dry = [0.; 2];
         for v in &mut self.voices {
-            let s = v.render(params);
-            sum[0] += s[0];
-            sum[1] += s[1];
+            let frame = v.render(params);
+            let bus = if modern && v.piece.dry_in_hip_hop() {
+                &mut dry
+            } else {
+                &mut room_input
+            };
+            bus[0] += frame[0];
+            bus[1] += frame[1];
         }
-        let wet = self.room.process(sum, params.room);
+        let room = self.room.process(room_input, params.room);
         let gain = 10.0_f32.powf(params.gain_db / 20.0);
         // Parallel studio drum-bus tape/neural glue (zero aliasing via ADAA, warm chest punch!)
         let drive = 1.15 + 0.65 * params.punch.clamp(0.0, 1.0);
         let glue_mix = 0.25 + 0.22 * params.punch.clamp(0.0, 1.0);
         std::array::from_fn(|c| {
-            let x = wet[c] * gain;
+            let x = (dry[c] + room[c]) * gain;
             let sat = self.bus_glue[c].process(x * drive) / (drive * 0.88);
-            zap(x * (1.0 - glue_mix) + sat * glue_mix)
+            zap(drum_clip(
+                x * (1.0 - glue_mix) + sat * glue_mix,
+                params.clip,
+            ))
         })
     }
 }
@@ -1118,6 +1229,7 @@ mod tests {
     fn dry_params() -> KitParams {
         KitParams {
             style: KitStyle::MidwestEmo,
+            clip: 0.,
             punch: 0.5,
             tone: 0.,
             snare_wire: 0.5,
@@ -1125,6 +1237,55 @@ mod tests {
             taiko_depth: 0.5,
             neural_morph: 0.,
             gain_db: -12.,
+        }
+    }
+
+    #[test]
+    fn drum_pressure_preserves_linear_headroom_and_rounds_only_peaks() {
+        for amount in [0., 0.4, 1.] {
+            for x in [-0.66, -0.5, 0., 0.2, 0.66] {
+                assert_eq!(drum_clip(x, amount), x);
+            }
+        }
+        let mut previous = 0.;
+        for i in 0..=512 {
+            let x = i as f32 / 64.;
+            let wet = drum_clip(x, 1.);
+            assert_eq!(drum_clip(x, 0.), x);
+            assert!(wet >= previous && wet < 1.);
+            assert_eq!(drum_clip(-x, 1.), -wet);
+            previous = wet;
+        }
+    }
+
+    #[test]
+    fn modern_kick_and_hats_stay_mono_and_dry_and_follow_roll_detuning() {
+        for style in [
+            KitStyle::Nacht808,
+            KitStyle::FluisterGroove,
+            KitStyle::MetaalEnGlas,
+        ] {
+            for pitch in [36, 42, 46] {
+                let p = KitParams {
+                    style,
+                    room: 1.,
+                    clip: 0.7,
+                    ..dry_params()
+                };
+                let mut kit = KitEngine::new();
+                let mut down = KitEngine::new();
+                kit.note_on_with_tuning(pitch, 0., 1., style);
+                down.note_on_with_tuning(pitch, -400., 1., style);
+                let mut difference = 0.;
+                for _ in 0..4000 {
+                    let frame = kit.render_frame(&p);
+                    assert_eq!(frame[0], frame[1]);
+                    difference += (frame[0] - down.render_frame(&p)[0]).abs();
+                }
+                if pitch != 36 {
+                    assert!(difference > 1., "inaudible pitch drop: {style:?}");
+                }
+            }
         }
     }
 
@@ -1282,6 +1443,7 @@ mod tests {
         let mut kit = KitEngine::new();
         let params = KitParams {
             style: KitStyle::IndianSacred,
+            clip: 0.,
             punch: 0.72,
             tone: 0.05,
             snare_wire: 0.5,

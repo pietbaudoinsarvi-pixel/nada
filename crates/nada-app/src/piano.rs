@@ -11,6 +11,7 @@ use nada_core::{
     nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc},
 };
 
+use nada_core::pocket::{PocketFeel, RollDivision, apply_drum_pocket, write_hihat_roll};
 use nada_core::samaveda::{SamavikaraOp, apply_samavikara_project};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +193,9 @@ impl Grid {
 
 pub struct Piano {
     initialized: bool,
+    fit_phrase: bool,
+    roll_drop: Option<u8>,
+    roll_split: bool,
     pitch: f32,
     scroll_x: f32,
     zoom: f32,
@@ -213,6 +217,9 @@ impl Default for Piano {
     fn default() -> Self {
         Self {
             initialized: false,
+            fit_phrase: false,
+            roll_drop: None,
+            roll_split: false,
             pitch: 0.,
             scroll_x: 0.,
             zoom: 49.,
@@ -234,6 +241,11 @@ impl Default for Piano {
 }
 
 impl Piano {
+    pub(super) fn fit_phrase(&mut self) {
+        self.fit_phrase = true;
+        self.grid = Grid::Sixteenth;
+    }
+
     #[cfg(test)]
     pub(crate) fn select_for_test(&mut self, i: usize) {
         self.selected = BTreeSet::from([i]);
@@ -386,6 +398,30 @@ fn cent_label(cents: f32) -> String {
 
 impl Studio {
     pub fn piano_panel(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
+        let kit = self.track.as_ref().and_then(|ch| {
+            let instrument = ch.track(&doc.project)?.instrument.as_ref()?;
+            (instrument.kind == "kit").then(|| ch.name().to_owned())
+        });
+        let bass = doc.project.order.iter().find(|name| {
+            doc.project.tracks[*name]
+                .instrument
+                .as_ref()
+                .is_some_and(|d| d.kind == "sub808")
+        });
+        if ui.available_width() >= 760.
+            && ui.available_height() >= 262.
+            && let (Some(kit), Some(bass)) = (kit, bass)
+        {
+            ui.horizontal_top(|ui| {
+                self.pocket_rack(ui, doc, &kit, bass);
+                ui.vertical(|ui| self.note_editor(ui, doc));
+            });
+        } else {
+            self.note_editor(ui, doc);
+        }
+    }
+
+    fn note_editor(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let no_notes = project_io::Notes::default();
         let blank = NoteClip {
             length_beats: bar_beats(&doc.project),
@@ -407,13 +443,17 @@ impl Studio {
             });
             return;
         };
+        let kind = doc.project.tracks[track]
+            .instrument
+            .as_ref()
+            .map_or("", |d| d.kind.as_str());
         let drums = doc.project.tracks[track]
             .instrument
             .as_ref()
-            .filter(|instrument| instrument.kind == "drums")
+            .filter(|instrument| matches!(instrument.kind.as_str(), "kit" | "drums"))
             .map(|instrument| &instrument.pads);
         let (quantise, feel, motif, constrain) =
-            self.piano_toolbar(ui, doc, clip, selection.is_some(), drums.is_some());
+            self.piano_toolbar(ui, doc, clip, selection.is_some(), kind);
         self.pitch_constraint ^= constrain;
         if quantise
             && let Some((track, index, clip, notes)) = &selection
@@ -558,7 +598,7 @@ impl Studio {
             pos2(grid.right(), area.bottom() - 8.),
         );
         if !self.piano.initialized {
-            let (low, high) = if let Some(pads) = drums {
+            let (low, high) = if let Some(pads) = drums.filter(|pads| !pads.is_empty()) {
                 let pitches = pads.keys().filter_map(|key| key.parse::<u8>().ok());
                 (
                     pitches.clone().min().unwrap_or(36),
@@ -574,6 +614,9 @@ impl Studio {
             self.piano.initialized = true;
         }
         let length = clip.loop_beats.unwrap_or(clip.length_beats);
+        if std::mem::take(&mut self.piano.fit_phrase) {
+            self.piano.zoom = (grid.width() / length as f32).clamp(12., 600.);
+        }
         // Ableton Live hand-pan: Middle-mouse drag OR Ctrl+Alt+Left-drag on Piano Roll.
         let hover = ui.ctx().pointer_hover_pos().filter(|p| area.contains(*p));
         let (mid_down, ctrl_alt_primary, ptr_delta, primary_down) = ui.input(|i| {
@@ -1014,8 +1057,9 @@ impl Studio {
         doc: &Arc<Document>,
         clip: &NoteClip,
         editable: bool,
-        drums: bool,
+        kind: &str,
     ) -> (bool, bool, Option<LineShape>, bool) {
+        let drums = matches!(kind, "kit" | "drums");
         let mut quantise = false;
         let mut feel = false;
         let mut motif = None;
@@ -1079,6 +1123,9 @@ impl Studio {
                     .clicked();
                 const FEEL_HELP: &str = "Geeft vlakke noten direct een natuurlijke frase-boog in aanslag en timing, met behoud van zuivere stemming en een vaste eerste tel.";
                 let can_shape = editable && !clip.notes.trim().is_empty() && !self.pending && self.pending_change.is_none();
+                if matches!(kind, "kit" | "drums" | "sub808") {
+                    self.groove_tools(ui, doc, kind, editable && !self.pending && self.pending_change.is_none());
+                }
                 let response = ui.add_enabled(
                     can_shape,
                     Keycap::new("Levend spel").primary().accent(GOLD),
@@ -1108,6 +1155,101 @@ impl Studio {
             });
         });
         (quantise, feel, motif, constrain)
+    }
+
+    fn groove_tools(&mut self, ui: &mut Ui, doc: &Arc<Document>, kind: &str, editable: bool) {
+        ui.add_enabled_ui(editable, |ui| {
+            for (feel, name, help) in [
+                (PocketFeel::Raster, "Raster", "Zet bas en slagwerk strak op dezelfde tel."),
+                (PocketFeel::Zak, "Zak", "Houd kick en bas op de tel. Laat de snare erachter hangen en de hihat swingen."),
+            ] {
+                if ui.keycap(name).on_hover_text(help).clicked() {
+                    let mut next = doc.project.clone();
+                    match apply_drum_pocket(&mut next, feel) {
+                        Ok(true) => {
+                            self.piano.selected.clear();
+                            self.edit(doc, next);
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.error(e),
+                    }
+                }
+            }
+            let mapped_hat = self.track.as_ref()
+                .and_then(|ch| ch.track(&doc.project))
+                .and_then(|track| track.instrument.as_ref())
+                .is_some_and(|d| d.pads.contains_key("42"));
+            if kind != "kit" && !mapped_hat {
+                return;
+            }
+            let open = egui::Popup::is_id_open(ui.ctx(), ui.next_auto_id().with("popup"));
+            let button = ui.add(Keycap::selectable(open, "Rol").disclosure());
+            let roll = egui::Popup::menu(&button).gap(4.)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(small("Daling"));
+                    for (depth, label) in [(None, "Uit"), (Some(2), "−2 st"), (Some(3), "−3 st"),
+                        (Some(4), "−4 st"), (Some(5), "−5 st")] {
+                        ui.select_keycap_value(&mut self.piano.roll_drop, depth, label);
+                    }
+                });
+                ui.keycap_toggle(&mut self.piano.roll_split, "Accenten op eigen spoor")
+                    .on_hover_text("Geef de laatste tikken hun eigen richting of effect. De overige hihat blijft op dit spoor.");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let mut selected = None;
+                    for (division, label) in [
+                        (RollDivision::TwentyFourth, "1/24"),
+                        (RollDivision::ThirtySecond, "1/32"),
+                        (RollDivision::FortyEighth, "1/48"),
+                    ] {
+                        if ui.keycap(label).clicked() {
+                            selected = Some(division);
+                            ui.close();
+                        }
+                    }
+                    selected
+                }).inner
+            });
+            button.on_hover_text("Schrijf een aanzwellende hihatrol van één tel vanaf je selectie of de afspeelkop.");
+            if let Some(division) = roll.and_then(|popup| popup.inner) {
+                self.write_hat_roll(doc, division);
+            }
+        });
+    }
+
+    fn write_hat_roll(&mut self, doc: &Arc<Document>, division: RollDivision) {
+        let Some((track, index, line, notes)) = self.selected_notes(doc) else {
+            return;
+        };
+        let end = line.loop_beats.unwrap_or(line.length_beats);
+        let local = (self.position.beat - line.start_beats).max(0.);
+        let cursor = line
+            .loop_beats
+            .map_or(local, |period| local.rem_euclid(period));
+        let start = selected_notes(&notes.notes, &self.piano.selected)
+            .map(|n| n.start_beats)
+            .min_by(f64::total_cmp)
+            .unwrap_or_else(|| cursor.floor().min((end - 1.).max(0.)));
+        let length = (end - start).min(1.);
+        let mut next = doc.project.clone();
+        match write_hihat_roll(
+            &mut next,
+            track,
+            index,
+            start..start + length,
+            division,
+            self.piano.roll_drop,
+            self.piano.roll_split,
+        ) {
+            Ok(true) => {
+                self.piano.selected.clear();
+                self.edit(doc, next);
+            }
+            Ok(false) => {}
+            Err(error) => self.error(error),
+        }
     }
 
     fn piano_motif_menu(&mut self, ui: &mut Ui, enabled: bool, melodic: bool) -> Option<LineShape> {
@@ -1193,6 +1335,15 @@ impl Studio {
         let keyboard = ui.painter_at(roll.keys);
         let left = roll.beat(roll.grid.left()).max(0.);
         let right = roll.beat(roll.grid.right()).min(roll.length);
+        let kit = self
+            .track
+            .as_ref()
+            .and_then(|ch| ch.track(&doc.project))
+            .and_then(|t| t.instrument.as_ref())
+            .filter(|d| d.kind == "kit")
+            .map(|d| {
+                nada_core::devices::kit::KitStyle::from_index(rack::param_value(d, "style") as u8)
+            });
         let ranges = if self.piano.guide && drums.is_none() && self.pitch_constraint {
             let mut boundaries = vec![left, right];
             for section in doc.project.sections.values() {
@@ -1236,12 +1387,18 @@ impl Studio {
                 || self.audition.is(&AuditionOwner::PianoNote(pitch));
             if let Some(pads) = drums {
                 let pad = pads.get(&pitch.to_string());
-                if pad.is_some() {
+                let kit_voice = kit
+                    .filter(|_| (35..=76).contains(&pitch))
+                    .map(|style| crate::display_nl::drum_voice(style.piece(pitch)));
+                if pad.is_some() || kit_voice.is_some() {
                     notes_area.rect_filled(row, 0., SAFFRON.gamma_multiply(0.10));
                 }
                 keyboard.rect_filled(key, 0., if pressed { RAISED } else { DARK });
                 let text = pad.map_or_else(
-                    || pitch.to_string(),
+                    || {
+                        kit_voice
+                            .map_or_else(|| pitch.to_string(), |name| format!("{pitch} · {name}"))
+                    },
                     |pad| format!("{pitch} · {}", pad.sound),
                 );
                 keyboard
@@ -1253,7 +1410,7 @@ impl Studio {
                         FontId::proportional(roll.row_height.clamp(8., 11.)),
                         if pressed {
                             BONE
-                        } else if pad.is_some() {
+                        } else if pad.is_some() || kit_voice.is_some() {
                             GOLD
                         } else {
                             LINE
@@ -1391,7 +1548,7 @@ impl Studio {
         spotlight(ui, SpotlightTarget::PianoKeys, roll.keys);
         let resp = ui
             .interact(roll.keys, Id::unique("piano_keys"), Sense::drag())
-            .on_hover_text("Audition pitches · Shift-click to select notes on a row");
+            .on_hover_text("Klik om te luisteren · Shift+klik selecteert de noten op deze rij");
         if resp.is_pointer_button_down_on() {
             self.piano_focus = true;
             if ui.input(|i| i.modifiers.shift && i.pointer.primary_pressed())
@@ -1535,8 +1692,9 @@ impl Studio {
                     || doc.project.tracks[selection.0]
                         .instrument
                         .as_ref()
-                        .is_some_and(|instrument| instrument.kind == "drums")
-                {
+                        .is_some_and(|instrument| {
+                            matches!(instrument.kind.as_str(), "kit" | "drums")
+                        }) {
                     pitch
                 } else {
                     pure_draw_pitch(&doc.project, pitch, |pitch| allowed(pitch, start))
@@ -2145,7 +2303,8 @@ fn allows_pitch(doc: &Document, track: &str, beat: f64, pitch: u8, in_key: bool)
     if instrument.kind == "drums" {
         return instrument.pads.contains_key(&pitch.to_string());
     }
-    !in_key
+    instrument.kind == "kit"
+        || !in_key
         || pitch_scale(doc.project.key_at(beat))
             .is_none_or(|(tonic, steps)| steps.contains(&((pitch % 12 + 12 - tonic) % 12)))
 }

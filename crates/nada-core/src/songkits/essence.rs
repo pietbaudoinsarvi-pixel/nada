@@ -127,6 +127,9 @@ fn infer_role(
     if matches!(kind, "kit" | "drums" | "kala") {
         return Drums;
     }
+    if kind == "sub808" {
+        return Bass;
+    }
     let bass_guitar = kind == "guitar"
         && match instrument.and_then(|d| d.params.get("style")) {
             Some(Setting::Choice(style)) => style == "warm_bass",
@@ -1200,6 +1203,8 @@ notes = '''
         let mut edited = track.clone();
         edited.instrument.as_mut().unwrap().kind = "kala".into();
         assert_eq!(infer_track_role(&edited, None), Drums);
+        edited.instrument.as_mut().unwrap().kind = "sub808".into();
+        assert_eq!(infer_track_role(&edited, None), Bass);
         edited.instrument.as_mut().unwrap().kind = "texture".into();
         assert_eq!(infer_track_role(&edited, None), Texture);
         let guitar = device("guitar", &[], &[("style", "warm_bass")]);

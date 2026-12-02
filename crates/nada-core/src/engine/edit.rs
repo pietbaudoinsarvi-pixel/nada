@@ -417,6 +417,7 @@ impl Engine {
         self.dsp_position = position;
         self.preroll_done = true;
         self.panic_idle = old.panic_idle;
+        self.drum_ducks = old.drum_ducks;
         self.spatial_delay.inherit(old.spatial_delay);
         // A live monitor change survives unrelated edits. A changed document
         // setting (including undo) takes effect through the same warm crossfade.

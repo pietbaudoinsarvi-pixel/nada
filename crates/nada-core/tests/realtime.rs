@@ -607,9 +607,9 @@ fn remainder_tape_writes_are_allocation_free_and_capture_exact_tail() {
     live.check().unwrap();
 }
 
-fn kala(law: &str, alive: f64) -> Engine {
+fn kala(law: &str, alive: f64, tegenstem: &str) -> Engine {
     let text = format!(
-        "tempo_bpm=120\nalive={alive}\norder=['pool']\n[tracks.pool.instrument]\nkind='kala'\nparams={{law='{law}',matter='bronze',speed_hz=6,density=1}}\n[[tracks.pool.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nloop_beats=1\nnotes=\"0 C3 0.25 0.8\\n0.5 G3 0.25 0.6\""
+        "tempo_bpm=120\nalive={alive}\norder=['pool']\n[tracks.pool.instrument]\nkind='kala'\nparams={{law='{law}',matter='bronze',speed_hz=6,density=1,tegenstem='{tegenstem}'}}\n[[tracks.pool.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nloop_beats=1\nnotes=\"0 C3 0.25 0.8\\n0.5 G3 0.25 0.6\""
     );
     Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
 }
@@ -617,16 +617,24 @@ fn kala(law: &str, alive: f64) -> Engine {
 #[test]
 fn kala_renders_offline_and_live_with_stones_snapshots_and_edits_allocation_free() {
     use nada_core::live::Live;
-    for law in ["cycle", "weave", "drop", "swarm", "mycelium"] {
-        let mut engine = kala(law, 0.7);
+    for (law, lock) in [
+        ("cycle", "vrij"),
+        ("weave", "vrij"),
+        ("drop", "vrij"),
+        ("swarm", "vrij"),
+        ("mycelium", "vrij"),
+        ("weave", "3/8"),
+        ("swarm", "3/2"),
+    ] {
+        let mut engine = kala(law, 0.7, lock);
         let mut block = [[0.; 2]; 251];
         CALLS.set(Some(0));
         while engine.position() < engine.duration() {
             engine.render(&mut block);
         }
-        assert_eq!(CALLS.replace(None), Some(0), "{law} offline");
+        assert_eq!(CALLS.replace(None), Some(0), "{law} {lock} offline");
     }
-    let (mut live, mut null) = Live::null(kala("cycle", 0.7));
+    let (mut live, mut null) = Live::null(kala("cycle", 0.7, "vrij"));
     let mut frames = [[0.; 2]; 512];
     live.drop_stone("pool", 0.3, 0.8, 1.0).unwrap();
     live.note_on("pool", 60, 0.9).unwrap();
@@ -646,7 +654,7 @@ fn kala_renders_offline_and_live_with_stones_snapshots_and_edits_allocation_free
     for _ in 0..40 {
         callback(&mut null, &mut frames);
     }
-    live.swap(kala("weave", 0.4)).unwrap();
+    live.swap(kala("weave", 0.4, "3/8")).unwrap();
     live.note_off("pool", 60).unwrap();
     for _ in 0..20 {
         callback(&mut null, &mut frames);
@@ -2346,4 +2354,92 @@ fn journey_listening_deck_rings_beside_the_new_project_and_retires_off_callback(
     CALLS.set(None);
     serviced.unwrap();
     assert!(DEALLOCS.get() > 0);
+}
+
+#[test]
+fn sub808_legato_retrigger_duck_and_release_are_heap_silent() {
+    let project = Project::parse(
+        r#"
+tempo_bpm=145
+alive=1
+order=["bass","kit"]
+[tracks.bass.instrument]
+kind="sub808"
+params={punch=1,grit=0.9,glide_ms=130,release_ms=350}
+[[tracks.bass.clips]]
+kind="notes"
+start_beats=0
+length_beats=2
+loop_beats=1
+notes="0 F2 .5 1\n.375 Ab3 .25 .8\n.75 F2 .25 .9"
+[tracks.kit.instrument]
+kind="kit"
+[[tracks.kit.clips]]
+kind="notes"
+start_beats=0
+length_beats=2
+loop_beats=1
+notes="0 C2 .1 1\n.75 C2 .1 1"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let (mut live, mut output) = nada_core::live::Live::null(engine);
+    live.play().unwrap();
+    let mut block = [[0.0; 2]; 512];
+    let mut peak = 0.0_f32;
+    CALLS.set(Some(0));
+    DEALLOCS.set(0);
+    for _ in 0..96 {
+        output.render(&mut block);
+        peak = peak.max(level(&block));
+    }
+    assert_eq!((CALLS.replace(None), DEALLOCS.get()), (Some(0), 0));
+    assert!(peak > 0.1);
+}
+
+#[test]
+fn modern_kits_and_transport_locked_clay_run_without_allocating_or_freeing() {
+    for style in ["nacht_808", "fluister_groove", "metaal_en_glas"] {
+        let project = Project::parse(&format!(
+            r#"
+tempo_bpm = 155
+order = ["kit", "clay"]
+[tracks.kit.instrument]
+kind = "kit"
+params = {{style="{style}", clip=0.8}}
+[[tracks.kit.clips]]
+kind = "notes"
+start_beats=0
+length_beats=9
+loop_beats=0.5
+notes="0 C2 0.1 1\n0 F#2 0.1 0.8\n0.125 A#2 0.1 0.7\n0.25 D2 0.1 1"
+[tracks.clay.instrument]
+kind = "kala"
+params = {{matter="clay",tegenstem="3/8",density=0.6}}
+[tracks.clay.automation]
+"instrument.tegenstem"=[[1,0],[2,"1/4"],[3,3],[4,2]]
+[[master.fx]]
+kind = "drum_clip"
+name = "Druk"
+params = {{clip=0.85}}
+"#
+        ))
+        .unwrap();
+        let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+        let (mut live, mut output) = nada_core::live::Live::null(engine);
+        live.play().unwrap();
+        let mut block = [[0.; 2]; 251];
+        let mut peak = 0.0_f32;
+        DEALLOCS.set(0);
+        CALLS.set(Some(0));
+        for _ in 0..660 {
+            output.render(&mut block);
+            peak = peak.max(level(&block));
+        }
+        let calls = CALLS.replace(None).unwrap();
+        let frees = DEALLOCS.get();
+        assert_eq!((calls - frees, frees), (0, 0), "{style}");
+        assert!(peak > 0.02);
+    }
 }

@@ -421,10 +421,7 @@ fn stem_requires_the_heard_after_version_and_the_musicians_own_proof() {
             _ => None,
         })
         .unwrap();
-    assert!(matches!(
-        receipt,
-        nada_core::live::ListenReceipt::Audible(_)
-    ));
+    assert!(matches!(receipt, nada_core::live::ListenReceipt::Voice(_)));
     let tag = receipt.tag();
     let confirmed = |app: &TestUi| {
         app.studio

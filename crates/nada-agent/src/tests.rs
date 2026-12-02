@@ -194,6 +194,61 @@ done
 }
 
 #[test]
+fn agent_can_write_and_tune_pitched_bass_beside_a_kit_and_a_locked_countervoice() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let text = r#"tempo_bpm = 142
+order = ["slag", "bas", "klei"]
+[tracks.bas.instrument]
+kind = "sub808"
+[tracks.bas.instrument.params]
+glide_ms = 115
+punch = 0.6
+grit = 0.4
+release_ms = 650
+
+[tracks.slag.instrument]
+kind = "kit"
+[tracks.slag.instrument.params]
+style = "nacht_808"
+clip = 0.25
+
+[tracks.klei.instrument]
+kind = "kala"
+[tracks.klei.instrument.params]
+tegenstem = "3/8"
+"#;
+    for (name, input) in [
+        ("write_project", json!({"text": text})),
+        (
+            "edit_project",
+            json!({"replacements": [{"old": "glide_ms = 115", "new": "glide_ms = 255"}]}),
+        ),
+    ] {
+        let reply = tools::run(
+            &mut draft,
+            &mut Vec::new(),
+            None,
+            &json!({"id":"1","name":name,"input":input}),
+            None,
+            "Test",
+            KEY,
+            &|_| unreachable!(),
+            &mut |_| (),
+        )
+        .unwrap();
+        assert!(reply.get("is_error").is_none(), "{reply}");
+    }
+    let project = Project::parse(&draft.pending().proposed_text).unwrap();
+    assert_eq!(
+        project.tracks["bas"].instrument.as_ref().unwrap().params["glide_ms"],
+        nada_core::project::Setting::Number(255.)
+    );
+    assert_eq!(original, dir.text());
+}
+
+#[test]
 fn agent_drapes_discipline_as_a_preview_over_existing_notes() {
     let dir = ProjectDir::new();
     let mut project = Project::parse(&dir.text()).unwrap();

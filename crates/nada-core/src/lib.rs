@@ -25,6 +25,7 @@ pub mod motif_mirror;
 pub mod nada_yoga;
 pub mod neural_latent;
 pub mod orbit_rhythm;
+pub mod pocket;
 pub mod project;
 pub mod rigs;
 pub mod room_band;

@@ -98,6 +98,7 @@ impl Ring {
 pub(crate) struct Effect(State);
 
 enum State {
+    DrumClip,
     Eq([Svf; 6]),
     Filter(Svf),
     Width(Box<WidthState>),
@@ -194,6 +195,7 @@ impl Effect {
 
     pub(crate) fn clear(&mut self) {
         match &mut self.0 {
+            State::DrumClip => {}
             State::Eq(filters) => *filters = Default::default(),
             State::Filter(filter) => *filter = Svf::default(),
             State::Width(state) => **state = WidthState::default(),
@@ -227,6 +229,7 @@ impl Effect {
     /// Construct on the control thread, using a validated effect name.
     pub(crate) fn new(kind: &str, tempo: f64) -> Self {
         Self(match kind {
+            "drum_clip" => State::DrumClip,
             "eq" => State::Eq(Default::default()),
             "filter" => State::Filter(Default::default()),
             "width" => State::Width(Box::default()),
@@ -341,6 +344,9 @@ impl Effect {
         detector: Option<Frame>,
     ) -> Frame {
         match &mut self.0 {
+            State::DrumClip => input.map(|sample| {
+                crate::dsp::drum_clip(sample, params[knobs::drum_clip::Slot::clip as usize] as f32)
+            }),
             State::Eq(stages) => equalize(input, params, stages),
             State::Filter(f) => {
                 use filter::Slot::*;

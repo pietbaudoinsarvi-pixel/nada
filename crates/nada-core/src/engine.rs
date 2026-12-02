@@ -1315,17 +1315,27 @@ struct NoteOn {
     alive: f64,
     shift_limit: u64,
     seed: u64,
+    timing_seed: u64,
+    timing_lap: u64,
 }
 
 impl NoteOn {
     /// Frame shift, velocity and cents of this note on repeat `lap`.
     fn on(&self, lap: u64) -> (i64, f64, f32) {
+        let timing_lap = self.timing_lap + lap;
+        let shift = if timing_lap == 0 || self.shift_limit == 0 {
+            0
+        } else {
+            let t = alive::breath_at(self.timing_seed, timing_lap, 0) * self.alive;
+            (t * self.shift_limit as f64).round() as i64
+        };
         if self.alive == 0. || lap == 0 {
-            return (0, self.velocity, self.cents);
+            return (shift, self.velocity, self.cents);
         }
-        let [t, v, c] = alive::breath(self.seed, lap).map(|x| x * self.alive);
+        let v = alive::breath_at(self.seed, lap, 1) * self.alive;
+        let c = alive::breath_at(self.seed, lap, 2) * self.alive;
         (
-            (t * self.shift_limit as f64).round() as i64,
+            shift,
             if self.velocity == 0. {
                 0.
             } else {
@@ -1334,9 +1344,13 @@ impl NoteOn {
             self.cents + (7. * c) as f32,
         )
     }
+    fn beat_at(&self, lap: u64) -> f64 {
+        self.beat + (self.timing_lap + lap) as f64 * self.repeat.unwrap_or(0.)
+    }
+
     /// Start and gate end frames of repeat `lap`, breath included.
     fn span(&self, lap: u64, tempo: f64) -> (u64, u64) {
-        let start = self.beat + lap as f64 * self.repeat.unwrap_or(0.);
+        let start = self.beat_at(lap);
         let shift = self.on(lap).0;
         (
             frame_at(start, tempo).saturating_add_signed(shift),
@@ -1348,16 +1362,16 @@ impl NoteOn {
         let clip_end = frame_at(self.clip_end, tempo);
         let shift = (self.alive * self.shift_limit as f64).ceil() as u64;
         let limit = clip_end.min(frame.saturating_add(shift));
-        if frame_at(self.beat, tempo) >= limit {
+        if frame_at(self.beat_at(0), tempo) >= limit {
             return None;
         }
         let mut lap = self.repeat.map_or(0, |period| {
             let beat = limit as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
-            ((beat - self.beat) / period).ceil() as u64
+            ((beat - self.beat_at(0)) / period).ceil() as u64
         });
         let mut latest = None;
         loop {
-            let nominal = frame_at(self.beat + lap as f64 * self.repeat.unwrap_or(0.), tempo);
+            let nominal = frame_at(self.beat_at(lap), tempo);
             if latest.is_some_and(|at| nominal.saturating_add(shift) <= at) {
                 break;
             }
@@ -1386,7 +1400,7 @@ impl NoteOn {
             self.cents.to_bits()
         };
         (
-            bits(self.beat),
+            bits(self.beat_at(0)),
             self.pitch,
             cbits,
             bits(self.velocity),
@@ -1427,6 +1441,62 @@ fn samenslag_octave_stays_together_through_living_loop_repeats() {
         assert_eq!(at, third.span(lap, project.tempo_bpm).0, "lap {lap}");
         assert!((cents - pair[0].cents - (third.on(lap).2 - third.cents)).abs() < 3e-6);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn kick_and_sub_share_living_loop_timing() {
+    let project = Project::parse(
+        "tempo_bpm=120\nalive=1.0\norder=['kit','bass']\n[tracks.kit.instrument]\nkind='kit'\n\
+         [[tracks.kit.clips]]\nkind='notes'\nstart_beats=0.25\nlength_beats=36\n\
+         loop_beats=1.000007\nnotes=\"0.5 36 .1 .8\\n0.5 42 .1 .8\\n0.55 42 .1 .8\"\n\
+         [tracks.bass.instrument]\nkind='sub808'\n[[tracks.bass.clips]]\nkind='notes'\n\
+         start_beats=0.5\nlength_beats=36\nloop_beats=1.000007\nnotes='0.250001 41 .2 .8'",
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let kick = &engine.sources[0].notes[0];
+    let hat = &engine.sources[0].notes[1];
+    let bass = &engine.sources[1].notes[0];
+    let mut heard_drift = false;
+    for lap in 0..32 {
+        assert_eq!(
+            kick.span(lap, project.tempo_bpm).0,
+            bass.span(lap, project.tempo_bpm).0,
+            "lap {lap}"
+        );
+        assert_eq!(
+            kick.span(lap, project.tempo_bpm).0,
+            hat.span(lap, project.tempo_bpm).0
+        );
+        heard_drift |= kick.on(lap).0 != 0;
+    }
+    assert!(heard_drift);
+    assert_ne!(kick.on(1).1, bass.on(1).1);
+}
+
+#[cfg(test)]
+#[test]
+fn staggered_kick_and_sub_share_drift_from_the_first_bass_lap() {
+    let project = Project::parse(
+        "tempo_bpm=127\nalive=1.0\norder=['kit','bass']\n[tracks.kit.instrument]\nkind='kit'\n\
+         [[tracks.kit.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=36\n\
+         loop_beats=4\nnotes='0.75 36 .1 .8'\n\
+         [tracks.bass.instrument]\nkind='sub808'\n[[tracks.bass.clips]]\nkind='notes'\n\
+         start_beats=4\nlength_beats=32\nloop_beats=4\nnotes='0.75 41 .2 .8'",
+    )
+    .unwrap();
+    let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+    let kick = &engine.sources[0].notes[0];
+    let bass = &engine.sources[1].notes[0];
+    assert_ne!(bass.on(0).0, 0);
+    for lap in 0..8 {
+        assert_eq!(
+            kick.span(lap + 1, project.tempo_bpm).0,
+            bass.span(lap, project.tempo_bpm).0
+        );
+    }
+    assert_eq!(bass.on(0).1, bass.velocity);
 }
 
 #[cfg(test)]
@@ -1596,9 +1666,9 @@ fn position_events(
             continue;
         }
         let mut lap = n.repeat.map_or(0, |period| {
-            ((beat - n.beat) / period).floor().max(0.) as u64
+            ((beat - n.beat_at(0)) / period).floor().max(0.) as u64
         });
-        let time = |lap: u64| n.beat + lap as f64 * n.repeat.unwrap_or(0.);
+        let time = |lap: u64| n.beat_at(lap);
         if lap > 0 && frame_at(time(lap - 1), tempo) >= frame {
             lap -= 1;
         }
@@ -1669,6 +1739,7 @@ impl Source {
                         } else {
                             beat
                         };
+                        let seed = alive::seed(name, index, at);
                         events.push(Reverse((at, notes.len(), 0)));
                         notes.push(NoteOn {
                             ornament: n.ornament,
@@ -1686,7 +1757,9 @@ impl Source {
                             clip_end,
                             alive,
                             shift_limit: 0,
-                            seed: alive::seed(name, index, at),
+                            seed,
+                            timing_seed: seed,
+                            timing_lap: 0,
                         });
                     }
                     if let Some(period) = c.loop_beats.filter(|_| alive > 0.) {
@@ -1788,6 +1861,7 @@ impl Source {
         tempo: f64,
         running: bool,
         transport: bool,
+        beats_per_bar: f64,
         chaos: Option<f64>,
         warp: f64,
         shruti: &ShrutiResolver,
@@ -1931,15 +2005,22 @@ impl Source {
                         n.gate(at, pos, end),
                     );
                 }
-                if let Some(period) = n.repeat {
-                    let next = frame_at(n.beat + (lap + 1) as f64 * period, tempo);
+                if n.repeat.is_some() {
+                    let next = frame_at(n.beat_at(lap + 1), tempo);
                     if next < frame_at(n.clip_end, tempo) {
                         let at = n.span(lap + 1, tempo).0;
                         self.events.push(Reverse((at, index, lap + 1)));
                     }
                 }
             }
-            let frame = sanitize_frame(instrument.dsp.process(params, sounds, tempo, transport));
+            let frame = sanitize_frame(instrument.dsp.process_at(
+                params,
+                sounds,
+                tempo,
+                transport,
+                pos,
+                beats_per_bar,
+            ));
             if let Some(tap) = &mut self.strip.tap
                 && tap.slot.is_none()
             {
@@ -1955,6 +2036,47 @@ impl Source {
 fn add(to: &mut Frame, from: Frame) {
     to[0] = finite_f32(f64::from(to[0]) + f64::from(from[0]));
     to[1] = finite_f32(f64::from(to[1]) + f64::from(from[1]));
+}
+
+#[derive(Clone, Copy, Default)]
+struct DrumDuck {
+    remaining: u32,
+    start: f32,
+    target: f32,
+    depth: f32,
+}
+
+impl DrumDuck {
+    // Smooth 1.5 ms attack, then a 30.5 ms recovery. Re-striking during
+    // recovery starts from the actual gain so close kicks never make a step.
+    fn next(&mut self, hit: f32) -> f32 {
+        const ATTACK: u32 = SAMPLE_RATE * 3 / 2000;
+        const TOTAL: u32 = SAMPLE_RATE * 32 / 1000;
+        if hit > 0. {
+            self.start = self.depth;
+            self.target = hit.max(self.depth);
+            self.remaining = TOTAL;
+        }
+        if self.remaining == 0 {
+            self.depth = 0.;
+        } else {
+            let at = TOTAL - self.remaining;
+            self.depth = if at < ATTACK {
+                self.start + (self.target - self.start) * at as f32 / (ATTACK - 1) as f32
+            } else {
+                let t = self.remaining as f32 / (TOTAL - ATTACK) as f32;
+                self.target * t * t * (3. - 2. * t)
+            };
+            self.remaining -= 1;
+        }
+        self.depth
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DuckTarget {
+    Sub808,
+    LockedKala,
 }
 
 /// Prepared transport. Call `render` repeatedly with any output buffer size.
@@ -1985,6 +2107,8 @@ pub struct Engine {
     last_tide: f32,
     light: f64,
     source_chaos: Vec<Option<f64>>,
+    drum_ducks: [DrumDuck; 2],
+    duck_targets: Vec<(usize, DuckTarget)>,
     attractor: NeuralAttractor,
     field_warp: FieldWarpMatrix,
     post_signals: Vec<Frame>,
@@ -2114,6 +2238,9 @@ impl Engine {
                     .map_err(|e| format!("tracks.{name}.{e}"))?,
             );
         }
+        if project.alive > 0. {
+            alive::share_kick_sub_timing(project, &mut sources);
+        }
 
         let field_warp = FieldWarpMatrix::from_project(project);
         let field_warp_lat = field_warp.latency_frames();
@@ -2188,6 +2315,18 @@ impl Engine {
         let track_count = project.order.len();
         let return_count = project.returns.len();
         let init_tide = project.tide_at_beat(0.0);
+        let duck_targets = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let target = match s.strip.instrument.as_ref()?.spec.name {
+                    "sub808" => DuckTarget::Sub808,
+                    "kala" => DuckTarget::LockedKala,
+                    _ => return None,
+                };
+                Some((i, target))
+            })
+            .collect();
         let mut engine = Self {
             probe_tag: 0,
             assets: assets.clone(),
@@ -2214,6 +2353,8 @@ impl Engine {
             light: project.light,
             tide: project.tide.clone(),
             source_chaos: vec![None; track_count],
+            drum_ducks: [DrumDuck::default(); 2],
+            duck_targets,
             attractor: NeuralAttractor::new(),
             field_warp,
             post_signals: vec![[0.; 2]; track_count],
@@ -2358,6 +2499,7 @@ impl Engine {
     /// Clear current sound without reallocating DSP or changing the arrangement.
     pub(crate) fn panic_silence(&mut self) {
         self.panic_idle = true;
+        self.drum_ducks = Default::default();
         for source in &mut self.sources {
             source.active.clear();
             source.last_pitch = None;
@@ -2405,6 +2547,7 @@ impl Engine {
     }
     /// Reposition clips and automation, retrigger held arrangement notes and let effect tails decay.
     pub(crate) fn seek(&mut self, frame: u64, running: bool, fade_frames: u64) {
+        self.drum_ducks = Default::default();
         self.position = frame;
         self.dsp_position = frame;
         self.tide_hop = 0;
@@ -2857,6 +3000,7 @@ impl Engine {
         let return_solo = self.returns.iter().any(|b| b.mixer.solo());
         self.inputs.fill([0.; 2]);
         let mut direct_mix = [0.; 2];
+        let mut onsets = [0.0_f32; 2];
         for (((source, dry), audible_dry), &chaos) in self
             .sources
             .iter_mut()
@@ -2872,15 +3016,58 @@ impl Engine {
                 self.tempo,
                 running,
                 transport,
+                self.beats_per_bar,
                 chaos,
                 self.warp,
                 &self.shruti,
             ));
+            if let Some(hits) = source
+                .strip
+                .instrument
+                .as_mut()
+                .and_then(|inst| inst.dsp.take_drum_onsets())
+                && hits != [0.; 2]
+                && !source.strip.mixer.muted()
+                && (!track_solo || source.strip.mixer.solo())
+                && (self.stem.is_some()
+                    || !return_solo
+                    || source.strip.sends.iter().any(|send| {
+                        let bus = &self.returns[send.bus].mixer;
+                        bus.solo() && !bus.muted() && send.gain.target() > 0.
+                    }))
+            {
+                for (max, hit) in onsets.iter_mut().zip(hits) {
+                    *max = max.max(hit);
+                }
+            }
             *audible_dry = if source.strip.mixer.muted() {
                 [0.; 2]
             } else {
                 scale_frame(*dry, source.strip.mixer.gain_linear())
             };
+        }
+        if !self.duck_targets.is_empty() {
+            let kick = self.drum_ducks[0].next(onsets[0]);
+            let drums = self.drum_ducks[1].next(onsets[0].max(onsets[1]));
+            if kick > 0. || drums > 0. {
+                for &(i, target) in &self.duck_targets {
+                    let dip = match target {
+                        DuckTarget::Sub808 => 0.70 * kick,
+                        DuckTarget::LockedKala => {
+                            use crate::devices::knobs::kala::Slot::tegenstem;
+                            if self.sources[i].strip.instrument.as_ref().unwrap().values
+                                [tegenstem as usize]
+                                == 0.
+                            {
+                                continue;
+                            }
+                            0.48 * drums
+                        }
+                    };
+                    self.dry[i] = scale_frame(self.dry[i], 1. - dip);
+                    self.audible_dry[i] = scale_frame(self.audible_dry[i], 1. - dip);
+                }
+            }
         }
         for (i, ((source, pdc), &chaos)) in self
             .sources

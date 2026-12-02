@@ -585,9 +585,9 @@ fn detail(
                 &mut lab.spec,
                 registry,
                 "articulation",
-                "Bīja-klank",
-                &["LAṂ", "VAṂ", "RAṂ", "YAṂ", "HAṂ", "OṂ"],
-                88.,
+                "Letterklank",
+                &crate::display_nl::LETTERKLANKEN.map(|(_, label)| label),
+                110.,
             ),
             _ => (),
         }
@@ -631,7 +631,10 @@ fn detail(
                 let mut original = lab.bowl.original_profile == Some(profile);
                 for (value, label) in [(true, "Opname"), (false, "Bewerking")] {
                     if ui
-                        .add_enabled(playable, Keycap::selectable(original == value, label).small())
+                        .add_enabled(
+                            playable,
+                            Keycap::selectable(original == value, label).small(),
+                        )
                         .clicked()
                     {
                         original = value;
@@ -650,9 +653,11 @@ fn detail(
                         }
                     }
                 }
-            } else if lab.bowl.recording_job.is_none() && specimen.provenance == Provenance::MeasuredCc0 {
+            } else if lab.bowl.recording_job.is_none()
+                && specimen.provenance == Provenance::MeasuredCc0
+            {
                 ui.label(small(
-                    "Gemeten schaalprofiel actief · zet CC0-opnamen in de cache voor Opname/Bewerking",
+                    "Gemeten CC0-profielen van klankschalen zijn ingebouwd.",
                 ));
             }
         });

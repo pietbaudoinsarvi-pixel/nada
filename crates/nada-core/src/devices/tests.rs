@@ -37,6 +37,20 @@ fn synced_delay_repeats_at_the_exact_frame() {
     }
 }
 #[test]
+fn drum_bus_rounds_a_summed_peak_without_a_release_or_delay() {
+    let mut fx = Effect::new("drum_clip", 120.);
+    let p = parameters("drum_clip", &[("clip", 1.)]);
+    let kick = [0.61, 0.46];
+    let bass = 0.55;
+    assert_eq!(fx.latency_frames(), 0);
+    assert_eq!(fx.process(kick, &p, 120., None), kick);
+    let sum = kick.map(|x| x + bass);
+    let rounded = fx.process(sum, &p, 120., None);
+    assert!(rounded[0] < 1. && rounded[0] > rounded[1] && rounded[1] > 0.66);
+    assert_eq!(fx.process(kick, &p, 120., None), kick);
+}
+
+#[test]
 fn limiter_controls_linked_peaks_and_recovers() {
     let p = parameters("limiter", &[("ceiling_db", -6.), ("release_ms", 20.)]);
     let mut fx = Effect::new("limiter", 120.);

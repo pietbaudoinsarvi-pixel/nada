@@ -398,7 +398,7 @@ fn only_one_agent_composer_follows_the_active_workspace() {
         assert_eq!(ui.ctx.read_response(Id::unique(INPUT_ID)).is_some(), guide);
         for toggle in [true, false, true] {
             ui.draw(tap(Key::L, Modifiers::CTRL | Modifiers::COMMAND));
-            let drawer = project && !guide && toggle;
+            let drawer = !guide && toggle;
             assert_eq!(ui.studio.agent_drawer_visible(), drawer);
             assert_eq!(
                 ui.ctx.memory(|m| m.has_focus(Id::unique(INPUT_ID))),
@@ -406,6 +406,42 @@ fn only_one_agent_composer_follows_the_active_workspace() {
             );
             assert_eq!(ui.studio.stillness, stillness);
         }
+    }
+}
+
+#[test]
+fn offline_stem_slot_lettergreep_edits_the_voice_track_in_both_lessons() {
+    use nada_core::journey::{
+        JourneyEdition, JourneyId, JourneyKey, JourneyLevel, build_journey_key,
+        journey_example_voice, journey_voice_track,
+    };
+    for level in [JourneyLevel::Basis, JourneyLevel::Diepte] {
+        let mut ui = TestUi::new();
+        let temp = TempProject::new();
+        let key = JourneyKey::new(JourneyId::Stem, level);
+        let mut project = build_journey_key(key, JourneyEdition::Starter).unwrap();
+        if level == JourneyLevel::Basis {
+            project.order.push("voorbeeldstem".into());
+            project
+                .tracks
+                .insert("voorbeeldstem".into(), journey_example_voice());
+        }
+        let voice = journey_voice_track(&project).unwrap().to_owned();
+        let doc = temp.write_doc(project);
+        ui.studio.doc = Some(doc.clone());
+        ui.studio.journey_listening_proof(key, false);
+        let draft = &ui
+            .studio
+            .pending_change
+            .as_ref()
+            .expect("een proef voor de slotlettergreep")
+            .proposed_text;
+        let revised = Project::parse(draft).unwrap();
+        assert_ne!(revised.tracks[&voice], doc.project.tracks[&voice]);
+        assert_eq!(
+            revised.tracks["bamboefluit"],
+            doc.project.tracks["bamboefluit"]
+        );
     }
 }
 
@@ -1389,8 +1425,11 @@ fn journey_question_and_example_voice_work_in_the_existing_conversation_without_
         LaunchMode::Journey(JourneyId::Stem.into()),
     );
     ui.studio.tutorial_example_voice();
-    let next = ui.studio.doc.as_ref().unwrap();
-    assert!(next.project.tracks.contains_key("voorbeeldstem"));
+    let voiced = ui.studio.doc.as_ref().unwrap().project.clone();
+    assert!(voiced.tracks.contains_key("voorbeeldstem"));
+    let text = voiced.to_text().unwrap();
+    nada_core::commit(&doc.dir, &text).unwrap();
+    let doc = Arc::new(doc.with_committed(text, voiced));
     assert!(ui.studio.editor == Editor::Notes);
     assert!(ui.studio.running);
 
@@ -1431,8 +1470,12 @@ fn journey_question_and_example_voice_work_in_the_existing_conversation_without_
     let proof = ui.studio.pending_change.as_ref().unwrap();
     let proposed = Project::parse(&proof.proposed_text).unwrap();
     assert_ne!(
-        proposed.tracks["bamboefluit"].clips,
-        doc.project.tracks["bamboefluit"].clips
+        proposed.tracks["voorbeeldstem"].clips,
+        doc.project.tracks["voorbeeldstem"].clips
+    );
+    assert_eq!(
+        proposed.tracks["bamboefluit"],
+        doc.project.tracks["bamboefluit"]
     );
     assert_eq!(proof.original_text, doc.text);
     assert!(ui.studio.hear_after && ui.studio.agent_drawer_visible());

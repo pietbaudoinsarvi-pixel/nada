@@ -12,14 +12,75 @@ pub(crate) const VERSTERKER: &str = "Versterker";
 pub(crate) const BAMBOEFLUIT: &str = "Bamboefluit";
 pub(crate) const FLUITTYPES: [(&str, &str); 2] = [("bansuri", "Open"), ("shakuhachi", "Donker")];
 
-pub(crate) const KIT_STYLES: [(&str, &str); 6] = [
+pub(crate) const TEGENSTEM_CHOICES: [(&str, &str); 4] = [
+    ("vrij", "Vrij"),
+    ("1/4", "1 op 4"),
+    ("3/8", "3 op 8"),
+    ("3/2", "3 op 2"),
+];
+pub(crate) const TEGENSTEM_HELP: &str = "Kies slagen op tellen, of laat het ritme vrij lopen. Bij 3 op 8 verdeel je drie slagen over twee maten.";
+
+pub(crate) const LETTERKLANKEN: [(&str, &str); 6] = [
+    ("lam", "Zachte inzet"),
+    ("vam", "Donker met adem"),
+    ("ram", "Felle inzet"),
+    ("yam", "Langzaam open"),
+    ("ham", "Volle adem"),
+    ("om", "Lage aanloop"),
+];
+
+pub(crate) const KIT_STYLES: [(&str, &str); 9] = [
     ("midwest_emo", "Droge band"),
     ("imagine_lovers", "Brede zaal"),
     ("naruto_taiko", "Lage trommen"),
     ("indian_sacred", "Vel en kruik"),
     ("neural_ritual", "Levende vellen"),
-    ("psy_shpongle", "Glas en metaal"),
+    ("psy_shpongle", "Kwik en kristal"),
+    ("nacht_808", "Nacht-808"),
+    ("fluister_groove", "Fluister-Groove"),
+    ("metaal_en_glas", "Metaal & Glas"),
 ];
+
+pub(crate) fn drum_voice(piece: nada_core::devices::kit::Piece) -> &'static str {
+    use nada_core::devices::kit::Piece::*;
+    match piece {
+        Kick => "Kick",
+        Rim => "Rand",
+        Snare => "Snare",
+        BrushSnare => "Borstel",
+        Clap => "Klap",
+        ClosedHat => "Hihat dicht",
+        PedalHat => "Pedaal",
+        OpenHat => "Hihat open",
+        TomLow => "Lage tom",
+        TomMid => "Middentom",
+        TomHigh => "Hoge tom",
+        Crash => "Crashbekken",
+        Splash => "Spatbekken",
+        Ride => "Rijbekken",
+        RideBell => "Bekkenbel",
+        Tambourine => "Tamboerijn",
+        Cowbell => "Koebel",
+        Shaker => "Schudei",
+        TaikoDeep => "Diepe trom",
+        TaikoHigh => "Spantrom",
+        Hyoshigi => "Houtblok",
+        TablaBayan => "Buigvel",
+        TablaDayanNa => "Randvel",
+        TablaDayanTun => "Zingend vel",
+        Ghatam => "Kruik",
+        Mridangam => "Dubbelvel",
+        Dhol => "Bastrom",
+        Kanjira => "Raamtrom",
+        Ghungroo => "Enkelbellen",
+        LiquidMercuryDrop => "Kwikdruppel",
+        GlassImplosion => "Glasslag",
+        NeuralCymbalFold => "Vouwbekken",
+        SubQuakePulse => "Basbeving",
+        QuantumRimFracture => "Randsplinter",
+        BreathGongHalo => "Ademgong",
+    }
+}
 
 pub(crate) fn material_name(material: nada_core::devices::chimera::Archetype) -> &'static str {
     match material {
@@ -123,6 +184,7 @@ pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static st
         Some("chimera") => KRUISKLANK,
         Some("kala") => "Levend ritme",
         Some("kit" | "drums") => "Slagwerk",
+        Some("sub808") => "Sub-808",
         Some("synth") => "Synth",
         Some("sampler") => "Sampler",
         Some("texture") => "Textuur",
@@ -213,6 +275,13 @@ pub(crate) fn knob_label_nl(device_kind: &str, knob: &str) -> String {
         ("tanpura", "cycle_s") => Some("Tijd tussen rondes"),
         ("tanpura", "breath") => Some("Adembeweging"),
         ("tanpura", "warmth") => Some("Houtwarmte"),
+        ("sub808", "glide_ms") => Some("Glijden"),
+        ("sub808", "punch") => Some("Klap"),
+        ("sub808", "grit") => Some("Korrel"),
+        ("sub808", "release_ms") => Some("Lengte"),
+        ("kala", "tegenstem") => Some("Tegenstem"),
+        ("kit" | "drum_clip", "clip") => Some("Druk"),
+        ("kit", "snare_wire") => Some("Snarenmat"),
         ("kit", "style") => Some("Slagwerkstijl"),
         ("kit", "punch") => Some("Slagkracht"),
         ("kit", "tone") => Some("Klankkleur"),
@@ -370,6 +439,18 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("tanpura", "cycle_s") => "Bepaal hoe lang de vier snaren over één plukronde doen.",
         ("tanpura", "breath") => "Laat de snaren in tien seconden aanzwellen en weer zakken.",
         ("tanpura", "warmth") => "Breng de lage gloed van de klankkast naar voren.",
+        ("sub808", "glide_ms") => {
+            "Schuif naar de volgende bastoon door twee noten te laten overlappen."
+        }
+        ("sub808", "punch") => "Geef de bas een korte val in toonhoogte aan het begin van de slag.",
+        ("sub808", "grit") => "Voeg boventonen toe om de bas ook uit kleine luidsprekers te horen.",
+        ("sub808", "release_ms") => {
+            "Bepaal hoe lang de bastoon doorzingt nadat je de toets loslaat."
+        }
+        ("kit" | "drum_clip", "clip") => {
+            "Rond de hardste slagtoppen af. Zachte tikken houden hun aanslag."
+        }
+        ("kala", "tegenstem") => TEGENSTEM_HELP,
         ("kit", "neural_morph") => {
             "Laat iedere slag een beetje van de vorige meenemen. Zo verandert ook een vaste slagzin."
         }
@@ -400,7 +481,9 @@ pub(crate) fn knob_help_nl(device_kind: &str, knob: &str) -> &'static str {
         ("kala", "law") => {
             "Kies een ronde of verweven ritme, stuiterende stenen, een zwerm of een vertakkend netwerk."
         }
-        ("kala", "matter") => "Materiaal: huid, hout, brons, obsidiaan, water of ijs.",
+        ("kala", "matter") => {
+            "Hoor hoe een slag verandert op vel, hout, brons, steen, water, ijs of klei."
+        }
         ("kala", "cohesion") => {
             "Hoe strak de zes ritmeknopen samen op één puls blijven (laag = zwevende zwerm)."
         }

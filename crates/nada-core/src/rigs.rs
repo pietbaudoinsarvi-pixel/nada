@@ -41,7 +41,7 @@ impl EmoRigStyle {
     }
 }
 
-fn unique_track_name(project: &Project, base: &str) -> String {
+pub(crate) fn unique_track_name(project: &Project, base: &str) -> String {
     if !project.tracks.contains_key(base) {
         return base.to_owned();
     }
@@ -486,10 +486,11 @@ pub enum CraftEngine {
     NaJeHand,
     Synth,
     Kit,
+    Sub808,
 }
 
 impl CraftEngine {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Auto,
         Self::Chimera,
         Self::GuitarNeural,
@@ -502,6 +503,7 @@ impl CraftEngine {
         Self::NaJeHand,
         Self::Synth,
         Self::Kit,
+        Self::Sub808,
     ];
 
     pub const fn sacred_kind(self) -> Option<&'static str> {
@@ -528,6 +530,7 @@ impl CraftEngine {
             Self::Bansuri => "Bamboefluit",
             Self::Synth => "Analoge synth",
             Self::Kit => "Drums en percussie",
+            Self::Sub808 => "Sub-808",
         }
     }
 }
@@ -590,6 +593,7 @@ pub struct SoundCraftSpec {
     pub amp_cabinet: String,
     pub kala_matter: String,
     pub kala_law: String,
+    pub kala_tegenstem: String,
     pub scanned_tension: f64,
     pub scanned_damping: f64,
     pub scanned_excite: f64,
@@ -602,6 +606,9 @@ pub struct SoundCraftSpec {
     pub synth_filter_mode: String,
     pub kit_style: String,
     pub kit_neural_morph: f64,
+    pub kit_clip: f64,
+    pub sub808_glide_ms: f64,
+    pub sub808_release_ms: f64,
     pub fx_memory_mix: f64,
     pub fx_erosion_mix: f64,
     pub fx_erosion_material: String,
@@ -675,6 +682,7 @@ impl Default for SoundCraftSpec {
             amp_cabinet: "open_1x12".into(),
             kala_matter: "obsidian".into(),
             kala_law: "mycelium".into(),
+            kala_tegenstem: "vrij".into(),
             scanned_tension: 0.45,
             scanned_damping: 0.35,
             scanned_excite: 0.4,
@@ -687,6 +695,9 @@ impl Default for SoundCraftSpec {
             synth_filter_mode: "low_pass_24".into(),
             kit_style: "midwest_emo".into(),
             kit_neural_morph: 0.35,
+            kit_clip: 0.,
+            sub808_glide_ms: 85.,
+            sub808_release_ms: 360.,
             fx_memory_mix: 0.24,
             fx_erosion_mix: 0.22,
             fx_erosion_material: "rust".into(),
@@ -882,6 +893,7 @@ impl SoundCraftSpec {
                 spec.engine = CraftEngine::Kala;
                 spec.kala_matter = choice("matter");
                 spec.kala_law = choice("law");
+                spec.kala_tegenstem = choice("tegenstem");
                 spec.warmth = number("body");
                 spec.grit = number("pocket_sway");
                 spec.feel_release = unit((number("decay_ms") - 160.0) / 960.0);
@@ -919,6 +931,14 @@ impl SoundCraftSpec {
                 spec.mutation = number("vibrato_depth");
                 number("meend_ms") > 110.0
             }
+            "sub808" => {
+                spec.engine = CraftEngine::Sub808;
+                spec.sub808_glide_ms = number("glide_ms");
+                spec.sub808_release_ms = number("release_ms");
+                spec.attack = number("punch");
+                spec.grit = number("grit");
+                spec.sub808_glide_ms > 0.
+            }
             "synth" => {
                 spec.engine = CraftEngine::Synth;
                 spec.synth_wave_a = choice("wave_a");
@@ -934,6 +954,7 @@ impl SoundCraftSpec {
             "kit" => {
                 spec.engine = CraftEngine::Kit;
                 spec.kit_style = choice("style");
+                spec.kit_clip = number("clip");
                 spec.kit_neural_morph = number("neural_morph");
                 spec.grit = number("snare_wire");
                 spec.warmth = unit((0.65 * spec.grit - number("tone")) / 0.72);
@@ -1010,6 +1031,7 @@ impl SoundCraftSpec {
                 matches!(self.timbre, CraftTimbre::WarmBass | CraftTimbre::SubOrgan)
             }
             CraftEngine::GuitarNeural => self.guitar_style() == "warm_bass",
+            CraftEngine::Sub808 => true,
             _ => false,
         }
     }
@@ -1819,6 +1841,9 @@ fn kit_pad_voices(style: &str) -> [u8; 6] {
     match style {
         "indian_sacred" => [58, 60, 67, 63, 65, 64],
         "psy_shpongle" => [36, 38, 42, 46, 63, 58],
+        "nacht_808" => [36, 38, 42, 46, 37, 39],
+        "fluister_groove" => [36, 37, 42, 46, 38, 57],
+        "metaal_en_glas" => [36, 38, 42, 46, 56, 53],
         _ => [36, 38, 42, 46, 50, 58],
     }
 }
@@ -1838,6 +1863,9 @@ fn crafted_kit_pitch(key: &str, style: &str, pitch: u8) -> u8 {
 fn crafted_kit_groove(spec: &SoundCraftSpec, style: &str) -> NoteClip {
     let voices = kit_pad_voices(style);
     let (low, backbeat, top, rim, fill): (&[f64], &[f64], u8, u8, u8) = match style {
+        "nacht_808" => (&[0., 1.75, 4., 6.75], &[2., 6.], 42, 46, 37),
+        "fluister_groove" => (&[0., 1.5, 3.75, 4., 5.5], &[1., 3., 5., 7.], 42, 46, 57),
+        "metaal_en_glas" => (&[0., 1.75, 4.5, 5.75], &[2., 6.], 42, 46, 56),
         "imagine_lovers" => (
             &[0., 1., 2., 3., 4., 5., 6., 7.],
             &[1., 3., 5., 7.],
@@ -1893,6 +1921,7 @@ fn crafted_kit_groove(spec: &SoundCraftSpec, style: &str) -> NoteClip {
     };
     let density = unit(spec.density);
     let swing = match spec.rhythm {
+        _ if style == "nacht_808" => 0.0,
         CraftRhythm::LooseHumanSwing => 0.09,
         CraftRhythm::ForwardDrive => 0.0,
         _ => 0.025,
@@ -1905,18 +1934,43 @@ fn crafted_kit_groove(spec: &SoundCraftSpec, style: &str) -> NoteClip {
                 .map(|(i, &beat)| (beat, pitch, velocity - 0.035 * (i % 3) as f64)),
         );
     }
-    for beat in 0..8 {
-        let beat = f64::from(beat);
-        hits.push((
-            beat + 0.5 + swing,
-            if beat == 3.0 || beat == 7.0 { rim } else { top },
-            0.62,
-        ));
-        if density > 0.28 {
-            hits.push((beat + 0.25, top, 0.38 + 0.13 * density));
+    if style == "metaal_en_glas" {
+        // Eight sixteenths per cell. Accents divide them into three, three and two.
+        for cell in 0..4 {
+            for step in 0..8 {
+                let velocity = match step {
+                    0 => 0.90,
+                    3 | 6 => 0.77,
+                    _ if density > 0.28 => 0.38,
+                    _ => continue,
+                };
+                hits.push((f64::from(cell * 8 + step) * 0.25, top, velocity));
+            }
+        }
+    } else if style == "fluister_groove" {
+        for beat in [0.5_f64, 1.25, 2.5, 3.75, 4.5, 6.5, 7.25] {
+            hits.push((beat, top, if beat.fract() == 0.5 { 0.64 } else { 0.43 }));
+        }
+    } else {
+        for beat in 0..8 {
+            let beat = f64::from(beat);
+            hits.push((
+                beat + 0.5 + swing,
+                if beat == 3.0 || beat == 7.0 { rim } else { top },
+                0.62,
+            ));
+            if density > 0.28 {
+                hits.push((beat + 0.25, top, 0.38 + 0.13 * density));
+            }
         }
     }
     hits.push((7.75, fill, 0.77));
+    if style == "fluister_groove" {
+        for (beat, pitch, _) in &mut hits {
+            let step = (*beat / 0.25).round() as i64;
+            *beat += crate::pocket::zak_offset(*pitch, false, step).unwrap_or(0.) * 0.25;
+        }
+    }
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     let length = 0.10 + 0.11 * (1.0 - unit(spec.space));
     let mut notes = String::new();
@@ -2117,6 +2171,10 @@ fn explicit_crafted_instrument(
                         "law",
                         craft_choice("kala", "law", &spec.kala_law, "mycelium"),
                     ),
+                    (
+                        "tegenstem",
+                        craft_choice("kala", "tegenstem", &spec.kala_tegenstem, "vrij"),
+                    ),
                 ],
             ),
         ),
@@ -2206,6 +2264,25 @@ fn explicit_crafted_instrument(
                 ],
             ),
         ),
+        CraftEngine::Sub808 => (
+            "sub808",
+            device(
+                "sub808",
+                &[
+                    (
+                        "glide_ms",
+                        craft_range("sub808", "glide_ms", spec.sub808_glide_ms, 85.),
+                    ),
+                    ("punch", attack),
+                    ("grit", grit),
+                    (
+                        "release_ms",
+                        craft_range("sub808", "release_ms", spec.sub808_release_ms, 360.),
+                    ),
+                ],
+                &[],
+            ),
+        ),
         CraftEngine::Kit => (
             "kit",
             device(
@@ -2217,6 +2294,7 @@ fn explicit_crafted_instrument(
                     ("room", 0.10 + 0.55 * unit(spec.space) + 0.20 * mutation),
                     ("taiko_depth", release),
                     ("neural_morph", unit(spec.kit_neural_morph)),
+                    ("clip", unit(spec.kit_clip)),
                 ],
                 &[("style", spec.kit_style())],
             ),
@@ -2234,6 +2312,44 @@ pub fn build_crafted_track(project: &mut Project, spec: &SoundCraftSpec) -> Stri
 /// Play a single pad through the same instrument, inserts and companion layers as a crafted track.
 pub fn build_crafted_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u8) -> String {
     build_crafted_part(project, spec, Some(pitch.min(127)))
+}
+
+/// Apply the changes made through craft controls to an existing instrument.
+pub fn patch_crafted_instrument(
+    project: &Project,
+    original: &Device,
+    initial: &SoundCraftSpec,
+    edited: &SoundCraftSpec,
+) -> Option<Device> {
+    if edited.engine == CraftEngine::Auto || initial.engine != edited.engine {
+        return None;
+    }
+    let build = |spec| {
+        let root = root_in_octave_three(project.key_at(0.));
+        let (_, mut instrument) = explicit_crafted_instrument(project, spec, false, root);
+        shape_crafted_instrument(&mut instrument, &mut Vec::new(), spec);
+        instrument
+    };
+    let before = build(initial);
+    if before.kind != original.kind {
+        return None;
+    }
+    let after = build(edited);
+    let mut patched = original.clone();
+    for key in before.params.keys() {
+        if !after.params.contains_key(key) {
+            patched.params.remove(key);
+        }
+    }
+    for (key, value) in after.params {
+        if before.params.get(&key) != Some(&value) {
+            patched.params.insert(key, value);
+        }
+    }
+    if before.corners != after.corners {
+        patched.corners = after.corners;
+    }
+    Some(patched)
 }
 
 fn shape_crafted_instrument(instrument: &mut Device, fx: &mut Vec<Device>, spec: &SoundCraftSpec) {
@@ -2669,7 +2785,9 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
             0.0
         };
         fx.push(wood_bridge(pitch_root, contact.max(body), felt, mix + body));
-    } else if contact > 0.0 || spec.organic_layer == OrganicLayer::WoodBridgeBody {
+    } else if (contact > 0.0 && spec.engine != CraftEngine::Sub808)
+        || spec.organic_layer == OrganicLayer::WoodBridgeBody
+    {
         let body = if spec.organic_layer == OrganicLayer::WoodBridgeBody {
             0.16
         } else {
@@ -2695,7 +2813,9 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
         explicit_crafted_instrument(project, spec, note.is_some(), root)
     };
     shape_crafted_instrument(&mut instrument, &mut fx, spec);
-    if spec.engine.sacred_kind().is_none() || space > 0. || depth > 0. {
+    if spec.engine != CraftEngine::Sub808
+        && (spec.engine.sacred_kind().is_none() || space > 0. || depth > 0.)
+    {
         fx.push(device(
             "reverb",
             &[
@@ -2795,6 +2915,7 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
                 (CraftEngine::Bansuri, _) | (CraftEngine::Auto, BambooAir) => -10.0,
                 (CraftEngine::Kala, _)
                 | (CraftEngine::Auto, KalaTabla | KalaBronze | KalaWaterIce) => -6.0,
+                (CraftEngine::Sub808, _) => -3.2,
                 (CraftEngine::Kit, _) => -9.0,
                 _ => -14.0,
             },
@@ -3417,6 +3538,47 @@ mod tests {
             .sum::<f32>();
         assert!((power / (2 * audio.len()) as f32).sqrt() > 0.0005);
         audio
+    }
+
+    #[test]
+    fn studio_hip_hop_controls_survive_a_sound_lab_roundtrip() {
+        for original in [
+            device(
+                "sub808",
+                &[
+                    ("glide_ms", 173.5),
+                    ("punch", 0.71),
+                    ("grit", 0.33),
+                    ("release_ms", 1741.25),
+                ],
+                &[],
+            ),
+            device("kala", &[("tegenstem", 2.)], &[("matter", "clay")]),
+            device("kit", &[("clip", 0.62)], &[("style", "metaal_en_glas")]),
+        ] {
+            let from = Track {
+                instrument: Some(original.clone()),
+                ..Default::default()
+            };
+            let spec = SoundCraftSpec::from_track(&from);
+            let mut project = Project::default();
+            let name = build_crafted_track(&mut project, &spec);
+            project.validate().unwrap();
+            let built = &project.tracks[&name];
+            let after = built.instrument.as_ref().unwrap();
+            assert_eq!(original.kind, after.kind);
+            for k in original.params.keys() {
+                let param = craft_param(&original.kind, k).unwrap();
+                assert!(
+                    (read_craft_param(&original, param) - read_craft_param(after, param)).abs()
+                        < 1e-10,
+                    "{k}"
+                );
+            }
+            if original.kind == "sub808" {
+                assert!(built.fx.is_empty(), "a dry bass gained inserts");
+            }
+        }
     }
 
     #[test]

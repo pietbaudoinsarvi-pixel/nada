@@ -1227,6 +1227,62 @@ fn feel_ui() -> (TestUi, project_io::Worker, PathBuf) {
     (ui, worker, dir)
 }
 
+#[test]
+fn drum_toolbar_commits_each_roll_or_pocket_as_one_undoable_edit() {
+    use nada_core::nada_yoga::ShowcaseKind;
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let root =
+        nada_core::export::create_exclusive_staging_dir(&std::env::temp_dir(), "nada-drum-edits")
+            .unwrap();
+    let mut worker = project_io::Worker::with_project_root(ui.studio.audio.clone(), root.clone());
+    worker
+        .run(Command::Showcase(ShowcaseKind::Nachtbrons), &|e| {
+            ui.replies.send(e).unwrap()
+        })
+        .unwrap();
+    ui.draw(vec![]);
+    let original = ui.studio.doc.as_ref().unwrap().project.clone();
+
+    let click = |ui: &mut TestUi, name| {
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, name).center());
+    };
+    click(&mut ui, "Zak");
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    let pocket = ui.studio.doc.as_ref().unwrap().project.clone();
+    assert_eq!(
+        pocket.tracks["Sub-808"].clips,
+        original.tracks["Sub-808"].clips
+    );
+    assert_ne!(
+        pocket.tracks["Nacht-808"].clips,
+        original.tracks["Nacht-808"].clips
+    );
+    click(&mut ui, "Rol");
+    click(&mut ui, "−3 st");
+    click(&mut ui, "1/48");
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    let edited = ui.studio.doc.as_ref().unwrap();
+    assert_eq!(edited.project.tracks["Sub-808"], pocket.tracks["Sub-808"]);
+    let hats: Vec<_> = edited.notes["Nacht-808"][0]
+        .notes
+        .iter()
+        .filter(|n| n.pitch == 42 && n.start_beats < 1.)
+        .collect();
+    assert_eq!(hats.len(), 12);
+    assert!(
+        hats.windows(2)
+            .all(|pair| pair[0].velocity < pair[1].velocity)
+    );
+    for before in [&pocket, &original] {
+        ui.studio.history(false);
+        run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+        assert_eq!(&ui.studio.doc.as_ref().unwrap().project, before);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn feel_notes(project: &Project) -> Vec<nada_core::project::TunedNote> {
     let Clip::Notes(clip) = &project.tracks["bamboefluit"].clips[0] else {
         panic!("expected a note clip");

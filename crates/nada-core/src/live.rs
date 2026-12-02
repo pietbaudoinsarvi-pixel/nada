@@ -576,12 +576,13 @@ impl AuditionSound {
 pub enum ListenReceipt {
     Rendered(u64),
     Audible(u64),
+    Voice(u64),
 }
 
 impl ListenReceipt {
     pub fn tag(self) -> u64 {
         match self {
-            Self::Rendered(tag) | Self::Audible(tag) => tag,
+            Self::Rendered(tag) | Self::Audible(tag) | Self::Voice(tag) => tag,
         }
     }
 }
@@ -966,7 +967,10 @@ impl Player {
                 Command::Running { on, listen } => {
                     self.finish_glimpse();
                     self.listen_receipt = listen.and_then(|(_, receipt)| receipt);
-                    if matches!(self.listen_receipt, Some(ListenReceipt::Audible(_))) {
+                    if matches!(
+                        self.listen_receipt,
+                        Some(ListenReceipt::Audible(_) | ListenReceipt::Voice(_))
+                    ) {
                         // A tagged comparison starts with only this version's sound.
                         self.current.engine.panic_silence();
                     }
@@ -1185,7 +1189,10 @@ impl Player {
             self.visuals.arm(engine, self.current.visual_gen);
             engine.render_transport(block, self.running);
             let mut heard_listen = false;
-            let needs_audible = matches!(self.listen_receipt, Some(ListenReceipt::Audible(_)));
+            let needs_audible = matches!(
+                self.listen_receipt,
+                Some(ListenReceipt::Audible(_) | ListenReceipt::Voice(_))
+            );
             let mon_on = self.echo.ticket == 0 && self.monitor_enabled.load(Relaxed);
             let mon_gain = f32::from_bits(self.monitor_gain.load(Relaxed));
             if let Some(rx) = &mut self.monitor_rx {
