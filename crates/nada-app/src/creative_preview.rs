@@ -84,6 +84,20 @@ pub(crate) fn sketch_from(
     )
 }
 
+pub(crate) fn sketch_pair(
+    ctx: &Context,
+    base: Option<Arc<Document>>,
+    before: Project,
+    after: Project,
+) -> SketchJob {
+    render_job(ctx, move || {
+        let media = base.as_ref().map(|doc| &doc.assets);
+        let before = render_sketch(preview_engine(media, &before)?);
+        let after = render_sketch(preview_engine(media, &after)?);
+        Ok([before.as_ref(), after.as_ref()].concat().into())
+    })
+}
+
 pub(crate) fn audition_render(
     ctx: &Context,
     media: Option<Assets>,
@@ -100,21 +114,31 @@ fn audition_render_from(
     single_note: bool,
     start_beat: f64,
 ) -> SketchJob {
+    render_job(ctx, move || {
+        let engine = preview_engine(media.as_ref(), &project)?;
+        Ok(if single_note {
+            render_preview(engine, (SAMPLE_RATE * 5 / 4) as usize)
+        } else {
+            render_sketch_from(engine, start_beat)
+        })
+    })
+}
+
+fn preview_engine(media: Option<&Assets>, project: &Project) -> Result<Engine, String> {
+    match media {
+        Some(assets) => Engine::with_assets(project, assets, None),
+        None => Engine::prepare(project, Path::new("."), None),
+    }
+}
+
+fn render_job(
+    ctx: &Context,
+    render: impl FnOnce() -> Result<Arc<[Frame]>, String> + Send + 'static,
+) -> SketchJob {
     let (send, recv) = mpsc::channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let result = match media {
-            Some(assets) => Engine::with_assets(&project, &assets, None),
-            None => Engine::prepare(&project, Path::new("."), None),
-        }
-        .map(|engine| {
-            if single_note {
-                render_preview(engine, (SAMPLE_RATE * 5 / 4) as usize)
-            } else {
-                render_sketch_from(engine, start_beat)
-            }
-        });
-        let _ = send.send(result);
+        let _ = send.send(render());
         ctx.request_repaint();
     });
     recv

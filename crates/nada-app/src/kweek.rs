@@ -992,7 +992,7 @@ pub(crate) struct Kweek {
     orbit_open: bool,
     orbit: OrbitSettings,
     orbit_chart: Option<(OrbitSettings, OrbitChart)>,
-    orbit_playing: Option<OrbitChart>,
+    orbit_playing: Option<(OrbitChart, f64)>,
     orbit_viewport: Option<egui::Rect>,
     gesture: gesture::GesturePad,
     tone: Tone,
@@ -1001,11 +1001,17 @@ pub(crate) struct Kweek {
     tray: Option<Tray>,
     library_seed: Option<Arc<LibrarySeed>>,
     recent_captures: Vec<RecentCapture>,
-    request: Option<(Project, f64)>,
+    request: Option<KweekAudition>,
     preview_beat: f64,
     hearing_original: bool,
     job: Option<SketchJob>,
     voices: BTreeMap<Ground, VoiceSpecimen>,
+}
+
+struct KweekAudition {
+    project: Project,
+    beat: f64,
+    before: Option<Project>,
 }
 
 impl Kweek {
@@ -1069,17 +1075,25 @@ impl Studio {
 
     fn kweek_audition_orbit(&mut self, project: Project, preview: OrbitPreview) {
         self.kweek_audition(preview.audible_project(project));
-        self.kweek.orbit_playing = Some(preview.chart);
+        self.kweek.orbit_playing = Some((preview.chart, 0.));
     }
 
     fn kweek_audition_from(&mut self, project: Project, preview_beat: f64) {
+        self.request_kweek_audition(KweekAudition {
+            project,
+            beat: preview_beat,
+            before: None,
+        });
+    }
+
+    fn request_kweek_audition(&mut self, request: KweekAudition) {
         self.release_audition(&AuditionOwner::Kweek);
         self.claim_audition(AuditionOwner::Kweek);
         if self.running {
             self.play(false);
         }
-        self.kweek.preview_beat = preview_beat;
-        self.kweek.request = Some((project, preview_beat));
+        self.kweek.preview_beat = request.beat;
+        self.kweek.request = Some(request);
     }
 
     fn kweek_audition_tick(&mut self, ctx: &Context) {
@@ -1102,14 +1116,13 @@ impl Studio {
             }
         }
         if self.kweek.job.is_none()
-            && let Some((project, preview_beat)) = self.kweek.request.take()
+            && let Some(request) = self.kweek.request.take()
         {
-            self.kweek.job = Some(creative_preview::sketch_from(
-                ctx,
-                self.kweek_document(),
-                project,
-                preview_beat,
-            ));
+            let doc = self.kweek_document();
+            self.kweek.job = Some(match request.before {
+                Some(before) => creative_preview::sketch_pair(ctx, doc, before, request.project),
+                None => creative_preview::sketch_from(ctx, doc, request.project, request.beat),
+            });
         }
     }
 
@@ -1783,14 +1796,17 @@ impl Studio {
         source: &Project,
     ) -> Result<(Project, OrbitPreview), String> {
         let seed = seed(self.habitat(source), Specimen(Ground::Rhythm, Line::Own));
+        self.orbit_from_seed(source, &seed.notes)
+    }
+
+    fn orbit_from_seed(
+        &self,
+        source: &Project,
+        seed: &[TunedNote],
+    ) -> Result<(Project, OrbitPreview), String> {
         let bar = source.beats_per_bar();
-        let (notes, report) = orbit_rhythm::generate(
-            &seed.notes,
-            bar * 2.,
-            bar,
-            source.tempo_bpm,
-            self.kweek.orbit,
-        )?;
+        let (notes, report) =
+            orbit_rhythm::generate(seed, bar * 2., bar, source.tempo_bpm, self.kweek.orbit)?;
         let mut project = source.clone();
         let mut instrument = model::device("kala", &project.sounds);
         instrument
@@ -1829,22 +1845,64 @@ impl Studio {
     }
 
     pub(super) fn kweek_orbit_glass(&self) -> Option<(&OrbitReport, f64, Option<f64>)> {
-        if let Some(chart) = &self.kweek.orbit_playing {
+        if let Some((chart, after_beat)) = &self.kweek.orbit_playing {
             let beat = self
                 .kweek_audition_beat(chart.tempo)
-                .filter(|beat| *beat < 2. * chart.bar);
+                .map(|beat| beat - after_beat)
+                .filter(|beat| (0. ..2. * chart.bar).contains(beat));
             return Some((&chart.report, chart.bar, beat));
         }
         let (_, chart) = self.kweek.orbit_chart.as_ref()?;
         Some((&chart.report, chart.bar, None))
     }
 
-    pub(super) fn listen_kweek_orbit(&mut self) {
+    pub(super) fn kweek_orbit_comparison_phase(&self) -> f32 {
+        self.kweek
+            .orbit_playing
+            .as_ref()
+            .filter(|(_, after_beat)| *after_beat > 0.)
+            .and_then(|(chart, after_beat)| {
+                let beat = self.kweek_audition_beat(chart.tempo)?;
+                Some((beat / (2. * after_beat)).clamp(0., 1.) as f32)
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn compare_kweek_orbit(&mut self) {
         let source = self.kweek_source();
-        match self.orbit_candidate(&source) {
-            Ok((project, preview)) => self.kweek_audition_orbit(project, preview),
-            Err(error) => self.error(error),
+        let seed = seed(self.habitat(&source), Specimen(Ground::Rhythm, Line::Own));
+        let (candidate, orbit) = match self.orbit_from_seed(&source, &seed.notes) {
+            Ok(candidate) => candidate,
+            Err(error) => return self.error(error),
+        };
+        let mut after = model::isolated_phrase(&candidate, &orbit.track, Some(0)).unwrap();
+        for bus in after.returns.values_mut() {
+            bus.solo = false;
         }
+        let mut before = after.clone();
+        let after_beat = sketch_beats(&before);
+        let length_beats = seed
+            .notes
+            .iter()
+            .map(|note| note.start_beats + note.length_beats)
+            .fold(after_beat, f64::max);
+        let track = before.tracks.get_mut(&orbit.track).unwrap();
+        track.clips = vec![Clip::Notes(NoteClip {
+            length_beats,
+            notes: seed
+                .notes
+                .iter()
+                .map(TunedNote::to_line)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ..Default::default()
+        })];
+        self.request_kweek_audition(KweekAudition {
+            project: after,
+            beat: 0.,
+            before: Some(before),
+        });
+        self.kweek.orbit_playing = Some((orbit.chart, after_beat));
     }
 
     fn orbit_controls(&mut self, ui: &mut Ui) {
@@ -1934,7 +1992,10 @@ impl Studio {
                     ui,
                     Glyph::Play,
                     "Hoor het ritme",
-                    self.kweek.orbit_playing.is_some(),
+                    self.kweek
+                        .orbit_playing
+                        .as_ref()
+                        .is_some_and(|(_, after_beat)| *after_beat == 0.),
                     0.,
                 )
                 .clicked();
@@ -2223,7 +2284,11 @@ impl Studio {
     }
 
     fn kweek_tray(&mut self, ui: &mut Ui) {
-        let orbit_heard = self.kweek.orbit_playing.is_some();
+        let orbit_heard = self
+            .kweek
+            .orbit_playing
+            .as_ref()
+            .is_some_and(|(_, after_beat)| *after_beat == 0.);
         let Some(tray) = &mut self.kweek.tray else {
             return;
         };
@@ -2436,8 +2501,9 @@ mod tests {
         let report = orbit.chart.report.clone();
         ui.studio.kweek_audition_orbit(candidate.clone(), orbit);
         assert!(candidate.tracks["oud"].solo);
-        let (heard, beat) = ui.studio.kweek.request.as_ref().unwrap();
-        assert_eq!(*beat, 0.);
+        let request = ui.studio.kweek.request.as_ref().unwrap();
+        assert_eq!(request.beat, 0.);
+        let heard = &request.project;
         assert!(!heard.tracks["oud"].solo && !heard.tracks[&name].mute);
 
         let settings = OrbitSettings {

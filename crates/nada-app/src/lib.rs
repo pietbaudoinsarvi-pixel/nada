@@ -2065,7 +2065,7 @@ impl Studio {
                     if updated {
                         self.autoplay_change(panic_generation);
                         self.notice(
-                            "Auto-Weave toegepast op het voorstel (STFT Sound + Kadans + Orbits)",
+                            "Verweef toegepast op het voorstel. Klankkleur, ritme en omloop bewegen samen.",
                         );
                     }
                 } else {
@@ -2075,7 +2075,7 @@ impl Studio {
                         working_doc.get_or_insert(doc);
                         if apply_weave(project) {
                             working_notices.push(
-                                "Auto-Weave actief (sporen warpen live in klankkleur & kadans)"
+                                "Verweef actief. Sporen nemen elkaars klankkleur en ritme over."
                                     .into(),
                             );
                         }
@@ -2764,10 +2764,10 @@ impl Studio {
                 panic_generation,
             );
             return Some(
-                "Je bent nu in **Studio-modus** met je hele arrangement intact.\n\
-                 • Klik op een track en open **Devices** onderaan voor de versterker- en effectknoppen.\n\
-                 • Open **Field** bovenaan om tracks spectraal en harmonisch met elkaar te verweven.\n\
-                 • Klik op **AI Master** of **Export** rechtsboven zodra je nummer klaar is."
+                "Je bent nu in Studio met je hele arrangement intact.\n\
+                 • Klik op een spoor en open Rack onderaan voor de versterker- en effectknoppen.\n\
+                 • Open Klankveld om de klankkleur en het ritme van sporen te verweven.\n\
+                 • Kies AI Master of Project > Exporteren… zodra je nummer klaar is."
                     .into(),
             );
         }
@@ -2781,11 +2781,12 @@ impl Studio {
                 | "geen snap"
                 | "geen grid"
                 | "geen stillness"
+                | "geen luisterstilte"
         ) {
             let mut off_action = nada_agent::StudioAction::default();
             if user_text == "geen loop" {
                 off_action.loop_enabled = Some(false);
-            } else if user_text == "geen stillness" {
+            } else if matches!(user_text.as_str(), "geen stillness" | "geen luisterstilte") {
                 off_action.stillness = Some(false);
             } else if user_text.ends_with("snap") || user_text.ends_with("grid") {
                 off_action.snap = Some(false);
@@ -2821,7 +2822,7 @@ impl Studio {
             action.mode = Some("guide".into());
             matched = true;
         }
-        if has(&["field", "velden"]) {
+        if has(&["field", "velden", "klankveld"]) {
             action.view = Some("field".into());
             matched = true;
         } else if has(&["mixer"]) {
@@ -2841,7 +2842,7 @@ impl Studio {
             action.editor = Some("devices".into());
             matched = true;
         }
-        if has(&["stillness"]) {
+        if has(&["stillness", "luisterstilte"]) {
             action.stillness = Some(!has(&["uit", "sluit", "stop", "exit", "geen stillness"]));
             matched = true;
         }
@@ -2921,7 +2922,7 @@ impl Studio {
             action.open_settings = Some(true);
             matched = true;
         }
-        if has(&["sounds", "geluiden"]) {
+        if has(&["sounds", "geluiden", "klanken"]) {
             action.sounds_panel = Some(!has(&["verberg", "sluit", "uit", "hide"]));
             matched = true;
         }
@@ -2941,7 +2942,7 @@ impl Studio {
             action.guide_focus = Some("voice".into());
             matched = true;
         }
-        if has(&["auto-weave", "auto weave", "weef"]) {
+        if has(&["auto-weave", "auto weave", "weef", "verweef"]) {
             action.field_auto_weave = Some(true);
             matched = true;
         }
@@ -5317,7 +5318,7 @@ impl Studio {
                 .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
         });
         if !other.is_empty() {
-            self.error("Nada Shesha takes WAV files, and PNG or JPEG pictures for Paint.");
+            self.error("Gebruik WAV voor klank en PNG of JPEG voor beelden in Paint.");
         }
         if wavs.is_empty() {
             return;

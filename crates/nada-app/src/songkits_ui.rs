@@ -695,7 +695,7 @@ impl Studio {
             self.sound.mode = crate::panels::Mode::Text;
             self.sound.name = sample_name;
             self.sound.prompt = prompt;
-            self.notice("Arya / Lyria sample-prompt klaargezet in Sounds → klik 'Make takes'");
+            self.notice("Arya / Lyria sample-prompt klaargezet in Klanken → klik 'Maak takes'");
         }
     }
 }

@@ -475,12 +475,12 @@ impl Studio {
                                     self.select(Channel::Track(a.clone()), None);
                                     self.edit(doc, project);
                                     self.notice(format!(
-                                        "Added Indian Sacred Percussion Ensemble ({a} ↔ {b})"
+                                        "Handtrommels en kleipot toegevoegd ({a} ↔ {b})"
                                     ));
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Neural Percussion Swarm")
+                                    .keycap("Zwerm van vel en glas")
                                     .on_hover_text(
                                         "Zes onderling verbonden slagen verschuiven van velklank naar donker glas, met een korrelige echo.",
                                     )
@@ -494,14 +494,14 @@ impl Studio {
                                     self.select(Channel::Track(a.clone()), None);
                                     self.edit(doc, project);
                                     self.notice(format!(
-                                        "Added Transforming Neural Percussion Swarm ({a} ↔ {b})"
+                                        "Zwerm van vel en glas toegevoegd ({a} ↔ {b})"
                                     ));
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Western Studio Kit (Kick/Snare/Hats + Room)")
+                                    .keycap("Studiokit met ruimteklank")
                                     .on_hover_text(
-                                        "Punchy physical-modeled Western studio drum kit + overheads/room Field-linked pair",
+                                        "Kick, snare en hi-hat met een tweede spoor voor de ruimteklank. Beide bewegen samen door het Klankveld.",
                                     )
                                     .clicked()
                                 {
@@ -513,14 +513,14 @@ impl Studio {
                                     self.select(Channel::Track(a.clone()), None);
                                     self.edit(doc, project);
                                     self.notice(format!(
-                                        "Added Western Studio Drum Kit ({a} ↔ {b})"
+                                        "Studiokit met ruimteklank toegevoegd ({a} ↔ {b})"
                                     ));
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Alien Percussion Shots (Mercury Drop + Glass Implosion)")
+                                    .keycap("Percussie van kwik en glas")
                                     .on_hover_text(
-                                        "Never-existed otherworldly percussion shots (Liquid Mercury, Glass Implosion, Sub Quake, Quantum Rim) + Reservoir Swarm",
+                                        "Kwikdruppels, brekend glas en lage schokken met een tweede laag die de slagen laat verschuiven.",
                                     )
                                     .clicked()
                                 {
@@ -532,7 +532,7 @@ impl Studio {
                                     self.select(Channel::Track(a.clone()), None);
                                     self.edit(doc, project);
                                     self.notice(format!(
-                                        "Added Alien Percussion Shots Ensemble ({a} ↔ {b})"
+                                        "Percussie van kwik en glas toegevoegd ({a} ↔ {b})"
                                     ));
                                     ui.close();
                                 }
@@ -698,7 +698,7 @@ impl Studio {
             )
             .on_hover_cursor(CursorIcon::ResizeHorizontal)
             .on_hover_text(
-                "Optional continuous Structure ↔ Chaos warp · click or drag sideways (0–100%) · double-click to turn off · right-click for cycle speed",
+                "Laat het stuk uitwaaieren en terugkeren. Sleep opzij (0–100%), dubbelklik om uit te zetten of klik rechts voor het tempo.",
             );
         let with = |w: f64, bars: Option<f64>| {
             let mut project = doc.project.clone();
@@ -709,11 +709,11 @@ impl Studio {
             project
         };
         r.context_menu(|ui| {
-            ui.label(label("CONTINUOUS WARP CYCLE"));
+            ui.label(label("WARP-TEMPO"));
             for (title, bars) in [
-                ("Fast · 4 bars", 4.0),
-                ("Breathing · 8 bars", 8.0),
-                ("Slow · 16 bars", 16.0),
+                ("Snel · 4 maten", 4.0),
+                ("Ademend · 8 maten", 8.0),
+                ("Traag · 16 maten", 16.0),
                 ("Lange golf · 32 maten", 32.0),
             ] {
                 let active_bars = (doc.project.warp_bars - bars).abs() < 0.1;
@@ -735,7 +735,7 @@ impl Studio {
             }
             if doc.project.warp > 0.0 {
                 ui.separator();
-                if ui.keycap("Turn Warp Off (0%)").clicked() {
+                if ui.keycap("Warp uit (0%)").clicked() {
                     self.edit(doc, with(0.0, None));
                     ui.close();
                 }
@@ -1437,7 +1437,7 @@ impl Studio {
                         self.new_note_clip(doc, channel, self.beat(clicked_beat).max(0.));
                     }
                     resp.context_menu(|ui| {
-                        if ui.keycap("New note clip here").clicked() {
+                        if ui.keycap("Nieuwe notenclip hier").clicked() {
                             self.new_note_clip(
                                 doc,
                                 channel,
@@ -2184,14 +2184,14 @@ impl Studio {
             egui::Popup::context_menu(&r)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    ui.label(label("SECTION NAME"));
+                    ui.label(label("NAAM VAN SECTIE"));
                     if let Some(next) =
-                        text_field(ui, Id::unique(("section_name", name)), name, 120., "Name")
+                        text_field(ui, Id::unique(("section_name", name)), name, 120., "Naam")
                     {
                         self.update_section(doc, name, &next, section.clone());
                         ui.close();
                     }
-                    ui.label(label("KEY CHANGE"));
+                    ui.label(label("TOONSOORT"));
                     if let Some(next) = text_field(
                         ui,
                         Id::unique(("section_key", name)),
@@ -2204,7 +2204,7 @@ impl Studio {
                         self.update_section(doc, name, name, s);
                         ui.close();
                     }
-                    if ui.keycap("Delete section").clicked() {
+                    if ui.keycap("Verwijder sectie").clicked() {
                         let mut project = doc.project.clone();
                         project.sections.remove(name);
                         self.edit(doc, project);
@@ -2581,8 +2581,8 @@ impl Studio {
             };
             if let Some(i) = order.iter().position(|name| name == channel.name()) {
                 for (label, target) in [
-                    ("Move track up", i.checked_sub(1)),
-                    ("Move track down", (i + 1 < order.len()).then_some(i + 1)),
+                    ("Spoor omhoog", i.checked_sub(1)),
+                    ("Spoor omlaag", (i + 1 < order.len()).then_some(i + 1)),
                 ] {
                     if let Some(target) = target
                         && ui.keycap(label).clicked()
@@ -2847,7 +2847,7 @@ impl Studio {
             );
         }
         response.context_menu(|ui| {
-            if matches!(clip, Clip::Notes(_)) && ui.keycap("Open piano roll").clicked() {
+            if matches!(clip, Clip::Notes(_)) && ui.keycap("Open in Noten").clicked() {
                 self.editor = Editor::Notes;
                 ui.close();
             }
@@ -2862,25 +2862,25 @@ impl Studio {
                     })
                     .collect();
                 if let [other] = others.as_slice() {
-                    if ui.keycap("Blend these two…").clicked() {
+                    if ui.keycap("Meng deze twee…").clicked() {
                         self.alchemy(panels::Mode::Blend, [audio.sound.clone(), other.clone()]);
                         ui.close();
                     }
-                } else if ui.keycap("Transform sound…").clicked() {
+                } else if ui.keycap("Vervorm klank…").clicked() {
                     self.alchemy(
                         panels::Mode::Transform,
                         [audio.sound.clone(), String::new()],
                     );
                     ui.close();
                 }
-                if ui.keycap("Variations / Family").clicked() {
+                if ui.keycap("Varianten").clicked() {
                     self.alchemy(
                         panels::Mode::Variations,
                         [audio.sound.clone(), String::new()],
                     );
                     ui.close();
                 }
-                if ui.keycap("Edit in Paint").clicked() {
+                if ui.keycap("Bewerk in Paint").clicked() {
                     self.paint_sound(doc, &audio.sound);
                     ui.close();
                 }
@@ -2891,9 +2891,9 @@ impl Studio {
                 ui.separator();
             }
             for (text, action) in [
-                ("Duplicate", ClipAction::Duplicate),
-                ("Split at playhead", ClipAction::Split),
-                ("Delete clip", ClipAction::Delete),
+                ("Dupliceer", ClipAction::Duplicate),
+                ("Splits bij afspeelkop", ClipAction::Split),
+                ("Verwijder clip", ClipAction::Delete),
             ] {
                 if ui.keycap(text).clicked() {
                     self.clip_action(doc, name, index, action);
@@ -3148,19 +3148,19 @@ impl Studio {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let [first, ..] = sounds.as_slice()
-                            && action(ui, "Variations / Family", false).clicked()
+                            && action(ui, "Varianten", false).clicked()
                         {
                             self.alchemy(panels::Mode::Variations, [first.clone(), String::new()]);
                         }
                         let (mode, text, sources) = match sounds.as_slice() {
                             [a, b] => (
                                 panels::Mode::Blend,
-                                "Blend these two…",
+                                "Meng deze twee…",
                                 [a.clone(), b.clone()],
                             ),
                             [a] => (
                                 panels::Mode::Transform,
-                                "Transform sound…",
+                                "Vervorm klank…",
                                 [a.clone(), String::new()],
                             ),
                             _ => return,
@@ -3400,7 +3400,7 @@ impl Studio {
             return;
         };
         if track.instrument.is_none() {
-            self.error("Choose an instrument for this track first.");
+            self.error("Kies eerst een instrument voor dit spoor.");
             return;
         }
         let index = track.clips.len();
@@ -3445,7 +3445,7 @@ impl Studio {
             ClipAction::Split => {
                 let beat = self.cue;
                 if !(start < beat && beat < start + duration) {
-                    self.error("Move the playhead inside the clip to split it.");
+                    self.error("Zet de afspeelkop binnen de clip om te splitsen.");
                     return;
                 }
                 let sec = sample_seconds(doc, clip);
@@ -3472,7 +3472,7 @@ impl Studio {
         let track = match into {
             Some(Channel::Track(name)) => name.clone(),
             Some(_) => {
-                self.error("Sounds can go on audio or instrument tracks.");
+                self.error("Sleep klanken naar een audio- of instrumentspoor.");
                 return;
             }
             None => add_track(

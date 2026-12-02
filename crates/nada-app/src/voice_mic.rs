@@ -799,7 +799,7 @@ impl Studio {
             VoiceTarget::StudioTrack(_) | VoiceTarget::StudioDrumPad(..) => {
                 "Je stem staat op het spoor."
             }
-            _ => "Je stem staat bij Sounds.",
+            _ => "Je stem staat bij Klanken.",
         };
         self.notice(message);
     }

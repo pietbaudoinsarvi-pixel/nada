@@ -292,7 +292,7 @@ impl Studio {
         let Some(t) = &info.target else { return };
         let Some(doc) = self.doc.clone() else {
             if t.kind == "orbit_rhythm" && self.main_mode == MainMode::Kweek {
-                self.listen_kweek_orbit();
+                self.compare_kweek_orbit();
             }
             return;
         };
@@ -824,7 +824,14 @@ impl Studio {
         } else if target.kind == "samaveda" {
             plot.ladder = self.lens_ladder(&info.title, ctx.global_style().animation_time > 0.);
         }
-        let preview_phase = self.ear_preview_phase(&info.title);
+        let mut preview_phase = self.ear_preview_phase(&info.title);
+        if target.kind == "orbit_rhythm" && self.main_mode == MainMode::Kweek {
+            let comparison = self.kweek_orbit_comparison_phase();
+            if comparison > 0. {
+                preview_phase = comparison;
+                ctx.request_repaint_after(Duration::from_millis(32));
+            }
+        }
         let phase = probe.map_or(0., |p| p.ear_phase).max(preview_phase);
         let (press, held, released, ask) = Area::new(id)
             .fixed_pos(pos2(x, workspace.bottom() - height))
@@ -1481,6 +1488,41 @@ mod tests {
         });
         assert!(ui.studio.audition.is(&AuditionOwner::Kweek));
         assert!(ui.studio.kweek_orbit_glass().is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let frames = loop {
+            ui.draw(vec![]);
+            if let Some(frames) = ui.audio.try_iter().find_map(|command| match command {
+                AudioCommand::Audition(Some(frames)) => Some(frames),
+                _ => None,
+            }) {
+                break frames;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Tijdskristal did not produce audio"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let phrase_frames =
+            (crate::creative_preview::SKETCH_SECONDS * nada_core::SAMPLE_RATE) as usize;
+        assert_eq!(frames.len(), 2 * phrase_frames);
+        let (before, after) = frames.split_at(phrase_frames);
+        for phrase in [before, after] {
+            assert!(phrase.iter().flatten().any(|sample| sample.abs() > 0.001));
+        }
+        assert_ne!(before, after);
+        let source = ui.studio.start_seed_project();
+        let (candidate, orbit) = ui.studio.orbit_candidate(&source).unwrap();
+        let engine = nada_core::Engine::prepare(
+            &orbit.audible_project(candidate),
+            std::path::Path::new("."),
+            None,
+        )
+        .unwrap();
+        let expected = crate::creative_preview::render_sketch(engine);
+        assert!(after == expected.as_ref(), "Tijdskristal must play second");
+        assert!(ui.studio.doc.is_none());
     }
 
     #[test]

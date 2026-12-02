@@ -15,8 +15,7 @@ use nada_core::{
     project::{Device, Sound, Track, parse_tuned_notes, resolve_target},
     rigs::{
         CraftEngine, CraftHarmony, CraftMelody, CraftRhythm, OrganicLayer, SoundCraftSpec,
-        build_crafted_note, build_crafted_solo, build_crafted_track, crafted_tone_pads,
-        insert_crafted_prisms,
+        build_crafted_note, build_crafted_track, crafted_tone_pads,
     },
     songkits::{SongKitId, songkit_essence},
 };
@@ -49,11 +48,17 @@ enum Preview {
 }
 
 #[derive(Clone, PartialEq)]
+struct LabRack {
+    fx: Vec<Device>,
+    guitar: bool,
+}
+
+#[derive(Clone, PartialEq)]
 struct PhraseSettings {
     spec: SoundCraftSpec,
     key: String,
     tempo: f64,
-    prisms: Vec<(usize, Device)>,
+    rack: Option<LabRack>,
 }
 
 struct LabRender {
@@ -118,19 +123,17 @@ impl SoundLab {
             spec: self.spec.clone(),
             key: self.key.clone(),
             tempo: self.tempo,
-            prisms: self.active_prisms(doc),
+            rack: self.source_rack(doc),
         }
     }
 
-    fn active_prisms(&self, doc: &Document) -> Vec<(usize, Device)> {
-        self.target
-            .as_ref()
-            .and_then(|target| target.resolve(&doc.project).1)
-            .into_iter()
-            .flat_map(|name| doc.project.tracks[name].fx.iter().enumerate())
-            .filter(|(_, fx)| fx.kind == "prism" && !fx.bypass)
-            .map(|(slot, fx)| (slot, fx.clone()))
-            .collect()
+    fn source_rack(&self, doc: &Document) -> Option<LabRack> {
+        let name = self.target.as_ref()?.resolve(&doc.project).1?;
+        let track = &doc.project.tracks[name];
+        Some(LabRack {
+            fx: track.fx.clone(),
+            guitar: is_guitar(track),
+        })
     }
 
     fn source_project(&self, doc: &Document) -> Project {
@@ -220,15 +223,21 @@ fn lab_tone_pads(key: &str, project: &Project) -> [(u8, f32); 6] {
     }
 }
 
+fn build_lab_solo(project: &mut Project, settings: &PhraseSettings) -> String {
+    let name = build_crafted_track(project, &settings.spec);
+    merge_preview_rack(project, &name, settings.rack.as_ref());
+    name
+}
+
 fn build_lab_note(
     project: &mut Project,
     spec: &SoundCraftSpec,
     pitch: u8,
     cents: f32,
-    prisms: &[(usize, Device)],
+    rack: Option<&LabRack>,
 ) {
     let name = build_crafted_note(project, spec, pitch);
-    insert_crafted_prisms(&mut project.tracks.get_mut(&name).unwrap().fx, prisms);
+    merge_preview_rack(project, &name, rack);
     if reine_klank(project) {
         let track = project.tracks.get_mut(&name).unwrap();
         // The pad gives an exact interval. The engine must not apply a second offset.
@@ -314,44 +323,65 @@ impl LabTarget {
     }
 }
 
-fn merge_crafted(existing: &mut Track, mut crafted: Track) {
+fn is_guitar(track: &Track) -> bool {
+    track
+        .instrument
+        .as_ref()
+        .is_some_and(|d| d.kind == "guitar")
+}
+
+fn merge_preview_rack(project: &mut Project, name: &str, rack: Option<&LabRack>) {
+    let Some(rack) = rack else { return };
+    let track = project.tracks.get_mut(name).unwrap();
+    let mut fx = rack.fx.clone();
+    let manage_amp = rack.guitar || is_guitar(track);
+    merge_crafted_fx(&mut fx, std::mem::take(&mut track.fx), manage_amp);
+    let sidechains: Vec<_> = fx.iter().filter_map(|fx| fx.sidechain.clone()).collect();
+    track.fx = fx;
+    // External sidechains are silent in solo, but keep their rack routing intact.
+    for source in sidechains {
+        if let std::collections::btree_map::Entry::Vacant(track) = project.tracks.entry(source) {
+            project.order.push(track.key().clone());
+            track.insert(Track::default());
+        }
+    }
+}
+
+fn merge_crafted_fx(existing: &mut Vec<Device>, mut crafted: Vec<Device>, manage_amp: bool) {
     let managed = [
         "bridge", "filter", "reverb", "memory", "erosion", "mirror", "gravity", "e8",
     ];
-    let guitars = [&existing.instrument, &crafted.instrument];
-    let manage_amp = guitars.into_iter().any(|device| {
-        device
-            .as_ref()
-            .is_some_and(|instrument| instrument.kind == "guitar")
-    });
-    existing.instrument = crafted.instrument;
-    existing.depth = crafted.depth;
-    existing.chaos = crafted.chaos;
     let is_managed =
         |fx: &Device| managed.contains(&fx.kind.as_str()) || manage_amp && fx.kind == "neural_amp";
-    crafted.fx.retain(|fx| {
+    crafted.retain(|fx| {
         !existing
-            .fx
             .iter()
             .any(|old| !is_managed(old) && old.name.is_some() && old.name == fx.name)
     });
-    existing.fx.retain_mut(|old| {
+    existing.retain_mut(|old| {
         if !is_managed(old) {
             return true;
         }
         let replacement = crafted
-            .fx
             .iter()
             .position(|fx| fx.kind == old.kind && fx.name == old.name)
-            .or_else(|| crafted.fx.iter().position(|fx| fx.kind == old.kind));
+            .or_else(|| crafted.iter().position(|fx| fx.kind == old.kind));
         if let Some(slot) = replacement {
-            *old = crafted.fx.remove(slot);
+            *old = crafted.remove(slot);
             true
         } else {
             false
         }
     });
-    existing.fx.extend(crafted.fx);
+    existing.extend(crafted);
+}
+
+fn merge_crafted(existing: &mut Track, crafted: Track) {
+    let manage_amp = is_guitar(existing) || is_guitar(&crafted);
+    merge_crafted_fx(&mut existing.fx, crafted.fx, manage_amp);
+    existing.instrument = crafted.instrument;
+    existing.depth = crafted.depth;
+    existing.chaos = crafted.chaos;
     existing.sends.extend(crafted.sends);
     if !existing
         .clips
@@ -641,7 +671,7 @@ impl Studio {
                             &lab.spec,
                             note,
                             cents,
-                            &lab.active_prisms(doc),
+                            lab.source_rack(doc).as_ref(),
                         );
                         project.master.gain_db += body_trim(&lab.spec);
                     }
@@ -661,8 +691,7 @@ impl Studio {
                         project = mixed;
                     }
                     Preview::Phrase => {
-                        let settings = solo_phrase.as_ref().unwrap();
-                        build_crafted_solo(&mut project, &settings.spec, &settings.prisms);
+                        build_lab_solo(&mut project, solo_phrase.as_ref().unwrap());
                         project.master.gain_db += body_trim(&lab.spec);
                     }
                 }
@@ -706,7 +735,7 @@ impl Studio {
             sounds: lab.source_project(doc).sounds,
             ..Default::default()
         };
-        let track = build_crafted_solo(&mut project, &settings.spec, &settings.prisms);
+        let track = build_lab_solo(&mut project, &settings);
         project.tracks.get_mut(&track).unwrap().gain_db += body_trim(&lab.spec);
         let tracks = project.order.clone();
         let detail = project.tracks[&track].instrument.as_ref().map_or_else(
@@ -2714,7 +2743,7 @@ mod tests {
         };
         let (pitch, cents) = lab_tone_pads(&project.key, &project)[2];
         assert!(cents.abs() > 1.);
-        build_lab_note(&mut project, wide, pitch, cents, &[]);
+        build_lab_note(&mut project, wide, pitch, cents, None);
         let track = &project.tracks[&project.order[0]];
         let Clip::Notes(clip) = &track.clips[0] else {
             panic!("expected a playable note")
@@ -2724,7 +2753,7 @@ mod tests {
     }
 
     #[test]
-    fn klanklab_solo_keeps_active_prism_settings_at_their_rack_slot() {
+    fn klanklab_solo_keeps_prism_settings_and_bypass() {
         let mut ui = crate::test_ui::TestUi::new();
         let base = ui.open_empty_project();
         let project = Project::parse(
@@ -2737,21 +2766,22 @@ mod tests {
         let lab = SoundLab::new(LabTarget::Track("keys".into()), &doc);
         let settings = lab.phrase_settings(&doc);
         let mut solo = Project::default();
-        let track = build_crafted_solo(&mut solo, &settings.spec, &settings.prisms);
+        let track = build_lab_solo(&mut solo, &settings);
         let rack = &solo.tracks[&track].fx;
-        assert_eq!(rack[0], doc.project.tracks["keys"].fx[0]);
-        assert_eq!(rack.iter().filter(|fx| fx.kind == "prism").count(), 1);
+        assert_eq!(&rack[..2], &doc.project.tracks["keys"].fx);
         solo.validate().unwrap();
         for (pitch, cents) in lab_tone_pads(&lab.key, &doc.project) {
             let mut pad = Project::default();
-            build_lab_note(&mut pad, &lab.spec, pitch, cents, &lab.active_prisms(&doc));
+            build_lab_note(&mut pad, &lab.spec, pitch, cents, settings.rack.as_ref());
             assert_eq!(pad.tracks[&pad.order[0]].fx, *rack);
             pad.validate().unwrap();
         }
     }
 
     #[test]
-    fn applying_klanklab_preserves_memory_before_the_prism() {
+    fn klanklab_previews_and_apply_keep_memory_before_the_prism() {
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
         let project = Project::parse(
             "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\n\
              [[tracks.keys.fx]]\nkind='memory'\nname='memory'\n\
@@ -2759,20 +2789,31 @@ mod tests {
         )
         .unwrap();
         let prism = project.tracks["keys"].fx[1].clone();
-        let mut spec = SoundCraftSpec::from_track(&project.tracks["keys"]);
-        spec.fx_memory = true;
-        spec.fx_memory_mix = 0.72;
+        let doc = base.with_project(project.clone());
+        let mut lab = SoundLab::new(LabTarget::Track("keys".into()), &doc);
+        lab.spec.fx_memory = true;
+        lab.spec.fx_memory_mix = 0.72;
         let (mixed, track) = install_sound(
             project,
             &LabTarget::Track("keys".into()),
-            &spec,
-            "C major",
-            120.,
+            &lab.spec,
+            &lab.key,
+            lab.tempo,
         );
         let rack = &mixed.tracks[&track].fx;
         assert_eq!(rack[0].kind, "memory");
         assert_eq!(rack[1], prism);
         mixed.validate().unwrap();
+
+        let settings = lab.phrase_settings(&doc);
+        let mut solo = Project::default();
+        let track = build_lab_solo(&mut solo, &settings);
+        assert_eq!(&solo.tracks[&track].fx, rack);
+        for (pitch, cents) in lab_tone_pads(&lab.key, &doc.project) {
+            let mut pad = Project::default();
+            build_lab_note(&mut pad, &lab.spec, pitch, cents, settings.rack.as_ref());
+            assert_eq!(&pad.tracks[&pad.order[0]].fx, rack);
+        }
     }
 
     #[test]

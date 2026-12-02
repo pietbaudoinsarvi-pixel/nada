@@ -555,10 +555,10 @@ pub fn route_tweak_request(
         "attractor",
     ]) {
         return Some((
-            "Tweak: Structuur ↔ Chaos & Neural Warp".into(),
-            "Stuur de zelfluisterende 12-neuronen Echo-State Attractor, de globale Warp-diepte en Alive.".into(),
+            "Levende ruimtebeweging".into(),
+            "Laat herhaling de ruimte openbreken en geef elke lus een eigen beweging.".into(),
             FocusKind::SoulTweaker(TweakTarget::GlobalWarp),
-            "Zet 'Warp' omhoog zodat de Echo-State Attractor live meeluistert: herhaling trekt het stuk de chaos in, stiltes brengen het ritme weer bij elkaar.".into(),
+            "Draai Warp omhoog. Herhaling laat het stuk uitwaaieren, stiltes brengen het ritme weer bij elkaar.".into(),
         ));
     }
     if has(&["field", "link", "kruis", "versmelt", "elkaar", "orbit"]) {
@@ -947,15 +947,14 @@ impl Studio {
                     .inner_margin(18.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(strong("Structuur ↔ Chaos Warp (Echo-State Attractor)", 14.0).color(CYAN));
-                        ui.label(small("Luistert live naar herhaling en stiltes: herhaling trekt het stuk de chaos in, stiltes brengen het ritme weer bij elkaar."));
+                        ui.label(small("Herhaling laat het stuk uitwaaieren. Stiltes brengen het ritme weer bij elkaar."));
                         let wr = crate::field::live_slider(
                             ui,
                             Id::unique("guide_global_warp"),
                             doc.project.warp,
                             |v| {
                                 egui::Slider::new(v, 0.0..=1.0)
-                                    .text("Warp diepte")
+                                    .text("Warp-diepte")
                                     .custom_formatter(|x, _| format!("{}%", (x * 100.0).round() as u32))
                             },
                         );
@@ -979,7 +978,7 @@ impl Studio {
                             doc.project.alive,
                             |v| {
                                 egui::Slider::new(v, 0.0..=1.0)
-                                    .text("Alive (anti-autopiloot loops)")
+                                    .text("Levend")
                                     .custom_formatter(|x, _| format!("{}%", (x * 100.0).round() as u32))
                             },
                         );
@@ -1565,8 +1564,7 @@ impl Studio {
                         }
                         self.edit(doc, p);
                         self.guide.last_applied = Some(
-                            "Auto-Weave actief: sporen warpen nu live in elkaars timbre & kadans"
-                                .into(),
+                            "Verweef actief. Sporen nemen elkaars klankkleur en ritme over.".into(),
                         );
                         self.reward_mentor_xp(2);
                     }
@@ -1585,7 +1583,7 @@ impl Studio {
                     doc.project.warp,
                     |v| {
                         egui::Slider::new(v, 0.0..=1.0)
-                            .text("Neural Structuur ↔ Chaos Warp")
+                            .text("Warp-diepte")
                             .custom_formatter(|x, _| format!("{}%", (x * 100.0).round() as u32))
                     },
                 );
@@ -1619,12 +1617,12 @@ impl Studio {
 
                 ui.add_space(10.0);
                 let ft = self.position.field;
-                ui.label(label("ZELF-LUISTERENDE 12-NEURONEN ECHO-STATE ATTRACTOR"));
+                ui.label(label("Levende ruimtebeweging"));
                 ui.horizontal(|ui| {
                     for (lbl, val, col) in [
-                        ("Flux", ft.flux, GOLD),
+                        ("Beweging", ft.flux, GOLD),
                         ("Herhaling", ft.predictability, SAFFRON),
-                        ("Chaos Pull", ft.chaos_pull, CYAN),
+                        ("Chaos", ft.chaos_pull, CYAN),
                     ] {
                         ui.label(small(lbl));
                         let (rect, _) = ui.allocate_exact_size(vec2(86.0, 10.0), Sense::hover());
