@@ -20,6 +20,88 @@ use nada_core::{
     project::{Setting, WarpLink},
 };
 
+/// The two etched voices take turns, overlap, then share a single illuminated line.
+fn choir_arc(ui: &mut Ui) {
+    let (rack, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
+    let p = ui.painter_at(rack);
+    p.rect_filled(rack, 5., OBSIDIAN);
+    p.rect_stroke(rack, 5., Stroke::new(1., SOFT_LINE), StrokeKind::Inside);
+    let rect = rack.shrink2(vec2(7., 4.));
+    let total: usize = VormBoog::SamavedaKoor
+        .section_weights()
+        .map(|(_, units)| units)
+        .sum();
+    let x = |beat: f32| rect.left() + rect.width() * beat / total as f32;
+    let at = |beat, height: f32| egui::pos2(x(beat), rect.top() + height * 23.);
+    let mut begin = 0;
+    for (name, units) in VormBoog::SamavedaKoor.section_weights() {
+        let left = x(begin as f32);
+        if begin > 0 {
+            p.vline(left, rect.y_range(), Stroke::new(0.65, SOFT_LINE));
+        }
+        let lit = name == "Landing";
+        p.text(
+            egui::pos2(x(begin as f32 + 0.5 * units as f32), rect.bottom()),
+            egui::Align2::CENTER_BOTTOM,
+            name,
+            egui::FontId::proportional(11.),
+            if lit { GOLD } else { MUTED },
+        );
+        begin += units;
+    }
+    for (points, color) in [
+        (
+            &[
+                (0., 0.76),
+                (0.7, 0.64),
+                (1., 0.38),
+                (1.7, 0.28),
+                (2.35, 0.5),
+                (2.8, 0.37),
+                (3.15, 0.52),
+            ][..],
+            NEON_BRIGHT,
+        ),
+        (
+            &[
+                (2.8, 0.84),
+                (3.2, 0.63),
+                (3.6, 0.76),
+                (4.0, 0.52),
+                (4.6, 0.63),
+                (5.3, 0.43),
+                (6.0, 0.53),
+                (6.24, 0.78),
+            ][..],
+            NEON,
+        ),
+        (
+            &[
+                (4., 0.42),
+                (4.8, 0.28),
+                (5.5, 0.10),
+                (6.0, 0.18),
+                (6.24, 0.78),
+            ][..],
+            NEON_BRIGHT,
+        ),
+        (&[(6.24, 0.78), (7., 0.78)][..], GOLD),
+    ] {
+        let points: Vec<_> = points
+            .iter()
+            .map(|&(beat, height)| at(beat, height))
+            .collect();
+        p.add(egui::Shape::line(
+            points.clone(),
+            Stroke::new(5., color.gamma_multiply(0.23)),
+        ));
+        p.add(egui::Shape::line(points, Stroke::new(1.45, color)));
+    }
+    let join = at(6.24, 0.78);
+    p.circle_filled(join, 4.8, GOLD.gamma_multiply(0.22));
+    p.circle_filled(join, 2.2, GOLD);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MentorLevel {
     Verkenner = 0,
@@ -230,13 +312,15 @@ pub fn route_tweak_request(
                 .get(name)
                 .and_then(|t| t.instrument.as_ref())
                 .map_or("audio", |d| d.kind.as_str());
+            let kind = crate::rack::pretty(kind);
+            let shown_name = display_nl::human_label(name);
             return Some((
-                format!("Tweak: {name} ({kind})"),
+                format!("Bewerk {shown_name} ({kind})"),
                 "Gerichte zielknoppen, 3 kompas-uitersten en extra Studio-effecten voor dit spoor."
                     .into(),
                 FocusKind::SoulTweaker(TweakTarget::Track(Some(name.clone()))),
                 format!(
-                    "Spoor '{name}' ({kind}) staat klaar. Gebruik 'Alleen dit spoor ↔ In de mix' om gericht te luisteren, en kijk onderaan bij 'Ook mogelijk (buiten het plan)' voor extra effecten die je erbij kunt klikken."
+                    "Spoor '{shown_name}' ({kind}) staat klaar. Gebruik 'Alleen dit spoor ↔ In de mix' om gericht te luisteren, en kijk onderaan bij 'Ook mogelijk (buiten het plan)' voor extra effecten die je erbij kunt klikken."
                 ),
             ));
         }
@@ -366,7 +450,7 @@ pub fn route_tweak_request(
         (
             "bansuri",
             &["bansuri", "fluit", "flute", "shakuhachi", "meend"][..],
-            "bansuri",
+            "bamboefluit",
         ),
         (
             "chimera",
@@ -376,7 +460,7 @@ pub fn route_tweak_request(
         (
             "kala",
             &["kala", "ritme", "percussie", "zwerm", "mycelium"][..],
-            "kala",
+            "slagwerk",
         ),
         (
             "kit",
@@ -412,12 +496,16 @@ pub fn route_tweak_request(
                 })
                 .cloned();
             return Some((
-                format!("Tweak: {}", found.as_deref().unwrap_or(label_nl)),
+                format!(
+                    "Bewerk {}",
+                    display_nl::human_label(found.as_deref().unwrap_or(label_nl))
+                ),
                 "Zielknoppen, 3 kompas-uitersten en extra effecten voor dit instrument.".into(),
                 FocusKind::SoulTweaker(TweakTarget::Track(found.clone())),
                 match found {
                     Some(name) => format!(
-                        "Spoor '{name}' staat klaar met zielknoppen en kompas-uitersten. Wil je ook noten of variaties laten componeren? Klik dan op 'Vraag Agent Nada'."
+                        "Spoor '{}' staat klaar met zielknoppen en kompas-uitersten. Wil je ook noten of variaties laten componeren? Klik dan op 'Vraag Agent Nada'.",
+                        display_nl::human_label(&name)
                     ),
                     None => format!(
                         "Er staat nog geen {label_nl}-spoor in dit project. Klik onderaan op 'Vraag Agent Nada' om hem direct muzikaal voor je te laten bouwen, of open '+ Alle Studio-gereedschappen'."
@@ -801,7 +889,7 @@ impl Studio {
                     ui,
                     doc,
                     "Geaarde hartslag",
-                    "Geaarde, resonante bariton-spreekkadans vertaald naar een levend Kala-ritmespoor.",
+                    "Lage trommels volgen de klemtonen van een warme spreekstem.",
                     move |p| {
                         let a = nada_core::cadence::from_profile(SpeechProfile::Sadhguru, 16, bpb);
                         let name = nada_core::cadence::add_cadence_track(
@@ -930,11 +1018,12 @@ impl Studio {
                 // Track picker + Auto-Spotlight Solo toggle!
                 ui.horizontal_wrapped(|ui| {
                     for other in &doc.project.order {
-                        if action(ui, other, other == &name).clicked() {
+                        let shown = display_nl::human_label(other);
+                        if action(ui, &shown, other == &name).clicked() {
                             self.select(Channel::Track(other.clone()), None);
                             if self.guide.detour.is_some() {
                                 self.guide.detour = Some((
-                                    format!("Tweak: {other}"),
+                                    format!("Bewerk {shown}"),
                                     "Je past nu direct de zielknoppen van dit spoor aan.".into(),
                                     FocusKind::SoulTweaker(TweakTarget::Track(Some(other.clone()))),
                                 ));
@@ -1070,13 +1159,8 @@ impl Studio {
                                     Control::Choice(words) => {
                                         ui.horizontal_wrapped(|ui| {
                                             for (wi, &word) in words.iter().enumerate() {
-                                                let label = if inst_kind == "tanpura"
-                                                    || word == "facgce_maj9"
-                                                {
-                                                    crate::rack::pretty(word)
-                                                } else {
-                                                    word.into()
-                                                };
+                                                let label =
+                                                    crate::rack::knob_choice(inst_kind, word);
                                                 if action(ui, &label, cur.round() as usize == wi)
                                                     .clicked()
                                                 {
@@ -1241,7 +1325,8 @@ impl Studio {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(label("SPOOR:"));
                     for other in &doc.project.order {
-                        if action(ui, other, other == &name).clicked() {
+                        let shown = display_nl::human_label(other);
+                        if action(ui, &shown, other == &name).clicked() {
                             self.select(Channel::Track(other.clone()), None);
                         }
                     }
@@ -1639,10 +1724,8 @@ impl Studio {
                     };
                     let track_mute = track.mute;
                     let db = track.gain_db;
-                    let kind = track
-                        .instrument
-                        .as_ref()
-                        .map_or("audio", |d| d.kind.as_str());
+                    let kind = display_nl::instrument_badge(track);
+                    let shown_name = display_nl::human_label(name);
                     let auto_count = track.automation.len();
                     Frame::new()
                         .fill(FIELD)
@@ -1661,7 +1744,7 @@ impl Studio {
                                     }
                                     self.edit(doc, p);
                                 }
-                                ui.label(strong(name, 13.0).color(BONE));
+                                ui.label(strong(&shown_name, 13.0).color(BONE));
                                 ui.label(small(kind));
                                 if auto_count > 0 {
                                     ui.label(
@@ -1701,7 +1784,7 @@ impl Studio {
                                         self.stop_all_auditions();
                                         self.select(Channel::Track(name.clone()), None);
                                         self.guide.detour = Some((
-                                            format!("Tweak: {name} ({kind})"),
+                                            format!("Bewerk {shown_name} ({kind})"),
                                             "Gerichte zielknoppen & extra effecten voor dit spoor.".into(),
                                             FocusKind::SoulTweaker(TweakTarget::Track(Some(
                                                 name.clone(),
@@ -1829,17 +1912,22 @@ impl Studio {
             ui.label(strong("Vormgever · Maak er een heel stuk van", 15.).color(BONE));
             ui.horizontal_wrapped(|ui| {
                 for shape in VormBoog::ALL {
-                    if ui
-                        .add(
-                            Keycap::selectable(self.guide.vormboog == shape, shape.label_nl())
-                                .led(NEON),
-                        )
-                        .clicked()
-                    {
+                    let key = ui.add(
+                        Keycap::selectable(self.guide.vormboog == shape, shape.label_nl())
+                            .led(NEON),
+                    );
+                    self.note_hover(&key, shape.label_nl(), shape.help_nl(), None);
+                    if key.clicked() {
                         self.guide.vormboog = shape;
+                    }
+                    if !self.info_view {
+                        key.on_hover_text(shape.help_nl());
                     }
                 }
             });
+            if self.guide.vormboog == VormBoog::SamavedaKoor {
+                choir_arc(ui);
+            }
             ui.horizontal_wrapped(|ui| {
                 let shape = self.guide.vormboog;
                 ui.label(small(shape.help_nl()));

@@ -1218,9 +1218,10 @@ impl Studio {
                         Clip::Notes(_) => format!("Frase {}", index + 1),
                     })
                 });
+                let track_label = display_nl::track_words_nl(track.name());
                 let heading = phrase.map_or_else(
-                    || track.name().to_owned(),
-                    |phrase| format!("{} · {phrase}", track.name()),
+                    || track_label.to_string(),
+                    |phrase| format!("{track_label} · {phrase}"),
                 );
                 let name = match track {
                     Channel::Track(name) => Some(name.clone()),
@@ -1475,11 +1476,11 @@ impl Studio {
                                             speech_pauses = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.keycap("Spraakritme → Kala").clicked() {
+                                        if ui.keycap("Spraakritme → slagwerk").clicked() {
                                             speech_kala = Some(name.clone());
                                             ui.close();
                                         }
-                                        if ui.keycap("Spraakmelodie → Bansuri").clicked() {
+                                        if ui.keycap("Spraakmelodie → fluit").clicked() {
                                             speech_bansuri = Some(name.clone());
                                             ui.close();
                                         }
@@ -1519,11 +1520,11 @@ impl Studio {
                                 speech_pauses = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.keycap("Spraakritme → Kala").clicked() {
+                            if ui.keycap("Spraakritme → slagwerk").clicked() {
                                 speech_kala = Some(name.clone());
                                 ui.close();
                             }
-                            if ui.keycap("Spraakmelodie → Bansuri").clicked() {
+                            if ui.keycap("Spraakmelodie → fluit").clicked() {
                                 speech_bansuri = Some(name.clone());
                                 ui.close();
                             }
@@ -1654,7 +1655,7 @@ impl Studio {
                 self.select(Channel::Track(track.clone()), None);
                 self.edit(doc, project);
                 self.notice(format!(
-                    "Spraakmelodie uit {name} op Bansuri-spoor {track} gezet"
+                    "De bamboefluit speelt nu de melodie uit {name} op {}", display_nl::human_label(&track)
                 ));
             }
             if self.sound.composer {

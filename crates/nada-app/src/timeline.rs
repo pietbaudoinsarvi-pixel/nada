@@ -384,7 +384,7 @@ impl Studio {
                                     Some(device("guitar", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Bansuri / Shakuhachi",
+                                    "Bamboefluit",
                                     "bansuri",
                                     Some(device("bansuri", &doc.project.sounds)),
                                 ),
@@ -399,7 +399,7 @@ impl Studio {
                                     Some(device("chimera", &doc.project.sounds)),
                                 ),
                                 (
-                                    "Kala (Levend ritme)",
+                                    "Levend slagwerk",
                                     "kala",
                                     Some(device("kala", &doc.project.sounds)),
                                 ),
@@ -448,7 +448,7 @@ impl Studio {
                             });
                             ui.keycap_menu("Ritme en chaos", |ui| {
                                 if ui
-                                    .keycap("Indian Sacred Tabla & Kala")
+                                    .keycap("Handtrommels en kleipot")
                                     .on_hover_text(
                                         "Lage en hoge trommels, aardewerk en een actieve ritmelaag bewegen samen door het klankveld.",
                                     )
@@ -469,7 +469,7 @@ impl Studio {
                                 if ui
                                     .keycap("Neural Percussion Swarm")
                                     .on_hover_text(
-                                        "6-neuron Echo-State transforming NeuralRitual kit + obsidian mycelium Kala + Mirror antimatter + Field Cross-Warp",
+                                        "Zes onderling verbonden slagen verschuiven van velklank naar donker glas, met een korrelige echo.",
                                     )
                                     .clicked()
                                 {
@@ -542,9 +542,9 @@ impl Studio {
                                     ui.close();
                                 }
                                 if ui
-                                    .keycap("Ghost Kala (Organic Rhythm Bed)")
+                                    .keycap("Zachte houten ritmelaag")
                                     .on_hover_text(
-                                        "Whisper-quiet living wood/mycelium Kala pulse underneath structured drums",
+                                        "Zachte houttikjes reizen onder je vaste drumritme van links naar rechts.",
                                     )
                                     .clicked()
                                 {

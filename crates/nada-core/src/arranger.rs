@@ -8,7 +8,10 @@ use crate::{
     Project,
     master::{MasterReport, MasterStyle, auto_master},
     mix_breath::{MixBreathReport, TrackMixRole, apply_mix_breath, classify_track_role},
-    project::{Clip, Section, TidePoint, Track, parse_tuned_notes},
+    project::{
+        Clip, Device, NoteClip, Section, Setting, TidePoint, Track, TunedNote, parse_tuned_notes,
+    },
+    samaveda::{ChantSchool, PitchOrnament},
 };
 use std::path::Path;
 
@@ -18,20 +21,29 @@ pub enum VormBoog {
     RustigeReis,
     BandOpPodium,
     SpiraalNaarStilte,
+    SamavedaKoor,
 }
 
 impl VormBoog {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::RustigeReis,
         Self::BandOpPodium,
         Self::SpiraalNaarStilte,
+        Self::SamavedaKoor,
     ];
+
+    pub fn section_weights(self) -> impl Iterator<Item = (&'static str, usize)> {
+        blueprints(self)
+            .iter()
+            .map(|section| (section.name, section.units))
+    }
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
             "rustige_reis" | "reis" | "rustig" => Some(Self::RustigeReis),
             "band" | "band_op_podium" | "podium" => Some(Self::BandOpPodium),
             "spiraal" | "spiraal_naar_stilte" | "stilte" => Some(Self::SpiraalNaarStilte),
+            "samaveda" => Some(Self::SamavedaKoor),
             _ => None,
         }
     }
@@ -41,6 +53,7 @@ impl VormBoog {
             Self::RustigeReis => "rustige_reis",
             Self::BandOpPodium => "band",
             Self::SpiraalNaarStilte => "spiraal",
+            Self::SamavedaKoor => "samaveda",
         }
     }
 
@@ -49,6 +62,7 @@ impl VormBoog {
             Self::RustigeReis => "Rustige reis",
             Self::BandOpPodium => "Band op het podium",
             Self::SpiraalNaarStilte => "Spiraal naar stilte",
+            Self::SamavedaKoor => "Samen naar één toon",
         }
     }
 
@@ -59,6 +73,9 @@ impl VormBoog {
             }
             Self::BandOpPodium => {
                 "Start direct met groove en bas, opent naar het hoogtepunt en sluit strak af."
+            }
+            Self::SamavedaKoor => {
+                "Een tweede stem valt in op de laatste lettergreep. Samen zakken ze naar één rusttoon."
             }
             Self::SpiraalNaarStilte => {
                 "Begint vol in het hart en pelt laag voor laag af tot alleen de kern overblijft."
@@ -201,6 +218,58 @@ fn blueprints(shape: VormBoog) -> &'static [SectionBlueprint] {
                 roles: BAND_END,
             },
         ],
+        VormBoog::SamavedaKoor => &[
+            SectionBlueprint {
+                key: "opening",
+                name: "Opening",
+                units: 1,
+                tide_start: 0.12,
+                tide_end: 0.24,
+                snap_start: false,
+                breath_drop_end: false,
+                roles: OPEN_ROLES,
+            },
+            SectionBlueprint {
+                key: "hoofdzang",
+                name: "Hoofdzang",
+                units: 2,
+                tide_start: 0.32,
+                tide_end: 0.48,
+                snap_start: false,
+                breath_drop_end: false,
+                roles: CORE_ROLES,
+            },
+            SectionBlueprint {
+                key: "tegenstem",
+                name: "Tegenstem",
+                units: 1,
+                tide_start: 0.5,
+                tide_end: 0.62,
+                snap_start: false,
+                breath_drop_end: false,
+                roles: OPEN_ROLES,
+            },
+            SectionBlueprint {
+                key: "stuw",
+                name: "Stuw",
+                units: 2,
+                tide_start: 0.64,
+                tide_end: 0.83,
+                snap_start: false,
+                breath_drop_end: false,
+                roles: ALL_ROLES,
+            },
+            SectionBlueprint {
+                key: "landing",
+                name: "Landing",
+                units: 1,
+                tide_start: 0.06,
+                tide_end: 0.06,
+                snap_start: true,
+                breath_drop_end: false,
+                roles: &[Foundation, Harmony, Bass, Lead],
+            },
+        ],
         VormBoog::SpiraalNaarStilte => &[
             SectionBlueprint {
                 key: "vol_open",
@@ -289,26 +358,14 @@ fn trim_note_lines(raw: &str, max_beats: f64) -> String {
     let Ok(notes) = parse_tuned_notes(raw) else {
         return raw.to_string();
     };
-    let mut lines = Vec::new();
-    for note in notes {
-        if note.start_beats >= max_beats - 1e-4 {
-            continue;
-        }
-        let dur = note.length_beats.min(max_beats - note.start_beats);
-        if dur <= 0.02 {
-            continue;
-        }
-        let pitch_tok = if note.cents.abs() >= 0.05 {
-            format!("{}{:+.1}c", note.pitch, note.cents)
-        } else {
-            format!("{}", note.pitch)
-        };
-        lines.push(format!(
-            "{:.4} {} {:.4} {:.3}",
-            note.start_beats, pitch_tok, dur, note.velocity
-        ));
-    }
-    lines.join("\n")
+    notes
+        .into_iter()
+        .filter_map(|mut note| {
+            note.length_beats = note.length_beats.min(max_beats - note.start_beats);
+            (note.length_beats > 0.02).then(|| note.to_line())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn tile_clips_for_window(
@@ -371,6 +428,86 @@ fn tile_clips_for_window(
     out
 }
 
+/// Last actual syllable, including the final partial repeat of a looped clip.
+fn closing_syllable(clips: &[Clip]) -> Option<(f64, TunedNote)> {
+    let mut latest: Option<(f64, TunedNote)> = None;
+    for clip in clips {
+        let Clip::Notes(c) = clip else { continue };
+        for note in parse_tuned_notes(&c.notes).ok()? {
+            if note.start_beats >= c.length_beats {
+                continue;
+            }
+            let mut beat = c.start_beats + note.start_beats;
+            if let Some(period) = c.loop_beats {
+                let repeats = ((c.length_beats - note.start_beats) / period).ceil() - 1.0;
+                beat += repeats * period;
+            }
+            if latest.is_none_or(|(last, _)| beat >= last) {
+                latest = Some((beat, note));
+            }
+        }
+    }
+    latest
+}
+
+fn landing_clip(
+    start: f64,
+    length: f64,
+    tonic_class: i32,
+    school: ChantSchool,
+    from: Option<TunedNote>,
+) -> Clip {
+    // Stay in this singer's register; every voice reaches an exact octave of the same tonic.
+    let mut voice = from.unwrap_or(TunedNote {
+        pitch: (60 + tonic_class + 5) as u8,
+        cents: 0.0,
+        start_beats: 0.0,
+        length_beats: 1.0,
+        velocity: 0.65,
+        ornament: PitchOrnament::None,
+    });
+    let height = f32::from(voice.pitch) + voice.cents / 100.;
+    let octave = (height.floor() as i32 - tonic_class)
+        .div_euclid(12)
+        .clamp(0, (127 - tonic_class) / 12);
+    let mut tonic = (tonic_class + octave * 12) as u8;
+    let mut drop = (height - f32::from(tonic)) * 100.;
+    if drop < 1.0 {
+        if tonic > 124 {
+            tonic -= 12;
+        }
+        voice.pitch = tonic + 2;
+        voice.cents = 0.0;
+        drop = 200.;
+    }
+    let turn = length.min(3.) * 0.8;
+    voice.start_beats = 0.;
+    voice.length_beats = turn;
+    voice.velocity = (voice.velocity * 0.84).clamp(0.1, 0.8);
+    voice.ornament = if drop <= 200. {
+        PitchOrnament::Vinata { drop_cents: -drop }
+    } else {
+        PitchOrnament::Karsana {
+            steps: [school.yama_offsets()[3].min(drop * 0.9) - drop, -drop, 0.],
+            count: 2,
+        }
+    };
+    let rest = TunedNote {
+        start_beats: turn,
+        pitch: tonic,
+        cents: 0.0,
+        length_beats: length - turn,
+        velocity: voice.velocity * 0.86,
+        ornament: PitchOrnament::None,
+    };
+    Clip::Notes(NoteClip {
+        start_beats: start,
+        length_beats: length,
+        notes: format!("{}\n{}", voice.to_line(), rest.to_line()),
+        loop_beats: None,
+    })
+}
+
 /// Arrange a short sketch into an editable multi-section piece following `shape`.
 pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormReport, String> {
     if project.tracks.is_empty() {
@@ -395,6 +532,26 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
         })
         .collect();
 
+    let choir = shape == VormBoog::SamavedaKoor;
+    // A one-part sketch can answer itself. Prefer a different pitched voice whenever available.
+    let mut voices = [
+        TrackMixRole::Lead,
+        TrackMixRole::Harmony,
+        TrackMixRole::Foundation,
+        TrackMixRole::Bass,
+    ]
+    .into_iter()
+    .flat_map(|role| {
+        originals
+            .iter()
+            .filter(move |(_, r, clips, _)| *r == role && !clips.is_empty())
+    })
+    .filter(|(name, _, _, _)| !candidate.tracks[name].mute)
+    .map(|(name, _, _, _)| name.as_str());
+    let caller = voices.next();
+    let answer = voices.next().or(caller);
+    let tonic_class = i32::from(crate::nada_yoga::parse_tonic_pc(&candidate.key));
+    let school = ChantSchool::from_project(&candidate);
     let mut sections = std::collections::BTreeMap::new();
     let mut tide = Vec::with_capacity(plan.len() * 2);
     let mut new_clips: std::collections::BTreeMap<String, Vec<Clip>> = originals
@@ -429,20 +586,69 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
         });
 
         // Guarantee at least one track plays in every section (important for 1-2 track sketches!).
-        let any_role_match = originals
-            .iter()
-            .any(|(_, role, clips, _)| !clips.is_empty() && sec.roles.contains(role));
+        let any_role_match = originals.iter().any(|(name, role, clips, _)| {
+            !clips.is_empty()
+                && sec.roles.contains(role)
+                && (!choir || !candidate.tracks[name].mute)
+        });
+
+        if choir
+            && sec.key == "tegenstem"
+            && let (Some(caller), Some(answer)) = (caller, answer)
+        {
+            // The answer attacks on the caller's final syllable, even inside a repeated pattern.
+            let (beat, mut pickup) = closing_syllable(&new_clips[caller]).unwrap_or((
+                cursor - 1.0,
+                TunedNote {
+                    pitch: (60 + tonic_class) as u8,
+                    cents: 0.,
+                    length_beats: 1.,
+                    start_beats: 0.,
+                    velocity: 0.65,
+                    ornament: PitchOrnament::None,
+                },
+            ));
+            let beat = beat.max(sections["hoofdzang"].start_beats);
+            let length = (cursor - beat).min(pickup.length_beats);
+            if length > 0.001 {
+                pickup.start_beats = 0.;
+                pickup.length_beats = length;
+                pickup.pitch = pickup.pitch.saturating_sub(3);
+                pickup.velocity *= 0.78;
+                pickup.ornament = PitchOrnament::None;
+                new_clips
+                    .get_mut(answer)
+                    .expect("known voice")
+                    .push(Clip::Notes(NoteClip {
+                        start_beats: beat,
+                        length_beats: length,
+                        loop_beats: None,
+                        notes: pickup.to_line(),
+                    }));
+            }
+        }
 
         for (name, role, src_clips, pat_len) in &originals {
             if src_clips.is_empty() {
                 continue;
             }
-            let active = if any_role_match {
+            let active = if choir && sec.key == "hoofdzang" && caller.is_some() {
+                Some(name.as_str()) == caller
+                    || (*role == TrackMixRole::Foundation && Some(name.as_str()) != answer)
+            } else if choir && sec.key == "tegenstem" && answer.is_some() {
+                Some(name.as_str()) == answer || *role == TrackMixRole::Foundation
+            } else if any_role_match {
                 sec.roles.contains(role)
             } else {
                 true
             };
             if !active {
+                continue;
+            }
+            if choir && sec.key == "landing" && *role != TrackMixRole::Rhythm {
+                let from = closing_syllable(&new_clips[name]).map(|(_, note)| note);
+                let landing = landing_clip(cursor, sec_len, tonic_class, school, from);
+                new_clips.get_mut(name).expect("known voice").push(landing);
                 continue;
             }
             // Carve an authentic 2-beat breath pause on Rhythm & Bass right before the climax!
@@ -467,6 +673,43 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
         if let Some(track) = candidate.tracks.get_mut(&name)
             && !clips.is_empty()
         {
+            // A recorded voice keeps its audio in the relay and sings the pitched landing through a breath voice.
+            if track.instrument.is_none() && clips.iter().any(|clip| matches!(clip, Clip::Notes(_)))
+            {
+                track.instrument = Some(Device {
+                    kind: "chimera".into(),
+                    corners: [
+                        "breath_voice",
+                        "throat_choir",
+                        "ferrofluid_choir",
+                        "bansuri_flute",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
+                    ..Default::default()
+                });
+            }
+            if choir
+                && track
+                    .instrument
+                    .as_ref()
+                    .is_some_and(|d| d.kind == "guitar")
+            {
+                // A chord voicing would turn the shared tonic into a different chord on every attack.
+                let landing = sections["landing"].start_beats;
+                let frame = |beat: f64| {
+                    (beat * 60. * f64::from(crate::SAMPLE_RATE) / candidate.tempo_bpm).round()
+                        as u64
+                };
+                let range = frame(landing)..frame(cursor);
+                let voicing = track
+                    .automation
+                    .entry("instrument.voicing".into())
+                    .or_default();
+                voicing.retain(|(beat, _)| !range.contains(&frame(*beat)));
+                let index = voicing.partition_point(|(beat, _)| *beat < landing);
+                voicing.insert(index, (landing, Setting::Choice("single".into())));
+            }
             track.clips = clips;
         }
     }
@@ -528,7 +771,6 @@ mod tests {
     use super::*;
     use crate::Engine;
     use crate::measure::Measurements;
-    use crate::project::{Device, NoteClip};
 
     fn four_part_sketch() -> Project {
         let mut p = Project {
@@ -609,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn all_three_vorm_shapes_expand_validly_with_breath_threshold_and_zero_em_dashes() {
+    fn all_vorm_shapes_expand_validly_with_breath_threshold_and_zero_em_dashes() {
         for shape in VormBoog::ALL {
             assert!(!shape.label_nl().contains('\u{2014}'));
             assert!(!shape.help_nl().contains('\u{2014}'));
@@ -634,6 +876,129 @@ mod tests {
             let m = Measurements::analyze_range(&mut engine, 0, crate::SAMPLE_RATE as u64 * 4);
             assert!(m.peak_dbfs.is_finite() && m.peak_dbfs > -50.0);
         }
+    }
+
+    #[test]
+    fn choir_enters_on_final_looped_syllable_and_lands_every_voice_on_exact_tonic() {
+        let mut p = four_part_sketch();
+        p.key = "F♯ minor".into();
+        let Clip::Notes(flute) = &mut p.tracks.get_mut("bamboefluit").unwrap().clips[0] else {
+            panic!()
+        };
+        flute.loop_beats = Some(4.);
+        flute.notes = "0 D4 1.8 0.8\n2.25 A4+12c 1.25 0.72 ~kampa:22".into();
+        let harmony = Track {
+            instrument: Some(Device {
+                kind: "chimera".into(),
+                ..Default::default()
+            }),
+            clips: vec![Clip::Notes(NoteClip {
+                start_beats: 0.,
+                length_beats: 8.,
+                notes: "0 G3+33c 7.5 0.7".into(),
+                loop_beats: None,
+            })],
+            ..Default::default()
+        };
+        p.order.push("koor".into());
+        p.tracks.insert("koor".into(), harmony);
+
+        let mut guitar = p.tracks["koor"].clone();
+        guitar.instrument = Some(Device {
+            kind: "guitar".into(),
+            params: [("voicing".into(), Setting::Choice("facgce_maj9".into()))].into(),
+            ..Default::default()
+        });
+        guitar.automation.insert(
+            "instrument.voicing".into(),
+            vec![(8.0, Setting::Choice("emo_m11".into()))],
+        );
+        p.order.push("gitaar".into());
+        p.tracks.insert("gitaar".into(), guitar);
+
+        let r = arrange_project(&mut p, VormBoog::SamavedaKoor).unwrap();
+        assert_eq!(
+            r.section_names,
+            ["Opening", "Hoofdzang", "Tegenstem", "Stuw", "Landing"]
+        );
+        let answer = p.sections["tegenstem"].start_beats;
+        let pickup_at = answer - 1.75;
+        assert!(
+            p.tracks["koor"]
+                .clips
+                .iter()
+                .any(|clip| matches!(clip, Clip::Notes(n)
+            if (n.start_beats-pickup_at).abs() < 1e-8 && n.length_beats > 0.2))
+        );
+        let landing = p.sections["landing"].start_beats;
+        assert!(
+            p.tide
+                .iter()
+                .any(|point| point.snap && point.beat == landing && point.value == 0.06)
+        );
+        assert_eq!(
+            p.tracks["gitaar"].automation["instrument.voicing"],
+            vec![
+                (8., Setting::Choice("emo_m11".into())),
+                (landing, Setting::Choice("single".into()))
+            ]
+        );
+        for name in ["koor", "bamboefluit", "grondtoon", "warme_bas", "gitaar"] {
+            let Clip::Notes(c) = p.tracks[name].clips.last().unwrap() else {
+                panic!()
+            };
+            assert_eq!(c.start_beats, landing);
+            let ns = parse_tuned_notes(&c.notes).unwrap();
+            let [from, to] = ns.as_slice() else { panic!() };
+            assert_eq!(
+                (to.pitch % 12, to.cents, to.ornament),
+                (6, 0., PitchOrnament::None)
+            );
+            assert_eq!(from.length_beats, to.start_beats);
+            let end_bend = from.ornament.eval_cents(1.0, 1.0, Default::default()).0;
+            assert!(
+                (f32::from(from.pitch) * 100. + from.cents + end_bend - f32::from(to.pitch) * 100.)
+                    .abs()
+                    < 0.01
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_voice_keeps_its_takes_and_gets_a_pitched_landing() {
+        let mut p = Project::default();
+        p.sounds.insert(
+            "neurie".into(),
+            crate::project::Sound {
+                file: "sounds/neurie.wav".into(),
+                ..Default::default()
+            },
+        );
+        p.order.push("stem".into());
+        p.tracks.insert(
+            "stem".into(),
+            Track {
+                clips: vec![Clip::Audio(crate::project::AudioClip {
+                    sound: "neurie".into(),
+                    length_beats: 4.,
+                    ..Default::default()
+                })],
+                ..Default::default()
+            },
+        );
+        arrange_project(&mut p, VormBoog::SamavedaKoor).unwrap();
+        let voice = &p.tracks["stem"];
+        assert!(
+            voice
+                .clips
+                .iter()
+                .any(|clip| matches!(clip, Clip::Audio(a) if a.sound == "neurie"))
+        );
+        assert_eq!(voice.instrument.as_ref().unwrap().kind, "chimera");
+        assert!(
+            matches!(voice.clips.last(), Some(Clip::Notes(c)) if c.start_beats == p.sections["landing"].start_beats)
+        );
+        p.validate().unwrap();
     }
 
     #[test]

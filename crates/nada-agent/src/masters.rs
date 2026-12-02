@@ -75,13 +75,13 @@ pub const MASTERS: [MasterProfile; 28] = [
         "zakir_hussain",
         "Zakir Hussain",
         "Azië",
-        "Spraakritme, tabla en een driedubbele landing."
+        "Handtrommels volgen een spreekritme en landen na drie herhalingen."
     ),
     master!(
         "ar_rahman",
         "A.R. Rahman",
         "Azië",
-        "Ragaglides boven drone en ademende strijkers."
+        "Glijdende tonen boven een lage grondtoon en ademende strijkers."
     ),
     master!(
         "ryuichi_sakamoto",

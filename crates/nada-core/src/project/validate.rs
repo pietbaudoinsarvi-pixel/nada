@@ -407,6 +407,12 @@ impl Project {
             errors.push(error);
         }
         use crate::nada_yoga::{RAGA_SLUGS, TANPURA_STRINGS, TUNING_SLUGS};
+        optional_choice(
+            "chant_school",
+            self.chant_school.as_deref(),
+            &crate::samaveda::ChantSchool::ALL.map(|s| s.slug()),
+            errors,
+        );
         optional_choice("tuning", self.tuning.as_deref(), &TUNING_SLUGS, errors);
         optional_choice("raga", self.raga.as_deref(), &RAGA_SLUGS, errors);
         optional_range("ascent", self.ascent, 0.0, 1.0, errors);

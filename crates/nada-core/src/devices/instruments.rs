@@ -6,12 +6,14 @@ use super::kit::{KitEngine, KitParams, KitStyle};
 use super::tanpura::{AdharaShadjaEngine, TanpuraParams, TanpuraTuning};
 use super::{RATE, SamplerWave, Sinc, Svf, amp, drums, knobs, pad, sampler, synth, texture};
 use crate::dsp::{EDGE, Ramp, TRANSITION, Update, fade, mix};
+use crate::samaveda::OrnamentGate;
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 type Frame = [f32; 2];
 
 #[derive(Clone, Default)]
 struct Voice {
+    contour: OrnamentGate,
     active: bool,
     sustained: bool,
     age: u64,
@@ -318,6 +320,30 @@ impl Instrument {
         roots: &[u8],
         event: Option<(usize, u64)>,
     ) {
+        self.note_on_ornament(
+            pitch,
+            cents,
+            velocity,
+            duration,
+            p,
+            roots,
+            event,
+            Default::default(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn note_on_ornament(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f64,
+        duration: u64,
+        p: &[f64],
+        roots: &[u8],
+        event: Option<(usize, u64)>,
+        contour: OrnamentGate,
+    ) {
         if event.is_some() && self.voices.iter().any(|v| v.active && v.event == event) {
             return;
         }
@@ -349,8 +375,11 @@ impl Instrument {
                     i
                 });
             match &mut self.kind {
+                Kind::Bansuri(e) => e.note_on_ornament(pitch, cents, velocity as f32, contour),
+                Kind::Chimera(e) => e.note_on_ornament(pitch, cents, velocity as f32, contour),
+                Kind::Tanpura(e) => e.note_on_ornament(pitch, cents, velocity as f32, contour),
                 Kind::Guitar(e) => {
-                    e.note_on_with_params(pitch, cents, velocity as f32, &guitar_params(p));
+                    e.note_on_ornament(pitch, cents, velocity as f32, &guitar_params(p), contour);
                 }
                 Kind::Kit(e) => {
                     e.note_on_with_tuning(pitch, cents, velocity as f32, kit_params(p).style);
@@ -437,6 +466,7 @@ impl Instrument {
             cut_left,
             active: true,
             sustained: false,
+            contour,
             pitch,
             cents,
             velocity,
@@ -649,6 +679,12 @@ impl Instrument {
             }
             let mut frame = [0.; 2];
             if slot.active {
+                let (bend, amplitude, _) = slot.contour.eval(slot.age);
+                let bend_ratio = if bend == 0. {
+                    bend_ratio
+                } else {
+                    bend_ratio * 2f64.powf(f64::from(bend) / 1200.)
+                };
                 let signal = match &mut self.kind {
                     Kind::Sampler(wave, sinc) => sampler_frame(
                         slot,
@@ -694,7 +730,7 @@ impl Instrument {
                     } else {
                         slot.velocity
                     };
-                    let gain = fade(slot.age as f64, EDGE as f64) * velocity as f32;
+                    let gain = fade(slot.age as f64, EDGE as f64) * velocity as f32 * amplitude;
                     frame = signal.map(|x| x * gain);
                     slot.age += 1;
                 }

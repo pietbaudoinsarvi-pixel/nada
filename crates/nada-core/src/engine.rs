@@ -1,6 +1,7 @@
 //! The transport owns mutable DSP state. All names, files, events and parameter
 //! addresses are resolved before it reaches the output callback.
 use crate::nada_yoga::{MelodicDir, ShrutiResolver};
+use crate::samaveda::{ChantSchool, OrnamentGate, PitchOrnament};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -1131,6 +1132,8 @@ pub(crate) fn audio_cut(
 
 #[derive(PartialEq)]
 struct NoteOn {
+    ornament: PitchOrnament,
+    school: ChantSchool,
     beat: f64,
     pitch: u8,
     cents: f32,
@@ -1206,7 +1209,11 @@ impl NoteOn {
         }
         latest
     }
-    fn key(&self) -> (u64, u8, u32, u64, u64, Option<u64>) {
+    fn gate(&self, at: u64, now: u64, end: u64) -> OrnamentGate {
+        OrnamentGate::new(self.ornament, self.school, at, now, end)
+    }
+
+    fn key(&self) -> impl Ord + use<> {
         let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
         let cbits = if self.cents == 0. {
             0
@@ -1220,6 +1227,9 @@ impl NoteOn {
             bits(self.velocity),
             bits(self.length),
             self.repeat.map(bits),
+            self.school,
+            self.ornament.key(),
+            (!self.ornament.is_none()).then(|| bits(self.clip_end)),
         )
     }
 }
@@ -1257,6 +1267,7 @@ impl Source {
         routing: &Routing,
         assets: &Assets,
     ) -> Result<Self, String> {
+        let school = ChantSchool::from_project(routing.project);
         let alive = routing.project.alive;
         let tempo = routing.tempo;
         let mut audio = Vec::new();
@@ -1290,6 +1301,12 @@ impl Source {
                         }
                         events.push(Reverse((frame_at(beat, tempo), notes.len(), 0)));
                         notes.push(NoteOn {
+                            ornament: n.ornament,
+                            school: if n.ornament.is_none() {
+                                ChantSchool::default()
+                            } else {
+                                school
+                            },
                             beat,
                             pitch: n.pitch,
                             cents: n.cents,
@@ -1366,7 +1383,7 @@ impl Source {
                             let dir = MelodicDir::between(previous, n.pitch);
                             cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
                         }
-                        inst.dsp.note_on(
+                        inst.dsp.note_on_ornament(
                             n.pitch,
                             cents,
                             velocity,
@@ -1374,6 +1391,7 @@ impl Source {
                             &inst.values,
                             roots,
                             Some((i, lap)),
+                            n.gate(at, frame, end),
                         );
                     }
                     if n.repeat.is_none() {
@@ -1530,7 +1548,7 @@ impl Source {
                     if shruti.is_active() && self.shruti_follow > 0.0 {
                         cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
                     }
-                    instrument.dsp.note_on(
+                    instrument.dsp.note_on_ornament(
                         n.pitch,
                         cents,
                         velocity,
@@ -1538,6 +1556,7 @@ impl Source {
                         params,
                         roots,
                         Some((index, lap)),
+                        n.gate(at, pos, end),
                     );
                 }
                 if let Some(period) = n.repeat {

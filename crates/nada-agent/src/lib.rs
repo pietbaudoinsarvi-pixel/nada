@@ -178,6 +178,8 @@ pub struct StudioAction {
     /// Analyze the piece and propose a psychoacoustic mix balance.
     #[serde(default)]
     pub mix_breath: Option<bool>,
+    pub samavikara: Option<nada_core::samaveda::SamavikaraOp>,
+    pub chant_school: Option<nada_core::samaveda::ChantSchool>,
     /// Place the band in one shared room: `"hout"`, `"zaal"`, or `"mist"`.
     #[serde(default)]
     pub room_band: Option<String>,
@@ -280,6 +282,56 @@ impl std::str::FromStr for Boldness {
 }
 
 impl StudioAction {
+    /// Apply both voice choices as a single draft. An explicit track overrides the host selection.
+    pub fn apply_chant(
+        &self,
+        project: &mut Project,
+        selection: Option<(&str, Option<usize>)>,
+    ) -> Result<Option<String>> {
+        use nada_core::mix_breath::{TrackMixRole, classify_track_role};
+        use nada_core::{project::Clip, samaveda::apply_samavikara_project};
+        if self.chant_school.is_none() && self.samavikara.is_none() {
+            return Ok(None);
+        }
+        let mut draft = project.clone();
+        let mut summary = Vec::new();
+        if let Some(school) = self.chant_school {
+            draft.chant_school = Some(school.slug().into());
+            summary.push(format!("Stemkleur · {}", school.label_nl()));
+        }
+        if let Some(op) = self.samavikara {
+            let selected = match self.select_track.as_deref() {
+                Some(name) => Some((
+                    name,
+                    selection
+                        .filter(|(active, _)| *active == name)
+                        .and_then(|(_, clip)| clip),
+                )),
+                None => selection,
+            };
+            let (name, clip) = selected
+                .or_else(|| {
+                    draft.order.iter().find_map(|name| {
+                        let t = &draft.tracks[name];
+                        (!matches!(
+                            classify_track_role(name, t),
+                            TrackMixRole::Foundation | TrackMixRole::Rhythm
+                        ) && t
+                            .clips
+                            .iter()
+                            .any(|c| matches!(c, Clip::Notes(n) if !n.notes.trim().is_empty())))
+                        .then_some((name.as_str(), None))
+                    })
+                })
+                .ok_or("Kies een spoor met een melodie.")?;
+            let name = name.to_owned();
+            summary.push(apply_samavikara_project(&mut draft, &name, clip, op)?);
+        }
+        draft.validate()?;
+        *project = draft;
+        Ok(Some(summary.join(" · ")))
+    }
+
     pub fn changes_klankreis(&self) -> bool {
         self.set_tuning.is_some()
             || self.set_ascent.is_some()

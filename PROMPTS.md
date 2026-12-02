@@ -1745,3 +1745,114 @@ All 4 Round 2 audits reported **ZERO P0 bugs**. Your job as **Sol 6.2** is to cl
 2. Run `cargo clippy --workspace --all-targets -- -D warnings`
 3. Run `cargo test -p nada-core -p nada-app -p nada-cli`
 4. Verify zero em-dashes, zero forbidden name, `git diff --quiet -- songs`!
+
+## 2026-12-02
+
+# Astra 6.2 One-Shot #1 · Neon's Deep Samaveda (*Sāmagāna*) Architecture
+
+You are **Astra 6.2** one-shotting **Neon's complete Samaveda (*Sāmagāna*) architecture** in `/home/piet/nada` (branch `main`).
+Read Neon's full architecture document first: `/home/piet/.gemini/antigravity-cli/brain/27bf6c00-5430-43b5-a1f2-c70c2c6155d6/samaveda_architectuur.md`.
+
+## Non-Negotiable Engineering & Design Rules
+1. **Two-Halves Law**: All musicology & DSP math lives cleanly typed and deterministic in `crates/nada-core/src/samaveda.rs`, `project.rs`, `engine.rs`, `devices/bansuri.rs`, `devices/chimera.rs`, `devices/instruments.rs`, `room_band.rs`, `arranger.rs`, `human_feel.rs`, `nada-agent`, `nada-cli`. The frontend (`crates/nada-app`) is **100% zero-jargon everyday Dutch** on brushed titanium + `#A855F7` (`NEON`) + `GOLD` (`#EEC26E`).
+2. **ZERO Sanskrit words** on any default visible button, control, or tooltip in `nada-app`!
+3. **ZERO em-dashes (`—`, `U+2014`)** anywhere in Dutch UI copy, tooltips, status strings, Agent Nada, or `samaveda.rs` Dutch summaries.
+4. **ZERO heap allocations on the audio thread** (`PitchOrnament`, `ChantSchool` are `Copy`; no `Vec` allocated inside `sample()`).
+5. **100% backwards compatible with `songs/01..11`** (`git diff --quiet -- songs` MUST pass; any new `Project` field is `Option<...>` omitted when `None`, and existing 4-token note lines parse identically).
+6. **NEVER mention any painter's personal name** (`(! rg -il "lars" crates)`).
+
+---
+
+## Part 1 · Core Engine (`crates/nada-core/src/samaveda.rs` + Integration)
+
+### 1.1 `ChantSchool` (3 Authentic Regional Traditions — NO "Single Scale" Cliché!)
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChantSchool {
+    KauthumaNoord,  // "Stille kern": tight 3-4 tone minor-third core, plateau alpha=0.52, kampa 6.2 Hz / 16c
+    #[default]
+    KauthumaZuid,   // "Zachte boog": descending tetrachord/pentachord + Krusta high call, alpha=0.46, kampa 6.8 Hz / 22c
+    Jaiminiya,      // "Diepe keeltrilling": archaic Kerala Nambudiri non-diatonic narrow steps, steep drop alpha=0.24 sag=14c, fierce bronze-bell kampa 9.6 Hz / 32c, double prenkha
+}
+```
+- Provide `from_slug`, `slug`, `label_nl`, `help_nl`, and descending *yama* cent offsets relative to `Caturtha = Sa` (`0c`) respecting 3-5 tone *Tāna* density (`Sāmika`, `Svarāntara`, `Auḍava`) — NOT a modern upward 7-note raga!
+- Add optional `pub chant_school: Option<String>` on `Project` (`project.rs`, omitted when `None`, validated against `"kauthuma_noord" | "kauthuma_zuid" | "jaiminiya"`).
+
+### 1.2 `PitchOrnament` (4 Zero-Alloc Continuous Intra-Note Ornaments)
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum PitchOrnament {
+    #[default]
+    None,
+    /// Terraced downward pull across 1..=3 cumulative cent drops (fixed array, Copy, zero-alloc!).
+    Karsana { steps: [f32; 3], count: u8 },
+    /// Urgent 6.2..10.2 Hz tension tremor (distinct from slow 0.5..1.25 Hz andolan).
+    Kampa { depth_cents: f32 },
+    /// C1 pendulum swing touching one step above and returning cleanly.
+    Prenkha { peak_cents: f32 },
+    /// Gentle downward cadential bow at phrase tail, coupled with breath/formant softening.
+    Vinata { drop_cents: f32 },
+}
+```
+- Implement `PitchOrnament::eval_cents(self, age_s: f32, dur_s: f32, school: ChantSchool) -> (f32, f32, f32)` returning `(cents_offset, amp_mod, timbre_bow)` using exact $C^2$ quintic smoothstep `S5(x) = x^3*(10 - 15x + 6x^2)` and gate window `W(u)` so there are ZERO clicks at onset or release!
+- Extend `project.rs` note parser (`read_notes` / `parse_ornamented_notes`) to optionally accept a 5th token `~karsana:-182,-386`, `~kampa:24`, `~prenkha:+204`, `~vinata:-70` while keeping existing 4-token parsing 100% unchanged!
+- Wire `PitchOrnament` + `ChantSchool` zero-alloc through `engine.rs` (`Source`, `NoteOn::key()` so `engine/edit.rs` diffs ornament changes!) into `Instrument::note_on_ornament(...)` (`instruments.rs`) -> **`BansuriEngine` (`bansuri.rs`)** and **`ChimeraEngine` (`chimera.rs`)** (suppressing chiff on Karsana continuation, coupling Kampa amp-mod and Vinata filter/formant bow!).
+
+### 1.3 The 6 *Sāmavikāras* (`SamavikaraOp`)
+Implement `apply_samavikara_clip(clip: &mut NoteClip, key: &str, tempo_bpm: f64, school: ChantSchool, op: SamavikaraOp) -> Result<String, String>` AND project-level `apply_samavikara_project(project: &mut Project, track_name: &str, clip_idx: Option<usize>, op: SamavikaraOp) -> Result<String, String>` (atomic validate-before-publish!):
+1. **`Vikara`** (*Klinker verschuiven*): shifts interior passing pitches 1 step along descending *yama* gravity with syntonic comma (`±21.51c`) + gentle `formant_shift` automation on `Chimera` tracks.
+2. **`Vislesana`** (*Splits lange toon*): splits held notes (`>= 1.35 * median_len`) into 2 or 3 crisp sub-syllables (`0.46 : 0.29 : 0.25` or `0.55 : 0.45`) with clean micro-articulation air gaps (`0.045s`), never overlapping!
+3. **`Vikarsana`** (*Rek omlaag uit*): stretches the anchor *Dīrgha/Pluta* peak note cleanly inside clip bounds and attaches a terraced descending `PitchOrnament::Karsana` across 2-3 descending *yamas* on one breath!
+4. **`Abhyasa`** (*Dubbele cel*): duplicates a 2-to-4 note motif cell right before the phrase turn with subtle `0.94x` hypnotic pull and `0.86x` softer repeat velocity, strictly respecting clip bounds!
+5. **`Virama`** (*Snijd met stilte*): deliberately cuts **mid-phrase** (~45-55% inside an active note run, distinct from inter-phrase Osho pauses!) inserting a pure silent breath void (`0.75..1.8` beats, expanding clip length cleanly or bounded when needed) plus a sharp `TidePoint { snap: true }` stillness drop on project-level application!
+6. **`Stobha`** (*Zingende adem-brug*): detects *Virāma*/phrase breath voids (`>= 0.75` beats) and builds/updates a soft companion `Chimera` choir track (`stem_brug`: `throat_choir`, `breath_voice`, `ferrofluid_choir`, `bansuri_flute`, `faces = 10`) singing pure `Sa`/`Ma` vowel-formant bridges (`formant_shift` sweep + `PitchOrnament::Vinata`) cleanly validated!
+
+### 1.4 *Ūha* Elastic *Yoni* Melodic Compiler (`extract_yoni` & `uha_adapt`)
+- Extract structural anchors (`PrastavaEntry`, `StructuralApex`, `InteriorStep`, `NidhanaCadence`) from a source melody (`extract_yoni`).
+- `uha_adapt(yoni, target_rhythm, key, school)`:
+  - Pins first & last notes so opening and closing cadence NEVER get chopped off!
+  - `M > N` (*Viśleṣaṇa* expansion): aligns apexes to longest target events and fills gaps stepwise along descending gravity (no raw modulo cycling!).
+  - `M < N` (*Vikarṣaṇa* folding): folds omitted descending notes into `PitchOrnament::Karsana` on the preceding kept note so NO pitch disappears!
+- Wire `uha_adapt` into **`Kweek`** (`kweek.rs::cross_seed` — add `Volg dit ritme` elastic melody×rhythm crossing!) and `rigs.rs` (`crafted_clip` when hummed melody & rhythm counts differ!).
+
+### 1.5 *Mātrālakṣaṇam* Breath-*Parvan* `1:2:3` + *Visvara* Time Dilation
+- Implement `apply_parvan_timing(clip: &mut NoteClip, tempo_bpm: f64, school: ChantSchool) -> Result<String, String>` AND add `FeelPreset::AdemZang` (`"adem_zang"`, *"Vrije adem-maat"*) in `human_feel.rs`!
+- **Skips `rem_euclid(4.0)` completely**; groups notes into continuous exhalation *parvans* (`5.5..8.5s`), assigns `1 : 2 : 3` (*Hrasva : Dīrgha : Pluta*) proportions, applies authentic ***Visvara / Atikrama* melodic time dilation** (notes entered by a leap `>= 4` semitones or carrying `Karsana` expand to `Pluta = 3` weight!), inserts clean *Virāma* breath space between *parvans*, and shapes a natural exhalation velocity arc!
+
+### 1.6 *Grāmageya* / *Āraṇyageya* Spaces & *Nidhana* Unanimous Convergence
+- In `room_band.rs`: add **`RoomFeel::Gramageya`** (*Dichtbij in huis*: intimate dry room, `decay 0.58s`, `mod_depth 0.0`, tight `kamerband_adem`) and **`RoomFeel::Aranyageya`** (*Open bosruimte*: expansive open forest space, `decay 5.2s`, `pre_delay 52ms`, gentle `memory` veil, zero synthetic shimmer, deep `kamerband_adem` blooming in *Virāma* silences).
+- In `arranger.rs`: add **`VormBoog::SamavedaKoor`** (`"samaveda"`, *"Samen naar één toon"*): 5-part *Bhakti* relay (`Opening` -> `Hoofdzang` -> `Tegenstem` with overlapping *Pratiharaṇa* entry on final syllable -> `Stuw` -> **`Landing` (*Nidhana*)** where ALL melodic/harmonic tracks glide via `Karsana`/`Vinata` onto exact unison/octave `Sa` (`0c`) while `tide` snaps down to `0.06`!).
+
+---
+
+## Part 2 · 100% Zero-Jargon Dutch Hardware UI (`crates/nada-app`)
+Obey brushed titanium (`theme.rs`), `#A855F7` (`NEON`), `GOLD` (`#EEC26E`), ZERO Sanskrit, ZERO em-dashes:
+1. **Studio `Noten` (`piano.rs`)**:
+   - In `Vorm lijn ▾` menu: add compact second group **Stemvormen** with all 6 *Sāmavikāras* (`Klinker verschuiven`, `Splits lange toon`, `Rek omlaag uit`, `Dubbele cel`, `Snijd met stilte`, `Zingende adem-brug`) + `Vrije adem-maat` (`1:2:3`), all 1-click undoable (`Ctrl+Z`) and registered with `note_hover`!
+   - Add a sleek compact **Adem & Versiering** brushed-titanium strip in `Noten`:
+     - 3 school keycaps (`GOLD` LED): `Stille kern` · `Zachte boog` · `Diepe keeltrilling`
+     - 4 ornament keycaps (`#A855F7` halo, apply to selected note(s) or toggle for clip): `Dalende sleep` · `Felle trilling` · `Slinger omhoog` · `Buig zacht weg`
+     - Live `36 px` `#A855F7` **toonboog-scope** on `OBSIDIAN` recess painting the exact `eval_cents(u, school)` curve over a `GOLD` `0c` line!
+2. **Kweek (`kweek.rs`)**: Add `Volg dit ritme` (`GOLD` toggle) using *Ūha* elastic adaptation when crossing melody × rhythm.
+3. **Guide (`guide.rs`, `guide/bandstand.rs`) & Studio `Mixer`**:
+   - `Kamerband` exposes `Dichtbij in huis` and `Open bosruimte` alongside the existing 3 rooms.
+   - `Vormgever` exposes `Samen naar één toon` alongside the existing 3 shapes.
+   - `Groove` (`FeelPreset::ALL`) automatically includes `Vrije adem-maat`.
+
+---
+
+## Part 3 · Agent Nada & CLI Parity (`nada-agent`, `nada-cli`)
+- `nada-agent`: add typed `StudioAction` fields / support for `samavikara` (`vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan`), `chant_school` (`kauthuma_noord|kauthuma_zuid|jaiminiya`), new `RoomFeel` (`gramageya|aranyageya`) & `VormBoog` (`samaveda`) slugs, and update `diff.rs` & `assistant.md` cleanly.
+- `nada-cli`: add `nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school ...] [--track ...]` with integration test!
+
+---
+
+## Verification & Fresh `1280×760` Screenshots
+1. Unit tests in `samaveda.rs` proving: all 3 schools distinct curves, all 4 ornaments finite/click-free/$C^1$ continuous, all 6 *Sāmavikāras* valid & audio-rendering cleanly on `Bansuri` + `Chimera`, *Ūha* folding preserves omitted descending notes as `Karsana`, `AdemZang` skips 4/4 and dilates leaps (`Visvara`), `SamavedaKoor` converges all pitched tracks onto `Sa` (`0c`) at `Nidhana`, and `songs/` 0 diff!
+2. Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p nada-core -p nada-app -p nada-cli` (Neon runs `nada-agent` directly!).
+3. Capture fresh `1280×760` EGL headless screenshots in `/tmp/nada-samaveda-visual/` showing:
+   - `01-studio-noten-samaveda.png` (Noten with `Adem & Versiering` strip + `#A855F7` live pitch-ornament scope + `Vorm lijn` Stemvormen menu)
+   - `02-guide-opbouw-samaveda.png` (Guide Opbouw showing `Samen naar één toon`)
+   - `03-bandstand-ruimtes.png` (Bandstand showing `Dichtbij in huis` & `Open bosruimte`)
+   - `04-kweek-uha.png` (Kweek showing `Volg dit ritme`)
+4. Verify zero em-dashes, zero Sanskrit on default UI, zero forbidden name, `git diff --quiet -- songs`!

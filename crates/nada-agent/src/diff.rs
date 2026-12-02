@@ -262,7 +262,20 @@ impl ProjectDiff {
                 .flatten()
                 .all(|name| name == KAMERBAND_RETURN);
         }
+        let breath_choir = |name: &str| {
+            name == "stem_brug"
+                && table_entry(
+                    table_entry(table_entry(after.get("tracks"), name), "instrument"),
+                    "kind",
+                )
+                .and_then(Item::as_str)
+                    == Some("chimera")
+        };
         for name in &tracks_added {
+            if breath_choir(name) {
+                lines.push("Een zacht koor zingt in de ademruimtes.".into());
+                continue;
+            }
             let (details, mix_breath, room_breath) =
                 channel_details(None, table_entry(after.get("tracks"), name));
             if details.is_empty() {
@@ -283,6 +296,10 @@ impl ProjectDiff {
                 .map(|name| format!("Removed track {name}")),
         );
         for name in &tracks_modified {
+            if breath_choir(name) {
+                lines.push("De koorstem in de ademruimtes is aangepast.".into());
+                continue;
+            }
             let (details, mix_breath, room_breath) = channel_details(
                 table_entry(before.get("tracks"), name),
                 table_entry(after.get("tracks"), name),
@@ -317,6 +334,14 @@ impl ProjectDiff {
             (None, None) => false,
             _ => true,
         };
+        if changed("chant_school") {
+            let school = after
+                .get("chant_school")
+                .and_then(Item::as_str)
+                .and_then(nada_core::samaveda::ChantSchool::from_slug)
+                .unwrap_or_default();
+            lines.push(format!("Stemkleur · {}", school.label_nl()));
+        }
         if changed("tuning") {
             let label = after
                 .get("tuning")
@@ -387,6 +412,7 @@ impl ProjectDiff {
                             "tempo_bpm",
                             "alive",
                             "tuning",
+                            "chant_school",
                             "raga",
                             "ascent",
                             "tanpura",

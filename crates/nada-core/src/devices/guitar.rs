@@ -14,6 +14,7 @@
 
 use crate::Frame;
 use crate::dsp::{AdAaTanh, SvfMono, zap};
+use crate::samaveda::OrnamentGate;
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
@@ -142,6 +143,7 @@ impl GuitarStyle {
 
 #[derive(Clone, Copy, Default)]
 struct PendingPluck {
+    contour: OrnamentGate,
     active: bool,
     countdown: u32,
     root_pitch: u8,
@@ -179,6 +181,7 @@ fn allpass_phase_delay(a: f32, w0: f32) -> f32 {
 }
 
 struct StringVoice {
+    contour: OrnamentGate,
     active: bool,
     held: bool,
     sustained: bool,
@@ -242,6 +245,7 @@ impl StringVoice {
 
     fn with_delay(seed: u32, delay: Vec<f32>) -> Self {
         Self {
+            contour: Default::default(),
             active: false,
             held: false,
             sustained: false,
@@ -458,6 +462,8 @@ impl StringVoice {
         if !self.active {
             return [0.0; 2];
         }
+        let (bend, amplitude) = self.contour.pitch_ratio_gain(self.age);
+        let bend_ratio = bend_ratio * bend;
         self.age += 1;
 
         // 1. Damping LPF coefficient & stretched-string dispersion (NEGATIVE coefficient!)
@@ -668,7 +674,7 @@ impl StringVoice {
 
         let cut = params.cutoff_hz.clamp(220.0, 16500.0);
         let (filtered, _, _) = self.tone_svf.process(voiced, cut, 0.72);
-        let out_mono = filtered * self.release_env * 0.56;
+        let out_mono = filtered * self.release_env * 0.56 * amplitude;
 
         let pan = self.pan * params.stereo_width;
         let mut frame = [
@@ -937,15 +943,16 @@ impl GuitarEngine {
         }
     }
 
-    fn trigger_string(
-        &mut self,
-        root_pitch: u8,
-        pitch: u8,
-        cents: f32,
-        velocity: f32,
-        upstroke: bool,
-        params: &GuitarParams,
-    ) {
+    fn trigger_string(&mut self, pluck: PendingPluck, params: &GuitarParams) {
+        let PendingPluck {
+            root_pitch,
+            pitch,
+            cents,
+            velocity,
+            upstroke,
+            contour,
+            ..
+        } = pluck;
         let same_pitch_idx = self
             .voices
             .iter()
@@ -961,6 +968,7 @@ impl GuitarEngine {
                     .max_by_key(|(_, v)| v.age)
                     .map_or(0, |(i, _)| i)
             });
+        self.voices[idx].contour = contour;
         self.voices[idx].trigger(
             root_pitch,
             pitch,
@@ -978,34 +986,23 @@ impl GuitarEngine {
         self.voices[idx].owners = prior_owners | owner_bit;
     }
 
-    fn queue_pluck(
-        &mut self,
-        countdown: u32,
-        root_pitch: u8,
-        pitch: u8,
-        cents: f32,
-        velocity: f32,
-        upstroke: bool,
-    ) {
-        if let Some(slot) = self.pending.iter_mut().find(|p| !p.active) {
-            *slot = PendingPluck {
-                active: true,
-                countdown,
-                root_pitch,
-                pitch,
-                cents,
-                velocity,
-                upstroke,
-            };
-        }
-    }
-
     pub fn note_on_with_params(
         &mut self,
         pitch: u8,
         cents: f32,
         velocity: f32,
         params: &GuitarParams,
+    ) {
+        self.note_on_ornament(pitch, cents, velocity, params, Default::default());
+    }
+
+    pub(crate) fn note_on_ornament(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        params: &GuitarParams,
+        contour: OrnamentGate,
     ) {
         let params = &params.sanitized();
         let cents = zap(cents).clamp(-1200.0, 1200.0);
@@ -1019,11 +1016,21 @@ impl GuitarEngine {
         // Dynamically retune open-string sympathetic halo to the played chord root!
         self.sympathetic.tune_to_root(pitch);
 
+        let pluck = |string_pitch, cents, velocity, upstroke, delay| PendingPluck {
+            active: true,
+            countdown: delay,
+            root_pitch: pitch,
+            pitch: string_pitch,
+            cents,
+            velocity,
+            upstroke,
+            contour: contour.after_frames(u64::from(delay)),
+        };
         let intervals = params.voicing.intervals();
         let count = intervals.len();
         if count <= 1 {
             let up = self.serial.is_multiple_of(2);
-            self.trigger_string(pitch, pitch, cents, velocity, up, params);
+            self.trigger_string(pluck(pitch, cents, velocity, up, 0), params);
             return;
         }
         // Alternate downstroke and upstroke with realistic micro-timing & velocity humanization.
@@ -1051,24 +1058,11 @@ impl GuitarEngine {
             let string_vel =
                 (velocity * weight * chord_scale * up_vel_scale * vel_jitter).clamp(0.05, 1.0);
             let string_cents = cents + micro_c;
+            let hit = pluck(string_pitch, string_cents, string_vel, upstroke, delay);
             if delay == 0 {
-                self.trigger_string(
-                    pitch,
-                    string_pitch,
-                    string_cents,
-                    string_vel,
-                    upstroke,
-                    params,
-                );
-            } else {
-                self.queue_pluck(
-                    delay,
-                    pitch,
-                    string_pitch,
-                    string_cents,
-                    string_vel,
-                    upstroke,
-                );
+                self.trigger_string(hit, params);
+            } else if let Some(slot) = self.pending.iter_mut().find(|p| !p.active) {
+                *slot = hit;
             }
         }
     }
@@ -1111,14 +1105,7 @@ impl GuitarEngine {
                 if self.pending[i].countdown == 0 {
                     let p = self.pending[i];
                     self.pending[i].active = false;
-                    self.trigger_string(
-                        p.root_pitch,
-                        p.pitch,
-                        p.cents,
-                        p.velocity,
-                        p.upstroke,
-                        params,
-                    );
+                    self.trigger_string(p, params);
                 } else {
                     self.pending[i].countdown -= 1;
                 }

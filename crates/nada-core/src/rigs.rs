@@ -497,7 +497,7 @@ impl CraftEngine {
             Self::Auto => "Volg de klank",
             Self::Chimera => "Chimera",
             Self::GuitarNeural => "Gitaar met neurale versterker",
-            Self::Kala => "Kala",
+            Self::Kala => "Levend slagwerk",
             Self::Bansuri => "Bamboefluit",
             Self::Synth => "Analoge synth",
             Self::Kit => "Drums en percussie",
@@ -1495,7 +1495,8 @@ pub fn apply_lsystem_melody(
     Ok(format!("L-system melody on {track}"))
 }
 
-fn crafted_clip(spec: &SoundCraftSpec, root: u8, scale: &[u8; 7], tempo_bpm: f64) -> NoteClip {
+fn crafted_clip(spec: &SoundCraftSpec, root: u8, scale: &[u8; 7], project: &Project) -> NoteClip {
+    let tempo_bpm = project.tempo_bpm;
     let pattern = crafted_notes(spec, root, scale);
     let rhythm = &spec.vocal_rhythm;
     let melody = &spec.vocal_melody;
@@ -1504,16 +1505,28 @@ fn crafted_clip(spec: &SoundCraftSpec, root: u8, scale: &[u8; 7], tempo_bpm: f64
     } else {
         let preset = crate::project::parse_tuned_notes(&pattern).expect("crafted notes are valid");
         let pitches = if melody.is_empty() { &preset } else { melody };
-        rhythm
+        let elastic = !melody.is_empty() && melody.len() != rhythm.len();
+        let target: Vec<_> = rhythm
             .iter()
             .enumerate()
             .map(|(i, onset)| TunedNote {
                 start_beats: onset.beat,
                 length_beats: onset.length_beats,
                 velocity: unit(f64::from(onset.strength)).clamp(0.25, 0.95),
-                ..pitches[i % pitches.len()]
+                ..if elastic {
+                    pitches[0]
+                } else {
+                    pitches[i % pitches.len()]
+                }
             })
-            .collect()
+            .collect();
+        if elastic {
+            use crate::samaveda::{ChantSchool, extract_yoni, uha_adapt};
+            let school = ChantSchool::from_project(project);
+            uha_adapt(&extract_yoni(melody), &target, project.key_at(0.), school)
+        } else {
+            target
+        }
     };
     let frames_per_beat = 60.0 * f64::from(crate::SAMPLE_RATE) / tempo_bpm;
     notes.retain_mut(|note| {
@@ -2624,7 +2637,7 @@ fn build_crafted_part(project: &mut Project, spec: &SoundCraftSpec, note: Option
             }
         }
         (None, Some(style)) => crafted_kit_groove(spec, style),
-        (None, None) => crafted_clip(spec, pitch_root, &scale, project.tempo_bpm),
+        (None, None) => crafted_clip(spec, pitch_root, &scale, project),
     };
     let role_name = spec.role_name.as_deref().map(crafted_track_slug);
     let name = insert_track(
@@ -3494,6 +3507,7 @@ mod tests {
                     pitch_hz: None,
                 }],
                 vocal_melody: vec![TunedNote {
+                    ornament: Default::default(),
                     start_beats: 0.0,
                     length_beats: 0.25,
                     pitch: 255,
@@ -3536,6 +3550,38 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn hummed_contour_and_shorter_spoken_rhythm_keep_the_whole_phrase() {
+        let project = Project::default();
+        let spec = SoundCraftSpec {
+            vocal_melody: crate::project::parse_tuned_notes(
+                "0 G4 1 0.8\n1 F4 1 0.8\n2 E4-5c 1 0.8\n3 C4 1 0.8",
+            )
+            .unwrap(),
+            vocal_rhythm: [0.2, 1.8]
+                .map(|beat| SpeechOnset {
+                    beat,
+                    length_beats: 0.6,
+                    strength: 0.7,
+                    pitch_hz: None,
+                })
+                .into(),
+            ..Default::default()
+        };
+        let clip = crafted_clip(&spec, 48, &crafted_scale(&project.key), &project);
+        let notes = crate::project::parse_tuned_notes(&clip.notes).unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!((notes[0].start_beats, notes[0].pitch), (0.2, 67));
+        assert_eq!((notes[1].start_beats, notes[1].pitch), (1.8, 60));
+        assert_eq!(
+            notes[0].ornament,
+            crate::samaveda::PitchOrnament::Karsana {
+                steps: [-200., -305., 0.],
+                count: 2
+            }
+        );
     }
 
     #[test]

@@ -147,6 +147,7 @@ fn nachtkwik_bundle_survives_move_and_renders_after_collision_free_import() {
         organic_layer: OrganicLayer::ChimeraFacesMist,
         soul: Some(SongKitId::CannonsHurricane),
         vocal_melody: vec![crate::TunedNote {
+            ornament: Default::default(),
             start_beats: 0.25,
             pitch: 62,
             cents: -14.0,

@@ -38,13 +38,16 @@ pub struct Notes {
     pub notes: Vec<Note>,
     /// Cents beside each note, by index; empty when every note sits on its pitch.
     pub cents: Vec<f32>,
+    pub ornaments: Vec<nada_core::samaveda::PitchOrnament>,
     by_start: Vec<(usize, f64)>,
     pub low: u8,
     pub high: u8,
 }
 
 impl Notes {
-    fn new((notes, cents): (Vec<Note>, Vec<f32>)) -> Self {
+    fn new(
+        (notes, cents, ornaments): (Vec<Note>, Vec<f32>, Vec<nada_core::samaveda::PitchOrnament>),
+    ) -> Self {
         let cents = if cents.iter().all(|c| *c == 0.) {
             Vec::new()
         } else {
@@ -66,10 +69,25 @@ impl Notes {
         Self {
             notes,
             cents,
+            ornaments,
             by_start,
             low,
             high,
         }
+    }
+
+    pub(super) fn tuned(&self) -> impl Iterator<Item = nada_core::TunedNote> + '_ {
+        self.notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| nada_core::TunedNote {
+                start_beats: n.start_beats,
+                pitch: n.pitch,
+                length_beats: n.length_beats,
+                velocity: n.velocity,
+                cents: self.cents.get(i).copied().unwrap_or_default(),
+                ornament: self.ornaments.get(i).copied().unwrap_or_default(),
+            })
     }
 
     pub fn visible(&self, start: f64, end: f64) -> impl Iterator<Item = (usize, Note)> + '_ {

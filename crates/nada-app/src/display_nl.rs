@@ -3,6 +3,13 @@ use std::borrow::Cow;
 pub(crate) const BAMBOEFLUIT: &str = "Bamboefluit";
 pub(crate) const FLUITTYPES: [(&str, &str); 2] = [("bansuri", "Open"), ("shakuhachi", "Donker")];
 
+pub(crate) fn material_name(material: nada_core::devices::chimera::Archetype) -> &'static str {
+    match material {
+        nada_core::devices::chimera::Archetype::BansuriFlute => BAMBOEFLUIT,
+        _ => material.name(),
+    }
+}
+
 pub(crate) fn plain_text(text: &str) -> Cow<'_, str> {
     if text.contains('\u{2014}') {
         Cow::Owned(text.replace('\u{2014}', " · "))
@@ -38,8 +45,44 @@ pub(crate) fn moment_label_nl(entry: &nada_core::moments::MomentEntry) -> String
     )
 }
 
+/// Keep the user's track key intact; translate the instrument words in generated names.
+pub(crate) fn track_words_nl(text: &str) -> Cow<'_, str> {
+    for (slug, label) in [
+        ("sam_tihai", "Drie keer thuiskomen"),
+        ("sam_bamboe", "Antwoord op fluit"),
+    ] {
+        if let Some(suffix) = text.strip_prefix(slug)
+            && (suffix.is_empty() || suffix.starts_with(['-', '_']))
+        {
+            return Cow::Owned(format!("{label}{}", suffix.replace('_', " ")));
+        }
+    }
+    let mut words = Cow::Borrowed(text);
+    let mut offset = 0;
+    for part in text.split_inclusive(['_', '-']) {
+        let word = part.trim_end_matches(['_', '-']);
+        let label = match word {
+            "bansuri" | "Bansuri" => "bamboefluit",
+            "kala" | "Kala" => "levend ritme",
+            "tanpura" | "Tanpura" => "grondtoon",
+            "tabla" | "Tabla" => "handtrom",
+            "sitar" | "Sitar" => "rinkelende snaren",
+            _ => {
+                offset += part.len();
+                continue;
+            }
+        };
+        words
+            .to_mut()
+            .replace_range(offset..offset + word.len(), label);
+        offset += label.len() + (part.len() - word.len());
+    }
+    words
+}
+
 pub(crate) fn human_label(text: &str) -> String {
-    let clean = plain_text(text).replace('_', " ");
+    let clean = plain_text(text);
+    let clean = track_words_nl(&clean).replace('_', " ");
     let mut chars = clean.chars();
     chars.next().map_or_else(String::new, |first| {
         format!("{}{}", first.to_uppercase(), chars.as_str())
@@ -52,7 +95,7 @@ pub(crate) fn instrument_badge(track: &nada_core::project::Track) -> &'static st
         Some("guitar") => "Gitaar",
         Some("tanpura") => "4 snaren",
         Some("chimera") => "Chimera",
-        Some("kala") => "Kala",
+        Some("kala") => "Levend ritme",
         Some("kit" | "drums") => "Slagwerk",
         Some("synth") => "Synth",
         Some("sampler") => "Sampler",

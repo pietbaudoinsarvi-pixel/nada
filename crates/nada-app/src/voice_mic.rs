@@ -280,6 +280,7 @@ impl VoicePhrase {
         self.rhythm(tempo)
             .iter()
             .map(|o| TunedNote {
+                ornament: Default::default(),
                 start_beats: o.beat,
                 length_beats: o.length_beats,
                 pitch,

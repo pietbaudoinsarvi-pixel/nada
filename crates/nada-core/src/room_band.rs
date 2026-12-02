@@ -22,16 +22,26 @@ pub enum RoomFeel {
     HoutenKamer,
     OpenKapel,
     Nachtmist,
+    Gramageya,
+    Aranyageya,
 }
 
 impl RoomFeel {
-    pub const ALL: [Self; 3] = [Self::HoutenKamer, Self::OpenKapel, Self::Nachtmist];
+    pub const ALL: [Self; 5] = [
+        Self::HoutenKamer,
+        Self::OpenKapel,
+        Self::Nachtmist,
+        Self::Gramageya,
+        Self::Aranyageya,
+    ];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
             "hout" | "houtenkamer" | "warme_houtkamer" | "kamer" => Some(Self::HoutenKamer),
             "zaal" | "kapel" | "open_kapel" | "hall" => Some(Self::OpenKapel),
             "mist" | "nachtmist" | "nacht" | "dub" => Some(Self::Nachtmist),
+            "gramageya" => Some(Self::Gramageya),
+            "aranyageya" => Some(Self::Aranyageya),
             _ => None,
         }
     }
@@ -41,6 +51,8 @@ impl RoomFeel {
             Self::HoutenKamer => "hout",
             Self::OpenKapel => "zaal",
             Self::Nachtmist => "mist",
+            Self::Gramageya => "gramageya",
+            Self::Aranyageya => "aranyageya",
         }
     }
 
@@ -49,6 +61,8 @@ impl RoomFeel {
             Self::HoutenKamer => "Warme houtkamer",
             Self::OpenKapel => "Open kapel",
             Self::Nachtmist => "Nachtmist",
+            Self::Gramageya => "Dichtbij in huis",
+            Self::Aranyageya => "Open bosruimte",
         }
     }
 
@@ -59,6 +73,12 @@ impl RoomFeel {
             }
             Self::OpenKapel => "Brede, heldere ademruimte die zacht opbloeit in elke pauze.",
             Self::Nachtmist => "Diepe ruimte met zachte nabeelden terwijl de vloer droog blijft.",
+            Self::Gramageya => {
+                "Hoor de aanzet van elke lettergreep vlakbij, in een kleine droge kamer."
+            }
+            Self::Aranyageya => {
+                "Een verre weerklank tussen de bomen komt tevoorschijn zodra de stem ademhaalt."
+            }
         }
     }
 }
@@ -128,6 +148,26 @@ fn build_room_bus(feel: RoomFeel, lead_track: Option<&str>) -> Bus {
                 .insert("shimmer".into(), Setting::Number(0.06));
             fx.push(reverb);
         }
+        RoomFeel::Gramageya | RoomFeel::Aranyageya => {
+            let outside = feel == RoomFeel::Aranyageya;
+            for (key, value) in [
+                ("size", if outside { 0.88 } else { 0.24 }),
+                ("decay_s", if outside { 5.2 } else { 0.58 }),
+                ("damping", if outside { 0.68 } else { 0.74 }),
+                ("pre_delay_ms", if outside { 52.0 } else { 5.0 }),
+                ("low_cut_hz", if outside { 230.0 } else { 160.0 }),
+                ("high_cut_hz", if outside { 5400.0 } else { 7300.0 }),
+                ("width", if outside { 1.48 } else { 0.76 }),
+                ("shimmer", 0.0),
+                ("mod_depth", 0.0),
+            ] {
+                reverb.params.insert(key.into(), Setting::Number(value));
+            }
+            fx.push(reverb);
+            if outside {
+                fx.push(memory_veil(1340.0, 0.56, 0.32, 0.13));
+            }
+        }
         RoomFeel::Nachtmist => {
             reverb.params.insert("size".into(), Setting::Number(0.84));
             reverb
@@ -148,28 +188,18 @@ fn build_room_bus(feel: RoomFeel, lead_track: Option<&str>) -> Bus {
             reverb.params.insert("width".into(), Setting::Number(1.45));
             fx.push(reverb);
 
-            let mut memory = Device {
-                kind: "memory".into(),
-                name: Some("kamerband_nabeeld".into()),
-                ..Device::default()
-            };
-            memory
-                .params
-                .insert("span_ms".into(), Setting::Number(920.0));
-            memory
-                .params
-                .insert("forgetting".into(), Setting::Number(0.38));
-            memory
-                .params
-                .insert("vividness".into(), Setting::Number(0.72));
-            memory.params.insert("mix".into(), Setting::Number(0.28));
-            fx.push(memory);
+            fx.push(memory_veil(920.0, 0.38, 0.72, 0.28));
         }
     }
 
     // Let the shared room bloom softly during lead breath pauses and tuck while lead speaks.
     if let Some(lead) = lead_track {
-        fx.push(breath_comp(lead, -22.0, 2.6, 18.0, 280.0));
+        let (threshold, ratio, attack, release) = match feel {
+            RoomFeel::Gramageya => (-19.0, 1.8, 8.0, 90.0),
+            RoomFeel::Aranyageya => (-29.0, 4.2, 12.0, 360.0),
+            _ => (-22.0, 2.6, 18.0, 280.0),
+        };
+        fx.push(breath_comp(lead, threshold, ratio, attack, release));
     }
 
     Bus {
@@ -177,6 +207,23 @@ fn build_room_bus(feel: RoomFeel, lead_track: Option<&str>) -> Bus {
         fx,
         ..Bus::default()
     }
+}
+
+fn memory_veil(span_ms: f64, forgetting: f64, vividness: f64, mix: f64) -> Device {
+    let mut memory = Device {
+        kind: "memory".into(),
+        name: Some("kamerband_nabeeld".into()),
+        ..Device::default()
+    };
+    for (key, value) in [
+        ("span_ms", span_ms),
+        ("forgetting", forgetting),
+        ("vividness", vividness),
+        ("mix", mix),
+    ] {
+        memory.params.insert(key.into(), Setting::Number(value));
+    }
+    memory
 }
 
 fn breath_comp(
@@ -219,7 +266,12 @@ pub fn apply_kamerband(
     } else {
         0.7
     };
-    let amt_offset_db = round2((amt - 0.7) * 9.0);
+    let distance_db = match feel {
+        RoomFeel::Gramageya => -4.5,
+        RoomFeel::Aranyageya => 2.0,
+        _ => 0.0,
+    };
+    let amt_offset_db = round2((amt - 0.7) * 9.0 + distance_db);
     let mut candidate = project.clone();
 
     // Strip prior kamerband_adem stages and orphaned automation lanes on candidate.
@@ -251,6 +303,15 @@ pub fn apply_kamerband(
     let lead_track = roles
         .iter()
         .find(|(_, r)| *r == TrackMixRole::Lead)
+        .or_else(|| {
+            if matches!(feel, RoomFeel::Gramageya | RoomFeel::Aranyageya) {
+                roles
+                    .iter()
+                    .find(|(_, role)| *role == TrackMixRole::Harmony)
+            } else {
+                None
+            }
+        })
         .map(|(n, _)| n.clone());
 
     let mut bus = build_room_bus(feel, lead_track.as_deref());
@@ -304,7 +365,14 @@ pub fn apply_kamerband(
             && name != lead
             && matches!(role, TrackMixRole::Harmony | TrackMixRole::Foundation)
         {
-            track.fx.push(breath_comp(lead, -24.0, 2.2, 24.0, 260.0));
+            let (threshold, ratio, attack, release) = match feel {
+                RoomFeel::Gramageya => (-20.0, 1.65, 10.0, 95.0),
+                RoomFeel::Aranyageya => (-26.0, 3.2, 14.0, 315.0),
+                _ => (-24.0, 2.2, 24.0, 260.0),
+            };
+            track
+                .fx
+                .push(breath_comp(lead, threshold, ratio, attack, release));
             breathing_tracks.push(name.clone());
         }
     }
@@ -405,7 +473,28 @@ mod tests {
     }
 
     #[test]
-    fn all_three_room_feels_validate_render_and_are_idempotent() {
+    fn domestic_and_forest_spaces_have_distinct_early_reflections_and_breath_release() {
+        let home = build_room_bus(RoomFeel::Gramageya, Some("stem"));
+        let woods = build_room_bus(RoomFeel::Aranyageya, Some("stem"));
+        for (bus, decay, delay) in [(&home, 0.58, 5.), (&woods, 5.2, 52.)] {
+            let reverb = &bus.fx[0].params;
+            for (key, value) in [
+                ("mod_depth", 0.),
+                ("shimmer", 0.),
+                ("decay_s", decay),
+                ("pre_delay_ms", delay),
+            ] {
+                assert_eq!(reverb[key], Setting::Number(value));
+            }
+            assert_eq!(bus.fx.last().unwrap().sidechain.as_deref(), Some("stem"));
+        }
+        assert_eq!(home.fx.len(), 2);
+        assert_eq!(woods.fx[1].kind, "memory");
+        assert_eq!(woods.fx[2].params["release_ms"], Setting::Number(360.));
+    }
+
+    #[test]
+    fn all_room_feels_validate_render_and_are_idempotent() {
         for feel in RoomFeel::ALL {
             assert!(!feel.label_nl().contains('\u{2014}'));
             assert!(!feel.help_nl().contains('\u{2014}'));

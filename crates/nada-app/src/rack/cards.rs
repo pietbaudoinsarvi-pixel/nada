@@ -197,7 +197,13 @@ impl Studio {
                     .selected_text(corner_label(current))
                     .show_ui(ui, |ui| {
                         for a in Archetype::ALL {
-                            if ui.select_keycap(a.key() == current, a.name()).clicked() {
+                            if ui
+                                .select_keycap(
+                                    a.key() == current,
+                                    crate::display_nl::material_name(a),
+                                )
+                                .clicked()
+                            {
                                 chosen = Some(a.key().to_owned());
                             }
                         }
@@ -274,7 +280,7 @@ impl Studio {
             }
             response
                 .on_hover_cursor(CursorIcon::Crosshair)
-                .on_hover_text("Click or drag to drop stones into the pool");
+                .on_hover_text("Klik of sleep om stenen in het water te laten vallen.");
             let painter = ui.painter_at(rect.expand(1.));
             painter.rect(
                 rect,
@@ -300,7 +306,7 @@ impl Studio {
                 painter.text(
                     pos2(rect.center().x, rect.bottom() - 10.),
                     Align2::CENTER_BOTTOM,
-                    "Click to drop a stone",
+                    "Laat een steen vallen",
                     FontId::proportional(10.),
                     BONE.gamma_multiply(0.32),
                 );
@@ -312,22 +318,31 @@ impl Studio {
                 ui.spacing_mut().item_spacing.y = 4.;
                 let words = [
                     (
-                        "Cycle",
+                        "Ronde",
                         "Een ritmische ronde waarop drie herhaalde frases samen landen",
                     ),
                     (
-                        "Weave",
-                        "Two lanes interlock, three against two and further",
+                        "Vlechtwerk",
+                        "Twee ritmes grijpen in elkaar, drie slagen tegen twee.",
                     ),
-                    ("Drop", "Stones bounce faster until rhythm turns to pitch"),
-                    ("Swarm", "Six nodes flock in and out of one pulse"),
-                    ("Mycelium", "Signals travel the threads and slow time"),
+                    (
+                        "Vallende stenen",
+                        "Stenen stuiteren steeds sneller tot je een toon hoort.",
+                    ),
+                    (
+                        "Zwerm",
+                        "Zes slagen komen samen op de tel en drijven weer uiteen.",
+                    ),
+                    (
+                        "Vertakkingen",
+                        "Elke slag reist wat trager langs de vertakkingen.",
+                    ),
                 ];
                 let (name, line) = words[usize::from(law).min(4)];
                 ui.label(egui::RichText::new(name).size(13.).color(GOLD).strong());
                 ui.add(egui::Label::new(small(line)).wrap());
                 ui.add_space(2.);
-                ui.label(small("Click the pool to drop a stone"));
+                ui.label(small("Tik in het water en hoor een slag."));
             });
         });
         shown
@@ -481,7 +496,10 @@ fn corner_names(d: &Device) -> [String; 4] {
 }
 
 fn corner_label(name: &str) -> String {
-    Archetype::from_key(name).map_or_else(|| name.to_owned(), |a| a.name().to_owned())
+    Archetype::from_key(name).map_or_else(
+        || name.to_owned(),
+        |a| crate::display_nl::material_name(a).to_owned(),
+    )
 }
 
 fn default_rig(field: &str) -> String {

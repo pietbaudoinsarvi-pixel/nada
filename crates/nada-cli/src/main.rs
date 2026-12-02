@@ -38,10 +38,11 @@ nada devices
 nada measure <dir>
 nada compass <dir>
 nada balance <dir>
-nada feel <dir> [--preset <adem|hand|zang>]
+nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school <school>] [--track <name>]
+nada feel <dir> [--preset <adem|hand|zang|adem_zang>]
 nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>
-nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]
-nada arrange <dir> [--shape <rustige_reis|band|spiraal>]
+nada room <dir> [--feel <hout|zaal|mist|gramageya|aranyageya>] [--amount <0.15..1.0>]
+nada arrange <dir> [--shape <rustige_reis|band|spiraal|samaveda>]
 nada finish <dir> [--style <streaming|club|vinyl|cinema>]
 nada master <dir> [--style <streaming|club|vinyl|cinema>]
 nada distill <dir> <sound> [--track <name>]
@@ -510,7 +511,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
         | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field"
         | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
-        | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" => {}
+        | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" | "chant" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -1127,6 +1128,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if command == "room" {
         return room(&dir, args);
     }
+    if command == "chant" {
+        return chant(&dir, args);
+    }
     if command == "feel" {
         return feel(&dir, args);
     }
@@ -1248,6 +1252,49 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     }
 }
 
+fn chant(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    use nada_core::samaveda::{ChantSchool, SamavikaraOp};
+    let op = args.next().ok_or("Geef een stemvorm op.")?;
+    if op == "--help" || op == "-h" {
+        println!(
+            "nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school <kauthuma_noord|kauthuma_zuid|jaiminiya>] [--track <name>]"
+        );
+        return Ok(());
+    }
+    let mut action = nada_agent::StudioAction {
+        samavikara: Some(
+            op.to_str()
+                .and_then(SamavikaraOp::from_slug)
+                .ok_or("Onbekende stemvorm.")?,
+        ),
+        ..Default::default()
+    };
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .and_then(|v| v.into_string().ok())
+            .ok_or("Geef een waarde na de optie.")?;
+        match flag.to_str() {
+            Some("--track") if action.select_track.is_none() => action.select_track = Some(value),
+            Some("--school") if action.chant_school.is_none() => {
+                action.chant_school =
+                    Some(ChantSchool::from_slug(&value).ok_or("Onbekende stemkleur.")?);
+            }
+            _ => return Err(format!("Onbekende of dubbele optie {flag:?}.")),
+        }
+    }
+    let path = dir.join(nada_core::PROJECT_FILE);
+    let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut project = nada_core::Project::parse(&original)?;
+    let before = project.clone();
+    let summary = action.apply_chant(&mut project, None)?;
+    if project != before {
+        nada_core::commit_if_current(dir, &original, &project.to_text()?)?;
+    }
+    println!("{}", summary.unwrap_or_default());
+    Ok(())
+}
+
 fn feel(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     use nada_core::{
         Project,
@@ -1259,12 +1306,12 @@ fn feel(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Stri
         Some(flag) if flag == "--preset" => args
             .next()
             .and_then(|value| FeelPreset::ALL.into_iter().find(|p| value == p.slug()))
-            .ok_or("--preset: kies adem, hand of zang.")?,
+            .ok_or("--preset: kies adem, hand, zang of adem_zang.")?,
         Some(flag) if flag == "--help" || flag == "-h" => {
-            println!("nada feel <dir> [--preset <adem|hand|zang>]");
+            println!("nada feel <dir> [--preset <adem|hand|zang|adem_zang>]");
             return Ok(());
         }
-        _ => return Err("nada feel accepteert --preset <adem|hand|zang>.".into()),
+        _ => return Err("nada feel accepteert --preset <adem|hand|zang|adem_zang>.".into()),
     };
     if args.next().is_some() {
         return Err("Geef voor nada feel hoogstens één --preset optie op.".into());
@@ -1410,7 +1457,7 @@ fn room(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Stri
                         .and_then(|value| {
                             RoomFeel::ALL.into_iter().find(|room| value == room.slug())
                         })
-                        .ok_or("--feel: kies hout, zaal of mist.")?,
+                        .ok_or("--feel: kies hout, zaal, mist, gramageya of aranyageya.")?,
                 );
             }
             Some("--amount") if amount.is_none() => {
@@ -1422,7 +1469,9 @@ fn room(dir: &Path, mut args: impl Iterator<Item = OsString>) -> Result<(), Stri
                 );
             }
             Some("--help" | "-h") => {
-                println!("nada room <dir> [--feel <hout|zaal|mist>] [--amount <0.15..1.0>]");
+                println!(
+                    "nada room <dir> [--feel <hout|zaal|mist|gramageya|aranyageya>] [--amount <0.15..1.0>]"
+                );
                 return Ok(());
             }
             _ => {
@@ -1461,7 +1510,11 @@ fn arrange_or_finish(
     };
 
     let (flag, choices, default) = if command == "arrange" {
-        ("--shape", "rustige_reis|band|spiraal", "rustige_reis")
+        (
+            "--shape",
+            "rustige_reis|band|spiraal|samaveda",
+            "rustige_reis",
+        )
     } else {
         ("--style", "streaming|club|vinyl|cinema", "streaming")
     };

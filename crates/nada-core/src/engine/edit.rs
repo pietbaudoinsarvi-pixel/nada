@@ -185,7 +185,11 @@ impl EditLayout {
                 let notes = (!same_tempo || notes != old_notes).then(|| {
                     let mut matches: BTreeMap<_, VecDeque<_>> = BTreeMap::new();
                     for (i, note) in notes.iter().enumerate() {
-                        matches.entry(note.key()).or_default().push_back(i);
+                        // Changing tempo changes the contour's absolute breath and
+                        // tremor phase. Re-enter such a gate at its new elapsed time.
+                        if same_tempo || note.ornament.is_none() {
+                            matches.entry(note.key()).or_default().push_back(i);
+                        }
                     }
                     old_notes
                         .iter()

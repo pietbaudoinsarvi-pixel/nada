@@ -258,6 +258,7 @@ pub fn analyse_melody(frames: &[Frame], tempo_bpm: f64) -> Vec<TunedNote> {
                 previous.length_beats = duration;
             } else {
                 notes.push(TunedNote {
+                    ornament: Default::default(),
                     start_beats: beat(start),
                     length_beats: beat(end - start),
                     pitch,
@@ -280,11 +281,7 @@ pub fn melody_clip(notes: &[TunedNote], start_beats: f64) -> NoteClip {
     };
     for note in notes {
         clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
-        let _ = writeln!(
-            clip.notes,
-            "{} {}{:+.3}c {} {}",
-            note.start_beats, note.pitch, note.cents, note.length_beats, note.velocity
-        );
+        let _ = writeln!(clip.notes, "{}", note.to_line());
     }
     clip
 }

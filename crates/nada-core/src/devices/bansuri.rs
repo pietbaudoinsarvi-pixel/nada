@@ -8,6 +8,7 @@
 
 use crate::Frame;
 use crate::dsp::{AdAaTanh, SvfMono, zap};
+use crate::samaveda::{OrnamentGate, PitchOrnament};
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
@@ -38,6 +39,11 @@ pub struct BansuriEngine {
     active: bool,
     held_stack: [u8; 16],
     held_cents: [f32; 16],
+    held_contours: [(OrnamentGate, u64); 16],
+    contour: OrnamentGate,
+    onset: u64,
+    clock: u64,
+    released_at: Option<u64>,
     held_len: usize,
     /// Current & target pitch in MIDI semitones (for true logarithmic *meend*!).
     current_semi: f32,
@@ -87,6 +93,11 @@ impl BansuriEngine {
             active: false,
             held_stack: [0; 16],
             held_cents: [0.0; 16],
+            held_contours: Default::default(),
+            contour: Default::default(),
+            onset: 0,
+            clock: 0,
+            released_at: None,
             held_len: 0,
             current_semi: 69.0,
             target_semi: 69.0,
@@ -135,7 +146,22 @@ impl BansuriEngine {
     }
 
     pub fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
-        let legato = self.held_len > 0 && self.env > 0.04;
+        self.note_on_ornament(pitch, cents, velocity, Default::default());
+    }
+
+    pub(crate) fn note_on_ornament(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        contour: OrnamentGate,
+    ) {
+        let descending = matches!(self.contour.ornament, PitchOrnament::Karsana { .. })
+            || matches!(contour.ornament, PitchOrnament::Karsana { .. });
+        let continuation = descending && self.released_at.is_some_and(|at| self.clock - at <= 1);
+        let legato = (self.held_len > 0 || continuation) && self.env > 0.04;
+        self.change_contour(contour, self.clock, legato);
+        self.released_at = None;
         let semi = Self::pitch_to_semi(pitch, cents);
         // Push onto mono priority stack (deduplicating same pitch).
         if let Some(pos) = self.held_stack[..self.held_len]
@@ -145,16 +171,19 @@ impl BansuriEngine {
             for i in pos..self.held_len - 1 {
                 self.held_stack[i] = self.held_stack[i + 1];
                 self.held_cents[i] = self.held_cents[i + 1];
+                self.held_contours[i] = self.held_contours[i + 1];
             }
             self.held_len -= 1;
         }
         if self.held_len < self.held_stack.len() {
             self.held_stack[self.held_len] = pitch;
             self.held_cents[self.held_len] = cents;
+            self.held_contours[self.held_len] = (contour, self.clock);
             self.held_len += 1;
         } else {
             self.held_stack[self.held_len - 1] = pitch;
             self.held_cents[self.held_len - 1] = cents;
+            self.held_contours[self.held_len - 1] = (contour, self.clock);
         }
 
         self.glide_to(semi);
@@ -170,7 +199,9 @@ impl BansuriEngine {
             self.chiff_env = 1.0;
         } else {
             // Legato meend glide: keep breath continuous, tiny grace accent, let vibrato settle cleanly
-            self.chiff_env = (self.chiff_env + 0.16).min(0.42);
+            if !descending {
+                self.chiff_env = (self.chiff_env + 0.16).min(0.42);
+            }
             self.note_age_s *= 0.45;
         }
     }
@@ -183,16 +214,37 @@ impl BansuriEngine {
             for i in pos..self.held_len - 1 {
                 self.held_stack[i] = self.held_stack[i + 1];
                 self.held_cents[i] = self.held_cents[i + 1];
+                self.held_contours[i] = self.held_contours[i + 1];
             }
             self.held_len -= 1;
             if self.held_len > 0 {
                 let top = self.held_len - 1;
+                let (contour, onset) = self.held_contours[top];
+                self.change_contour(contour, onset, true);
                 self.glide_to(Self::pitch_to_semi(
                     self.held_stack[top],
                     self.held_cents[top],
                 ));
+            } else {
+                self.released_at = Some(self.clock);
             }
         }
+    }
+
+    /// On a legato hand-off, keep the instantaneous pitch continuous even
+    /// when the next held contour resumes halfway through a different step.
+    fn change_contour(&mut self, contour: OrnamentGate, onset: u64, legato: bool) {
+        if legato {
+            let previous = self.contour.eval(self.clock - self.onset).0;
+            let next = contour.eval(self.clock - onset).0;
+            if previous != next {
+                self.current_semi += 0.01 * (previous - next);
+                self.glide_from = self.current_semi;
+                self.glide_phase = 0.;
+            }
+        }
+        self.contour = contour;
+        self.onset = onset;
     }
 
     fn glide_to(&mut self, target: f32) {
@@ -216,6 +268,8 @@ impl BansuriEngine {
             return [0.0; 2];
         }
 
+        let (bend, amplitude, bow) = self.contour.eval(self.clock - self.onset);
+        self.clock += 1;
         let held = self.held_len > 0;
         let atk_s = (params.attack_ms * 0.001).clamp(0.004, 1.0);
         let rel_s = (params.release_ms * 0.001).clamp(0.015, 4.0);
@@ -276,7 +330,8 @@ impl BansuriEngine {
             + self.pitch_bend_smooth
             + vib_semi
             + slow_drift_semi
-            + fm_semi;
+            + fm_semi
+            + bend * 0.01;
         let inst_hz = (440.0 * 2.0_f32.powf((eff_semi - 69.0) / 12.0)).clamp(70.0, 6000.0);
 
         self.phase = (self.phase + inst_hz / RATE).fract();
@@ -325,7 +380,7 @@ impl BansuriEngine {
             BansuriStyle::Shakuhachi => 0.42 * params.breath,
         };
         let (_, air_bp, _) = self.breath_bp.process(white, breath_hz, 1.85);
-        let air = air_bp * breath_scale;
+        let air = air_bp * (breath_scale + 0.09 * bow);
 
         self.chiff_env = zap(self.chiff_env * 0.9990);
         let chiff_hz = (inst_hz * 3.8).clamp(1400.0, 6200.0);
@@ -338,14 +393,17 @@ impl BansuriEngine {
                 BansuriStyle::Shakuhachi => 0.56,
             };
 
-        let amp_vib = 1.0 + 0.065 * vib_lfo * vib_env * params.vibrato_depth + 0.03 * jet_fm;
+        let amp_vib =
+            (1.0 + 0.065 * vib_lfo * vib_env * params.vibrato_depth + 0.03 * jet_fm) * amplitude;
         let tonal_in = tube * 0.74 * self.env * amp_vib;
         let air_in = (air + chiff_sig) * self.env * amp_vib;
 
         // Warm bamboo lowpass + dual fixed bamboo-bore resonances (520 Hz wood chest + 1550 Hz bore)
         let lp_hz =
             (2400.0 + (1.0 - params.warmth) * 6500.0 + blow * 3500.0).clamp(1200.0, 14500.0);
-        let (tonal_lp, _, _) = self.body_lp.process(tonal_in, lp_hz, 0.72);
+        let (tonal_lp, _, _) = self
+            .body_lp
+            .process(tonal_in, lp_hz * (1. - 0.38 * bow), 0.72);
         let (_, wood_chest, _) = self.bore_wood_bp.process(tonal_lp, 520.0, 1.35);
         let (_, bore_air, _) = self.bore_air_bp.process(tonal_lp + air_in, 1550.0, 1.6);
         let tonal_mono = (tonal_lp + wood_chest * (0.24 * params.warmth) + bore_air * 0.12) * 0.68;

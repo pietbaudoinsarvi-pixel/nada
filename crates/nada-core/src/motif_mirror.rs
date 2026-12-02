@@ -64,19 +64,11 @@ impl MotifOp {
 }
 
 fn format_notes(notes: &[TunedNote]) -> String {
-    let mut lines = Vec::with_capacity(notes.len());
-    for n in notes {
-        let pitch_tok = if n.cents != 0.0 {
-            format!("{}{:+}c", n.pitch, n.cents)
-        } else {
-            format!("{}", n.pitch)
-        };
-        lines.push(format!(
-            "{} {} {} {}",
-            n.start_beats, pitch_tok, n.length_beats, n.velocity
-        ));
-    }
-    lines.join("\n")
+    notes
+        .iter()
+        .map(TunedNote::to_line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Apply a contrapuntal `MotifOp` in place on `clip`. Returns a plain-Dutch summary string.

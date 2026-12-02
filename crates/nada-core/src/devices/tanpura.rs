@@ -11,6 +11,7 @@
 
 use crate::Frame;
 use crate::dsp::{AdAaTanh, SvfMono, zap};
+use crate::samaveda::OrnamentGate;
 use std::f32::consts::{PI, TAU};
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
@@ -241,6 +242,9 @@ impl JawariString {
 }
 
 pub struct AdharaShadjaEngine {
+    contour: OrnamentGate,
+    contour_age: u64,
+    contour_bend: f32,
     /// Active Sa frequency in Hz (default D3 = 146.83 Hz).
     f_sa_hz: f32,
     target_sa_hz: f32,
@@ -274,6 +278,9 @@ impl AdharaShadjaEngine {
     pub fn new() -> Self {
         let ratios = TanpuraTuning::SaPa.ratios();
         Self {
+            contour: Default::default(),
+            contour_age: 0,
+            contour_bend: 1.0,
             f_sa_hz: 146.832, // D3
             target_sa_hz: 146.832,
             held_count: 0,
@@ -307,6 +314,9 @@ impl AdharaShadjaEngine {
     }
 
     pub fn clear(&mut self) {
+        self.contour = Default::default();
+        self.contour_age = 0;
+        self.contour_bend = 1.0;
         self.held_count = 0;
         self.gate_env = 0.0;
         self.cycle_pos_s = 0.0;
@@ -335,6 +345,20 @@ impl AdharaShadjaEngine {
     }
 
     pub fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        self.note_on_ornament(pitch, cents, velocity, Default::default());
+    }
+
+    pub(crate) fn note_on_ornament(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        contour: OrnamentGate,
+    ) {
+        let (previous, _) = self.contour.pitch_ratio_gain(self.contour_age);
+        self.f_sa_hz *= previous;
+        self.contour = contour;
+        self.contour_age = 0;
         let cents = if cents.is_finite() {
             cents.clamp(-2400.0, 2400.0)
         } else {
@@ -364,6 +388,10 @@ impl AdharaShadjaEngine {
 
     pub fn note_off(&mut self, _pitch: u8) {
         self.held_count = self.held_count.saturating_sub(1);
+        if self.held_count == 0 {
+            self.contour = Default::default();
+            self.contour_age = 0;
+        }
     }
 
     #[inline]
@@ -462,15 +490,25 @@ impl AdharaShadjaEngine {
         };
 
         let (mut sum_a, mut sum_b) = (0.0_f32, 0.0_f32);
-        let f_sa = self.f_sa_hz;
+        let (target_bend, amplitude) = if self.held_count > 0 {
+            let pair = self.contour.pitch_ratio_gain(self.contour_age);
+            self.contour_age += 1;
+            pair
+        } else {
+            (1.0, 1.0)
+        };
+        // Smoothly glide ornament ratio (including returning to unity after autonomous release).
+        let bend_coeff = if self.held_count > 0 { 0.08 } else { 0.0005 };
+        self.contour_bend += bend_coeff * (target_bend - self.contour_bend);
+        let f_sa = self.f_sa_hz * self.contour_bend;
         for s in &mut self.strings {
             let (a, b) = s.render_sample(f_sa, jiva_gap, openness, decay_s);
             sum_a += a;
             sum_b += b;
         }
 
-        let mono = 0.5 * (sum_a + sum_b) * 0.24;
-        let diff = 0.5 * (sum_a - sum_b) * 0.24;
+        let mono = 0.5 * (sum_a + sum_b) * 0.24 * amplitude;
+        let diff = 0.5 * (sum_a - sum_b) * 0.24 * amplitude;
 
         // Tumba gourd body formants (~115 Hz Helmholtz, ~340 Hz wood chest, ~1350 Hz jawari bloom).
         let warmth = params.warmth.clamp(0.0, 1.0);

@@ -56,7 +56,7 @@ fn kit_color(id: SongKitId) -> (&'static str, &'static str) {
         ),
         ShpongleStarBanner => (
             "Psybient en wereldmuziek",
-            "Glijdende bamboefluit, buigende tablaslagen en echo's die om je heen draaien.",
+            "Glijdende bamboefluit, buigende trommelslagen en echo's die om je heen draaien.",
         ),
         ShpongleElation => (
             "Dansende psy-dub",
@@ -103,8 +103,8 @@ fn kit_color(id: SongKitId) -> (&'static str, &'static str) {
             "Warme gitaren, diepe bas en een zachte Franse stem tegen een geborsteld ritme.",
         ),
         ThieveryLebaneseBlonde => (
-            "Sitar en dub",
-            "Lang nadreunende sitarsnaren, tabla en warme echo's.",
+            "Rinkelende snaren en dub",
+            "Meetrillende snaren, twee handtrommels en warme echo’s.",
         ),
     }
 }
@@ -517,7 +517,7 @@ impl Studio {
                                         ),
                                     )
                                     .on_hover_text(
-                                        "Parallel Universum (1 undo-stap): kruisbestuift Chimera-hoeken, Kala, neural_morph & Field-links zonder noten te wissen",
+                                        "Meng klankkleuren, ritmes en verbindingen. Met één stap zet je alles terug.",
                                     )
                                     .clicked()
                             {

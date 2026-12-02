@@ -1098,6 +1098,31 @@ fn guide_groove_melodie_adem_compares_in_proef_and_keeps_in_one_undo() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn studio_voice_keys_keep_one_note_selected_and_undo_restores_the_original() {
+    use nada_core::samaveda::PitchOrnament;
+    let (mut ui, mut worker, dir) = feel_ui();
+    let original = ui.studio.doc.as_ref().unwrap().project.clone();
+    ui.studio.editor = Editor::Notes;
+    ui.studio.piano.select_for_test(1);
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Felle trilling").center());
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
+    let notes = feel_notes(&ui.studio.doc.as_ref().unwrap().project);
+    assert!(matches!(notes[1].ornament, PitchOrnament::Kampa { .. }));
+    assert!(
+        notes
+            .iter()
+            .enumerate()
+            .all(|(i, n)| i == 1 || n.ornament.is_none())
+    );
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Ongedaan").center());
+    run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Undo(false)));
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const FLAT_PHRASE: &str = r#"
 tempo_bpm = 96
 key = "D minor"
@@ -1349,6 +1374,7 @@ fn returning_to_start_waits_for_recorded_midi_to_save() {
         start: 0.,
         held: Default::default(),
         notes: vec![nada_core::TunedNote {
+            ornament: Default::default(),
             start_beats: 0.,
             pitch: 57,
             cents: 0.,

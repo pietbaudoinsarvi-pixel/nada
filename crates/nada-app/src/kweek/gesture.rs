@@ -30,6 +30,7 @@ pub(super) struct GestureComparison {
 
 pub(super) struct GesturePad {
     pub(super) glijtoon: bool,
+    pub(super) follow_rhythm: bool,
     style: GestureStyle,
     hold: Option<Hold>,
     last_frame: u64,
@@ -40,6 +41,7 @@ impl Default for GesturePad {
     fn default() -> Self {
         Self {
             glijtoon: false,
+            follow_rhythm: true,
             style: GestureStyle::PocketRuimte,
             hold: None,
             last_frame: 0,
@@ -222,6 +224,12 @@ impl Studio {
                         .clicked()
                     {
                         pad.glijtoon = !pad.glijtoon;
+                    }
+                    if gold_switch(ui, "Volg dit ritme", pad.follow_rhythm)
+                        .on_hover_text("Kruis een melodie met een ritme. De eerste en laatste toon blijven op hun plek in de zin.")
+                        .clicked()
+                    {
+                        pad.follow_rhythm = !pad.follow_rhythm;
                     }
                 });
                 let pointer_start = r.contains_pointer()

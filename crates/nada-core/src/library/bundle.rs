@@ -835,15 +835,12 @@ fn cut_notes(clip: &NoteClip, lo: f64, hi: f64, zero: f64, tempo: f64) -> Result
             let start = note_start.max(from) - from;
             let stop = (note_start + note.length_beats).min(to) - from;
             if frame_at(start_beats + stop, tempo) > frame_at(start_beats + start, tempo) {
-                writeln!(
-                    &mut score,
-                    "{start} {}{:+}c {} {}",
-                    note.pitch,
-                    note.cents,
-                    stop - start,
-                    note.velocity
-                )
-                .unwrap();
+                let cut = crate::TunedNote {
+                    start_beats: start,
+                    length_beats: stop - start,
+                    ..*note
+                };
+                writeln!(&mut score, "{}", cut.to_line()).unwrap();
             }
         }
         Some(NoteClip {

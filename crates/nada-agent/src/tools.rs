@@ -193,6 +193,8 @@ pub(crate) fn definitions() -> Value {
                 "set_tanpura": {"type":"boolean","description":"Enable or disable the project's ground-tone setting."},
                 "apply_sadhana_arc": {"type":"boolean","description":"Build the four-phase Adem-reis and its audible ground-tone track."},
                 "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
+                "samavikara":{"type":"string","enum":nada_core::samaveda::SamavikaraOp::ALL.map(|op| op.slug()),"description":"Shape a melody or its breath timing on select_track or the selected track."},
+                "chant_school":{"type":"string","enum":nada_core::samaveda::ChantSchool::ALL.map(|s| s.slug()),"description":"Set the piece’s voice contour and tremor."},
                 "room_band": {"type":"string","enum":ROOM_BAND_FEELS,"description":"Place the band in a shared acoustic space that breathes around the lead and offer a Before/After audition in the app."},
                 "arrange_shape": {"type":"string","enum":ARRANGE_SHAPES,"description":"Turn the sketch into a multi-section piece with Vormgever and offer a Before/After audition in the app."},
                 "finish_mix": {"type":"string","enum":FINISH_STYLES,"description":"Run Klankbalans plus AI Master together in one Before/After audition in the app."},
@@ -427,8 +429,30 @@ fn execute(
                         .unwrap_or(crate::masters::NO_MASTERS_PROMPT),
                 );
             }
+            let musical_labels = [
+                action.chant_school.map(|s| s.label_nl()),
+                action.samavikara.map(|op| op.label_nl()),
+                action
+                    .room_band
+                    .as_deref()
+                    .and_then(nada_core::room_band::RoomFeel::from_slug)
+                    .map(|p| p.label_nl()),
+                action
+                    .arrange_shape
+                    .as_deref()
+                    .and_then(nada_core::arranger::VormBoog::from_slug)
+                    .map(|p| p.label_nl()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            let progress = if musical_labels.is_empty() {
+                format!("Studio: {summary}")
+            } else {
+                musical_labels.join(" · ")
+            };
             studio_actions.push(action);
-            Ok((result, format!("Studio: {summary}")))
+            Ok((result, progress))
         }
         _ => Err("Unknown tool.".into()),
     }
@@ -601,8 +625,8 @@ fn load_from_library(draft: &mut Draft<'_>, input: &Value) -> Result<(String, St
     ))
 }
 
-const ARRANGE_SHAPES: [&str; 3] = ["rustige_reis", "band", "spiraal"];
-const ROOM_BAND_FEELS: [&str; 3] = ["hout", "zaal", "mist"];
+const ARRANGE_SHAPES: [&str; 4] = ["rustige_reis", "band", "spiraal", "samaveda"];
+const ROOM_BAND_FEELS: [&str; 5] = ["hout", "zaal", "mist", "gramageya", "aranyageya"];
 const FINISH_STYLES: [&str; 4] = ["streaming", "club", "vinyl", "cinema"];
 
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
@@ -640,6 +664,20 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
     ] {
         if let Some(value) = input.get(field) {
             check_action_shape(value, &json!({"type":kind}), field)?;
+        }
+    }
+    for (field, choices) in [
+        (
+            "samavikara",
+            json!(nada_core::samaveda::SamavikaraOp::ALL.map(|op| op.slug())),
+        ),
+        (
+            "chant_school",
+            json!(nada_core::samaveda::ChantSchool::ALL.map(|s| s.slug())),
+        ),
+    ] {
+        if let Some(value) = input.get(field) {
+            check_action_shape(value, &json!({"type":"string","enum":choices}), field)?;
         }
     }
     let mut action: StudioAction = parse(input)?;
@@ -775,6 +813,12 @@ fn validate_cockpit(sound: &CockpitAction, path: &str) -> Result<()> {
 
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
+    if let Some(school) = action.chant_school {
+        parts.push(format!("chant_school={}", school.slug()));
+    }
+    if let Some(op) = action.samavikara {
+        parts.push(format!("samavikara={}", op.slug()));
+    }
     if let Some(masters) = &action.masters {
         parts.push(format!("masters=[{}]", masters.join(",")));
     }
@@ -1129,7 +1173,7 @@ mod tests {
         for (field, choices, alias) in [
             (
                 "arrange_shape",
-                &["rustige_reis", "band", "spiraal"][..],
+                &["rustige_reis", "band", "spiraal", "samaveda"][..],
                 "podium",
             ),
             (
@@ -1156,7 +1200,33 @@ mod tests {
     }
 
     #[test]
-    fn control_studio_accepts_only_the_three_kamerband_rooms() {
+    fn chant_actions_and_schema_share_the_core_enums() {
+        use nada_core::samaveda::{ChantSchool, SamavikaraOp};
+        for op in SamavikaraOp::ALL {
+            for school in ChantSchool::ALL {
+                let input = json!({"samavikara":op.slug(), "chant_school":school.slug(), "select_track":"stem"});
+                let (action, _) = studio_action(&input).unwrap();
+                assert_eq!(action.samavikara, Some(op));
+                assert_eq!(action.chant_school, Some(school));
+                assert_eq!(
+                    StudioAction::parse_json(&input.to_string()).unwrap(),
+                    action
+                );
+            }
+        }
+        for field in ["samavikara", "chant_school"] {
+            for bad in [json!("onbekend"), json!(null), json!(7)] {
+                assert!(
+                    studio_action(&json!({(field):bad}))
+                        .unwrap_err()
+                        .starts_with(field)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn control_studio_accepts_the_five_kamerband_rooms() {
         let schemas = definitions();
         let schema = schemas
             .as_array()
@@ -1165,8 +1235,11 @@ mod tests {
             .find(|tool| tool["name"] == "control_studio")
             .unwrap();
         let rooms = &schema["input_schema"]["properties"]["room_band"];
-        assert_eq!(rooms["enum"], json!(["hout", "zaal", "mist"]));
-        for feel in ["hout", "zaal", "mist"] {
+        assert_eq!(
+            rooms["enum"],
+            json!(["hout", "zaal", "mist", "gramageya", "aranyageya"])
+        );
+        for feel in ["hout", "zaal", "mist", "gramageya", "aranyageya"] {
             let input = json!({"room_band": feel});
             let (action, summary) = studio_action(&input).unwrap();
             assert_eq!(action.room_band.as_deref(), Some(feel));

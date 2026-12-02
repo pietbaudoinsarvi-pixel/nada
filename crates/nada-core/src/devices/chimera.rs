@@ -1451,6 +1451,7 @@ impl Lane {
 
 #[derive(Clone)]
 struct Voice {
+    contour: crate::samaveda::OrnamentGate,
     active: bool,
     held: bool,
     sustained: bool,
@@ -1478,6 +1479,7 @@ struct Voice {
 impl Voice {
     fn idle() -> Self {
         Self {
+            contour: Default::default(),
             active: false,
             held: false,
             sustained: false,
@@ -1581,7 +1583,10 @@ impl Voice {
         } else {
             0.0
         };
-        let hz = 440.0 * 2f64.powf((self.note + glide + tick.bend - 69.0) / 12.0);
+        let (bend, amplitude, bow) = self.contour.eval(self.age);
+        let formant_inv = tick.formant_inv * (1. + 0.30 * bow);
+        let hz = 440.0
+            * 2f64.powf((self.note + glide + tick.bend + f64::from(bend) * 0.01 - 69.0) / 12.0);
         let turn = (hz / f64::from(RATE)) as f32;
 
         // The grafted attack owns the start of the note and hands over to the morph.
@@ -1589,9 +1594,9 @@ impl Voice {
         let graft = tick.graft * (1.0 - early * early * (3.0 - 2.0 * early));
         let weights: [f32; 4] =
             std::array::from_fn(|c| lerp(tick.weights[c], tick.attack_weights[c], graft));
-        let mut hybrid_voice = hybrid(corners, &weights, seconds, tick.formant_inv);
+        let mut hybrid_voice = hybrid(corners, &weights, seconds, formant_inv);
         if tick.faces > 0 {
-            let donor = hybrid(corners, &tick.envelope_weights, seconds, tick.formant_inv);
+            let donor = hybrid(corners, &tick.envelope_weights, seconds, formant_inv);
             let band_of = tick.ratio.map(|ratio| {
                 crate::neural_latent::face_band_position(hz as f32 * ratio, tick.faces).round()
                     as usize
@@ -1613,7 +1618,7 @@ impl Voice {
                 *noise = lerp(*noise, donor, 0.15);
             }
         }
-        let gain = self.envelope * self.velocity;
+        let gain = self.envelope * self.velocity * amplitude;
         let scale = hybrid_voice.level * gain * VOICE_GAIN;
 
         let burst = if seconds < 8.0 * tick.burst_s {
@@ -1983,6 +1988,16 @@ impl ChimeraEngine {
 
     /// Start a note `cents` away from MIDI `pitch`. A velocity of zero releases it.
     pub fn note_on(&mut self, pitch: u8, cents: f32, velocity: f32) {
+        self.note_on_ornament(pitch, cents, velocity, Default::default());
+    }
+
+    pub(crate) fn note_on_ornament(
+        &mut self,
+        pitch: u8,
+        cents: f32,
+        velocity: f32,
+        contour: crate::samaveda::OrnamentGate,
+    ) {
         let velocity = clean(velocity);
         if velocity == 0.0 {
             return self.note_off(pitch);
@@ -2011,6 +2026,7 @@ impl ChimeraEngine {
             .unwrap_or(0);
         let glide_from = self.last_note.map_or(0.0, |last| last - note);
         self.last_note = Some(note);
+        self.voices[index].contour = contour;
         self.voices[index].start(pitch, note, glide_from, velocity, &mut self.rng);
     }
 

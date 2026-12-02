@@ -149,8 +149,8 @@ pub(crate) const BASE_SOUNDS: [BaseSound; 18] = {
         ),
         BaseSound::new(
             KalaTabla,
-            "Tabla & kleipot",
-            "Kies een tabla en hoor korte velklappen en ronde lage slagen om elkaar heen lopen.",
+            "Handtrom en kleipot",
+            "Hoor korte tikken op het vel tussen ronde lage slagen op aardewerk.",
             [0.67, 0.31, 0.49, 0.29],
         ),
         BaseSound::new(

@@ -141,6 +141,16 @@ fn apply_cli_project_actions(
         action.apply_klankreis(project);
         mutated = true;
     }
+    let mut target = None;
+    for action in actions {
+        if let Some(name) = action.select_track.as_deref() {
+            target = Some((name, None));
+        }
+        if let Some(summary) = action.apply_chant(project, target)? {
+            eprintln!("{summary}");
+            mutated = true;
+        }
+    }
     if let Some(raw) = actions
         .iter()
         .rev()
@@ -226,6 +236,8 @@ fn finalize_cli_ask_inner(
                 || a.whole_song_arc == Some(true)
                 || a.field_auto_weave == Some(true)
                 || a.changes_klankreis()
+                || a.chant_school.is_some()
+                || a.samavikara.is_some()
                 || a.mix_breath == Some(true)
                 || a.room_band.is_some()
                 || a.arrange_shape.is_some()

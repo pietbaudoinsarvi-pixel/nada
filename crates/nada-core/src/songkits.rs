@@ -809,7 +809,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
     &[
         CuratedBlend {
             title: "Thievery La Femme Parallel x Miles Davis x Shpongle",
-            subtitle: "Parijse bossa en dub, gedempte trompet, tabla en glijdende bamboefluit.",
+            subtitle: "Parijse bossa en dub, gedempte trompet, handtrommels en glijdende bamboefluit.",
             slots: &[
                 (SongKitId::ThieveryLaFemme, InfluenceLayers::ALL),
                 (SongKitId::MilesDavisModal, InfluenceLayers::LEAD_AND_VOCAL),
@@ -821,7 +821,7 @@ pub fn curated_blends() -> &'static [CuratedBlend] {
         },
         CuratedBlend {
             title: "Hendrix Little Wing x Miles Davis x Shpongle",
-            subtitle: "Glanzende gitaar, gedempte trompet met fijne toonbuigingen, tabla en bamboefluit.",
+            subtitle: "Glanzende gitaar, gedempte trompet met fijne toonbuigingen, handtrommels en bamboefluit.",
             slots: &[
                 (SongKitId::HendrixLittleWing, InfluenceLayers::ALL),
                 (SongKitId::MilesDavisModal, InfluenceLayers::LEAD_AND_VOCAL),

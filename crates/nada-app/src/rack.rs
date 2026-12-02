@@ -2009,13 +2009,32 @@ fn card<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-fn knob_choice(kind: &str, choice: &str) -> String {
+pub(crate) fn knob_choice(kind: &str, choice: &str) -> String {
     if kind == "bansuri"
         && let Some((_, label)) = crate::display_nl::FLUITTYPES
             .iter()
             .find(|(value, _)| *value == choice)
     {
         return (*label).into();
+    }
+    if kind == "kala" {
+        let word = match choice {
+            "cycle" => "Ronde",
+            "weave" => "Vlechtwerk",
+            "drop" => "Vallende stenen",
+            "swarm" => "Zwerm",
+            "mycelium" => "Vertakkingen",
+            "skin" => "Vel",
+            "wood" => "Hout",
+            "bronze" => "Brons",
+            "obsidian" => "Obsidiaan",
+            "water" => "Water",
+            "ice" => "IJs",
+            "clay" => "Klei",
+            "tabla" => "Handtrom",
+            other => other,
+        };
+        return word.into();
     }
     pretty(choice)
 }

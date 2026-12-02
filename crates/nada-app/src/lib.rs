@@ -265,7 +265,7 @@ struct Studio {
     rename: Option<Channel>,
     piano: piano::Piano,
     paint: paint::Paint,
-    note_clipboard: Vec<Note>,
+    note_clipboard: Vec<nada_core::TunedNote>,
     track: Option<Channel>,
     clip: Option<usize>,
     editor: Editor,
@@ -1034,7 +1034,7 @@ impl Studio {
                             &doc.project,
                             "remainder",
                             &frames,
-                            Some("Captured live remainder (Shesha)"),
+                            Some("Opgevangen tijdens het spelen"),
                         ) {
                             Ok(saved) => {
                                 let name = saved.name.clone();
@@ -2065,8 +2065,12 @@ impl Studio {
             .rev()
             .find_map(|action| action.finish_mix.as_deref());
         let mix_breath = actions.iter().any(|action| action.mix_breath == Some(true));
+        let chant = actions
+            .iter()
+            .any(|a| a.chant_school.is_some() || a.samavikara.is_some());
         let mut master_blocked = false;
         if (shape.is_some()
+            || chant
             || finish.is_some()
             || mix_breath
             || room_band.is_some()
@@ -2097,6 +2101,23 @@ impl Studio {
                     action.apply_klankreis(&mut project);
                 }
                 let mut summaries = Vec::new();
+                let mut target = match self.track.as_ref() {
+                    Some(Channel::Track(name)) => Some((name.as_str(), self.clip)),
+                    _ => None,
+                };
+                for action in actions {
+                    if let Some(name) = action.select_track.as_deref() {
+                        target = Some((
+                            name,
+                            target
+                                .filter(|(active, _)| *active == name)
+                                .and_then(|(_, i)| i),
+                        ));
+                    }
+                    if let Some(summary) = action.apply_chant(&mut project, target)? {
+                        summaries.push(summary);
+                    }
+                }
                 if let Some(raw) = shape {
                     use nada_core::arranger::{VormBoog, arrange_project};
                     let shape = VormBoog::from_slug(raw).ok_or("Onbekende vorm voor Vormgever.")?;
@@ -2170,6 +2191,8 @@ impl Studio {
                         } else {
                             let name = if shape.is_some() {
                                 "Vormgever"
+                            } else if chant {
+                                "Stemvormen"
                             } else {
                                 "Klankbalans"
                             };
@@ -2188,7 +2211,7 @@ impl Studio {
                     self.error(error);
                 }
             }
-        } else if shape.is_some() || finish.is_some() {
+        } else if shape.is_some() || finish.is_some() || chant {
             self.notice("Open eerst een stuk.");
         } else if room_band.is_some() {
             self.notice("Open een stuk om de band samen in één ruimte te zetten.");
@@ -2988,7 +3011,10 @@ impl Studio {
             let p = &doc.project;
             let track_count = p.order.len();
             if track_count == 0 {
-                tips.push("Tip 1: Voeg linksboven met '+ Track' direct een Midwest Emo Wall, Bansuri of Living Bed toe.".into());
+                tips.push(
+                    "Voeg met '+ Spoor' een gitaarmuur, bamboefluit of levende onderlaag toe."
+                        .into(),
+                );
             } else {
                 tips.push(format!(
                     "Je hebt nu {track_count} sporen ({}).",
@@ -4005,6 +4031,7 @@ impl Studio {
                 time
             };
             take.notes.push(nada_core::TunedNote {
+                ornament: Default::default(),
                 start_beats: start,
                 pitch: pitch.note,
                 cents: pitch.cents,
@@ -4127,6 +4154,7 @@ impl Studio {
         let min = 0.001;
         for ((pitch, cents), (start, velocity)) in take.held {
             take.notes.push(nada_core::TunedNote {
+                ornament: Default::default(),
                 start_beats: start,
                 pitch,
                 cents: f32::from_bits(cents),
@@ -4150,7 +4178,7 @@ impl Studio {
             && let Some(Clip::Notes(clip)) = track.clips.get_mut(index)
             && clip.loop_beats.is_none()
         {
-            let (mut notes, mut cents) = model::tuned_notes(&clip.notes);
+            let (mut notes, mut cents, ornaments) = model::tuned_notes(&clip.notes);
             cents.resize(notes.len(), 0.);
             for mut note in take.notes {
                 note.start_beats = (note.start_beats - clip.start_beats).max(0.);
@@ -4163,7 +4191,7 @@ impl Studio {
                 });
                 cents.push(note.cents);
             }
-            clip.notes = model::tuned_text(&notes, &cents);
+            clip.notes = model::ornamented_text(&notes, &cents, &ornaments);
         } else {
             let bar = bar_beats(&doc.project);
             let first = take
@@ -4861,6 +4889,7 @@ impl Studio {
                 return;
             }
             let rack = self.editor == Editor::Devices;
+            let notes = self.editor == Editor::Notes;
             let mixer = self.view == View::Mixer;
             let (min_editor, max_editor) = if mixer {
                 let min_editor = 148.;
@@ -4873,19 +4902,28 @@ impl Studio {
             } else {
                 let max_editor = (ui.available_height() - 190.).max(192.);
                 (
-                    (if rack { 310_f32 } else { 192. }).min(max_editor),
+                    (if rack || notes { 310_f32 } else { 192. }).min(max_editor),
                     max_editor,
                 )
             };
-            let h = (ui.available_height() * if rack { 0.55 } else { 0.43 })
-                .clamp(if rack { 290. } else { 192. }, 390.)
-                .min(max_editor);
+            let h = (ui.available_height()
+                * if notes {
+                    0.60
+                } else if rack {
+                    0.55
+                } else {
+                    0.43
+                })
+            .clamp(if rack { 290. } else { 192. }, 390.)
+            .min(max_editor);
             // Paint can take most of the window; it keeps its own panel size for that.
             let tall = self.editor == Editor::Paint && self.paint.expanded;
             let editor_id = if tall {
                 "editor-tall"
             } else if rack {
                 "rack_editor"
+            } else if notes {
+                "note_editor"
             } else {
                 "editor"
             };

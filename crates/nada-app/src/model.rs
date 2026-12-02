@@ -1,6 +1,7 @@
 use nada_core::{
     Project,
     project::{Automation, Bus, Clip, Device, Note, Track, parse_tuned_notes},
+    samaveda::PitchOrnament,
 };
 use std::collections::BTreeMap;
 
@@ -248,57 +249,63 @@ pub fn set_start(c: &mut Clip, beat: f64) {
         Clip::Notes(c) => c.start_beats = beat,
     }
 }
-/// Notes with their cents beside them by index. A note without cents keeps the plain format.
 pub fn tuned_text(notes: &[Note], cents: &[f32]) -> String {
-    notes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| {
-            let c = cents.get(i).copied().unwrap_or(0.);
-            let pitch = if c == 0. {
-                n.pitch.to_string()
-            } else {
-                format!("{}{:+}c", n.pitch, (f64::from(c) * 10.).round() / 10.)
-            };
-            format!(
-                "{} {} {} {}\n",
-                n.start_beats, pitch, n.length_beats, n.velocity
-            )
-        })
-        .collect()
+    ornamented_text(notes, cents, &[])
 }
 
-/// Notes and cents of a notes block, index for index.
-pub fn tuned_notes(text: &str) -> (Vec<Note>, Vec<f32>) {
-    parse_tuned_notes(text)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|n| {
-            (
-                Note {
-                    start_beats: n.start_beats,
-                    pitch: n.pitch,
-                    length_beats: n.length_beats,
-                    velocity: n.velocity,
-                },
-                n.cents,
-            )
-        })
-        .unzip()
+pub fn ornamented_text(notes: &[Note], cents: &[f32], ornaments: &[PitchOrnament]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (i, n) in notes.iter().enumerate() {
+        let tuned = nada_core::TunedNote {
+            start_beats: n.start_beats,
+            pitch: n.pitch,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            cents: cents.get(i).copied().unwrap_or_default(),
+            ornament: ornaments.get(i).copied().unwrap_or_default(),
+        };
+        let _ = writeln!(text, "{}", tuned.to_line());
+    }
+    text
 }
 
-/// Carry each note's cents from `old` to an edited copy `new`. Edits either keep the order and
-/// change notes in place, append notes, or remove some; removals are matched in order.
-pub fn carry_cents(old: &[Note], cents: &[f32], new: &[Note]) -> Vec<f32> {
-    if cents.iter().all(|c| *c == 0.) {
+pub fn tuned_notes(text: &str) -> (Vec<Note>, Vec<f32>, Vec<PitchOrnament>) {
+    let events = parse_tuned_notes(text).unwrap_or_default();
+    let mut notes = Vec::with_capacity(events.len());
+    let mut cents = Vec::new();
+    let mut ornaments = Vec::new();
+    for (i, n) in events.into_iter().enumerate() {
+        notes.push(Note {
+            start_beats: n.start_beats,
+            pitch: n.pitch,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+        });
+        cents.push(n.cents);
+        if n.ornament != PitchOrnament::None {
+            ornaments.resize(i, PitchOrnament::None);
+            ornaments.push(n.ornament);
+        }
+    }
+    (notes, cents, ornaments)
+}
+
+/// Carry expression across in-place edits, appended notes, or an ordered deletion.
+pub fn carry_expression<T: Copy + Default + PartialEq>(
+    old: &[Note],
+    values: &[T],
+    new: &[Note],
+) -> Vec<T> {
+    if values.iter().all(|v| *v == T::default()) {
         return Vec::new();
     }
     if new.len() >= old.len() {
         return (0..new.len())
-            .map(|i| cents.get(i).copied().unwrap_or(0.))
+            .map(|i| values.get(i).copied().unwrap_or_default())
             .collect();
     }
-    let mut from = old.iter().zip(cents);
+    let mut from = old.iter().zip(values);
     new.iter()
         .map(|note| {
             for (o, c) in from.by_ref() {
@@ -306,7 +313,7 @@ pub fn carry_cents(old: &[Note], cents: &[f32], new: &[Note]) -> Vec<f32> {
                     return *c;
                 }
             }
-            0.
+            T::default()
         })
         .collect()
 }
@@ -351,14 +358,15 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
         Clip::Notes(notes) => {
             let before = notes.start_beats;
             let length = end - start;
-            let (raw, cents) = tuned_notes(&notes.notes);
+            let (raw, cents, ornaments) = tuned_notes(&notes.notes);
             if notes.loop_beats.is_some() && start == before {
                 notes.length_beats = length;
                 return clip;
             }
             let mut kept = Vec::new();
             let mut kept_cents = Vec::new();
-            for (n, c) in raw.into_iter().zip(cents) {
+            let mut kept_ornaments = Vec::new();
+            for (i, (n, c)) in raw.into_iter().zip(cents).enumerate() {
                 let first = before + n.start_beats;
                 let period = notes.loop_beats.unwrap_or(f64::INFINITY);
                 let lap = ((start - first - n.length_beats) / period).floor().max(0.);
@@ -384,6 +392,7 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
                                 ..n
                             });
                             kept_cents.push(c);
+                            kept_ornaments.push(ornaments.get(i).copied().unwrap_or_default());
                         }
                     }
                     if kept.len() >= 50_000 || on + period <= on {
@@ -394,7 +403,7 @@ pub fn trim_clip(c: &Clip, start: f64, end: f64, p: &Project, seconds: Option<f6
             }
             notes.start_beats = start;
             notes.length_beats = length;
-            notes.notes = tuned_text(&kept, &kept_cents);
+            notes.notes = ornamented_text(&kept, &kept_cents, &kept_ornaments);
             notes.loop_beats = None;
         }
     }
@@ -473,7 +482,7 @@ roles = [{ id = "melodie", name = "Fluit", job = "Speelt de melodie.", track = "
 
     #[test]
     fn cents_survive_edits_and_plain_notes_keep_their_format() {
-        let (notes, cents) = tuned_notes("0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n");
+        let (notes, cents, _) = tuned_notes("0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n");
         assert_eq!(cents, [35., 0., -12.5]);
         assert_eq!(
             tuned_text(&notes, &cents),
@@ -484,9 +493,12 @@ roles = [{ id = "melodie", name = "Fluit", job = "Speelt de melodie.", track = "
             "0 62 1 0.8\n1 64 1 0.8\n2 65 1 0.8\n"
         );
         let removed = [notes[0], notes[2]];
-        assert_eq!(carry_cents(&notes, &cents, &removed), [35., -12.5]);
+        assert_eq!(carry_expression(&notes, &cents, &removed), [35., -12.5]);
         let mut appended = notes.clone();
         appended.push(notes[1]);
-        assert_eq!(carry_cents(&notes, &cents, &appended), [35., 0., -12.5, 0.]);
+        assert_eq!(
+            carry_expression(&notes, &cents, &appended),
+            [35., 0., -12.5, 0.]
+        );
     }
 }

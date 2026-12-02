@@ -250,6 +250,7 @@ fn add_track(project: &mut Project, base: &str, track: Track) -> String {
 
 fn note(start_beats: f64, pitch: u8, length_beats: f64, velocity: f64) -> TunedNote {
     TunedNote {
+        ornament: Default::default(),
         start_beats,
         pitch,
         cents: 0.0,
@@ -261,11 +262,7 @@ fn note(start_beats: f64, pitch: u8, length_beats: f64, velocity: f64) -> TunedN
 fn note_text(notes: &[TunedNote]) -> String {
     let mut text = String::new();
     for n in notes {
-        let _ = writeln!(
-            text,
-            "{} {}{:+}c {} {}",
-            n.start_beats, n.pitch, n.cents, n.length_beats, n.velocity
-        );
+        let _ = writeln!(text, "{}", n.to_line());
     }
     text
 }
@@ -610,6 +607,7 @@ pub fn build_second_voice(
                 source.cents
             };
             harmony.push(TunedNote {
+                ornament: Default::default(),
                 start_beats: start,
                 length_beats: end - start,
                 pitch,

@@ -864,10 +864,11 @@ fn chimera_pad(device: &Device) -> ChimeraPad {
     use nada_core::devices::chimera::{Archetype, DEFAULT_CORNERS};
     ChimeraPad {
         corners: std::array::from_fn(|i| match device.corners.get(i) {
-            Some(name) => {
-                Archetype::from_key(name).map_or_else(|| name.clone(), |a| a.name().into())
-            }
-            None => DEFAULT_CORNERS[i].name().into(),
+            Some(name) => Archetype::from_key(name).map_or_else(
+                || name.clone(),
+                |a| crate::display_nl::material_name(a).into(),
+            ),
+            None => crate::display_nl::material_name(DEFAULT_CORNERS[i]).into(),
         }),
         xy: ["morph_x", "morph_y"].map(|key| knob(device, key) as f32),
     }

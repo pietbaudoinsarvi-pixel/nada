@@ -440,7 +440,7 @@ impl Studio {
             self.note_hover(
                 &generate,
                 "Genereer schets",
-                "Licht voedt Anchor, randen sturen Kala en de warmste plek laat Ember oplichten.",
+                "Licht bepaalt de grondklank, randen sturen het ritme en warme plekken laten de boventonen oplichten.",
                 None,
             );
             redraft = generate.clicked();

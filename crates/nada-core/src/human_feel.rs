@@ -18,16 +18,23 @@ pub enum FeelPreset {
     #[default]
     NatuurlijkeHand,
     VrijeZang,
+    AdemZang,
 }
 
 impl FeelPreset {
-    pub const ALL: [Self; 3] = [Self::ZachteAdem, Self::NatuurlijkeHand, Self::VrijeZang];
+    pub const ALL: [Self; 4] = [
+        Self::ZachteAdem,
+        Self::NatuurlijkeHand,
+        Self::VrijeZang,
+        Self::AdemZang,
+    ];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
             "adem" | "zachte_adem" | "zacht" => Some(Self::ZachteAdem),
             "hand" | "natuurlijke_hand" | "natuurlijk" => Some(Self::NatuurlijkeHand),
             "zang" | "vrije_zang" | "vrij" => Some(Self::VrijeZang),
+            "adem_zang" => Some(Self::AdemZang),
             _ => None,
         }
     }
@@ -37,6 +44,7 @@ impl FeelPreset {
             Self::ZachteAdem => "adem",
             Self::NatuurlijkeHand => "hand",
             Self::VrijeZang => "zang",
+            Self::AdemZang => "adem_zang",
         }
     }
 
@@ -45,6 +53,7 @@ impl FeelPreset {
             Self::ZachteAdem => "Zachte adem",
             Self::NatuurlijkeHand => "Natuurlijke hand",
             Self::VrijeZang => "Vrije zang",
+            Self::AdemZang => "Vrije adem-maat",
         }
     }
 
@@ -52,16 +61,18 @@ impl FeelPreset {
         match self {
             Self::ZachteAdem => "Intieme boog met zachte inzet en ruime dynamiek.",
             Self::NatuurlijkeHand => "Subtiele studio-aanslag met vaste eerste tel.",
+            Self::AdemZang => crate::samaveda::SamavikaraOp::Parvan.help_nl(),
             Self::VrijeZang => "Expressieve melodieboog met levendige frasering.",
         }
     }
 
-    fn params(self) -> (f64, f64, f64) {
+    fn grid_params(self) -> Option<(f64, f64, f64)> {
         // (vel_floor, vel_peak, max_shift_ms)
         match self {
-            Self::ZachteAdem => (0.34, 0.84, 10.0),
-            Self::NatuurlijkeHand => (0.48, 0.88, 7.0),
-            Self::VrijeZang => (0.38, 0.94, 14.0),
+            Self::ZachteAdem => Some((0.34, 0.84, 10.0)),
+            Self::NatuurlijkeHand => Some((0.48, 0.88, 7.0)),
+            Self::VrijeZang => Some((0.38, 0.94, 14.0)),
+            Self::AdemZang => None,
         }
     }
 }
@@ -75,19 +86,11 @@ pub struct FeelReport {
 }
 
 fn format_tuned_notes(notes: &[TunedNote]) -> String {
-    let mut lines = Vec::with_capacity(notes.len());
-    for n in notes {
-        let pitch_tok = if n.cents != 0.0 {
-            format!("{}{:+}c", n.pitch, n.cents)
-        } else {
-            format!("{}", n.pitch)
-        };
-        lines.push(format!(
-            "{:.4} {} {:.4} {:.3}",
-            n.start_beats, pitch_tok, n.length_beats, n.velocity
-        ));
-    }
-    lines.join("\n")
+    notes
+        .iter()
+        .map(TunedNote::to_line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Apply human phrase-arc velocity & subtle microtiming to a single `NoteClip`.
@@ -97,10 +100,23 @@ pub fn humanize_clip(
     tempo_bpm: f64,
     preset: FeelPreset,
 ) -> Result<usize, String> {
-    let mut notes = parse_tuned_notes(&clip.notes)?;
-    if notes.is_empty() {
+    humanize_clip_with_school(clip, tempo_bpm, preset, Default::default())
+}
+
+fn humanize_clip_with_school(
+    clip: &mut NoteClip,
+    tempo_bpm: f64,
+    preset: FeelPreset,
+    school: crate::samaveda::ChantSchool,
+) -> Result<usize, String> {
+    if clip.notes.trim().is_empty() {
         return Ok(0);
     }
+    let Some((v_floor, v_peak, max_ms)) = preset.grid_params() else {
+        crate::samaveda::apply_parvan_timing(clip, tempo_bpm, school)?;
+        return Ok(clip.notes.lines().count());
+    };
+    let mut notes = parse_tuned_notes(&clip.notes)?;
 
     let bpm = if tempo_bpm.is_finite() {
         tempo_bpm.clamp(30.0, 260.0)
@@ -112,7 +128,6 @@ pub fn humanize_clip(
         return Ok(0);
     }
     let min_dur = (pattern_len * 0.1).clamp(1e-4, 0.05);
-    let (v_floor, v_peak, max_ms) = preset.params();
     let max_shift_beats = (max_ms / 1000.0) * (bpm / 60.0);
     let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
 
@@ -219,7 +234,15 @@ pub fn humanize_project_melodies(
     project: &mut Project,
     preset: FeelPreset,
 ) -> Result<FeelReport, String> {
+    let mut candidate = project.clone();
+    let report = humanize_project(&mut candidate, preset)?;
+    *project = candidate;
+    Ok(report)
+}
+
+fn humanize_project(project: &mut Project, preset: FeelPreset) -> Result<FeelReport, String> {
     let tempo = project.tempo_bpm;
+    let school = crate::samaveda::ChantSchool::from_project(project);
     let mut touched_tracks = 0usize;
     let mut touched_notes = 0usize;
 
@@ -238,7 +261,7 @@ pub fn humanize_project_melodies(
         let mut track_notes = 0usize;
         for clip in &mut track.clips {
             if let Clip::Notes(nc) = clip {
-                track_notes += humanize_clip(nc, tempo, preset)?;
+                track_notes += humanize_clip_with_school(nc, tempo, preset, school)?;
             }
         }
         if track_notes > 0 {

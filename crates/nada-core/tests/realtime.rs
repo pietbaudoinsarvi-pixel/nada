@@ -787,3 +787,85 @@ notes = """
     assert_eq!(level(&block), 0.0);
     live.check().unwrap();
 }
+
+#[test]
+fn chant_contours_render_and_swap_mid_gate_without_allocation() {
+    use nada_core::live::Live;
+
+    let prepare = |kind, token| {
+        let text = format!(
+            r#"
+chant_school = "jaiminiya"
+order = ["stem"]
+[tracks.stem.instrument]
+kind = "{kind}"
+[[tracks.stem.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+loop_beats = 2
+notes = """
+0 A4 1 0.8 {token}
+1 A3 0.4 0.7 ~kampa:24
+1.4 D4 0.3 0.6 ~prenkha:+204
+1.7 G3 0.3 0.5 ~vinata:-70
+"""
+"#
+        );
+        Engine::prepare(&Project::parse(&text).unwrap(), Path::new("."), None).unwrap()
+    };
+    for kind in ["bansuri", "chimera", "guitar", "tanpura"] {
+        let (mut live, mut output) = Live::null(prepare(kind, ""));
+        live.play().unwrap();
+        let mut block = [[0.; 2]; 512];
+        for _ in 0..24 {
+            callback(&mut output, &mut block);
+        }
+        live.swap(prepare(kind, "~karsana:-700,-1200")).unwrap();
+        for _ in 0..180 {
+            callback(&mut output, &mut block);
+            assert!(block.iter().flatten().all(|v| v.is_finite()));
+        }
+        live.check().unwrap();
+    }
+}
+
+#[test]
+fn edited_and_sought_sustains_sound_the_elapsed_contour() {
+    let source = r#"
+order = ["stem"]
+[tracks.stem.instrument]
+kind = "synth"
+params = { wave_a = "sine", osc_mix = 0, attack_ms = 0, release_ms = 0, cutoff_hz = 20000 }
+[[tracks.stem.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 A4 4 0.75"
+"#;
+    let prepare =
+        |text| Engine::prepare(&Project::parse(text).unwrap(), Path::new("."), None).unwrap();
+    let edited = source.replace("0 A4 4 0.75", "0 A4 4 0.75 ~karsana:-1200,-1300");
+    // Just after the first terrace, the note is an octave below A4. A new
+    // attack here would be 440 Hz, as would incorrectly inheriting the old voice.
+    let at = 50_000;
+    let (mut live, mut output) = nada_core::live::Live::null(prepare(source));
+    live.seek(at).unwrap();
+    live.play().unwrap();
+    callback(&mut output, &mut [[0.; 2]; 256]);
+    live.swap(prepare(&edited)).unwrap();
+    let mut after = [[0.; 2]; 4800];
+    callback(&mut output, &mut after);
+    let mut sought = prepare(&edited);
+    sought.seek_offline(at + 256);
+    let mut seek = [[0.; 2]; 4800];
+    sought.render(&mut seek);
+    for frames in [&after, &seek] {
+        let crossings = frames[480..]
+            .windows(2)
+            .filter(|pair| pair[0][0] <= 0. && pair[1][0] > 0.)
+            .count();
+        let hz = crossings as f32 * 48_000. / (frames.len() - 480) as f32;
+        assert!((200.0..240.).contains(&hz), "{hz}");
+    }
+}

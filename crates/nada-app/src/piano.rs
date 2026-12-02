@@ -1,3 +1,5 @@
+mod voice;
+
 use super::*;
 use crate::model::{pitch_name, pitch_scale};
 use eframe::egui::{
@@ -8,6 +10,14 @@ use nada_core::{
     motif_mirror::{MotifOp, transform_clip_bounded},
     nada_yoga::{MelodicDir, ShrutiResolver, parse_tonic_pc},
 };
+
+use nada_core::samaveda::{SamavikaraOp, apply_samavikara_project};
+
+#[derive(Clone, Copy)]
+enum LineShape {
+    Motif(MotifOp),
+    Voice(SamavikaraOp),
+}
 
 const KEYBOARD: f32 = 68.;
 const MIN_NOTE: f64 = 0.001;
@@ -124,6 +134,11 @@ impl Default for Piano {
 }
 
 impl Piano {
+    #[cfg(test)]
+    pub(crate) fn select_for_test(&mut self, i: usize) {
+        self.selected = BTreeSet::from([i]);
+    }
+
     pub(super) fn change_clip(&mut self) {
         *self = Self {
             zoom: self.zoom,
@@ -294,6 +309,35 @@ impl Studio {
             self.piano_focus = true;
             self.save_notes(doc, (track, *index), clip, &draft);
         }
+        if let Some((track, index, _, _)) = selection
+            && drums.is_none()
+            && !notes.notes.is_empty()
+        {
+            ui.add_enabled_ui(!self.pending && self.pending_change.is_none(), |ui| {
+                self.voice_strip(ui, doc, track, index)
+            });
+        }
+        if let Some(LineShape::Voice(op)) = motif
+            && let Some((track, index, _, _)) = selection
+        {
+            let mut project = doc.project.clone();
+            match apply_samavikara_project(&mut project, track, Some(index), op) {
+                Ok(summary) => {
+                    if project != doc.project {
+                        self.piano.cancel();
+                        self.piano.selected.clear();
+                        self.piano_focus = true;
+                        self.edit(doc, project);
+                    }
+                    self.notice(summary);
+                }
+                Err(error) => self.error(error),
+            }
+        }
+        let motif = motif.and_then(|shape| match shape {
+            LineShape::Motif(op) => Some(op),
+            LineShape::Voice(_) => None,
+        });
         if (feel || motif.is_some())
             && let Some((track, index, clip, _)) = selection
         {
@@ -607,7 +651,7 @@ impl Studio {
         clip: &NoteClip,
         editable: bool,
         drums: bool,
-    ) -> (bool, bool, Option<MotifOp>, bool) {
+    ) -> (bool, bool, Option<LineShape>, bool) {
         let mut quantise = false;
         let mut feel = false;
         let mut motif = None;
@@ -680,7 +724,7 @@ impl Studio {
                 if !self.info_view {
                     response.on_hover_text(FEEL_HELP);
                 }
-                motif = self.piano_motif_menu(ui, can_shape);
+                motif = self.piano_motif_menu(ui, can_shape, !drums);
                 if !drums {
                     ui.add_enabled_ui(self.pending_change.is_none(), |ui| {
                         self.reine_klank_switch(ui, doc);
@@ -701,7 +745,7 @@ impl Studio {
         (quantise, feel, motif, constrain)
     }
 
-    fn piano_motif_menu(&mut self, ui: &mut Ui, enabled: bool) -> Option<MotifOp> {
+    fn piano_motif_menu(&mut self, ui: &mut Ui, enabled: bool, melodic: bool) -> Option<LineShape> {
         const LABEL: &str = "Vorm lijn";
         const HELP: &str = "Spiegel, keer om of rek je melodie uit met één klik. Behoudt exacte microtonen en is met Ctrl+Z direct omkeerbaar.";
         let menu = ui
@@ -720,10 +764,32 @@ impl Studio {
                         self.note_hover(&key, label, op.help_nl(), None);
                         if key.clicked() {
                             ui.close();
-                            return Some(op);
+                            return Some(LineShape::Motif(op));
                         }
                         if !self.info_view {
                             key.on_hover_text(op.help_nl());
+                        }
+                    }
+                    if melodic {
+                        ui.separator();
+                        ui.label(strong("Stemvormen", 13.).color(GOLD));
+                        for op in SamavikaraOp::ALL {
+                            let label = op.label_nl();
+                            let key =
+                                ui.add(Keycap::new(label).small().left().min_size(vec2(145., 0.)));
+                            self.note_hover(
+                                &key,
+                                label,
+                                op.help_nl(),
+                                Some("Ctrl+Z maakt de stap ongedaan."),
+                            );
+                            if key.clicked() {
+                                ui.close();
+                                return Some(LineShape::Voice(op));
+                            }
+                            if !self.info_view {
+                                key.on_hover_text(op.help_nl());
+                            }
                         }
                     }
                     None
@@ -1362,10 +1428,13 @@ impl Studio {
         if r.secondary_clicked()
             && let Some((index, _)) = pos.and_then(|p| choice(p, false))
         {
-            let mut draft = notes.to_vec();
-            draft.remove(index);
+            let kept = cached
+                .tuned()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, n)| n);
             self.piano.selected.clear();
-            self.save_notes(doc, selection, clip, &draft);
+            self.save_tuned(doc, selection, kept);
         }
     }
 
@@ -1419,34 +1488,29 @@ impl Studio {
                 .iter()
                 .any(|event| matches!(event, egui::Event::Copy))
         });
-        if copy || pressed(Modifiers::COMMAND, Key::C) {
-            let copied: Vec<_> = selected_notes(notes, &self.piano.selected)
-                .copied()
+        let cut = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut)))
+            || pressed(Modifiers::COMMAND, Key::X);
+        if cut || copy || pressed(Modifiers::COMMAND, Key::C) {
+            let copied: Vec<_> = cached
+                .tuned()
+                .enumerate()
+                .filter(|(i, _)| self.piano.selected.contains(i))
+                .map(|(_, n)| n)
                 .collect();
             if !copied.is_empty() {
                 self.note_clipboard = copied;
-            }
-            return;
-        }
-        let cut = ctx.input(|i| {
-            i.events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Cut))
-        });
-        if (cut || pressed(Modifiers::COMMAND, Key::X)) && !self.piano.selected.is_empty() {
-            let copied: Vec<_> = selected_notes(notes, &self.piano.selected)
-                .copied()
-                .collect();
-            if !copied.is_empty() {
-                self.note_clipboard = copied;
-                let draft: Vec<_> = notes
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !self.piano.selected.contains(i))
-                    .map(|(_, n)| *n)
-                    .collect();
-                self.piano.selected.clear();
-                self.save_notes(doc, selection, clip, &draft);
+                if cut {
+                    let selected = std::mem::take(&mut self.piano.selected);
+                    self.save_tuned(
+                        doc,
+                        selection,
+                        cached
+                            .tuned()
+                            .enumerate()
+                            .filter(|(i, _)| !selected.contains(i))
+                            .map(|(_, n)| n),
+                    );
+                }
             }
             return;
         }
@@ -1479,12 +1543,12 @@ impl Studio {
                 } else {
                     beat.clamp(0., length)
                 };
-                let mut draft = notes.to_vec();
+                let mut draft = cached.tuned().collect::<Vec<_>>();
                 draft.extend(self.note_clipboard.iter().filter_map(|n| {
                     let start_beats = at + (n.start_beats - start);
                     let length_beats = n.length_beats.min(length - start_beats);
                     (length_beats >= MIN_NOTE.min(n.length_beats) && allowed(n.pitch, start_beats))
-                        .then_some(Note {
+                        .then_some(nada_core::TunedNote {
                             start_beats,
                             length_beats,
                             ..*n
@@ -1492,7 +1556,7 @@ impl Studio {
                 }));
                 if draft.len() > notes.len() {
                     self.piano.selected = (notes.len()..draft.len()).collect();
-                    self.save_notes(doc, selection, clip, &draft);
+                    self.save_tuned(doc, selection, draft);
                 }
             }
             return;
@@ -1517,15 +1581,21 @@ impl Studio {
         }) {
             return;
         }
-        let mut draft = notes.to_vec();
+        let mut draft = cached.tuned().collect::<Vec<_>>();
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
-            draft = draft
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| !self.piano.selected.contains(i))
-                .map(|(_, n)| n)
-                .collect();
-            self.piano.selected.clear();
+            if !self.piano.selected.is_empty() {
+                let selected = std::mem::take(&mut self.piano.selected);
+                self.save_tuned(
+                    doc,
+                    selection,
+                    draft
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| !selected.contains(i))
+                        .map(|(_, n)| n),
+                );
+            }
+            return;
         } else if pressed(Modifiers::COMMAND, Key::D) {
             let range = self
                 .piano
@@ -1541,12 +1611,12 @@ impl Studio {
             if let Some((start, end)) = range {
                 let first = draft.len();
                 for &i in &self.piano.selected {
-                    if let Some(n) = notes.get(i)
+                    if let Some(n) = draft.get(i).copied()
                         && n.start_beats + end - start + n.length_beats <= length
                     {
-                        draft.push(Note {
+                        draft.push(nada_core::TunedNote {
                             start_beats: n.start_beats + end - start,
-                            ..*n
+                            ..n
                         });
                     }
                 }
@@ -1582,10 +1652,10 @@ impl Studio {
                 let mut pitch = None;
                 for &i in &self.piano.selected {
                     if let Some(n) = draft.get_mut(i) {
-                        let next = moved(*n, change);
+                        let next = moved(notes[i], change);
                         if next.pitch != n.pitch {
                             pitch = Some(pitch.map_or(next.pitch, |p: u8| p.min(next.pitch)));
-                            *n = next;
+                            n.pitch = next.pitch;
                         }
                     }
                 }
@@ -1596,23 +1666,41 @@ impl Studio {
             if pressed(Modifiers::NONE, Key::S) || pressed(Modifiers::COMMAND, Key::E) {
                 let cue = self.cue - clip.start_beats;
                 for &i in &self.piano.selected {
-                    if let Some(n) = notes.get(i)
+                    if let Some(n) = draft.get(i).copied()
                         && n.start_beats < cue
                         && cue < n.start_beats + n.length_beats
                     {
                         draft[i].length_beats = cue - n.start_beats;
-                        draft.push(Note {
+                        draft.push(nada_core::TunedNote {
                             start_beats: cue,
                             length_beats: n.start_beats + n.length_beats - cue,
-                            ..*n
+                            ..n
                         });
                     }
                 }
             }
         }
-        if draft != notes {
-            self.save_notes(doc, selection, clip, &draft);
+        if !cached.tuned().eq(draft.iter().copied()) {
+            self.save_tuned(doc, selection, draft);
         }
+    }
+
+    fn save_tuned(
+        &mut self,
+        doc: &Arc<Document>,
+        (track, index): (&str, usize),
+        notes: impl IntoIterator<Item = nada_core::TunedNote>,
+    ) {
+        use std::fmt::Write as _;
+        let mut project = doc.project.clone();
+        let Clip::Notes(clip) = &mut project.tracks.get_mut(track).unwrap().clips[index] else {
+            return;
+        };
+        clip.notes.clear();
+        for n in notes {
+            let _ = writeln!(clip.notes, "{}", n.to_line());
+        }
+        self.edit(doc, project);
     }
 
     fn save_notes(
@@ -1634,7 +1722,7 @@ fn note_project(
     notes: &[Note],
 ) -> Project {
     let cached = &doc.notes[track][index];
-    let cents = crate::model::carry_cents(&cached.notes, &cached.cents, notes);
+    let cents = crate::model::carry_expression(&cached.notes, &cached.cents, notes);
     tuned_project(doc, (track, index), clip, notes, &cents)
 }
 
@@ -1647,7 +1735,9 @@ fn tuned_project(
 ) -> Project {
     let mut project = doc.project.clone();
     let mut clip = clip.clone();
-    clip.notes = crate::model::tuned_text(notes, cents);
+    let cached = &doc.notes[track][index];
+    let ornaments = crate::model::carry_expression(&cached.notes, &cached.ornaments, notes);
+    clip.notes = crate::model::ornamented_text(notes, cents, &ornaments);
     project.tracks.get_mut(track).unwrap().clips[index] = Clip::Notes(clip);
     project
 }

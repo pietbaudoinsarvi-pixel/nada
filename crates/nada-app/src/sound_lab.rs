@@ -215,10 +215,7 @@ fn build_lab_note(project: &mut Project, spec: &SoundCraftSpec, pitch: u8, cents
             && let Ok(notes) = parse_tuned_notes(&clip.notes)
             && let [note] = notes.as_slice()
         {
-            clip.notes = format!(
-                "{} {}{:+.5}c {} {}",
-                note.start_beats, note.pitch, cents, note.length_beats, note.velocity,
-            );
+            clip.notes = nada_core::TunedNote { cents, ..*note }.to_line();
         }
     }
 }
@@ -787,7 +784,7 @@ impl Studio {
 const ENGINES: [(CraftEngine, &str); 7] = [
     (CraftEngine::Chimera, "Chimera · 4-Hoek Morph (24)"),
     (CraftEngine::GuitarNeural, "Neural Midwest Emo Gitaar"),
-    (CraftEngine::Kala, "Kala · Materiaal & Tijdswet"),
+    (CraftEngine::Kala, "Levend slagwerk"),
     (CraftEngine::Bansuri, crate::display_nl::BAMBOEFLUIT),
     (CraftEngine::Synth, "Analoge Dual-Synth"),
     (CraftEngine::Kit, "Percussie-Wereld Kit (6)"),
@@ -966,8 +963,10 @@ const CORNER_LABELS: [&str; 4] = ["Hoek A", "Hoek B", "Hoek C", "Hoek D"];
 
 fn corner_menu(studio: &mut Studio, ui: &mut Ui, label: &str, current: &mut String) {
     let title = ui.label(small(label));
-    let selected =
-        Archetype::from_key(current).map_or_else(|| current.clone(), |item| item.name().into());
+    let selected = Archetype::from_key(current).map_or_else(
+        || current.clone(),
+        |item| crate::display_nl::material_name(item).into(),
+    );
     egui::ComboBox::from_id_salt(label)
         .selected_text(selected)
         .width(144.)
@@ -982,9 +981,17 @@ fn corner_menu(studio: &mut Studio, ui: &mut Ui, label: &str, current: &mut Stri
                 for &material in entries {
                     let info = material.subtitle_nl();
                     let response = ui
-                        .select_keycap(current == material.key(), material.name())
+                        .select_keycap(
+                            current == material.key(),
+                            crate::display_nl::material_name(material),
+                        )
                         .on_hover_text(info);
-                    studio.note_hover(&response, material.name(), info, None);
+                    studio.note_hover(
+                        &response,
+                        crate::display_nl::material_name(material),
+                        info,
+                        None,
+                    );
                     if response.clicked() {
                         *current = material.key().into();
                         ui.close();
@@ -1163,7 +1170,7 @@ fn machine_controls(
                     ("obsidian", "Obsidiaan"),
                     ("water", "Water"),
                     ("ice", "IJs"),
-                    ("tabla", "Tabla"),
+                    ("tabla", "Handtrom"),
                     ("clay", "Klei"),
                 ],
                 110.,
@@ -1730,8 +1737,10 @@ fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
                 .into_iter()
                 .zip(&spec.chimera_corners)
                 .map(|(letter, key)| {
-                    let material =
-                        Archetype::from_key(key).map_or(key.as_str(), |item| item.name());
+                    let material = match Archetype::from_key(key) {
+                        Some(material) => crate::display_nl::material_name(material),
+                        None => key.as_str(),
+                    };
                     format!("{letter} · {material}")
                 })
                 .collect::<Vec<_>>()
@@ -2053,6 +2062,7 @@ fn lab_header(
     guide: bool,
     [playing, mic_busy, ground, transport_playing]: [bool; 4],
 ) -> Option<HeaderAction> {
+    let target = crate::display_nl::track_words_nl(target);
     let mut action = None;
     let mut audition = false;
     let playback = |ui: &mut Ui,
@@ -2620,8 +2630,8 @@ mod tests {
         for _ in 0..5 {
             let frame = ui.draw(vec![]);
             for material in Archetype::ALL {
-                if !text_rects(&frame, material.name()).is_empty() {
-                    exposed.insert(material.name());
+                if !text_rects(&frame, crate::display_nl::material_name(material)).is_empty() {
+                    exposed.insert(crate::display_nl::material_name(material));
                 }
             }
             ui.scroll(menu_center, -145.);

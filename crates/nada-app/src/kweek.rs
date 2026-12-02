@@ -82,7 +82,9 @@ impl Ground {
 
     fn help(self) -> &'static str {
         match self {
-            Self::Rhythm => "Kruis inzetten en speelruimte met Kala, Quasikristal en Swap Chairs.",
+            Self::Rhythm => {
+                "Laat slagen wegvallen, schuif inzetten uit elkaar of wissel het ritme van twee lijnen."
+            }
             Self::Tone => "Laat de E8-wereld, het hout en de stem samen één klank vormen.",
             Self::Melody => "Laat een lijn vertakken of hoor hoe hij tussen de tonen glijdt.",
             Self::Hook => "Vind een korte zin die kan terugkomen, gespeeld of uit een opname.",
@@ -159,6 +161,7 @@ struct Habitat<'a> {
     selected_clip: Option<usize>,
     tone: Tone,
     glijtoon: bool,
+    follow_rhythm: bool,
     voices: Option<&'a BTreeMap<Ground, VoiceSpecimen>>,
 }
 
@@ -283,7 +286,22 @@ fn seed(habitat: Habitat<'_>, Specimen(ground, line): Specimen) -> Seed {
     }
 }
 
-fn cross_seed(timing: &Seed, pitches: &Seed, weight: f64) -> Seed {
+fn cross_seed(timing: &Seed, pitches: &Seed, weight: f64, follow: Option<&Project>) -> Seed {
+    if let Some(project) = follow {
+        use nada_core::samaveda::{ChantSchool, extract_yoni, uha_adapt};
+        let school = ChantSchool::from_project(project);
+        let notes = uha_adapt(
+            &extract_yoni(&pitches.notes),
+            &timing.notes,
+            project.key_at(0.),
+            school,
+        );
+        return Seed {
+            notes,
+            recording: pitches.recording.clone(),
+            sample: pitches.sample.clone(),
+        };
+    }
     let mut notes = timing.notes.clone();
     for (i, note) in notes.iter_mut().enumerate() {
         let donor = pitches.notes[i % pitches.notes.len()];
@@ -314,6 +332,7 @@ fn voice_contour(frames: &[nada_core::Frame], tempo: f64) -> Vec<TunedNote> {
             let midi = (69. + 12. * (hz / 440.).log2()).clamp(0., 127.);
             let pitch = midi.round();
             Some(TunedNote {
+                ornament: Default::default(),
                 start_beats: i as f64 * hop as f64 / f64::from(SAMPLE_RATE) * tempo / 60.,
                 length_beats: 0.18 * tempo / 60.,
                 pitch: pitch as u8,
@@ -346,6 +365,7 @@ fn fallback_notes(project: &Project, ground: Ground, line: Line) -> Vec<TunedNot
         .iter()
         .zip(steps)
         .map(|(&beat, degree)| TunedNote {
+            ornament: Default::default(),
             start_beats: beat,
             length_beats: 0.48,
             pitch: octave + tonic + scale[degree % scale.len()],
@@ -383,11 +403,7 @@ fn shape_glide(clip: &mut NoteClip, lift_bass: bool) -> Result<(), String> {
         } else {
             note.pitch
         };
-        let _ = writeln!(
-            clip.notes,
-            "{} {pitch}{:+.3}c {} {}",
-            note.start_beats, note.cents, note.length_beats, note.velocity,
-        );
+        let _ = writeln!(clip.notes, "{}", TunedNote { pitch, ..note }.to_line());
     }
     Ok(())
 }
@@ -417,8 +433,13 @@ fn note_phrase(source: &[TunedNote], length: f64, hook: bool, overlap: f64) -> N
         let duration = duration.clamp(0.005, phrase - at);
         let _ = writeln!(
             text,
-            "{at} {}{:+.3}c {duration} {}",
-            n.pitch, n.cents, n.velocity
+            "{}",
+            TunedNote {
+                start_beats: at,
+                length_beats: duration,
+                ..*n
+            }
+            .to_line()
         );
     }
     NoteClip {
@@ -445,6 +466,7 @@ fn plant(
     tone: Tone,
     variant: usize,
     glijtoon: bool,
+    keep_timing: bool,
 ) -> Result<String, String> {
     let Specimen(ground, _) = specimen;
     let length = sketch_beats(project);
@@ -489,6 +511,11 @@ fn plant(
     let name = model::add_track(project, ground.track_name(), Some(instrument));
     let track = project.tracks.get_mut(&name).unwrap();
     track.gain_db = -13.;
+    if keep_timing {
+        let clip = nada_core::cadence::melody_clip(&seed.notes, 0.);
+        track.clips.push(Clip::Notes(clip));
+        return Ok(name);
+    }
     track.clips.push(Clip::Notes(note_phrase(
         &seed.notes,
         length,
@@ -708,15 +735,31 @@ fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring
         .map(|i| {
             let mut project = habitat.source.clone();
             let weight = [0.26, 0.52, 0.78][i];
-            let left_seed = cross_seed(&first, &second, weight);
-            let right_seed = cross_seed(&second, &first, 1. - weight);
+            let follow = habitat.follow_rhythm
+                && matches!(
+                    (a.0, b.0),
+                    (Ground::Melody, Ground::Rhythm) | (Ground::Rhythm, Ground::Melody)
+                );
+            let (left_seed, right_seed);
+            let (left_material, right_material) = if follow && a.0 == Ground::Rhythm {
+                right_seed = cross_seed(&first, &second, weight, Some(habitat.source));
+                (&first, &right_seed)
+            } else if follow {
+                left_seed = cross_seed(&second, &first, weight, Some(habitat.source));
+                (&left_seed, &second)
+            } else {
+                left_seed = cross_seed(&first, &second, weight, None);
+                right_seed = cross_seed(&second, &first, 1. - weight, None);
+                (&left_seed, &right_seed)
+            };
             let left = plant(
                 &mut project,
                 a,
-                &left_seed,
+                left_material,
                 habitat.tone,
                 i,
                 habitat.glijtoon,
+                follow,
             )?;
             let right_variant = if b.0 == Ground::Rhythm {
                 i
@@ -726,10 +769,11 @@ fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring
             let right = plant(
                 &mut project,
                 b,
-                &right_seed,
+                right_material,
                 habitat.tone,
                 right_variant,
                 habitat.glijtoon,
+                follow,
             )?;
             let label = if missed {
                 let (hook, room) = if a.0 == Ground::Hook {
@@ -744,6 +788,12 @@ fn breed(habitat: Habitat<'_>, a: Specimen, b: Specimen) -> Result<Vec<Offspring
                     sketch_beats(habitat.source).min(6.) * [0.15, 0.22, 0.30][i],
                 )?;
                 ["Later invallen", "Nog later invallen", "Laat antwoord"][i]
+            } else if follow {
+                let lead = if a.0 == Ground::Melody { &left } else { &right };
+                let rhythm = if a.0 == Ground::Rhythm { &left } else { &right };
+                project.tracks.get_mut(lead).unwrap().gain_db += [3., 1., -1.][i];
+                project.tracks.get_mut(rhythm).unwrap().gain_db += [-3., -1., 1.][i];
+                ["Melodie vooraan", "Samen in balans", "Slagen vooraan"][i]
             } else if matches!(a.0, Ground::Rhythm) || matches!(b.0, Ground::Rhythm) {
                 if i == 2 {
                     let manners = extract_songkit_manners(SongKitId::ThieveryLaFemme);
@@ -779,6 +829,7 @@ fn sprout(habitat: Habitat<'_>, action: SeedAction) -> Result<Vec<Offspring>, St
             habitat.tone,
             variant,
             habitat.glijtoon,
+            false,
         )?;
         project.validate()?;
         Ok(vec![Offspring { label, project }])
@@ -1051,6 +1102,7 @@ impl Studio {
                 .or_else(|| self.doc.as_ref().map(|doc| &doc.assets)),
             tone: self.kweek.tone,
             glijtoon: self.kweek.gesture.glijtoon,
+            follow_rhythm: self.kweek.gesture.follow_rhythm,
             voices: seed.is_none().then_some(&self.kweek.voices),
         }
     }
@@ -1601,7 +1653,7 @@ impl Studio {
                     Ground::Rhythm => &[(
                         "Drie ritmevarianten",
                         SeedAction::Rhythm,
-                        "Kala laat slagen vallen. Het quasikristal verdeelt inzetten zonder een kort herhalend patroon. Swap Chairs wisselt de inzetten tussen de lijnen.",
+                        "Laat enkele slagen wegvallen, verdeel inzetten zonder korte herhaling of ruil het ritme van twee lijnen om.",
                     )],
                     Ground::Melody => &[
                         (
@@ -1816,6 +1868,7 @@ impl Studio {
                 habitat.tone,
                 variant,
                 habitat.glijtoon,
+                false,
             )
         };
         match planted {
@@ -2094,6 +2147,7 @@ mod tests {
             selected_clip: None,
             tone: Tone::default(),
             glijtoon: false,
+            follow_rhythm: true,
             voices: None,
         }
     }
@@ -2112,6 +2166,54 @@ mod tests {
         assert!(ui.studio.audition.is(&AuditionOwner::GuideCrafter));
         assert!(ui.studio.kweek.job.is_none());
         assert!(ui.audio.try_recv().is_err());
+    }
+
+    #[test]
+    fn rhythm_cross_keeps_the_hummed_cadence_on_every_candidate_in_both_directions() {
+        let project = Project::parse(
+            r#"
+order = ["melodie","slagen"]
+[tracks.melodie]
+instrument = {kind = "bansuri"}
+[[tracks.melodie.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0 76 0.3 0.8\n1 74 0.3 0.7\n2 72 0.3 0.6\n3 69+15c 0.6 0.5"
+[tracks.slagen]
+instrument = {kind = "kala"}
+[[tracks.slagen.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 4
+notes = "0.2 36 0.7 0.8\n2.8 36 0.4 0.7"
+"#,
+        )
+        .unwrap();
+        let habitat = Habitat {
+            selected: Some("melodie"),
+            ..habitat(&project)
+        };
+        let melody = Specimen(Ground::Melody, Line::Own);
+        let rhythm = Specimen(Ground::Rhythm, Line::Piece);
+        for (a, b) in [(melody, rhythm), (rhythm, melody)] {
+            for child in breed(habitat, a, b).unwrap() {
+                let Clip::Notes(clip) = &child.project.tracks["Melody"].clips[0] else {
+                    panic!()
+                };
+                let notes = parse_tuned_notes(&clip.notes).unwrap();
+                assert_eq!(notes.len(), 2);
+                assert_eq!((notes[0].start_beats, notes[0].pitch), (0.2, 76));
+                assert!(matches!(
+                    notes[0].ornament,
+                    nada_core::samaveda::PitchOrnament::Karsana { count: 2, .. }
+                ));
+                assert_eq!(
+                    (notes[1].start_beats, notes[1].pitch, notes[1].cents),
+                    (2.8, 69, 15.)
+                );
+            }
+        }
     }
 
     #[test]

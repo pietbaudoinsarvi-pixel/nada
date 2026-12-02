@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use toml::Value;
 
 use crate::devices::spec;
+use crate::samaveda::PitchOrnament;
 
 mod decode;
 mod reference;
@@ -117,6 +118,8 @@ record!(Project {
     links: Vec<WarpLink> = Vec::new(), false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tuning: Option<String> = None, false;
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chant_school: Option<String> = None, false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
     raga: Option<String> = None, false;
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,11 +458,33 @@ pub struct Note {
 /// A note event including continuous per-note microtonal detune in cents (`-1200..=1200`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct TunedNote {
+    #[serde(default, skip_serializing_if = "PitchOrnament::is_none")]
+    pub ornament: PitchOrnament,
     pub start_beats: f64,
     pub pitch: u8,
     pub cents: f32,
     pub length_beats: f64,
     pub velocity: f64,
+}
+
+impl TunedNote {
+    /// Lossless text representation shared by clip transformations and editors.
+    pub fn to_line(&self) -> String {
+        let pitch = if self.cents != 0. {
+            format!("{}{:+}c", self.pitch, self.cents)
+        } else {
+            self.pitch.to_string()
+        };
+        let mut line = format!(
+            "{} {pitch} {} {}",
+            self.start_beats, self.length_beats, self.velocity
+        );
+        if !self.ornament.is_none() {
+            line.push(' ');
+            line.push_str(&self.ornament.token());
+        }
+        line
+    }
 }
 
 /// MIDI 60 = C4; a single sharp or flat may follow a letter.
@@ -517,10 +542,22 @@ fn read_notes(
         }
         let line_nr = i + 1;
         let parts: Vec<_> = line.split_whitespace().collect();
-        if parts.len() != 4 {
-            errors.push(format!("{path}[line {line_nr}]: expected four fields: start_beats pitch length_beats velocity"));
+        if !(4..=5).contains(&parts.len()) {
+            errors.push(format!("{path}[line {line_nr}]: expected four fields: start_beats pitch length_beats velocity, with an optional fifth ornament"));
             continue;
         }
+        let ornament = match parts.get(4) {
+            None => PitchOrnament::None,
+            Some(token) => match PitchOrnament::from_token(token) {
+                Some(ornament) => ornament,
+                None => {
+                    errors.push(format!(
+                        "{path}[line {line_nr}].ornament: invalid contour {token:?}"
+                    ));
+                    continue;
+                }
+            },
+        };
         let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
         let start = number(parts[0]).filter(|v| *v >= 0.);
         let key = parse_pitch_cents(parts[1]);
@@ -564,6 +601,7 @@ fn read_notes(
             visit(
                 line_nr,
                 TunedNote {
+                    ornament,
                     start_beats,
                     pitch,
                     cents,
@@ -595,7 +633,9 @@ pub fn parse_notes(text: &str) -> Result<Vec<Note>, String> {
 }
 
 /// Parse a notes block preserving optional per-note microtonal cent offsets.
-pub fn parse_tuned_notes(text: &str) -> Result<Vec<TunedNote>, String> {
+pub use parse_ornamented_notes as parse_tuned_notes;
+
+pub fn parse_ornamented_notes(text: &str) -> Result<Vec<TunedNote>, String> {
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     read_notes(text, "notes", &mut errors, |_, n, _| notes.push(n));
