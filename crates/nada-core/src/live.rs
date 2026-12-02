@@ -7,7 +7,7 @@ use crate::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
     dsp::{Declick, EDGE, TRANSITION, fade},
-    engine::{ChannelMeter, Edit, EditLayout, FxOwner, LiveNoteTuning},
+    engine::{ChannelMeter, Edit, EditLayout, FxOwner, LiveNoteTuning, LoopPlan},
     field_warp::FieldTelemetry,
 };
 pub use device::{DeviceInfo, Devices, OutputStatus, devices};
@@ -63,6 +63,10 @@ const COMMANDS: usize = 256;
 const MONITOR_CAPACITY: usize = 8192;
 const MONITOR_MAX_LAG: usize = 2048;
 const MAX_FRAME: u64 = (1 << 53) - 1;
+
+fn remap_frame(frame: u64, ratio: f64) -> u64 {
+    ((frame as f64 * ratio).round() as u64).min(MAX_FRAME)
+}
 /// Duration of the lock-free master remainder ring buffer in seconds (*Shesha*).
 pub const REMAINDER_SECONDS: usize = 4;
 /// Fixed capacity of the master remainder ring buffer in stereo 48 kHz frames.
@@ -262,6 +266,7 @@ type FxGrMeters = Arc<Vec<AtomicU32>>;
 
 struct Deck {
     edit: Option<Edit>,
+    loop_plan: Option<Box<LoopPlan>>,
     engine: Engine,
     meters: Meters,
     fx_gr: FxGrMeters,
@@ -285,6 +290,7 @@ impl Deck {
             meters,
             fx_gr,
             edit: None,
+            loop_plan: None,
             kala_gen,
             visual_gen,
         })
@@ -439,7 +445,7 @@ enum Command {
     },
     Panic,
     Seek(u64),
-    Loop(Option<Range<u64>>),
+    Loop(Option<Box<LoopPlan>>),
     Note(usize, u8, LiveNoteTuning, Option<f64>),
     Light(f64),
     Sustain {
@@ -567,6 +573,7 @@ struct Player {
     processed: usize,
     panic_boundary: Option<usize>,
     retired: Producer<Box<Deck>>,
+    retired_loops: Producer<Box<LoopPlan>>,
     retired_sounds: Producer<AuditionSound>,
     retired_monitors: Producer<Consumer<Frame>>,
     auditions: [AuditionVoice; 2],
@@ -579,7 +586,6 @@ struct Player {
     field_telemetry: Arc<[AtomicU32; 6]>,
     position: Arc<AtomicU64>,
     running: bool,
-    range: Option<Range<u64>>,
     visuals: VisualWriter,
 }
 impl Player {
@@ -627,6 +633,12 @@ impl Player {
             // This callback is the sole retirement producer. Once a free slot
             // has been observed, the control thread can only make more room.
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(_))) {
+                break;
+            }
+            if self.current.loop_plan.is_some()
+                && self.retired_loops.is_full()
+                && matches!(self.commands.peek(), Ok(Command::Loop(_)))
+            {
                 break;
             }
             if self.retired_sounds.is_full()
@@ -731,7 +743,11 @@ impl Player {
                     }
                     self.current.engine.seek(pos, self.running, TRANSITION);
                 }
-                Command::Loop(range) => self.range = range,
+                Command::Loop(plan) => {
+                    if let Some(old) = std::mem::replace(&mut self.current.loop_plan, plan) {
+                        let _ = self.retired_loops.push(old);
+                    }
+                }
                 Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
                 Command::SetListenMode(mode) => self.current.engine.listen_mode = mode,
                 Command::Light(light) => self.current.engine.light(light),
@@ -795,12 +811,8 @@ impl Player {
                     self.listen_tag = 0;
                     let previous = &mut self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
-                    let remap = |frame: u64| ((frame as f64 * ratio).round() as u64).min(MAX_FRAME);
+                    let remap = |frame| remap_frame(frame, ratio);
                     let target = remap(previous.position());
-                    if let Some(range) = &mut self.range {
-                        range.start = remap(range.start).min(MAX_FRAME - 1);
-                        range.end = remap(range.end).max(range.start + 1);
-                    }
                     if let Some(edit) = &next.edit {
                         next.engine.apply_edit(previous, edit, target, self.running);
                         if edit.discontinuity {
@@ -857,12 +869,12 @@ impl Player {
                 n = n.min(engine.ear_remaining(ear.owner).max(1) as usize);
             }
             if self.running
-                && let Some(range) = &self.range
+                && let Some(plan) = &self.current.loop_plan
             {
-                if engine.position() >= range.end {
-                    engine.seek(range.start, true, TRANSITION);
+                if engine.position() >= plan.range.end {
+                    engine.wrap_loop(plan);
                 }
-                n = n.min((range.end - engine.position()).min(BLOCK as u64) as usize);
+                n = n.min((plan.range.end - engine.position()).min(BLOCK as u64) as usize);
             }
             let arrangement_audible = self.auditions[PREVIEW_LANE].pair_tag == 0;
             let (block, rest) = frames.split_at_mut(n);
@@ -952,19 +964,10 @@ impl Player {
                 self.kala.clear();
             }
             if self.running
-                && let Some(range) = &self.range
-                && self.current.engine.position() == range.end
+                && let Some(plan) = &self.current.loop_plan
+                && self.current.engine.position() == plan.range.end
             {
-                let length = range.end - range.start;
-                self.current.engine.seek(
-                    range.start,
-                    true,
-                    if length > 1 {
-                        length.min(TRANSITION)
-                    } else {
-                        0
-                    },
-                );
+                self.current.engine.wrap_loop(plan);
             }
             if self
                 .glimpse
@@ -1018,6 +1021,7 @@ pub struct Live {
     panic_through: Arc<AtomicUsize>,
     submitted: usize,
     retired: Consumer<Box<Deck>>,
+    retired_loops: Consumer<Box<LoopPlan>>,
     retired_sounds: Consumer<AuditionSound>,
     retired_monitors: Consumer<Consumer<Frame>>,
     position: Arc<AtomicU64>,
@@ -1027,6 +1031,7 @@ pub struct Live {
     kala_gen: u32,
     returns: Vec<String>,
     layout: Arc<EditLayout>,
+    range: Option<Range<u64>>,
     meters: Meters,
     fx_gr: FxGrMeters,
     fx_gr_map: Vec<(FxOwner, String)>,
@@ -1062,6 +1067,7 @@ impl Live {
         let panic_pending = Arc::new(AtomicBool::new(false));
         let panic_through = Arc::new(AtomicUsize::new(0));
         let (tx, retired) = RingBuffer::new(COMMANDS + 2);
+        let (loop_tx, retired_loops) = RingBuffer::new(COMMANDS);
         let (sound_tx, retired_sounds) = RingBuffer::new(COMMANDS);
         let (mon_tx, retired_monitors) = RingBuffer::new(COMMANDS);
         let monitor_enabled = Arc::new(AtomicBool::new(false));
@@ -1084,6 +1090,7 @@ impl Live {
             panic_through: panic_through.clone(),
             submitted: 0,
             retired,
+            retired_loops,
             retired_sounds,
             retired_monitors,
             position: position.clone(),
@@ -1093,6 +1100,7 @@ impl Live {
             visual_gen: 1,
             returns: deck.engine.return_meters().0.to_vec(),
             layout: deck.engine.layout(),
+            range: None,
             meters: deck.meters.clone(),
             fx_gr: deck.fx_gr.clone(),
             fx_gr_map,
@@ -1121,6 +1129,7 @@ impl Live {
             processed: 0,
             panic_boundary: None,
             retired: tx,
+            retired_loops: loop_tx,
             retired_sounds: sound_tx,
             retired_monitors: mon_tx,
             auditions: Default::default(),
@@ -1133,7 +1142,6 @@ impl Live {
             field_telemetry,
             position,
             running: false,
-            range: None,
             visuals: visual_writer,
         };
         (live, NullOutput(player))
@@ -1198,6 +1206,7 @@ impl Live {
     /// Service device recovery and retire old projects on the control thread.
     pub fn check(&mut self) -> Result<(), String> {
         while self.retired.pop().is_ok() {}
+        while self.retired_loops.pop().is_ok() {}
         while self.retired_sounds.pop().is_ok() {}
         while self.retired_monitors.pop().is_ok() {}
         if let Some(hardware) = &mut self.hardware {
@@ -1405,7 +1414,10 @@ impl Live {
         {
             return Err("loop needs start < end below frame 2^53".into());
         }
-        self.send(Command::Loop(range))
+        let plan = range.clone().map(|range| self.layout.prepare_loop(range));
+        self.send(Command::Loop(plan))?;
+        self.range = range;
+        Ok(())
     }
     /// File reloads use the same state-preserving path as interactive edits.
     pub fn swap_with_history(&mut self, engine: Engine) -> Result<(), String> {
@@ -1436,6 +1448,12 @@ impl Live {
         let visual_gen = self.visual_gen.wrapping_add(1);
         let mut deck = Deck::new(engine, next_gen, visual_gen);
         deck.edit = Some(layout.edit_from(&self.layout));
+        let range = self.range.as_ref().map(|range| {
+            let ratio = self.layout.project().tempo_bpm / layout.project().tempo_bpm;
+            let start = remap_frame(range.start, ratio).min(MAX_FRAME - 1);
+            start..remap_frame(range.end, ratio).max(start + 1)
+        });
+        deck.loop_plan = range.clone().map(|range| layout.prepare_loop(range));
         let meters = deck.meters.clone();
         let fx_gr = deck.fx_gr.clone();
         self.send(Command::Swap(deck))?;
@@ -1445,6 +1463,7 @@ impl Live {
             .and_then(|i| self.tracks.get(i as usize))
             .and_then(|(name, _, _)| tracks.iter().position(|(n, _, _)| n == name));
         self.layout = layout;
+        self.range = range;
         self.visual_gen = visual_gen;
         self.tracks = tracks;
         self.visuals.watch(visuals::watch_tag(

@@ -422,7 +422,7 @@ impl Studio {
                 .inner;
             self.note_hover(
                 &choose,
-                "Painting Walk",
+                "Wandel door het beeld",
                 "Kies een PNG of JPEG en luister naar een wandeling door het beeld.",
                 Some("Je kunt het beeld ook hier neerzetten."),
             );

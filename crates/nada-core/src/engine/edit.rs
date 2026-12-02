@@ -1,4 +1,7 @@
-use super::{AudioClip, NoteOn, Source, Strip, default_rig};
+use super::{
+    AudioClip, HeldNote, LoopPlan, LoopTrack, NoteEvents, NoteOn, ShrutiResolver, Source, Strip,
+    clips_at, default_rig, position_events, preceding_pitch,
+};
 use crate::{
     Assets, Engine, Project,
     devices::{Effect, MixerSlot, chimera::DEFAULT_CORNERS},
@@ -7,10 +10,16 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
+    ops::Range,
     sync::Arc,
 };
 
-type Timeline = (Arc<[AudioClip]>, Arc<[NoteOn]>);
+struct Timeline {
+    audio: Arc<[AudioClip]>,
+    notes: Arc<[NoteOn]>,
+    shruti_follow: f32,
+    has_instrument: bool,
+}
 
 // Shared with the host so state matches are resolved before posting an edit.
 pub(crate) struct EditLayout {
@@ -85,7 +94,12 @@ impl EditLayout {
             assets: assets.clone(),
             sources: sources
                 .iter()
-                .map(|s| (s.audio.clone(), s.notes.clone()))
+                .map(|s| Timeline {
+                    audio: s.audio.clone(),
+                    notes: s.notes.clone(),
+                    shruti_follow: s.shruti_follow,
+                    has_instrument: s.strip.instrument.is_some(),
+                })
                 .collect(),
             track_fx_latencies: sources
                 .iter()
@@ -98,6 +112,45 @@ impl EditLayout {
             stem,
             return_names: project.ordered_returns().cloned().collect(),
         }
+    }
+
+    pub(crate) fn prepare_loop(&self, range: Range<u64>) -> Box<LoopPlan> {
+        let frame = range.start;
+        let tempo = self.project.tempo_bpm;
+        let shruti = ShrutiResolver::from_project(&self.project);
+        let tracks = self
+            .sources
+            .iter()
+            .map(|source| {
+                let (next_clip, active) = clips_at(&source.audio, frame);
+                let mut events = NoteEvents::new();
+                let mut held = Vec::new();
+                if source.has_instrument {
+                    position_events(&source.notes, frame, tempo, &mut events, |event, span| {
+                        held.push(HeldNote::new(
+                            &source.notes,
+                            event,
+                            span,
+                            frame,
+                            tempo,
+                            &shruti,
+                            source.shruti_follow,
+                        ));
+                    });
+                }
+                LoopTrack {
+                    next_clip,
+                    active: active.collect(),
+                    events,
+                    last_pitch: shruti
+                        .is_active()
+                        .then(|| preceding_pitch(&source.notes, frame, tempo))
+                        .flatten(),
+                    held,
+                }
+            })
+            .collect();
+        Box::new(LoopPlan { range, tracks })
     }
 
     pub(crate) fn edit_from(&self, old: &Self) -> Edit {
@@ -186,8 +239,12 @@ impl EditLayout {
                     .keys()
                     .map(|name| p.sends.keys().position(|other| other == name))
                     .collect();
-                let (audio, notes) = &self.sources[i];
-                let (old_audio, old_notes) = &old.sources[from];
+                let Timeline { audio, notes, .. } = &self.sources[i];
+                let Timeline {
+                    audio: old_audio,
+                    notes: old_notes,
+                    ..
+                } = &old.sources[from];
                 let same_audio = same_tempo && audio == old_audio;
                 let notes = (!same_tempo || notes != old_notes).then(|| {
                     let mut matches: BTreeMap<_, VecDeque<_>> = BTreeMap::new();

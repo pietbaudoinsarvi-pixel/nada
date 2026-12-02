@@ -7,12 +7,18 @@ use std::{
     path::Path,
 };
 
-thread_local! { static CALLS:Cell<Option<usize>>=const { Cell::new(None) }; }
+thread_local! {
+    static CALLS: Cell<Option<usize>> = const { Cell::new(None) };
+    static DEALLOCS: Cell<usize> = const { Cell::new(0) };
+}
 struct Counting;
-fn count() {
+fn count(dealloc: bool) {
     CALLS.with(|n| {
         if let Some(v) = n.get() {
-            n.set(Some(v + 1))
+            n.set(Some(v + 1));
+            if dealloc {
+                DEALLOCS.set(DEALLOCS.get() + 1);
+            }
         }
     });
 }
@@ -21,11 +27,11 @@ fn count() {
 // The counter lives in const-initialized thread-local storage and never allocates.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
+        count(false);
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count();
+        count(true);
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -291,6 +297,82 @@ fn stopping_and_changing_tempo_at_the_loop_boundary_preserves_its_first_beat() {
     live.play().unwrap();
     callback(&mut null, &mut [[0.; 2]; 30]);
     assert_eq!(live.position(), 130);
+    callback(&mut null, &mut [[0.; 2]; 170]);
+    assert_eq!(live.position(), 100);
+    live.loop_range(Some(80..150)).unwrap();
+    live.loop_range(Some(90..150)).unwrap();
+    callback(&mut null, &mut [[0.; 2]; 50]);
+    assert_eq!(live.position(), 90);
+}
+
+#[test]
+fn dense_140_bpm_loop_wraps_without_heap_calls_or_a_softened_downbeat() {
+    let mut notes = String::from("0 C3 1.5 0.6\n1 D5 0.1 0.7\n");
+    for step in 0..32 {
+        for pitch in ["D4", "F4", "A4", "D5"] {
+            notes.push_str(&format!("{} {pitch} 0.07 0.7\n", 1.25 + step as f64 / 8.));
+        }
+    }
+    let project = Project::parse(&format!(
+        r#"
+tempo_bpm = 140
+tuning = "22_shruti"
+order = ["beat", "keys"]
+[sounds.attack]
+file = "attack.wav"
+[[tracks.beat.clips]]
+kind = "audio"
+sound = "attack"
+start_beats = 1
+length_beats = 0.1
+[tracks.keys]
+gain_db = -36
+[tracks.keys.instrument]
+kind = "synth"
+[[tracks.keys.clips]]
+kind = "notes"
+start_beats = 0
+length_beats = 6
+loop_beats = 5.5
+notes = """{notes}"""
+"#
+    ))
+    .unwrap();
+    let assets =
+        nada_core::Assets::from_recording("attack", "attack.wav", vec![[0.6; 2]; 512].into())
+            .unwrap();
+    let engine = Engine::with_assets(&project, &assets, None).unwrap();
+    let latency = engine.latency_frames();
+    let (mut live, mut output) = nada_core::live::Live::null(engine);
+    let at = |beat: f64| (beat * 60. * f64::from(nada_core::SAMPLE_RATE) / 140.).round() as u64;
+    let range = at(1.)..at(5.);
+    let lap = (range.end - range.start) as usize;
+    live.seek(range.start).unwrap();
+    live.loop_range(Some(range.clone())).unwrap();
+    live.play().unwrap();
+    let mut rendered = vec![[0.; 2]; 4 * lap + latency + 128];
+
+    DEALLOCS.set(0);
+    CALLS.set(Some(0));
+    for block in rendered.chunks_mut(251) {
+        output.render(block);
+    }
+    let calls = CALLS.replace(None).unwrap();
+    let deallocs = DEALLOCS.get();
+    assert_eq!((calls - deallocs, deallocs), (0, 0), "(allocs, deallocs)");
+    assert!(rendered.iter().flatten().all(|sample| sample.is_finite()));
+    assert_eq!(live.position(), range.start + latency as u64 + 128);
+    for wrap in 1..=4 {
+        let seam = wrap * lap + latency;
+        assert!(rendered[seam - 1][0].abs() < 0.03);
+        assert!(rendered[seam][0].abs() < 0.03);
+        let downbeat = &rendered[seam + 64..seam + 112];
+        assert!(
+            downbeat.iter().all(|frame| frame[0] > 0.43),
+            "wrap {wrap}: softened downbeat at {seam}, got {:?}",
+            downbeat[0]
+        );
+    }
 }
 
 #[test]

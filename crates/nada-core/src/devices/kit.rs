@@ -23,7 +23,7 @@ use crate::dsp::{AdAaTanh, SvfMono, zap};
 use std::f32::consts::TAU;
 
 const RATE: f32 = crate::SAMPLE_RATE as f32;
-const VOICES: usize = 20;
+const STEAL_JOIN: u32 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KitStyle {
@@ -275,6 +275,9 @@ struct HitVoice {
     svf2: SvfMono,
     shaper: AdAaTanh,
     morph_shaper: AdAaTanh,
+    last: Frame,
+    cut: Frame,
+    cut_left: u32,
 }
 
 impl HitVoice {
@@ -300,6 +303,9 @@ impl HitVoice {
             svf2: SvfMono::default(),
             shaper: AdAaTanh::default(),
             morph_shaper: AdAaTanh::default(),
+            last: [0.; 2],
+            cut: [0.; 2],
+            cut_left: 0,
         }
     }
 
@@ -318,6 +324,10 @@ impl HitVoice {
         style: KitStyle,
         neural: (f32, f32, f32, f32),
     ) {
+        if self.active {
+            self.cut = self.last;
+            self.cut_left = STEAL_JOIN;
+        }
         self.active = true;
         self.piece = piece;
         self.age_s = 0.0;
@@ -490,13 +500,9 @@ impl HitVoice {
                 (band * 1.35 + air * 0.45 * p.snare_wire) * burst * 0.68
             }
             Piece::ClosedHat | Piece::OpenHat => {
-                let ratios = [205.3_f32, 304.4, 369.6, 522.7, 540.0, 800.0];
-                let mut metal = 0.0f32;
-                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
-                    *ph = (*ph + (f * tone_mul * 1.8) / RATE).fract();
-                    metal += if *ph < 0.5 { 1.0 } else { -1.0 };
-                }
-                let mix = metal * 0.09 + n * 0.45;
+                let modes = [4032., 5291., 7023., 8657., 10730., 13280.];
+                let metal = metal_modes(&mut self.metal_phases, modes, tone_mul);
+                let mix = metal * 0.075 + n * 0.45;
                 let (_, _, hp) = self.svf1.process(mix, 7200.0 * tone_mul * vel_bright, 0.9);
                 let decay = if self.piece == Piece::ClosedHat {
                     match p.style {
@@ -523,18 +529,23 @@ impl HitVoice {
                     * 0.78
             }
             Piece::Crash | Piece::Ride => {
-                let ratios = [263.0_f32, 389.0, 511.0, 743.0, 919.0, 1187.0];
-                let mut metal = 0.0f32;
-                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
-                    *ph = (*ph + (f * tone_mul * 1.55) / RATE).fract();
-                    metal += if *ph < 0.5 { 1.0 } else { -1.0 };
-                }
-                let src = metal * 0.11 + n * 0.48;
-                let (cut, dec, ping_hz) = if self.piece == Piece::Crash {
-                    (4600.0, 0.72, 3200.0)
+                let (modes, cut, dec, ping_hz) = if self.piece == Piece::Crash {
+                    (
+                        [2791., 4073., 5629., 7463., 9811., 12251.],
+                        4600.,
+                        0.72,
+                        3200.,
+                    )
                 } else {
-                    (6200.0, 0.42, 4100.0)
+                    (
+                        [3611., 4877., 6491., 8179., 10583., 12983.],
+                        6200.,
+                        0.42,
+                        4100.,
+                    )
                 };
+                let metal = metal_modes(&mut self.metal_phases, modes, tone_mul);
+                let src = metal * 0.085 + n * 0.48;
                 let (_, _, wash) = self.svf1.process(src, cut * tone_mul, 0.75);
                 let (_, ping, _) = self.svf2.process(src, ping_hz * tone_mul, 4.5);
                 (wash * (-t / (dec * self.tail_bloom)).exp() + ping * (-t / 0.08).exp() * 0.45)
@@ -681,9 +692,8 @@ impl HitVoice {
                 let ratios = [2340.0_f32, 3180.0, 4690.0, 5810.0, 7420.0, 9380.0];
                 let mut bells = 0.0f32;
                 for (i, (ph, &f)) in self.metal_phases.iter_mut().zip(&ratios).enumerate() {
-                    *ph = (*ph + (f * tone_mul) / RATE).fract();
                     let decay = 0.26 / (1.0 + 0.22 * i as f32);
-                    bells += (TAU * *ph).sin() * (-t / (decay * self.tail_bloom)).exp();
+                    bells += ring_mode(ph, f * tone_mul) * (-t / (decay * self.tail_bloom)).exp();
                 }
                 let (_, _, shimmer) = self.svf1.process(n, 6400.0, 0.9);
                 (bells * 0.26 + shimmer * (-t / 0.045).exp() * 0.22) * 0.76
@@ -735,26 +745,21 @@ impl HitVoice {
             }
             Piece::Splash => {
                 // Fast explosive western splash cymbal
-                let ratios = [318.0_f32, 467.0, 619.0, 887.0, 1103.0, 1429.0];
-                let mut metal = 0.0f32;
-                for (ph, &f) in self.metal_phases.iter_mut().zip(&ratios) {
-                    *ph = (*ph + (f * tone_mul * 1.75) / RATE).fract();
-                    metal += if *ph < 0.5 { 1.0 } else { -1.0 };
-                }
+                let modes = [4199., 5369., 6907., 8819., 10859., 13709.];
+                let metal = metal_modes(&mut self.metal_phases, modes, tone_mul);
                 let (_, _, wash) =
                     self.svf1
-                        .process(metal * 0.10 + n * 0.52, 5400.0 * tone_mul, 0.75);
+                        .process(metal * 0.08 + n * 0.52, 5400.0 * tone_mul, 0.75);
                 wash * (-t / (0.20 * self.tail_bloom)).exp() * 0.58
             }
             Piece::Cowbell => {
-                // Classic metallic twin-oscillator studio/808 cowbell
-                let f1 = 545.0 * tone_mul;
-                let f2 = 815.0 * tone_mul;
-                self.phase = (self.phase + f1 / RATE).fract();
-                self.phase2 = (self.phase2 + f2 / RATE).fract();
-                let sq = (if self.phase < 0.5 { 1.0 } else { -1.0 })
-                    + 0.88 * (if self.phase2 < 0.5 { 1.0 } else { -1.0 });
-                let (_, bp, _) = self.svf1.process(sq * 0.5, 920.0 * tone_mul, 1.9);
+                // The two 808 pitches and their first odd overtones give a hollow ring.
+                let a = ring_mode(&mut self.phase, 545.0 * tone_mul);
+                let b = ring_mode(&mut self.phase2, 815.0 * tone_mul);
+                let overtone = |x: f32| x * (3.0 - 4.0 * x * x);
+                let body = (a + 0.88 * b + (overtone(a) + 0.88 * overtone(b)) / 3.0)
+                    * (2.0 / std::f32::consts::PI);
+                let (_, bp, _) = self.svf1.process(body, 920.0 * tone_mul, 1.9);
                 let env = 0.45 * (-t / 0.018).exp() + 0.55 * (-t / (0.12 * self.tail_bloom)).exp();
                 bp * env * 0.74
             }
@@ -875,11 +880,35 @@ impl HitVoice {
         // Smooth 8 ms linear end-of-voice fade prevents truncation clicks on sub-bass drums & hi-hat chokes!
         let end_fade = ((self.duration_s - t) / 0.008).clamp(0.0, 1.0);
         let out = sig * self.velocity * end_fade;
-        [
+        let mut frame = [
             out * (1.0 - self.pan.max(0.0)),
             out * (1.0 + self.pan.min(0.0)),
-        ]
+        ];
+        if self.cut_left != 0 {
+            let old = self.cut_left as f32 / STEAL_JOIN as f32;
+            self.cut_left -= 1;
+            for (sample, cut) in frame.iter_mut().zip(self.cut) {
+                *sample = *sample * (1.0 - old) + cut * old;
+            }
+        }
+        self.last = frame;
+        frame
     }
+}
+
+#[inline]
+fn ring_mode(phase: &mut f32, hz: f32) -> f32 {
+    *phase = (*phase + hz / RATE).fract();
+    (TAU * *phase).sin()
+}
+
+fn metal_modes(phases: &mut [f32; 6], modes: [f32; 6], tone: f32) -> f32 {
+    // At the brightest supported tone all six partials stay below Nyquist.
+    phases
+        .iter_mut()
+        .zip(modes)
+        .map(|(phase, hz)| ring_mode(phase, hz * tone))
+        .sum()
 }
 
 /// 4-tap prime-length cross-diffused stereo Studio/Temple Early-Reflection Room.
@@ -953,6 +982,8 @@ pub struct KitEngine {
 }
 
 impl KitEngine {
+    pub(crate) const VOICES: usize = 20;
+
     pub(crate) fn geometry(&self) -> [f32; 7] {
         let mut state = [0.0; 7];
         state[..6].copy_from_slice(&self.reservoir.state.map(|v| 0.5 + 0.5 * v));
@@ -975,7 +1006,7 @@ impl KitEngine {
 
     pub fn new() -> Self {
         Self {
-            voices: (0..VOICES)
+            voices: (0..Self::VOICES)
                 .map(|i| HitVoice::new(0xD201_5511_u32.wrapping_add(i as u32 * 4099)))
                 .collect(),
             room: KitRoom::new(),
@@ -1083,6 +1114,168 @@ impl Default for KitEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dry_params() -> KitParams {
+        KitParams {
+            style: KitStyle::MidwestEmo,
+            punch: 0.5,
+            tone: 0.,
+            snare_wire: 0.5,
+            room: 0.,
+            taiko_depth: 0.5,
+            neural_morph: 0.,
+            gain_db: -12.,
+        }
+    }
+
+    #[test]
+    fn stealing_the_oldest_of_twenty_ringing_subs_joins_without_a_step() {
+        let params = dry_params();
+        let mut kit = KitEngine::new();
+        let mut last = [0.; 2];
+        for i in 0..KitEngine::VOICES {
+            kit.note_on_with_style(if i == 0 { 71 } else { 36 }, 0.8, params.style);
+            for _ in 0..173 {
+                last = kit.render_frame(&params);
+            }
+        }
+        assert!(kit.voices.iter().all(|voice| voice.active));
+        kit.note_on_with_style(71, 0.85, params.style);
+        assert_eq!(kit.voices[0].age_s, 0.);
+        let mut max_step = 0.0_f32;
+        for _ in 0..96 {
+            let next = kit.render_frame(&params);
+            for (now, before) in next.into_iter().zip(last) {
+                max_step = max_step.max((now - before).abs());
+            }
+            last = next;
+        }
+        assert!(max_step < 0.023, "steal step {max_step}");
+    }
+
+    #[test]
+    fn cymbals_hats_and_bells_have_bright_attacks_and_finite_tails() {
+        for pitch in [42, 44, 46, 49, 51, 53, 55, 56, 67] {
+            let mut kit = KitEngine::new();
+            let params = KitParams {
+                tone: 1.,
+                gain_db: 0.,
+                ..dry_params()
+            };
+            kit.note_on_with_style(pitch, 1., params.style);
+            let mut peak = 0.0_f32;
+            let mut energy = 0.;
+            for i in 0..(2.5 * RATE) as usize {
+                let frame = kit.render_frame(&params);
+                assert!(frame.iter().all(|x| x.is_finite() && x.abs() < 1.));
+                if i < 2048 {
+                    peak = peak.max(frame[0].abs());
+                    energy += frame[0] * frame[0];
+                } else if i > (2.4 * RATE) as usize {
+                    assert_eq!(frame, [0.; 2]);
+                }
+            }
+            assert!(
+                peak > 0.06 && energy > 0.25,
+                "metal {pitch}: {peak}, {energy}"
+            );
+        }
+    }
+
+    #[test]
+    fn metal_energy_stays_in_its_modal_bands_at_high_tone() {
+        use rustfft::{FftPlanner, num_complex::Complex32};
+
+        let params = KitParams {
+            tone: 1.,
+            ..dry_params()
+        };
+        let n = 4096;
+        let fft = FftPlanner::new().plan_fft_forward(n);
+        let tone = 2.0_f32.powf(0.45);
+        let cases: [(Piece, &str, &[f32]); 7] = [
+            (
+                Piece::ClosedHat,
+                "closed hat",
+                &[4032., 5291., 7023., 8657., 10730., 13280.],
+            ),
+            (
+                Piece::OpenHat,
+                "open hat",
+                &[4032., 5291., 7023., 8657., 10730., 13280.],
+            ),
+            (
+                Piece::Crash,
+                "crash",
+                &[2791., 4073., 5629., 7463., 9811., 12251.],
+            ),
+            (
+                Piece::Ride,
+                "ride",
+                &[3611., 4877., 6491., 8179., 10583., 12983.],
+            ),
+            (
+                Piece::Splash,
+                "splash",
+                &[4199., 5369., 6907., 8819., 10859., 13709.],
+            ),
+            (Piece::Cowbell, "cowbell", &[545., 815., 1635., 2445.]),
+            (
+                Piece::Ghungroo,
+                "ghungroo",
+                &[2340., 3180., 4690., 5810., 7420., 9380.],
+            ),
+        ];
+        for (piece, name, modes) in cases {
+            let mut voice = HitVoice::new(1);
+            voice.trigger(piece, 1., params.style, (1., 0., 0., 1.));
+            // Hold the noise generator at DC to measure the metal oscillators alone.
+            voice.rng = 0;
+            let mut bins: Vec<_> = (0..n)
+                .map(|i| {
+                    let window = 0.5 - 0.5 * (TAU * i as f32 / n as f32).cos();
+                    Complex32::from(window * voice.render(&params)[0])
+                })
+                .collect();
+            fft.process(&mut bins);
+            let mut modal = 0.;
+            let mut other = 0.;
+            for (i, bin) in bins[..n / 2].iter().enumerate() {
+                let hz = i as f32 * RATE / n as f32;
+                if modes.iter().any(|mode| (hz - tone * mode).abs() < 50.) {
+                    modal += bin.norm_sqr();
+                } else {
+                    other += bin.norm_sqr();
+                }
+            }
+            assert!(
+                modal > 1. && other < modal * 0.0001,
+                "{name}: {modal} modal, {other} elsewhere"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_hat_chokes_the_open_hat_without_truncating_it() {
+        let params = dry_params();
+        let mut kit = KitEngine::new();
+        kit.note_on_with_style(46, 1., params.style);
+        for _ in 0..2400 {
+            kit.render_frame(&params);
+        }
+        let age = kit.voices[0].age_s;
+        kit.note_on_with_style(42, 1., params.style);
+        assert!((kit.voices[0].duration_s - age - 0.015).abs() < 1e-6);
+        for _ in 0..480 {
+            kit.render_frame(&params);
+        }
+        assert!(kit.voices[0].active);
+        for _ in 0..288 {
+            kit.render_frame(&params);
+        }
+        assert!(!kit.voices[0].active);
+        assert!(kit.voices[1].active);
+    }
 
     #[test]
     fn indian_sacred_and_neural_ritual_kits_evolve_organically_with_finite_audio() {

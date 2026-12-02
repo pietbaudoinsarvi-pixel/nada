@@ -283,7 +283,13 @@ impl Prism {
         let smear = params[Slot::smear as usize] as f32;
         let warp = params[Slot::warp as usize] as f32;
         let ratio = 2_f32.powf(warp);
-        let decay = self.max_decay * smear.powf(0.06);
+        // Shape the tail time, then convert it to per-hop retention.
+        let duration = smear.powf(2.2);
+        let decay = if duration > 0. {
+            self.max_decay.powf(duration.recip())
+        } else {
+            0.
+        };
         let mut states = [[0.; 16]; 2];
         for (channel, history) in self.channel.iter_mut().enumerate() {
             for (n, bin) in self.spectrum.bins.iter_mut().enumerate() {
@@ -399,6 +405,35 @@ mod tests {
         }
         assert_eq!(spectrum.bins[0].im, 0.);
         assert_eq!(spectrum.bins[SIZE / 2].im, 0.);
+    }
+
+    #[test]
+    fn smear_spreads_audible_tail_lengths_across_the_knob() {
+        let lengths = [0., 0.35, 0.70, 1.].map(|smear| {
+            let mut effect = Prism::new();
+            let knobs = [0., smear, 0., 1.];
+            let cutoff = 8 * SIZE;
+            let mut last_audible = 0;
+            for i in 0..cutoff + SAMPLE_RATE as usize {
+                let input = if i < cutoff {
+                    0.6 * (TAU * (i % 32) as f32 / 32.).sin()
+                } else {
+                    0.
+                };
+                let out = effect.process([input; 2], &knobs);
+                if out[0].abs() > 0.006 {
+                    last_audible = i;
+                }
+            }
+            last_audible.saturating_sub(cutoff + SIZE)
+        });
+        assert!(lengths[0] < SIZE, "{lengths:?}");
+        assert!((1200..6240).contains(&lengths[1]), "{lengths:?}");
+        assert!((8640..19_200).contains(&lengths[2]), "{lengths:?}");
+        assert!(lengths[3] > 24_000, "{lengths:?}");
+        for pair in lengths.windows(2) {
+            assert!(pair[1] > pair[0] + 2400, "{lengths:?}");
+        }
     }
 
     #[test]

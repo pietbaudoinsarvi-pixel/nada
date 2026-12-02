@@ -127,8 +127,8 @@ impl Studio {
             self.note_hover(&slider, "Sterkte", "Bepaalt hoeveel het stuk overneemt van het licht, de diepte, de resonantie en de vorm van de gekozen Ziel.", None);
             let enabled = has_tracks && !self.pending && (kweek || !self.songkits.slots.is_empty())
                 && self.songkits.essence_strength > 0.0;
-            let response = ui.add_enabled(enabled, Keycap::new("Drapeer Essentie (Heel Stuk)"));
-            self.note_hover(&response, "Drapeer Essentie (Heel Stuk)",
+            let response = ui.add_enabled(enabled, Keycap::new("Leg deze Ziel over het stuk"));
+            self.note_hover(&response, "Leg deze Ziel over het stuk",
                 "Pas de resonantie, het loslaten, licht, diepte en vorm van de Ziel toe op je bestaande sporen. Noten en opnamen blijven behouden.",
                 Some(if kweek { "Luister in de Proefbak naar Voor en Na en kies Behoud." } else { "Kies één tot drie Zielen. Pas de laag toe in één stap die je kunt terugdraaien." }));
             apply = response.clicked();
@@ -513,7 +513,7 @@ impl Studio {
                                 && ui
                                     .add(
                                         Keycap::new(
-                                            strong("Mutate", 11.8).color(GOLD),
+                                            strong("Verander", 11.8).color(GOLD),
                                         ),
                                     )
                                     .on_hover_text(

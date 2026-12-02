@@ -818,6 +818,9 @@ impl Default for GuitarBody {
 impl GuitarBody {
     fn process(&mut self, input: Frame, body: f32, width: f32) -> Frame {
         let mut out = input;
+        // Keep the stock 0.45 setting voiced as before, with more room to
+        // bring the wood modes forward on an open body knob.
+        let wood_gain = body * (0.55 + body);
         self.phase = (self.phase + TAU * 0.44 / RATE) % TAU;
         let (slow, offset) = self.phase.sin_cos();
         for (ch, drift) in [slow, offset].into_iter().enumerate() {
@@ -829,7 +832,7 @@ impl GuitarBody {
             ]) {
                 wood += gain * mode.process(input[ch], hz, q).1;
             }
-            let dry = (input[ch] + body * wood).clamp(-8.0, 8.0);
+            let dry = (input[ch] + wood_gain * wood).clamp(-8.0, 8.0);
             self.low[ch] = zap(self.low[ch] + 0.27 * (dry - self.low[ch]));
             self.room[self.head][ch] = self.low[ch];
 
@@ -1223,6 +1226,39 @@ mod tests {
             cluster_rms > 0.03 && cluster_peak < 2.2 && facgce_peak < 2.2,
             "cluster_rms={cluster_rms:.4}, cluster_peak={cluster_peak:.4}, facgce_peak={facgce_peak:.4}"
         );
+    }
+
+    #[test]
+    fn emo_body_knob_colors_the_sustained_wood_modes() {
+        for style in [GuitarStyle::MidwestEmo, GuitarStyle::EmoDrive] {
+            for (note, hz) in [(46, 115.), (58, 235.), (70, 460.)] {
+                let [dry, wood] = [0., 1.].map(|body_res| {
+                    let mut guitar = GuitarEngine::new();
+                    let params = GuitarParams {
+                        style,
+                        body_res,
+                        ring: 0.,
+                        stereo_width: 0.,
+                        grit: 0.,
+                        ..guitar.last_params
+                    };
+                    guitar.note_on_with_params(note, 0., 0.8, &params);
+                    let mut band = [0.; 2];
+                    for i in 0..12_000 {
+                        let frame = guitar.render_frame(&params);
+                        assert!(frame.iter().all(|x| x.is_finite() && x.abs() < 2.2));
+                        if i >= 1920 {
+                            let (sin, cos) = (TAU * hz * i as f32 / RATE).sin_cos();
+                            band[0] += frame[0] * sin;
+                            band[1] += frame[0] * cos;
+                        }
+                    }
+                    band[0].hypot(band[1])
+                });
+                assert!(dry > 1., "{style:?}, {hz} Hz: dry={dry}");
+                assert!(wood > dry * 1.60, "{style:?}, {hz} Hz: {dry} -> {wood}");
+            }
+        }
     }
 
     #[test]

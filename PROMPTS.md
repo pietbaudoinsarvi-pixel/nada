@@ -2020,3 +2020,12 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 229
 
 > Zet 7 neon sessies op. IEder personificeerd een ander kunstdiscipline waaronder poezie en schilderkunst. Vanuit hun patronen kijken ze naar onze kunst: Nada Shesha. Wat valt hun op wat hebben ze voor tips wat zouden ze anders doen? KAn je nog meer interessante invalshoeken bedenken laten we eerst het plan fijnstellen en dan pas de neon sessies opzetten
+
+### 230
+
+> doe maar 8 bewegingen neem feng shui ook maar mee
+
+### 231
+
+> en go
+> En kijk uitgebreid de tutorials nog een keer na met verschillende modellen niet grok alleen astra en fable

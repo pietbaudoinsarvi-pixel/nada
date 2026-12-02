@@ -5,6 +5,7 @@ use crate::samaveda::{ChantSchool, OrnamentGate, PitchOrnament};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
+    ops::Range,
     path::Path,
     sync::Arc,
 };
@@ -1486,9 +1487,82 @@ struct Source {
     clip_cut: Declick,
     active: Vec<usize>,
     notes: Arc<[NoteOn]>,
-    events: BinaryHeap<Reverse<(u64, usize, u64)>>,
+    events: NoteEvents,
     last_pitch: Option<u8>,
     shruti_follow: f32,
+}
+
+type NoteEvents = BinaryHeap<Reverse<(u64, usize, u64)>>;
+
+pub(crate) struct LoopPlan {
+    pub(crate) range: Range<u64>,
+    tracks: Vec<LoopTrack>,
+}
+
+struct LoopTrack {
+    next_clip: usize,
+    active: Vec<usize>,
+    events: NoteEvents,
+    last_pitch: Option<u8>,
+    held: Vec<HeldNote>,
+}
+
+struct HeldNote {
+    event: (usize, u64),
+    pitch: u8,
+    cents: f32,
+    velocity: f64,
+    remaining: u64,
+    gate: OrnamentGate,
+}
+
+impl HeldNote {
+    fn new(
+        notes: &[NoteOn],
+        event: (usize, u64),
+        span: Range<u64>,
+        frame: u64,
+        tempo: f64,
+        shruti: &ShrutiResolver,
+        follow: f32,
+    ) -> Self {
+        let (index, lap) = event;
+        let note = &notes[index];
+        let (_, velocity, mut cents) = note.on(lap);
+        if shruti.is_active() && follow > 0.0 {
+            let previous = preceding_pitch(notes, span.start, tempo);
+            let anchor = notes[..index]
+                .iter()
+                .find(|other| {
+                    other.pitch % 12 == note.pitch % 12
+                        && other.attack_before(span.start.saturating_add(1), tempo)
+                            == Some(span.start)
+                })
+                .map_or(note.pitch, |other| other.pitch);
+            cents += shruti.cents_for(note.pitch, MelodicDir::between(previous, anchor), follow);
+        }
+        Self {
+            event,
+            pitch: note.pitch,
+            cents,
+            velocity,
+            remaining: span.end - frame,
+            gate: note.gate(span.start, frame, span.end),
+        }
+    }
+
+    fn trigger(&self, inst: &mut Processor<Instrument>, roots: &[u8]) {
+        inst.dsp.note_on_ornament(
+            self.pitch,
+            self.cents,
+            self.velocity,
+            self.remaining,
+            &inst.values,
+            roots,
+            Some(self.event),
+            self.gate,
+        );
+    }
 }
 
 fn preceding_pitch(notes: &[NoteOn], frame: u64, tempo: f64) -> Option<u8> {
@@ -1501,6 +1575,48 @@ fn preceding_pitch(notes: &[NoteOn], frame: u64, tempo: f64) -> Option<u8> {
         })
         .max_by_key(|(key, _)| *key)
         .map(|(_, pitch)| pitch)
+}
+
+fn clips_at(audio: &[AudioClip], frame: u64) -> (usize, impl Iterator<Item = usize> + '_) {
+    let next = audio.partition_point(|c| c.start < frame);
+    (next, (0..next).filter(move |&i| audio[i].end > frame))
+}
+
+fn position_events(
+    notes: &[NoteOn],
+    frame: u64,
+    tempo: f64,
+    events: &mut NoteEvents,
+    mut resume: impl FnMut((usize, u64), Range<u64>),
+) {
+    let beat = frame as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
+    for (i, n) in notes.iter().enumerate() {
+        let clip_end = frame_at(n.clip_end, tempo);
+        if frame >= clip_end {
+            continue;
+        }
+        let mut lap = n.repeat.map_or(0, |period| {
+            ((beat - n.beat) / period).floor().max(0.) as u64
+        });
+        let time = |lap: u64| n.beat + lap as f64 * n.repeat.unwrap_or(0.);
+        if lap > 0 && frame_at(time(lap - 1), tempo) >= frame {
+            lap -= 1;
+        }
+        let (mut at, end) = n.span(lap, tempo);
+        if at < frame {
+            if frame < end {
+                resume((i, lap), at..end);
+            }
+            if n.repeat.is_none() {
+                continue;
+            }
+            lap += 1;
+            at = n.span(lap, tempo).0;
+        }
+        if frame_at(time(lap), tempo) < clip_end {
+            events.push(Reverse((at, i, lap)));
+        }
+    }
 }
 
 impl Source {
@@ -1608,10 +1724,10 @@ impl Source {
     }
 
     fn position_audio(&mut self, frame: u64) {
-        self.next_clip = self.audio.partition_point(|c| c.start < frame);
+        let (next, active) = clips_at(&self.audio, frame);
+        self.next_clip = next;
         self.active.clear();
-        self.active
-            .extend((0..self.next_clip).filter(|&i| self.audio[i].end > frame));
+        self.active.extend(active);
     }
 
     fn position_notes(
@@ -1628,56 +1744,26 @@ impl Source {
             .flatten();
         self.events.clear();
         if let Some(inst) = &mut self.strip.instrument {
-            for (i, n) in self.notes.iter().enumerate() {
-                if frame >= frame_at(n.clip_end, tempo) {
-                    continue;
-                }
-                let beat = frame as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
-                let mut lap = n.repeat.map_or(0, |period| {
-                    ((beat - n.beat) / period).floor().max(0.) as u64
-                });
-                let time = |lap: u64| n.beat + lap as f64 * n.repeat.unwrap_or(0.);
-                if lap > 0 && frame_at(time(lap - 1), tempo) >= frame {
-                    lap -= 1;
-                }
-                let (mut at, end) = n.span(lap, tempo);
-                if at < frame {
-                    if running && frame < end {
-                        let (_, velocity, mut cents) = n.on(lap);
-                        if shruti.is_active() && self.shruti_follow > 0.0 {
-                            let previous = preceding_pitch(&self.notes, at, tempo);
-                            let anchor = self.notes[..i]
-                                .iter()
-                                .find(|other| {
-                                    other.pitch % 12 == n.pitch % 12
-                                        && other.attack_before(at.saturating_add(1), tempo)
-                                            == Some(at)
-                                })
-                                .map_or(n.pitch, |other| other.pitch);
-                            let dir = MelodicDir::between(previous, anchor);
-                            cents += shruti.cents_for(n.pitch, dir, self.shruti_follow);
-                        }
-                        inst.dsp.note_on_ornament(
-                            n.pitch,
-                            cents,
-                            velocity,
-                            end - frame,
-                            &inst.values,
-                            roots,
-                            Some((i, lap)),
-                            n.gate(at, frame, end),
-                        );
+            position_events(
+                &self.notes,
+                frame,
+                tempo,
+                &mut self.events,
+                |event, span| {
+                    if running {
+                        HeldNote::new(
+                            &self.notes,
+                            event,
+                            span,
+                            frame,
+                            tempo,
+                            shruti,
+                            self.shruti_follow,
+                        )
+                        .trigger(inst, roots);
                     }
-                    if n.repeat.is_none() {
-                        continue;
-                    }
-                    lap += 1;
-                    at = n.span(lap, tempo).0;
-                }
-                if frame_at(time(lap), tempo) < frame_at(n.clip_end, tempo) {
-                    self.events.push(Reverse((at, i, lap)));
-                }
-            }
+                },
+            );
         }
     }
 
@@ -2342,6 +2428,47 @@ impl Engine {
         }
         self.master.automate(frame, true);
     }
+    pub(crate) fn wrap_loop(&mut self, plan: &LoopPlan) {
+        let outgoing = self.position;
+        let frame = plan.range.start;
+        self.position = frame;
+        self.dsp_position = frame;
+        self.tide_hop = 0;
+        for (source, track) in self.sources.iter_mut().zip(&plan.tracks) {
+            source.strip.automate(frame, true);
+            // Authored clip edges already fade. Only a jump through the middle
+            // of a clip needs a join, and it fits inside the normal clip edge.
+            let join = EDGE.min((plan.range.end - frame) / 2);
+            if join != 0
+                && (!track.active.is_empty()
+                    || source
+                        .active
+                        .iter()
+                        .any(|&i| source.audio[i].end > outgoing))
+            {
+                source.clip_cut.start(join);
+            } else {
+                source.clip_cut = Declick::default();
+            }
+            source.next_clip = track.next_clip;
+            source.active.clone_from(&track.active);
+            // Both buffers were sized during preparation. Copy the heap's
+            // existing order and resume the held gates with their resolved tuning.
+            source.events.clone_from(&track.events);
+            source.last_pitch = track.last_pitch;
+            if let Some(inst) = &mut source.strip.instrument {
+                inst.dsp.end_sequence();
+                for note in &track.held {
+                    note.trigger(inst, &self.roots);
+                }
+            }
+        }
+        for bus in &mut self.returns {
+            bus.automate(frame, true);
+        }
+        self.master.automate(frame, true);
+    }
+
     pub fn track_names(&self) -> &[String] {
         &self.track_names
     }

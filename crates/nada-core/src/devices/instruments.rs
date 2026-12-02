@@ -262,6 +262,7 @@ impl Instrument {
             "texture" => 8,
             "synth" => 16,
             "scanned" => POLYPHONY,
+            "kit" => KitEngine::VOICES,
             _ => 32,
         };
         let corners = corners.filter(|_| kind == "chimera");

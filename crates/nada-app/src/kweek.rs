@@ -1416,7 +1416,7 @@ impl Studio {
                     self.stage_kweek(
                         source,
                         vec![Offspring {
-                            label: "Painting Walk",
+                            label: "Wandel door het beeld",
                             project,
                         }],
                         true,

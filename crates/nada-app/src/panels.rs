@@ -853,7 +853,7 @@ impl Studio {
                         );
                         if !compact_lockup {
                             ui.label(
-                                RichText::new("KLANKEN UIT EEN ANDER HEELAL")
+                                RichText::new("Klanken uit een ander heelal")
                                     .size(if narrow { 7.8 } else { 9.0 })
                                     .color(FAINT),
                             );
