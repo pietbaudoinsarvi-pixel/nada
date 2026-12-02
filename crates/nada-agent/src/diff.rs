@@ -13,6 +13,7 @@ pub struct ProjectDiff {
     pub sounds_added: Vec<String>,
     /// BPM before and after.
     pub tempo_change: Option<(f64, f64)>,
+    pub proposed_listen_mode: nada_core::ListenMode,
     pub summary_lines: Vec<String>,
 }
 
@@ -242,7 +243,17 @@ impl ProjectDiff {
         .filter(|(a, b)| a != b);
         let alive_change = Some((number(&before, "alive", 0.0), number(&after, "alive", 0.0)))
             .filter(|(a, b)| a != b);
+        let mode = |doc: &DocumentMut| {
+            doc.get("listen_mode")
+                .and_then(Item::as_str)
+                .and_then(nada_core::ListenMode::from_slug)
+                .unwrap_or_default()
+        };
+        let proposed_listen_mode = mode(&after);
         let mut lines = Vec::new();
+        if mode(&before) != proposed_listen_mode {
+            lines.push(format!("Luister via {}", proposed_listen_mode.slug()));
+        }
         let returns_before = before.get("returns");
         let returns_after = after.get("returns");
         let room_before = table_entry(returns_before, KAMERBAND_RETURN);
@@ -410,6 +421,7 @@ impl ProjectDiff {
                             "tracks",
                             "sounds",
                             "tempo_bpm",
+                            "listen_mode",
                             "alive",
                             "tuning",
                             "chant_school",
@@ -427,6 +439,7 @@ impl ProjectDiff {
             tracks_modified,
             sounds_added,
             tempo_change,
+            proposed_listen_mode,
             summary_lines: lines,
         }
     }

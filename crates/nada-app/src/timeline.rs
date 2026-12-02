@@ -5,6 +5,7 @@ use crate::{
     },
     panels::SoundDrag,
     rack::{setting, unit, value_at},
+    spatial_ui::Axis,
 };
 use eframe::egui::{
     Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Painter, Pos2, Rect, RichText, Sense,
@@ -232,6 +233,7 @@ impl Studio {
                 mixer::MixerAction::ToggleArm(name) => {
                     self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
                 }
+                mixer::MixerAction::OpenRichting(name) => self.open_richting(name),
                 mixer::MixerAction::SelectTrack(name) => {
                     self.select(Channel::Track(name.clone()), None);
                 }
@@ -2393,7 +2395,17 @@ impl Studio {
                         }
                         mixer::DragEdit::None => {}
                     }
-                    match mixer::inline_pan_knob(ui, mix.1 as f32) {
+                    let pan_edit = if let Channel::Track(name) = channel
+                        && let Some(track) = channel.track(&doc.project) {
+                        let (_, rect) = ui.allocate_space(vec2(24., 24.));
+                        let (response, edit) = crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, mix.1 as f32);
+                        crate::info_view::HoverInfo::richting(&mut self.hover_info, &response, channel);
+                        if response.clicked() { self.open_richting(name); }
+                        edit
+                    } else {
+                        mixer::inline_pan_knob(ui, mix.1 as f32)
+                    };
+                    match pan_edit {
                         mixer::DragEdit::Preview(pan) => {
                             mix.1 = f64::from(pan);
                             preview_mix = true;
@@ -2567,23 +2579,38 @@ impl Studio {
                 }
             }
             ui.keycap_menu("Automatisering", |ui| {
-                ui.label(small("Open lanes side by side"));
-                for path in ["gain_db", "pan", "mute", "solo"]
-                    .into_iter()
-                    .filter(|p| *p != "solo" || *channel != Channel::Master)
-                    .chain(
-                        channel
-                            .automation(&doc.project)
-                            .keys()
-                            .map(String::as_str)
-                            .filter(|p| p.contains('.')),
-                    )
-                {
+                let spatial = channel
+                    .track(&doc.project)
+                    .is_some_and(|track| track.space.is_some());
+                for (path, label) in [
+                    ("gain_db", "Volume"),
+                    ("pan", "Pan"),
+                    ("mute", "Dempen"),
+                    ("solo", "Solo"),
+                ]
+                .into_iter()
+                .filter(|(p, _)| *p != "solo" || *channel != Channel::Master)
+                .filter(|(p, _)| *p != "pan" || !spatial)
+                .chain(
+                    Axis::ALL
+                        .into_iter()
+                        .filter(|_| spatial)
+                        .map(|axis| (axis.path(), axis.label())),
+                )
+                .chain(
+                    channel
+                        .automation(&doc.project)
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|p| p.contains('.'))
+                        .filter(|p| !spatial || Axis::for_path(p).is_none())
+                        .map(|p| (p, Axis::for_path(p).map_or(p, |axis| axis.label()))),
+                ) {
                     let open = self
                         .automation
                         .iter()
                         .any(|(c, p)| c == channel && p == path);
-                    if ui.select_keycap(open, path).clicked() {
+                    if ui.select_keycap(open, label).clicked() {
                         self.toggle_lane(channel.clone(), path.into());
                         ui.close();
                     }
@@ -3603,6 +3630,7 @@ impl Studio {
         );
         let p = ui.painter_at(rect.intersect(grid));
         let header = Rect::from_min_max(row.min, pos2(grid.left(), row.bottom()));
+        let label = Axis::for_path(path).map_or(path, |axis| axis.label());
         ui.scope_builder(
             UiBuilder::new()
                 .id_salt(("lane_header", channel, path))
@@ -3613,7 +3641,7 @@ impl Studio {
                         self.automation.retain(|lane| *lane != lane_key);
                     }
                     ui.add(
-                        egui::Label::new(small(format!("{} · {path}", channel.name()))).truncate(),
+                        egui::Label::new(small(format!("{} · {label}", channel.name()))).truncate(),
                     );
                 });
             },

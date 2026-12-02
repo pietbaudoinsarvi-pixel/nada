@@ -35,9 +35,13 @@ use visuals::{VisualReader, VisualWriter, visual_buffer};
 
 /// Full comparison, including the return to the musician's bypass setting.
 pub const GLIMPSE_FRAMES: u32 = SAMPLE_RATE * 3 / 2;
+// A separate probe-tag kind carries the spatial tap, leaving every insert slot addressable.
+pub(crate) const SPATIAL_SLOT: usize = usize::MAX;
+
 /// Control-thread device identity. A draft can move a named effect to another slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeviceIdentity {
+    Spatial,
     Effect { name: String, kind: String },
     Instrument { kind: String },
 }
@@ -49,6 +53,7 @@ impl DeviceIdentity {
                 device.name.as_ref() == Some(name) && device.kind == *kind
             }
             Self::Instrument { kind } => device.kind == *kind,
+            Self::Spatial => false,
         }
     }
 }
@@ -418,6 +423,7 @@ impl AuditionSound {
 }
 
 enum Command {
+    SetListenMode(crate::ListenMode),
     Glimpse {
         owner: FxOwner,
         fx_index: usize,
@@ -687,6 +693,7 @@ impl Player {
                 }
                 Command::Loop(range) => self.range = range,
                 Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
+                Command::SetListenMode(mode) => self.current.engine.listen_mode = mode,
                 Command::Light(light) => self.current.engine.light(light),
                 Command::Sustain { track, down } => self.current.engine.sustain(track, down),
                 Command::PitchBend { track, semitones } => {
@@ -1448,6 +1455,11 @@ impl Live {
         self.note(track, pitch, LiveNoteTuning::Exact(cents), Some(velocity))
     }
 
+    /// Switch both warm monitoring paths on the next output block.
+    pub fn set_listen_mode(&mut self, mode: crate::ListenMode) -> Result<(), String> {
+        self.send(Command::SetListenMode(mode))
+    }
+
     /// Move the surface-to-depth balance without replacing the running engine.
     pub fn set_light(&mut self, light: f64) -> Result<(), String> {
         if !(0.0..=1.0).contains(&light) {
@@ -1528,7 +1540,9 @@ impl Live {
     }
 
     /// Match against the prepared layout actually installed on the output control.
-    /// The inner None denotes an instrument; the outer None denotes an absent device.
+    /// Pass the returned inner slot directly to `watch_probe`. It addresses an
+    /// instrument, insert, or the track's spatial output. The outer None means
+    /// the device is absent from the current deck.
     pub fn resolve_device(
         &self,
         owner: ProbeOwner,
@@ -1538,12 +1552,16 @@ impl Live {
         let (instrument, effects) = match owner {
             ProbeOwner::Track(i) => {
                 let t = project.tracks.get(&self.tracks.get(i)?.0)?;
+                if matches!(device, DeviceIdentity::Spatial) {
+                    return t.space.map(|_| Some(SPATIAL_SLOT));
+                }
                 (t.instrument.as_ref(), &t.fx)
             }
             ProbeOwner::Return(i) => (None, &project.returns.get(self.returns.get(i)?)?.fx),
             ProbeOwner::Master => (None, &project.master.fx),
         };
         match device {
+            DeviceIdentity::Spatial => None,
             DeviceIdentity::Instrument { .. } => {
                 instrument.filter(|d| device.matches(d)).map(|_| None)
             }
@@ -1553,7 +1571,7 @@ impl Live {
         }
     }
 
-    /// Arm one instrument (None) or insert on the current deck. Echoed tags identify stale frames.
+    /// Arm a resolved probe on the current deck. Echoed tags identify stale frames.
     pub fn watch_probe(&self, owner: Option<ProbeOwner>, fx_index: Option<usize>) -> u64 {
         let tag = owner.map_or(0, |owner| probe_tag(self.visual_gen, owner, fx_index));
         self.visuals.watch_probe(tag);

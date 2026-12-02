@@ -1,8 +1,8 @@
 use super::{AudioClip, NoteOn, Source, Strip, default_rig};
 use crate::{
     Assets, Engine, Project,
-    devices::{Effect, chimera::DEFAULT_CORNERS},
-    dsp::TRANSITION,
+    devices::{Effect, MixerSlot, chimera::DEFAULT_CORNERS},
+    dsp::{Ramp, TRANSITION},
     project::Device,
 };
 use std::{
@@ -21,6 +21,7 @@ pub(crate) struct EditLayout {
     return_fx_latencies: Vec<Vec<usize>>,
     master_fx_latencies: Vec<usize>,
     field_warp_latency: usize,
+    spatial: bool,
     stem: Option<usize>,
     return_names: Vec<String>,
 }
@@ -93,6 +94,7 @@ impl EditLayout {
             return_fx_latencies: returns.iter().map(strip_fx_latencies).collect(),
             master_fx_latencies: strip_fx_latencies(master),
             field_warp_latency,
+            spatial: sources.iter().any(|source| source.strip.placed.is_some()),
             stem,
             return_names: project.ordered_returns().cloned().collect(),
         }
@@ -156,6 +158,7 @@ impl EditLayout {
             || next.returns.len() != before.returns.len()
             || self.stem != old.stem
             || self.field_warp_latency != old.field_warp_latency
+            || self.spatial != old.spatial
             || field_edge_dropped;
         let tracks = next
             .order
@@ -200,6 +203,7 @@ impl EditLayout {
                         .map(|note| matches.get_mut(&note.key()).and_then(VecDeque::pop_front))
                         .collect()
                 });
+                discontinuity |= n.space.is_some() != p.space.is_some();
                 discontinuity |= !strip.instrument
                     && (n.instrument.is_some() || p.instrument.is_some())
                     || strip.topology_changed(p.fx.len())
@@ -298,6 +302,12 @@ impl StripEdit {
     }
     fn apply(&self, next: &mut Strip, old: &mut Strip) {
         next.mixer.inherit(&mut old.mixer);
+        if next.placed.is_some() {
+            next.mixer.values[MixerSlot::pan as usize] = Ramp::new(0.0);
+        }
+        if let (Some(next), Some(old)) = (&mut next.placed, &mut old.placed) {
+            next.stage.inherit(&mut old.stage);
+        }
         if let (Some((_, mode)), Some((_, previous))) = (&mut next.forest, &old.forest) {
             mode.inherit(previous);
         }
@@ -348,10 +358,17 @@ impl Engine {
         self.dsp_position = position;
         self.preroll_done = true;
         self.panic_idle = old.panic_idle;
+        self.spatial_delay.inherit(old.spatial_delay);
+        // A live monitor change survives unrelated edits. A changed document
+        // setting (including undo) takes effect through the same warm crossfade.
+        if self.layout.project.listen_mode == old.layout.project.listen_mode {
+            self.listen_mode = old.listen_mode;
+        }
         for (track_idx, (next, change)) in self.sources.iter_mut().zip(&edit.tracks).enumerate() {
             next.strip.automate(position, true);
             if let Some(change) = change {
                 let before = &mut old.sources[change.from];
+                std::mem::swap(&mut next.spatial_pad, &mut before.spatial_pad);
                 change.strip.apply(&mut next.strip, &mut before.strip);
                 if self.track_pdc[track_idx].len() == old.track_pdc[change.from].len() {
                     std::mem::swap(

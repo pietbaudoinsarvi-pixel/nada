@@ -176,6 +176,7 @@ pub enum MixerAction {
     ToggleSolo(Channel),
     ToggleArm(String),
     SelectTrack(String),
+    OpenRichting(String),
     SelectChannel(Channel),
     AddReturn,
     AddTrack,
@@ -381,6 +382,10 @@ pub fn inline_gain_drag(ui: &mut Ui, gain_db: f32) -> DragEdit {
         .on_hover_cursor(CursorIcon::ResizeHorizontal)
         .on_hover_text("Niveau · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB");
     edit
+}
+
+pub(crate) fn pan_gesture(ui: &Ui, response: &Response, pan: f32) -> (f32, DragEdit) {
+    drag(ui, response, pan, &PAN, true)
 }
 
 /// A compact pan dial for a track header: drag, Shift for fine, double-click to centre.
@@ -613,14 +618,65 @@ impl Console<'_> {
         }
 
         let pan_row = row(PAN_ROW);
+        let track = channel.track(self.project);
+        let x = pan_row.center().x;
+        if let Some(track) = track {
+            let at = pos2(x + 17., pan_row.top() + 15.);
+            let rect = Rect::from_center_size(at, vec2(24., 24.));
+            let (puck, gesture) =
+                crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, pan as f32);
+            match gesture {
+                DragEdit::Preview(v) => self
+                    .actions
+                    .push(MixerAction::PreviewPan(channel.clone(), v)),
+                DragEdit::Commit(v) => self
+                    .actions
+                    .push(MixerAction::CommitPan(channel.clone(), v)),
+                DragEdit::None => {}
+            }
+            p.text(
+                pos2(at.x, pan_row.top() + 31.),
+                Align2::CENTER_TOP,
+                "Richting",
+                FontId::proportional(9.5),
+                MUTED,
+            );
+            crate::info_view::HoverInfo::richting(self.info, &puck, channel);
+            if puck.clicked() {
+                self.actions
+                    .push(MixerAction::OpenRichting(channel.name().into()));
+            }
+        }
+        let spatial = track.is_some_and(|t| t.space.is_some());
         let knob = Rect::from_center_size(
-            pos2(pan_row.center().x, pan_row.top() + 15.),
+            pos2(
+                x - if track.is_some() { 16. } else { 0. },
+                pan_row.top() + 15.,
+            ),
             vec2(30., 30.),
         );
         let response = ui
-            .interact(knob, id.with("pan"), Sense::click_and_drag())
-            .on_hover_cursor(CursorIcon::ResizeVertical);
-        let (shown, edit) = drag(ui, &response, pan as f32, &PAN, false);
+            .interact(
+                knob,
+                id.with("pan"),
+                if spatial {
+                    Sense::hover()
+                } else {
+                    Sense::click_and_drag()
+                },
+            )
+            .on_hover_cursor(if spatial {
+                CursorIcon::Default
+            } else {
+                CursorIcon::ResizeVertical
+            });
+        let (shown, edit) = drag(
+            ui,
+            &response,
+            if spatial { 0. } else { pan as f32 },
+            &PAN,
+            false,
+        );
         let active = response.hovered() || response.dragged();
         dial(ui, knob, (PAN.to_unit)(shown), 0.5, active);
         p.text(
@@ -630,15 +686,21 @@ impl Console<'_> {
             FontId::proportional(10.),
             if active { BONE } else { MUTED },
         );
-        self.info(
-            &response,
-            "Links/rechts",
-            "Geef het spoor meer plek links of rechts in het stereobeeld.",
-            Some("Shift voor fijnregeling. Dubbelklik voor midden."),
-        );
-        response.on_hover_text(
-            "Links/rechts · sleep, houd Shift vast voor fijnregeling, dubbelklik voor midden",
-        );
+        if spatial {
+            crate::info_view::HoverInfo::richting(self.info, &response, channel);
+        } else {
+            self.info(
+                &response,
+                "Links/rechts",
+                "Geef het spoor meer plek links of rechts in het stereobeeld.",
+                Some("Shift voor fijnregeling. Dubbelklik voor midden."),
+            );
+        }
+        response.on_hover_text(if spatial {
+            "Richting plaatst dit spoor. Klik op de puck om het te verplaatsen."
+        } else {
+            "Links/rechts · sleep, houd Shift vast voor fijnregeling, dubbelklik voor midden"
+        });
         match edit {
             DragEdit::Preview(v) => self
                 .actions

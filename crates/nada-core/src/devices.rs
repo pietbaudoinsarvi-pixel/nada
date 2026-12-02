@@ -128,6 +128,13 @@ devices! {
         mute("switch", 0., 1., 0., "Silences this channel.", switch),
         solo("switch", 0., 1., 0., "Isolates this channel.", switch),
     }
+    Strip space "Position a sound around the listener." {
+        angle_deg("degrees", -180., 180., 0., "Turn from front towards the right ear with positive angles."),
+        height_deg("degrees", -60., 90., 0., "Raise the sound above ear level."),
+        distance_m("m", 0.25, 12., 1., "Place the source at this distance from the listener.", log),
+        orbit("fraction", 0., 1., 0., "Carry the sound in a smooth orbit around the head."),
+        doppler("fraction", 0., 1., 0., "Couple radial movement to pitch."),
+    }
     Strip pad "Shape a single playable hit in a drum instrument." {
         gain_db("dB", -96., 24., 0., "Sets the level of this drum hit."),
         pitch_semitones("semitones", -36., 36., 0., "Raises or lowers the pitch of this hit."),

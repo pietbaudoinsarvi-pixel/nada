@@ -70,6 +70,18 @@ impl LensTarget {
 }
 
 impl HoverInfo {
+    pub(crate) fn richting(slot: &mut Option<Self>, resp: &Response, channel: &Channel) {
+        if resp.hovered() || resp.has_focus() {
+            *slot = Some(Self::device(
+                channel.clone(),
+                None,
+                "space",
+                "Richting",
+                resp.rect.center().x < resp.ctx.content_rect().center().x,
+            ));
+        }
+    }
+
     pub(crate) fn record(
         slot: &mut Option<Self>,
         response: &Response,
@@ -208,6 +220,7 @@ impl Studio {
     ) -> Option<&CausalProbe> {
         use nada_core::live::ProbeFamily as F;
         let family = match kind {
+            "space" => F::Spatial,
             "memory" => F::Memory,
             "gravity" => F::Gravity,
             "erosion" => F::Erosion,
@@ -225,13 +238,16 @@ impl Studio {
             _ => F::Other,
         };
         let (requested, identity) = self.probe_requested.as_ref()?;
-        let displayed = self.displayed_device(channel, slot)?;
         let v = &self.visuals.latest;
         let tag = self.visuals.expected_probe;
         (tag != 0
             && channel == requested
-            && identity.matches(displayed)
-            && displayed.kind == kind
+            && if kind == "space" {
+                identity == &DeviceIdentity::Spatial
+            } else {
+                self.displayed_device(channel, slot)
+                    .is_some_and(|d| d.kind == kind && identity.matches(d))
+            }
             && v.probe.tag == tag
             && v.probe.family == family as u8)
             .then_some(&v.probe)
@@ -313,6 +329,15 @@ impl Studio {
             }
             project = candidate;
             anchors = paired;
+        } else if t.kind == "space" {
+            let Some(track) = t.channel.as_ref().and_then(|ch| ch.track_mut(&mut project)) else {
+                return;
+            };
+            track.space = if track.space.is_some() {
+                None
+            } else {
+                Some(nada_core::project::SpacePreset::BehindShoulder.space())
+            };
         } else if t.kind == "balance" {
             self.start_ear_candidate(&info.title, crate::project_io::EarCandidate::Balance, beat);
             return;
@@ -522,11 +547,12 @@ impl Studio {
     }
 
     fn sync_lens_probe(&mut self) {
-        let lens = self
+        let hover_target = self
             .info_view
             .then_some(self.last_hover_info.as_ref())
             .flatten()
-            .and_then(|h| h.target.as_ref())
+            .and_then(|h| h.target.as_ref());
+        let lens = hover_target
             .filter(|t| t.installed && t.channel.as_ref() == self.track.as_ref())
             .and_then(|t| Some((t.channel.clone()?, t.slot(&self.doc.as_ref()?.project)?)));
         let selected = if self.main_mode == MainMode::Studio
@@ -551,25 +577,17 @@ impl Studio {
         } else {
             None
         };
-        let next = lens.or(selected);
-        let same = match (&next, &self.probe_requested) {
-            (Some((ch, slot)), Some((old, identity))) => {
-                ch == old
-                    && self
-                        .displayed_device(ch, *slot)
-                        .is_some_and(|d| identity.matches(d))
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            let target =
-                next.and_then(|(ch, slot)| Some((ch.clone(), self.lens_device(&ch, slot)?)));
-            if target != self.probe_requested {
-                let request = self.visuals.new_probe_request();
-                self.audio(AudioCommand::WatchProbe(request, target.clone()));
-                self.probe_requested = target;
-            }
+        let spatial = hover_target
+            .filter(|t| t.kind == "space")
+            .and_then(|t| Some((t.channel.clone()?, DeviceIdentity::Spatial)));
+        let target = spatial.or_else(|| {
+            lens.or(selected)
+                .and_then(|(ch, slot)| Some((ch.clone(), self.lens_device(&ch, slot)?)))
+        });
+        if target != self.probe_requested {
+            let request = self.visuals.new_probe_request();
+            self.audio(AudioCommand::WatchProbe(request, target.clone()));
+            self.probe_requested = target;
         }
     }
 
@@ -636,7 +654,12 @@ impl Studio {
             self.hover_info = self.hover_info.take().filter(|h| h.target.is_none());
             self.rack_probe_target = None;
         }
-        if !self.info_view || self.dialog.is_some() || self.export.is_some() || self.settings {
+        if !self.info_view
+            || (self.spatial_open && self.main_mode == MainMode::Studio)
+            || self.dialog.is_some()
+            || self.export.is_some()
+            || self.settings
+        {
             self.last_hover_info = None;
             self.sync_lens_probe();
             return;

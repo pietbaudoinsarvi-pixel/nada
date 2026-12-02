@@ -21,6 +21,8 @@ pub(crate) enum Glyph {
     DayNight,
     OrganismKeys,
     Ear,
+    Headphones,
+    Speakers,
     Mic,
     PaintingWalk,
     AgentNada,
@@ -127,6 +129,20 @@ fn paint_with_accent(
         )
     };
     match glyph {
+        Glyph::Headphones => {
+            arc(8., 8., 5.5, 6., PI, TAU);
+            for x in [2., 11.] {
+                p.rect_filled(Rect::from_two_pos(grid(x, 8.), grid(x + 3., 13.)), 1., ink);
+            }
+        }
+        Glyph::Speakers => {
+            for x in [1., 9.] {
+                let cabinet = Rect::from_two_pos(grid(x, 2.), grid(x + 5., 14.));
+                p.rect_stroke(cabinet, 1., stroke, egui::StrokeKind::Inside);
+                p.circle_stroke(raw(x + 2.5, 10.1), 1.4 * scale, stroke);
+                square(x + 2.5, 5., 1.4 * scale, ink);
+            }
+        }
         Glyph::Play => {
             p.add(Shape::convex_polygon(
                 vec![grid(5., 3.), grid(14., 8.), grid(5., 13.)],

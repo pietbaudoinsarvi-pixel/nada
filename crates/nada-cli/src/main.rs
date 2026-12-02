@@ -2,6 +2,7 @@ mod assistant;
 mod library;
 mod live;
 mod measure;
+mod space;
 mod yoga;
 
 use nada_core::{
@@ -41,6 +42,8 @@ nada balance <dir>
 nada chant <dir> <vikara|vislesana|vikarsana|abhyasa|virama|stobha|parvan> [--school <school>] [--track <name>]
 nada feel <dir> [--preset <adem|hand|zang|adem_zang>]
 nada motif <dir> [--track <name>] --op <mirror|reverse|double|half>
+nada space <dir> <track> [--angle -180..180] [--height -60..90] [--distance 0.25..12] [--orbit 0..1] [--doppler 0..1]
+                         [--preset oor|voor|achter|boven|rondom] [--off] [--listen koptelefoon|speakers]
 nada room <dir> [--feel <hout|zaal|mist|gramageya|aranyageya>] [--amount <0.15..1.0>]
 nada arrange <dir> [--shape <rustige_reis|band|spiraal|samaveda>]
 nada finish <dir> [--style <streaming|club|vinyl|cinema>]
@@ -509,9 +512,9 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
         }
         "new" | "check" | "render" | "play" | "measure" | "compass" | "balance" | "room"
-        | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link" | "field"
-        | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan" | "apply-action"
-        | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" | "chant" => {}
+        | "space" | "arrange" | "finish" | "master" | "distill" | "cadence" | "warp" | "link"
+        | "field" | "rig" | "perc" | "rave" | "undo" | "redo" | "ask" | "sound" | "plan"
+        | "apply-action" | "shruti" | "tanpura" | "sadhana" | "feel" | "motif" | "chant" => {}
         _ => return Err(USAGE.into()),
     }
     let first = args
@@ -544,6 +547,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         "ask" => return assistant::ask(&dir, args),
         "sound" => return assistant::sound(&dir, args),
         "shruti" | "tanpura" | "sadhana" => return yoga::run(command, &dir, args),
+        "space" => return space::run(&dir, args),
         "motif" => return motif(&dir, args),
         "apply-action" => {
             let action = PathBuf::from(args.next().ok_or("apply-action requires <action.json>")?);

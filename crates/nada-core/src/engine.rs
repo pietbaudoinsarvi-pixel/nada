@@ -11,12 +11,13 @@ use std::{
 
 use crate::audio::Frame;
 use crate::devices::{Effect, Instrument, MixerSlot, PadSlot, Spec, spec};
-use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade};
+use crate::dsp::{Declick, EDGE, Ramp, TRANSITION, Update, fade, mix};
 use crate::field_warp::{FieldTelemetry, FieldWarpMatrix, NeuralAttractor};
 use crate::project::{
     Bus, Clip, Device, Target, TidePoint, Track, parse_tuned_notes, resolve_target, tide_with_warp,
 };
-use crate::{Assets, Project, SAMPLE_RATE};
+use crate::spatial::{BinauralStage, half_delay, leading_delay};
+use crate::{Assets, ListenMode, Project, SAMPLE_RATE, TrackSpace};
 
 mod alive;
 mod ear;
@@ -84,6 +85,33 @@ impl DelayLine {
         if self.head == self.buf.len() {
             self.head = 0;
         }
+        out
+    }
+
+    // Keep history even at zero delay so a hot edit can move the read head
+    // onto either latency without skipping or replaying a block of frames.
+    fn process_slewed(&mut self, input: Frame, delay: f64) -> Frame {
+        let len = self.buf.len();
+        if delay >= len as f64 {
+            return self.process(input);
+        }
+        let age = delay as usize;
+        let recent = if age == 0 {
+            input
+        } else {
+            self.buf[(self.head + len - age) % len]
+        };
+        let fraction = (delay - age as f64) as f32;
+        let out = if fraction == 0. {
+            recent
+        } else {
+            mix(
+                recent,
+                self.buf[(self.head + len - age - 1) % len],
+                fraction,
+            )
+        };
+        self.process(input);
         out
     }
 }
@@ -341,19 +369,27 @@ struct TrackDepth {
 }
 
 impl TrackDepth {
-    fn new(depth: f64, light: f64) -> Self {
-        let cutoff = 20_000.0_f64 * 0.11_f64.powf(depth);
+    fn new(depth: f64, light: f64, placed: bool) -> Self {
+        // Richting owns distance loss and colour. Project Light keeps its
+        // independent night-time attenuation and its authored depth weighting.
+        let colour_depth = if placed { 0.0 } else { depth };
+        let cutoff = 20_000.0_f64 * 0.11_f64.powf(colour_depth);
         Self {
             depth,
-            gain: Ramp::new(Self::gain_at(depth, light)),
-            tilt: Ramp::new(0.84 * depth.sqrt()),
+            gain: Ramp::new(Self::gain_at(depth, light, placed)),
+            tilt: Ramp::new(0.84 * colour_depth.sqrt()),
             pole: Ramp::new(-(-std::f64::consts::TAU * cutoff / f64::from(SAMPLE_RATE)).exp_m1()),
             low: [0.0; 2],
         }
     }
 
-    fn gain_at(depth: f64, light: f64) -> f64 {
-        amplitude(depth_light_db(depth, light))
+    fn gain_at(depth: f64, light: f64, placed: bool) -> f64 {
+        let db = depth_light_db(depth, light);
+        amplitude(if placed {
+            db - depth_light_db(depth, 1.0)
+        } else {
+            db
+        })
     }
 
     fn process(&mut self, frame: Frame) -> Frame {
@@ -378,6 +414,11 @@ impl TrackDepth {
     }
 }
 
+struct PlacedTrack {
+    coordinates: TrackSpace,
+    stage: BinauralStage,
+}
+
 // One signal path for tracks, returns and the master. A bus simply has no sources.
 struct Strip {
     tap: Option<probe::Tap>,
@@ -398,6 +439,7 @@ struct Strip {
     latency: usize,
     mixer: Mixer,
     depth: Option<TrackDepth>,
+    placed: Option<Box<PlacedTrack>>,
     sends: Vec<Send>,
     lanes: Vec<Lane>,
     chaos_base: Option<f64>,
@@ -426,6 +468,9 @@ struct Routing<'a> {
 impl Strip {
     fn clear_audio(&mut self) {
         self.ear = EarGlimpse::default();
+        if let Some(placed) = &mut self.placed {
+            placed.stage.reset();
+        }
         if let Some((_, mode)) = &mut self.forest {
             mode.clear();
         }
@@ -452,17 +497,26 @@ impl Strip {
             &bus.automation,
             None,
             None,
+            None,
             routing,
             base_latency,
         )
     }
-    fn track(track: &Track, routing: &Routing) -> Result<Self, String> {
+    fn track(track: &Track, index: usize, routing: &Routing) -> Result<Self, String> {
+        let placed = track.space.map(|coordinates| {
+            Box::new(PlacedTrack {
+                coordinates,
+                stage: BinauralStage::new(SAMPLE_RATE as f32, index, routing.project.listen_mode),
+            })
+        });
+        let pan = if placed.is_some() { 0.0 } else { track.pan };
         let mut strip = Self::new(
             track.instrument.as_ref(),
             &track.fx,
-            Mixer::new(track.gain_db, track.pan, track.mute, track.solo),
+            Mixer::new(track.gain_db, pan, track.mute, track.solo),
             &track.sends,
             &track.automation,
+            placed,
             track.chaos,
             track.tide_follow,
             routing,
@@ -471,6 +525,7 @@ impl Strip {
         strip.depth = Some(TrackDepth::new(
             track.depth.unwrap_or(0.0),
             routing.project.light,
+            track.space.is_some(),
         ));
         Ok(strip)
     }
@@ -482,6 +537,7 @@ impl Strip {
         mixer: Mixer,
         sends: &Mapping<f64>,
         automation: &crate::project::Automation,
+        mut placed: Option<Box<PlacedTrack>>,
         chaos_base: Option<f64>,
         tide_follow: Option<f64>,
         routing: &Routing,
@@ -542,9 +598,20 @@ impl Strip {
         let mut lanes = Vec::new();
         for (address, points) in automation {
             let (target, param) = resolve_target(address, device, fx, sends)?;
+            // Preserve inactive coordinates and legacy pan lanes in the document.
+            // Only the active positioning system drives this prepared strip.
+            if matches!(target, Target::Space(_)) && placed.is_none()
+                || target == Target::Mixer(MixerSlot::pan as usize) && placed.is_some()
+            {
+                continue;
+            }
             lanes.push(Lane {
                 target,
                 base: match target {
+                    Target::Space(i) => placed
+                        .as_mut()
+                        .and_then(|p| p.coordinates.coordinate(i))
+                        .map_or(param.default, |v| *v),
                     Target::Mixer(i) => mixer.base(i),
                     Target::Instrument(i) => instrument.as_ref().unwrap().values[i],
                     Target::Effect(i, k) => effects[i].values[k],
@@ -698,6 +765,7 @@ impl Strip {
             latency: acc_latency,
             mixer,
             depth: None,
+            placed,
             sends,
             lanes,
             chaos_base,
@@ -758,6 +826,15 @@ impl Strip {
                 Update::Follow
             };
             match lane.target {
+                Target::Space(i) => {
+                    if let Some(v) = self
+                        .placed
+                        .as_mut()
+                        .and_then(|p| p.coordinates.coordinate(i))
+                    {
+                        *v = value;
+                    }
+                }
                 Target::Mixer(i) => self.mixer.set(i, value, how),
                 Target::Effect(i, k) => self.effects[i].set(k, value, how),
                 Target::Send(i) => how.apply(&mut self.sends[i].gain, amplitude(value)),
@@ -1263,6 +1340,7 @@ impl NoteOn {
 
 struct Source {
     strip: Strip,
+    spatial_pad: DelayLine,
     audio: Arc<[AudioClip]>,
     next_clip: usize,
     clip_cut: Declick,
@@ -1290,6 +1368,7 @@ fn preceding_pitch(notes: &[NoteOn], attack: (u64, usize), tempo: f64) -> Option
 impl Source {
     fn prepare(
         name: &str,
+        index: usize,
         track: &Track,
         routing: &Routing,
         assets: &Assets,
@@ -1354,7 +1433,8 @@ impl Source {
             .as_ref()
             .is_some_and(|d| matches!(d.kind.as_str(), "kit" | "drums" | "kala"));
         Ok(Self {
-            strip: Strip::track(track, routing)?,
+            strip: Strip::track(track, index, routing)?,
+            spatial_pad: DelayLine::new(half_delay(SAMPLE_RATE as f32)),
             active: Vec::with_capacity(audio.len()),
             audio: audio.into(),
             notes: notes.into(),
@@ -1627,6 +1707,8 @@ pub struct Engine {
     return_pdc: Vec<DelayLine>,
     direct_pdc: DelayLine,
     total_latency: usize,
+    spatial_delay: Ramp,
+    pub(crate) listen_mode: ListenMode,
     preroll_done: bool,
     tempo: f64,
     beats_per_bar: f64,
@@ -1753,7 +1835,7 @@ impl Engine {
 
         let mut sources = Vec::new();
         let mut end: Option<u64> = None;
-        for name in &project.order {
+        for (index, name) in project.order.iter().enumerate() {
             let t = &project.tracks[name];
             for c in &t.clips {
                 let beat = match c {
@@ -1763,7 +1845,7 @@ impl Engine {
                 end = Some(end.unwrap_or(0).max(frame_at(beat, tempo)));
             }
             sources.push(
-                Source::prepare(name, t, &routing, assets)
+                Source::prepare(name, index, t, &routing, assets)
                     .map_err(|e| format!("tracks.{name}.{e}"))?,
             );
         }
@@ -1778,7 +1860,12 @@ impl Engine {
             .map(|s| DelayLine::new(max_track_lat - s.strip.latency))
             .collect();
 
-        let post_track_lat = max_track_lat + field_warp_lat;
+        let spatial_latency = if sources.iter().any(|s| s.strip.placed.is_some()) {
+            half_delay(SAMPLE_RATE as f32)
+        } else {
+            0
+        };
+        let post_track_lat = max_track_lat + field_warp_lat + spatial_latency;
         let returns = project
             .ordered_returns()
             .map(|name| -> Result<Strip, String> {
@@ -1849,6 +1936,8 @@ impl Engine {
             return_pdc,
             direct_pdc,
             total_latency,
+            spatial_delay: Ramp::new(spatial_latency as f64),
+            listen_mode: project.listen_mode,
             preroll_done: false,
             tempo,
             beats_per_bar: project.beats_per_bar(),
@@ -1963,9 +2052,10 @@ impl Engine {
         self.light = light;
         for source in &mut self.sources {
             if let Some(depth) = &mut source.strip.depth {
-                depth
-                    .gain
-                    .set(TrackDepth::gain_at(depth.depth, light), true);
+                depth.gain.set(
+                    TrackDepth::gain_at(depth.depth, light, source.strip.placed.is_some()),
+                    true,
+                );
             }
         }
     }
@@ -2007,6 +2097,7 @@ impl Engine {
             source.active.clear();
             source.last_pitch = None;
             source.clip_cut = Declick::default();
+            source.spatial_pad.clear();
             source.strip.clear_audio();
         }
         self.returns.iter_mut().for_each(Strip::clear_audio);
@@ -2359,14 +2450,20 @@ impl Engine {
     }
 
     /// Fill a stereo 48 kHz block and advance by exactly its length.
-    /// Offline rendering automatically trims initial master PDC latency preroll frames
-    /// so frame 0 of the output stays sample-aligned to beat 0.
+    /// Offline rendering trims the initial PDC latency. For binaural projects
+    /// it retains enough lead-in to keep the earliest possible ear arrival.
     pub fn render(&mut self, output: &mut [[f32; 2]]) {
-        if !self.preroll_done && self.total_latency > 0 {
-            for _ in 0..self.total_latency {
+        let spatial_delay = self.spatial_delay.target();
+        let preroll = if spatial_delay > 0. && self.listen_mode == ListenMode::Koptelefoon {
+            self.total_latency - spatial_delay as usize + leading_delay(SAMPLE_RATE as f32)
+        } else {
+            self.total_latency
+        };
+        if !self.preroll_done {
+            for _ in 0..preroll {
                 let running = self.check_range_stop();
                 let transport = self.dsp_position < self.arrangement_end;
-                self.step_frame(running, false, transport);
+                self.step_frame(running, false, transport, spatial_delay, false);
             }
             self.preroll_done = true;
         }
@@ -2374,7 +2471,7 @@ impl Engine {
             let running = self.check_range_stop();
             // Autonomous instruments rest once the arrangement ends, so tails decay.
             let transport = self.dsp_position < self.arrangement_end;
-            *frame = self.step_frame(running, true, transport);
+            *frame = self.step_frame(running, true, transport, spatial_delay, false);
             self.position += 1;
         }
     }
@@ -2382,13 +2479,21 @@ impl Engine {
     pub(crate) fn render_transport(&mut self, output: &mut [Frame], running: bool) {
         self.preroll_done = true;
         for frame in output {
-            *frame = self.step_frame(running, true, running);
+            let spatial_delay = self.spatial_delay.next();
+            *frame = self.step_frame(running, true, running, spatial_delay, true);
             self.position += u64::from(running);
         }
     }
 
     #[inline]
-    fn step_frame(&mut self, running: bool, meter: bool, transport: bool) -> Frame {
+    fn step_frame(
+        &mut self,
+        running: bool,
+        meter: bool,
+        transport: bool,
+        spatial_delay: f64,
+        live: bool,
+    ) -> Frame {
         if self.panic_idle {
             if !running {
                 return [0.0; 2];
@@ -2508,18 +2613,42 @@ impl Engine {
                 self.stem.is_none_or(|s| s == i) && (!track_solo || source.strip.mixer.solo());
             let aud_gain = source.strip.solo_gate.next(audible);
             let signal = scale_frame(self.post_signals[i], aud_gain);
+            let (direct_signal, send_signal) = if live || spatial_delay > 0. {
+                let pad = &mut source.spatial_pad;
+                let aligned = pad.process_slewed(signal, spatial_delay);
+                let direct = if let Some(p) = &mut source.strip.placed {
+                    let placed =
+                        p.stage
+                            .process(signal, p.coordinates, self.listen_mode, transport);
+                    if spatial_delay < pad.len() as f64 {
+                        mix(aligned, placed, (spatial_delay / pad.len() as f64) as f32)
+                    } else {
+                        placed
+                    }
+                } else {
+                    aligned
+                };
+                (direct, aligned)
+            } else {
+                (signal, signal)
+            };
+            let direct = scale_frame(direct_signal, source.strip.direct.next(!return_solo));
             if let Some(tap) = &mut source.strip.tap {
-                tap.observe_channel(signal);
+                if tap.slot == Some(crate::live::SPATIAL_SLOT) {
+                    tap.observe(send_signal, direct, 1.0);
+                    tap.observe_channel(direct);
+                } else {
+                    tap.observe_channel(direct_signal);
+                }
             }
             if meter {
-                accumulate_peak(&mut self.peaks[i], signal);
-                accumulate_rms(&mut self.rms_sq[i], signal);
+                accumulate_peak(&mut self.peaks[i], direct_signal);
+                accumulate_rms(&mut self.rms_sq[i], direct_signal);
             }
-            let direct = source.strip.direct.next(!return_solo);
-            add(&mut direct_mix, scale_frame(signal, direct));
+            add(&mut direct_mix, direct);
             for send in &mut source.strip.sends {
                 let gain = send.gain.next() as f32;
-                add(&mut self.inputs[send.bus], scale_frame(signal, gain));
+                add(&mut self.inputs[send.bus], scale_frame(send_signal, gain));
             }
         }
         let mut mix = self.direct_pdc.process(direct_mix);

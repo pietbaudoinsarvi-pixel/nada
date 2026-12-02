@@ -12,6 +12,15 @@ pub(crate) struct Reading {
 
 pub(crate) fn reading(kind: &str) -> Option<Reading> {
     let (name, beats, detail) = match kind {
+        "space" => (
+            "Richting",
+            [
+                "Eén oor hoort het eerst",
+                "Je andere oor ligt in de schaduw",
+                "De klank krijgt een plek",
+            ],
+            "De afstand tussen de golven toont het tijdverschil bij je oren. De bronzen boog volgt de hoofdschaduw. Op speakers komen beide golven tegelijk aan.",
+        ),
         "memory" => (
             crate::display_nl::HERINNERING,
             [
@@ -208,6 +217,9 @@ pub(crate) fn reading(kind: &str) -> Option<Reading> {
         beats,
         detail,
         significance: match kind {
+            "space" => Some(
+                "Een klank stapt uit je hoofd. Hij draait om je heen. Je voelt weer waar je staat.",
+            ),
             "samaveda" => {
                 Some("Eén adem, drie tonen omlaag. Je stem buigt mee. Eeuwenoud, en toch van jou.")
             }
@@ -545,6 +557,75 @@ pub(crate) fn paint(
     paint_plot(p, rect, kind, probe, legends, &Plot::default());
 }
 
+/// The timing wavelets share one reference impulse. Only tagged motor measurements
+/// displace either trace or light an ear. A stopped or absent source leaves the rails empty.
+fn paint_spatial(p: &Painter, field: Rect, probe: Option<&CausalProbe>) {
+    use crate::spatial_ui::{bearing, head, source};
+    let p = p.with_clip_rect(field);
+    let col = field.height().min(37.);
+    let c = field.left_center() + vec2(col / 2., 0.);
+    p.circle_stroke(c, 14., Stroke::new(1., SOFT_LINE));
+    head(&p, c, 5.);
+    let left = field.left() + col;
+    let spatial = probe.map(|q| q.spatial).filter(|s| s.dist_m > 0.);
+    if let Some(s) = spatial {
+        let v = bearing(s.angle_rad);
+        source(&p, c + v * 13.8, 2.8, v.y > 0., NEON);
+        if s.shadow_db > 0.01 && s.ear_lead_dir != 0. {
+            let far = -s.ear_lead_dir.signum() * std::f32::consts::FRAC_PI_2;
+            let points = (0..=20)
+                .map(|i| {
+                    let t = (i as f32 / 20. - 0.5) * std::f32::consts::TAU / 3.;
+                    c + bearing(far + t) * 9.3
+                })
+                .collect();
+            p.add(egui::Shape::line(
+                points,
+                Stroke::new(0.7 + 2.2 * (s.shadow_db / 22.).clamp(0., 1.), BRONZE),
+            ));
+        }
+    }
+    p.vline(left, field.y_range(), Stroke::new(1., SOFT_LINE));
+    let sounding =
+        spatial.filter(|_| probe.is_some_and(|q| q.flags & nada_core::live::PROBE_SIGNAL != 0));
+    for (i, label) in ["L", "R"].into_iter().enumerate() {
+        let y = field.top() + field.height() * (0.25 + 0.5 * i as f32);
+        p.text(
+            pos2(left + 3., y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::monospace(9.),
+            MUTED,
+        );
+        let x = left + 14.;
+        p.hline(x..=field.right() - 1., y, Stroke::new(0.7, SOFT_LINE));
+        if let Some(s) = sounding {
+            let ear = 2. * i as f32 - 1.;
+            let leads = s.ear_lead_dir * ear > 0.;
+            let lag = if s.ear_lead_dir * ear < 0. {
+                12. * (s.itd_ms / 0.66).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let color = if leads {
+                GOLD
+            } else if s.ear_lead_dir == 0. {
+                MUTED
+            } else {
+                BRONZE
+            };
+            let points = (0..=72)
+                .map(|j| {
+                    let u = (j as f32 / 72.) * (field.right() - x - 1.).max(1.);
+                    let time = (u - 21. - lag) * 0.28;
+                    pos2(x + u, y - 6. * time.sin() * (-0.085 * time * time).exp())
+                })
+                .collect();
+            p.add(egui::Shape::line(points, Stroke::new(1.35, color)));
+        }
+    }
+}
+
 pub(crate) fn paint_plot(
     p: &Painter,
     rect: Rect,
@@ -569,6 +650,10 @@ pub(crate) fn paint_plot(
     let mut field = rect.shrink(gutter);
     if legends {
         field.max.y -= 11.;
+    }
+    if kind == "space" {
+        paint_spatial(p, field, probe);
+        return;
     }
     let at = |x: f32, y: f32| {
         pos2(

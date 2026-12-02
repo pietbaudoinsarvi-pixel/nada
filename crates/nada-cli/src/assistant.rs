@@ -146,6 +146,10 @@ fn apply_cli_project_actions(
         if let Some(name) = action.select_track.as_deref() {
             target = Some((name, None));
         }
+        if let Some(summary) = action.apply_space(project)? {
+            eprintln!("{summary}");
+            mutated = true;
+        }
         if let Some(summary) = action.apply_chant(project, target)? {
             eprintln!("{summary}");
             mutated = true;
@@ -239,6 +243,8 @@ fn finalize_cli_ask_inner(
                 || a.chant_school.is_some()
                 || a.samavikara.is_some()
                 || a.mix_breath == Some(true)
+                || a.space.is_some()
+                || a.listen_mode.is_some()
                 || a.room_band.is_some()
                 || a.arrange_shape.is_some()
                 || a.finish_mix.is_some()

@@ -28,6 +28,7 @@ mod project_io;
 mod rack;
 mod songkits_ui;
 mod sound_lab;
+mod spatial_ui;
 mod stillness;
 #[cfg(test)]
 mod test_ui;
@@ -317,6 +318,8 @@ struct Studio {
     sent_metronome: Option<Option<f64>>,
     monitoring: bool,
     view: View,
+    spatial_open: bool,
+    spatial_drag: Option<(String, nada_core::project::TrackSpace)>,
     field: field::FieldState,
     main_mode: MainMode,
     start_requested: bool,
@@ -461,6 +464,8 @@ impl Studio {
             sent_metronome: None,
             monitoring: false,
             view: View::Arrangement,
+            spatial_open: false,
+            spatial_drag: None,
             field: field::FieldState::default(),
             main_mode: MainMode::Studio,
             start_requested: false,
@@ -530,6 +535,8 @@ impl Studio {
             self.guide.detour = None;
         }
         if reset {
+            self.spatial_open = false;
+            self.spatial_drag = None;
             self.cancel_remainder();
             self.moments = MomentBank::load(&doc.dir);
             self.reset_live_memory();
@@ -906,6 +913,7 @@ impl Studio {
                     self.error(text);
                     self.doc = self.saved.clone();
                     if let Some(doc) = self.saved.clone() {
+                        self.audio(AudioCommand::SetListenMode(self.heard_listen_mode(&doc)));
                         let exists = |track: &Channel| {
                             track.track(&doc.project).is_some() || track.bus(&doc.project).is_some()
                         };
@@ -2120,8 +2128,12 @@ impl Studio {
         let chant = actions
             .iter()
             .any(|a| a.chant_school.is_some() || a.samavikara.is_some());
+        let monitor = actions.iter().rev().find_map(|action| action.listen_mode);
+        let spatial = actions.iter().any(|a| a.space.is_some())
+            || (monitor.is_some() && self.pending_change.is_some());
         let mut master_blocked = false;
         if (shape.is_some()
+            || spatial
             || chant
             || finish.is_some()
             || mix_breath
@@ -2165,6 +2177,9 @@ impl Studio {
                                 .filter(|(active, _)| *active == name)
                                 .and_then(|(_, i)| i),
                         ));
+                    }
+                    if let Some(summary) = action.apply_space(&mut project)? {
+                        summaries.push(summary);
                     }
                     if let Some(summary) = action.apply_chant(&mut project, target)? {
                         summaries.push(summary);
@@ -2243,6 +2258,8 @@ impl Studio {
                         } else {
                             let name = if shape.is_some() {
                                 "Vormgever"
+                            } else if spatial {
+                                "Richting"
                             } else if chant {
                                 "Stemvormen"
                             } else {
@@ -2263,7 +2280,15 @@ impl Studio {
                     self.error(error);
                 }
             }
-        } else if shape.is_some() || finish.is_some() || chant {
+        } else if let (Some(mode), Some(doc)) = (monitor, self.doc.clone()) {
+            self.audio(AudioCommand::SetListenMode(mode));
+            if doc.project.listen_mode != mode {
+                working_project
+                    .get_or_insert_with(|| doc.project.clone())
+                    .listen_mode = mode;
+                working_doc.get_or_insert(doc);
+            }
+        } else if shape.is_some() || finish.is_some() || chant || spatial || monitor.is_some() {
             self.notice("Open eerst een stuk.");
         } else if room_band.is_some() {
             self.notice("Open een stuk om de band samen in één ruimte te zetten.");
@@ -4426,6 +4451,7 @@ impl Studio {
         self.hand_pan = false;
         self.timeline_box = None;
         self.automation_drag = None;
+        self.spatial_drag = None;
         self.knob = None;
         self.rack_drag = None;
         self.fade_drag = None;
@@ -4494,6 +4520,21 @@ impl Studio {
         }
     }
 
+    fn history_shortcut(&mut self, ctx: &Context) {
+        let (undo, redo) = ctx.input_mut(|input| {
+            let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || input.consume_key(Modifiers::COMMAND, Key::Y);
+            (input.consume_key(Modifiers::COMMAND, Key::Z), redo)
+        });
+        if undo || redo {
+            if self.spatial_drag.is_some() {
+                ctx.stop_dragging();
+            }
+            self.cancel_gestures();
+            self.history(redo);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &Context) {
         let enabled = !self.library_focus(ctx) && self.editor_keys(ctx);
         if enabled
@@ -4514,13 +4555,7 @@ impl Studio {
             } else if combo(Modifiers::COMMAND, Key::S) {
                 self.notice("Je stuk wordt automatisch opgeslagen");
             }
-            let redo = combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                || combo(Modifiers::COMMAND, Key::Y);
-            let undo = combo(Modifiers::COMMAND, Key::Z);
-            if redo || undo {
-                self.cancel_gestures();
-                self.history(redo);
-            }
+            self.history_shortcut(ctx);
             if self.main_mode == MainMode::Studio {
                 if pressed(Key::Home) {
                     self.locate(0.);
@@ -4903,7 +4938,15 @@ impl Studio {
                 self.play(false);
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.panic_silence();
+                if self.spatial_open {
+                    self.close_richting(&ctx);
+                } else {
+                    self.panic_silence();
+                }
+            }
+            // Undo can arrive in the same frame as the drag's pointer release.
+            if self.spatial_drag.is_some() && self.doc.is_some() && !self.library_focus(&ctx) {
+                self.history_shortcut(&ctx);
             }
         }
         let status_bar = Panel::bottom("status")
@@ -5084,6 +5127,7 @@ impl Studio {
                 .show(ui, |ui| self.studio_view(ui, &doc));
             self.dropped_files(&ctx);
             self.studio_sound_lab_modal(&ctx);
+            self.richting_window(&ctx);
             bottom
         } else {
             let start = egui::CentralPanel::default()

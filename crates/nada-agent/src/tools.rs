@@ -195,6 +195,8 @@ pub(crate) fn definitions() -> Value {
                 "mix_breath": {"type":"boolean","description":"Run Klankbalans and offer a Before/After audition in the app."},
                 "samavikara":{"type":"string","enum":nada_core::samaveda::SamavikaraOp::ALL.map(|op| op.slug()),"description":"Shape a melody or its breath timing on select_track or the selected track."},
                 "chant_school":{"type":"string","enum":nada_core::samaveda::ChantSchool::ALL.map(|s| s.slug()),"description":"Set the piece’s voice contour and tremor."},
+                "space": space_schema(),
+                "listen_mode": {"type":"string","enum":["koptelefoon","speakers"],"description":"Choose the studio listening output while retaining all placements."},
                 "room_band": {"type":"string","enum":ROOM_BAND_FEELS,"description":"Place the band in a shared acoustic space that breathes around the lead and offer a Before/After audition in the app."},
                 "arrange_shape": {"type":"string","enum":ARRANGE_SHAPES,"description":"Turn the sketch into a multi-section piece with Vormgever and offer a Before/After audition in the app."},
                 "finish_mix": {"type":"string","enum":FINISH_STYLES,"description":"Run Klankbalans plus AI Master together in one Before/After audition in the app."},
@@ -629,7 +631,31 @@ const ARRANGE_SHAPES: [&str; 4] = ["rustige_reis", "band", "spiraal", "samaveda"
 const ROOM_BAND_FEELS: [&str; 5] = ["hout", "zaal", "mist", "gramageya", "aranyageya"];
 const FINISH_STYLES: [&str; 4] = ["streaming", "club", "vinyl", "cinema"];
 
+fn space_schema() -> Value {
+    let mut schema = json!({
+        "type":"object", "additionalProperties": false, "required":["track"],
+        "description":"Place one named track around the listener. Overrides refine the preset or existing position. Use off alone to restore ordinary pan.",
+        "properties":{
+            "track":{"type":"string"},
+            "preset":{"type":"string","enum":nada_core::SpacePreset::ALL},
+            "off":{"type":"boolean"}
+        }
+    });
+    for param in nada_core::devices::spec("space")
+        .expect("spatial parameter registry")
+        .params
+    {
+        schema["properties"][param.name] = json!({
+            "type":"number", "minimum":param.min, "maximum":param.max, "description":param.description
+        });
+    }
+    schema
+}
+
 pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
+    if let Some(space) = input.get("space") {
+        check_action_shape(space, &space_schema(), "space")?;
+    }
     if let Some(plan) = input.get("plan") {
         check_action_shape(plan, &plan_schema(), "plan")?;
     }
@@ -667,6 +693,7 @@ pub(crate) fn studio_action(input: &Value) -> Result<(StudioAction, String)> {
         }
     }
     for (field, choices) in [
+        ("listen_mode", json!(["koptelefoon", "speakers"])),
         (
             "samavikara",
             json!(nada_core::samaveda::SamavikaraOp::ALL.map(|op| op.slug())),
@@ -813,6 +840,13 @@ fn validate_cockpit(sound: &CockpitAction, path: &str) -> Result<()> {
 
 fn validate_studio_action(action: &StudioAction) -> Result<String> {
     let mut parts = Vec::new();
+    if let Some(space) = &action.space {
+        space.validate()?;
+        parts.push(format!("space={}", space.track));
+    }
+    if let Some(mode) = action.listen_mode {
+        parts.push(format!("listen_mode={}", mode.slug()));
+    }
     if let Some(school) = action.chant_school {
         parts.push(format!("chant_school={}", school.slug()));
     }

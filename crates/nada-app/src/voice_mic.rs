@@ -1100,6 +1100,21 @@ mod tests {
     }
 
     #[test]
+    fn richting_monitor_switch_stays_put_when_the_recording_stop_button_appears() {
+        let mut ui = TestUi::new();
+        ui.size = egui::vec2(1280., 760.);
+        ui.open_empty_project();
+        let rocker = egui::Id::unique("richting_listen_rocker");
+        ui.draw(vec![]);
+        let corner = ui.ctx.read_response(rocker).unwrap().rect;
+        ui.studio.start_voice_mic(VoiceTarget::Composer);
+        let frame = ui.draw(vec![]);
+        let stop = text_with_color(&frame, "● Stop opname (", EMBER);
+        assert!(stop.x < corner.left() && corner.y_range().contains(stop.y));
+        assert_eq!(ui.ctx.read_response(rocker).unwrap().rect, corner);
+    }
+
+    #[test]
     fn status_bar_stops_the_mic_after_switching_kweek_ground() {
         let mut ui = TestUi::new();
         ui.studio.main_mode = MainMode::Kweek;

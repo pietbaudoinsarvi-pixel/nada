@@ -9,6 +9,7 @@ pub enum Target {
     Instrument(usize),
     Effect(usize, usize),
     Send(usize),
+    Space(usize),
     Pad(u8, usize),
 }
 
@@ -44,6 +45,7 @@ pub fn resolve_target(
     let instrument = || instrument.ok_or_else(|| "this channel needs an instrument".to_string());
     match parts.as_slice() {
         [field] => knob("mixer", field).map(|(i, p)| (Target::Mixer(i), p)),
+        ["space", field] => knob("space", field).map(|(i, p)| (Target::Space(i), p)),
         ["instrument", field] => knob(&instrument()?.kind, field).map(|(i, p)| (Target::Instrument(i), p)),
         ["fx", name, field] => {
             let i = fx.iter().position(|d| d.name.as_deref() == Some(*name)).ok_or_else(|| {
@@ -66,7 +68,7 @@ pub fn resolve_target(
             let pitch = key.parse::<u8>().map_err(|_| "pad must be a MIDI number".to_string())?;
             knob("pad", field).map(|(i, p)| (Target::Pad(pitch, i), p))
         }
-        _ => Err("expected a mixer knob, instrument.KNOB, instrument.pads.NOTE.KNOB, fx.NAME.KNOB or sends.NAME.gain_db".into()),
+        _ => Err("expected a mixer knob, space.KNOB, instrument.KNOB, instrument.pads.NOTE.KNOB, fx.NAME.KNOB or sends.NAME.gain_db".into()),
     }
 }
 
@@ -375,6 +377,9 @@ impl Project {
                     None
                 }
             };
+            if target.starts_with("space.") && !path.starts_with("tracks.") {
+                errors.push(format!("{p}: spatial automation belongs to a track"));
+            }
             if path == "master" && target == "solo" {
                 errors.push(format!("{p}: solo applies to tracks and returns"))
             }
@@ -562,6 +567,20 @@ impl Project {
                     ));
                 }
                 value_at(&path, *v, knob("send", "gain_db").expect("send").1, errors);
+            }
+            if let Some(s) = t.space {
+                fixed_knobs(
+                    &format!("{p}.space"),
+                    "space",
+                    &[
+                        ("angle_deg", s.angle_deg),
+                        ("height_deg", s.height_deg),
+                        ("distance_m", s.distance_m),
+                        ("orbit", s.orbit),
+                        ("doppler", s.doppler),
+                    ],
+                    errors,
+                );
             }
             if let Some(depth) = t.depth
                 && !(0.0..=1.0).contains(&depth)
@@ -753,5 +772,57 @@ params = {root = 239, target_root = 112, morph = 0.5}
         let fractional = Project::parse(&text.replace("[1, 239]", "[1, 239.5]")).unwrap_err();
         assert!(fractional.contains("fx.world.root"));
         assert!(Project::parse(&text.replace("target_root = 112", "target_root = 112.5")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod spatial_tests {
+    use super::*;
+    use crate::{ListenMode, SpacePreset, TrackSpace};
+
+    #[test]
+    fn spatial_coordinates_round_trip_and_keep_inactive_automation() {
+        let p = Project::parse("listen_mode='speakers'\norder=['air']\n[tracks.air.space]\nheight_deg=68\n[tracks.air.automation]\n'space.angle_deg'=[[0,-180],[1,180]]").unwrap();
+        assert_eq!(p.listen_mode, ListenMode::Speakers);
+        assert_eq!(
+            p.tracks["air"].space.unwrap(),
+            TrackSpace {
+                height_deg: 68.,
+                ..Default::default()
+            }
+        );
+        assert_eq!(Project::parse(&p.to_text().unwrap()).unwrap(), p);
+        for preset in SpacePreset::ALL {
+            let mut placed = p.clone();
+            placed.tracks.get_mut("air").unwrap().space = Some(preset.space());
+            assert!(placed.validate().is_ok());
+        }
+        let mut off = p;
+        off.tracks.get_mut("air").unwrap().space = None;
+        off.listen_mode = ListenMode::Koptelefoon;
+        let text = off.to_text().unwrap();
+        assert!(!text.contains("[tracks.air.space]"));
+        assert!(!text.contains("listen_mode"));
+        assert_eq!(Project::parse(&text).unwrap(), off);
+    }
+
+    #[test]
+    fn spatial_validation_names_each_bad_coordinate_or_bus_lane() {
+        let errors = Project::parse("listen_mode='mono'\norder=['air']\n[tracks.air.space]\nangle_deg=181\nheight_deg=-61\ndistance_m=0.1\norbit=1.1\ndoppler=nan\n[master.automation]\n'space.orbit'=[[0,0.5]]").unwrap_err();
+        for path in [
+            "listen_mode",
+            "tracks.air.space.angle_deg",
+            "tracks.air.space.height_deg",
+            "tracks.air.space.distance_m",
+            "tracks.air.space.orbit",
+            "tracks.air.space.doppler",
+            "space.orbit",
+        ] {
+            assert!(errors.contains(path), "missing {path} in {errors}");
+        }
+        let error =
+            Project::parse("order=['air']\n[tracks.air.automation]\n'space.distance_m'=[[0,16]]")
+                .unwrap_err();
+        assert!(error.contains("space.distance_m") && error.contains("12"));
     }
 }

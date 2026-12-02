@@ -1482,3 +1482,252 @@ fn structural_ear_plays_sparse_silence_and_cancels_with_a_full_queue() {
     assert!(frames[512..].iter().all(|f| *f == [0.; 2]));
     assert_eq!(live.take_finished_pair(), None);
 }
+
+const SPATIAL_LEGACY: &str = "order=['keys']
+[tracks.keys]
+pan=-0.375
+depth=0.25
+[tracks.keys.instrument]
+kind='synth'
+[[tracks.keys.clips]]
+kind='notes'
+start_beats=0
+length_beats=1
+notes='0 D3 0.5 0.7'
+[tracks.keys.sends]
+room=-9
+[returns.room]
+pan=0.5";
+
+fn spatial_render(project: &Project) -> (usize, Vec<[f32; 2]>) {
+    let mut engine = Engine::prepare(project, Path::new("."), None).unwrap();
+    let mut frames = vec![[0.0; 2]; 4096];
+    engine.render(&mut frames);
+    (engine.latency_frames(), frames)
+}
+
+#[test]
+fn spatial_legacy_project_is_bit_identical() {
+    let mut project = Project::parse(
+        "order=['keys']
+[sounds.pcm]
+file='pcm.wav'
+[tracks.keys]
+pan=-0.375
+[[tracks.keys.clips]]
+kind='audio'
+sound='pcm'
+start_beats=0
+length_beats=1
+fade_in_ms=1
+fade_out_ms=1
+[tracks.keys.sends]
+room=0
+[returns.room]
+pan=0.5",
+    )
+    .unwrap();
+    let signal = (0..4096)
+        .map(|i| [((i % 17) - 8) as f32 / 64., ((i % 13) - 6) as f32 / 64.])
+        .collect::<Vec<_>>();
+    let assets = nada_core::Assets::from_recording("pcm", "pcm.wav", signal.into()).unwrap();
+    let render = |project: &Project| {
+        let mut engine = Engine::with_assets(project, &assets, None).unwrap();
+        assert_eq!(engine.latency_frames(), 0);
+        let mut frames = vec![[0.0; 2]; 4096];
+        engine.render(&mut frames);
+        frames
+    };
+    assert!(project.tracks["keys"].space.is_none());
+    let samples = render(&project);
+    // FNV-1a of the pre-Richting renderer's interleaved little-endian f32 bits.
+    // The asymmetric PCM data and linear fades avoid platform oscillator/libm differences.
+    let hash = samples
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_le_bytes())
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    assert_eq!(hash, 0x4af6c83d516b2449);
+    project.listen_mode = nada_core::ListenMode::Speakers;
+    assert_eq!(render(&project), samples);
+}
+
+#[test]
+fn spatial_padding_aligns_unplaced_sources_and_shared_returns() {
+    let mut p = Project::parse(SPATIAL_LEGACY).unwrap();
+    let (_, legacy) = spatial_render(&p);
+    p.order.push("silent".into());
+    p.tracks.insert(
+        "silent".into(),
+        nada_core::project::Track {
+            space: Some(nada_core::SpacePreset::BehindShoulder.space()),
+            ..Default::default()
+        },
+    );
+    let (latency, padded) = spatial_render(&p);
+    assert_eq!(latency, 18);
+    // Headphone exports retain the same lead-in for the direct mix, returns
+    // and stems, even if a placed source on one of those paths is silent.
+    let lead_in = padded.iter().position(|f| *f != [0.0; 2]).unwrap()
+        - legacy.iter().position(|f| *f != [0.0; 2]).unwrap();
+    assert_eq!(lead_in, 17);
+    assert_eq!(&padded[lead_in..], &legacy[..legacy.len() - lead_in]);
+    p.listen_mode = nada_core::ListenMode::Speakers;
+    assert_eq!(spatial_render(&p).1, legacy);
+
+    // Offline preroll compensates the neutral send and direct paths equally.
+    p.listen_mode = nada_core::ListenMode::Koptelefoon;
+    p.tracks.get_mut("keys").unwrap().depth = None;
+    p.tracks.get_mut("keys").unwrap().pan = 0.0;
+    p.returns.get_mut("room").unwrap().solo = true;
+    let (_, room) = spatial_render(&p);
+    assert!(level(&room) > 0.001);
+    let t = p.tracks.get_mut("keys").unwrap();
+    t.space = Some(nada_core::SpacePreset::LeftEar.space());
+    t.pan = 1.0;
+    t.depth = Some(1.0);
+    assert_eq!(spatial_render(&p).1, room);
+}
+
+#[test]
+fn offline_side_impulse_keeps_the_leading_and_trailing_ear() {
+    let project = Project::parse(
+        "order=['pcm']
+[sounds.pcm]
+file='pcm.wav'
+[tracks.pcm.space]
+angle_deg=90
+[[tracks.pcm.clips]]
+kind='audio'
+sound='pcm'
+start_beats=0
+length_beats=1",
+    )
+    .unwrap();
+    // Start the export inside the clip so the clip's own anti-click envelope
+    // does not shape the impulse at frame 0 of the rendered range.
+    let mut pcm = vec![[0.0; 2]; 512];
+    pcm[128] = [0.5; 2];
+    let assets = nada_core::Assets::from_recording("pcm", "pcm.wav", pcm.into()).unwrap();
+    let mut engine = Engine::with_assets(&project, &assets, None).unwrap();
+    engine.seek_offline(128);
+    let mut frames = [[0.0; 2]; 128];
+    engine.render(&mut frames);
+    let peak = |ear: usize| {
+        frames
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a[ear].abs().total_cmp(&b[ear].abs()))
+            .map(|(i, frame)| (i, frame[ear].abs()))
+            .unwrap()
+    };
+    let (near_at, near) = peak(1);
+    let (far_at, far) = peak(0);
+    assert!(near > 0.3 && far > 0.08, "right {near}, left {far}");
+    assert!((29..=34).contains(&(far_at as isize - near_at as isize)));
+}
+
+#[test]
+fn first_and_last_live_spatial_track_crossfade_the_latency() {
+    let plain = Project::parse(
+        "order=['pcm','place']
+[sounds.pcm]
+file='pcm.wav'
+[tracks.place]
+[[tracks.pcm.clips]]
+kind='audio'
+sound='pcm'
+start_beats=0
+length_beats=1",
+    )
+    .unwrap();
+    let mut placed = plain.clone();
+    placed.tracks.get_mut("place").unwrap().space = Some(Default::default());
+    let sample = |i| [i as f32 / 4096.; 2];
+    let pcm: Vec<_> = (0..4096).map(sample).collect();
+    let assets = nada_core::Assets::from_recording("pcm", "pcm.wav", pcm.into()).unwrap();
+    let prepare = |p| Engine::with_assets(p, &assets, None).unwrap();
+    let (mut live, mut stream) = nada_core::live::Live::null(prepare(&plain));
+    live.play().unwrap();
+    let mut frames = [[0.0; 2]; 512];
+    callback(&mut stream, &mut frames);
+    let mut last = frames[511][0];
+    for (project, delay) in [(&placed, 18), (&plain, 0)] {
+        let start = live.position() as usize;
+        live.swap(prepare(project)).unwrap();
+        callback(&mut stream, &mut frames);
+        assert_eq!(live.position() as usize, start + frames.len());
+        assert_eq!(frames[0][0], last, "the swap starts at the outgoing sample");
+        assert!(
+            frames
+                .windows(2)
+                .all(|pair| (pair[1][0] - pair[0][0]).abs() < 2.0 / 4096.),
+            "the 18-frame offset must pass continuously through the fade"
+        );
+        assert_eq!(frames[511], sample(start + 511 - delay));
+        last = frames[511][0];
+    }
+}
+
+#[test]
+fn spatial_live_probe_mode_edits_and_panic_are_allocation_free() {
+    use nada_core::{
+        ListenMode, SpacePreset,
+        live::{DeviceIdentity, Live, PROBE_SIGNAL, ProbeFamily, ProbeOwner, VISUAL_HOP},
+    };
+    let mut p = Project::parse(SPATIAL_LEGACY).unwrap();
+    p.tracks.get_mut("keys").unwrap().space = Some(SpacePreset::BehindShoulder.space());
+    p.tracks.get_mut("keys").unwrap().automation.insert(
+        "space.height_deg".into(),
+        vec![
+            (0.0, nada_core::project::Setting::Number(12.0)),
+            (0.04, nada_core::project::Setting::Number(28.0)),
+        ],
+    );
+    let prepare = |p: &Project| Engine::prepare(p, Path::new("."), None).unwrap();
+    let (mut live, mut output) = Live::null(prepare(&p));
+    let watch = |live: &Live| {
+        let owner = ProbeOwner::Track(0);
+        let slot = live
+            .resolve_device(owner, &DeviceIdentity::Spatial)
+            .unwrap();
+        live.watch_probe(Some(owner), slot)
+    };
+    let tag = watch(&live);
+    live.play().unwrap();
+    let mut frames = [[0.0; 2]; VISUAL_HOP];
+    for _ in 0..16 {
+        callback(&mut output, &mut frames);
+    }
+    let probe = live.visual_telemetry().probe;
+    assert_eq!(probe.tag, tag);
+    assert_eq!(probe.family, ProbeFamily::Spatial as u8);
+    assert_ne!(probe.flags & PROBE_SIGNAL, 0);
+    assert!(probe.spatial.rear_amount > 0.5 && probe.spatial.ear_lead_dir < 0.);
+    assert!((probe.spatial.elev_rad.to_degrees() - 28.0).abs() < 0.01);
+    live.set_listen_mode(ListenMode::Speakers).unwrap();
+    for _ in 0..4 {
+        callback(&mut output, &mut frames);
+    }
+    assert_eq!(live.visual_telemetry().probe.spatial.itd_ms, 0.0);
+
+    p.tracks.get_mut("keys").unwrap().space = Some(SpacePreset::LeftEar.space());
+    live.swap(prepare(&p)).unwrap();
+    watch(&live);
+    for _ in 0..5 {
+        callback(&mut output, &mut frames);
+    }
+    assert_eq!(live.visual_telemetry().probe.spatial.itd_ms, 0.0);
+    assert!(level(&frames) > 0.001);
+    live.set_listen_mode(ListenMode::Koptelefoon).unwrap();
+    for _ in 0..4 {
+        callback(&mut output, &mut frames);
+    }
+    assert!(live.visual_telemetry().probe.spatial.itd_ms > 0.2);
+    live.panic().unwrap();
+    callback(&mut output, &mut frames);
+    assert_eq!(level(&frames), 0.);
+    assert_eq!(live.visual_telemetry().probe.spatial, Default::default());
+}

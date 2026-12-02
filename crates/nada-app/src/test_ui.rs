@@ -1815,3 +1815,170 @@ fn listening_whisper_opens_the_corresponding_lens_and_waits_during_live_play() {
     let frame = ui.draw(vec![]);
     assert!(text_rects(&frame, "Herinnering").is_empty());
 }
+
+#[test]
+fn richting_puck_places_a_track_and_listen_rocker_stays_in_the_status_corner() {
+    use nada_core::{ListenMode, SpacePreset};
+    let mut ui = kamerband_ui();
+    ui.studio.switch_main_mode(MainMode::Studio);
+    ui.studio.view = View::Mixer;
+    ui.studio.agent_nada.open = false;
+    ui.draw(vec![]);
+    let rect = |ui: &TestUi, id| ui.ctx.read_response(id).expect("visible control").rect;
+    let channel = Channel::Track("bamboefluit".into());
+    let puck = rect(&ui, egui::Id::unique(("mixer", &channel)).with("richting"));
+    let rocker = egui::Id::unique("richting_listen_rocker");
+    let corner = rect(&ui, rocker);
+    assert_eq!(puck.size(), vec2(24., 24.));
+    assert!(corner.right() > 1260. && corner.center().y > 732.);
+    ui.click(puck.center());
+    assert!(ui.studio.spatial_open);
+    for preset in [SpacePreset::BehindShoulder, SpacePreset::LeftEar] {
+        let frame = ui.draw(vec![]);
+        ui.click(text_rect(&frame, preset.label_nl()).center());
+        assert_eq!(
+            ui.studio.doc.as_ref().unwrap().project.tracks["bamboefluit"].space,
+            Some(preset.space())
+        );
+    }
+    let frame = ui.draw(vec![]);
+    ui.click(text_rect(&frame, "Sluiten").center());
+    ui.studio
+        .notice("De laatste opname staat klaar om terug te luisteren. ".repeat(9));
+    for mode in [ListenMode::Speakers, ListenMode::Koptelefoon] {
+        ui.draw(vec![]);
+        assert_eq!(rect(&ui, rocker), corner);
+        ui.click(corner.center());
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project.listen_mode, mode);
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::SetListenMode(m) if m == mode))
+        );
+    }
+}
+
+#[test]
+fn richting_rocker_rolls_back_the_live_mode_when_the_edit_fails() {
+    let mut ui = kamerband_ui();
+    let saved = ui.studio.doc.clone().unwrap();
+    ui.studio.saved = Some(saved.clone());
+    ui.draw(vec![]);
+    let rocker = egui::Id::unique("richting_listen_rocker");
+    let pos = ui.ctx.read_response(rocker).unwrap().rect.center();
+    ui.click(pos);
+    assert_eq!(
+        ui.studio.heard_listen_mode(ui.studio.doc.as_ref().unwrap()),
+        nada_core::ListenMode::Speakers
+    );
+    assert!(ui.audio.try_iter().any(|cmd| matches!(
+        cmd,
+        AudioCommand::SetListenMode(nada_core::ListenMode::Speakers)
+    )));
+    ui.replies
+        .send(Event::Failed("Opslagconflict".into()))
+        .unwrap();
+    ui.draw(vec![]);
+    assert_eq!(
+        ui.studio.heard_listen_mode(ui.studio.doc.as_ref().unwrap()),
+        saved.project.listen_mode
+    );
+    assert!(ui.audio.try_iter().any(|cmd| matches!(
+        cmd,
+        AudioCommand::SetListenMode(nada_core::ListenMode::Koptelefoon)
+    )));
+}
+
+#[test]
+fn richting_lens_draws_the_measured_leading_ear_and_hollow_rear_source() {
+    use nada_core::{
+        Engine, SpacePreset,
+        live::{DeviceIdentity, Live, ProbeFamily, ProbeOwner},
+    };
+    let mut project = Project::parse(KAMERBAND_TRIO).unwrap();
+    project.tracks.get_mut("bamboefluit").unwrap().space =
+        Some(SpacePreset::BehindShoulder.space());
+    let (mut live, mut stream) =
+        Live::null(Engine::prepare(&project, std::path::Path::new("."), None).unwrap());
+    let owner = ProbeOwner::Track(0);
+    let slot = live
+        .resolve_device(owner, &DeviceIdentity::Spatial)
+        .unwrap();
+    let tag = live.watch_probe(Some(owner), slot);
+    live.play().unwrap();
+    stream.render(&mut [[0.; 2]; 2048]);
+    let probe = live.visual_telemetry().probe;
+    assert_eq!(probe.tag, tag);
+    assert_eq!(probe.family, ProbeFamily::Spatial as u8);
+    assert!(probe.spatial.rear_amount > 0. && probe.spatial.ear_lead_dir < 0.);
+    let ctx = Context::default();
+    let mut frame = ctx.run_ui(Default::default(), |ui| {
+        let housing = Rect::from_min_size(egui::pos2(16., 16.), vec2(146., 60.));
+        info_view::glass::paint(ui.painter(), housing, "space", Some(&probe), true);
+    });
+    frame.textures_delta.clear();
+    let field: Vec<_> = frame
+        .shapes
+        .iter()
+        .filter(|s| s.clip_rect.size() == vec2(134., 37.))
+        .collect();
+    let pane = field.first().expect("134 by 37 spatial glass").clip_rect;
+    assert!(
+        field
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Circle(circle)
+        if circle.stroke.color == NEON && circle.fill == Color32::TRANSPARENT
+        && circle.center.y > pane.center().y && circle.center.x < pane.left()+37.))
+    );
+    assert!(field.iter().any(|s| matches!(&s.shape, Shape::Path(path)
+        if path.stroke.color == egui::epaint::ColorMode::Solid(GOLD)
+        && path.points.iter().all(|p| p.y < pane.center().y && p.x > pane.left()+37.))));
+}
+
+#[test]
+fn agent_richting_stages_placement_and_listening_mode_together() {
+    let mut ui = kamerband_ui();
+    let action = nada_agent::StudioAction::parse_json(
+        r#"{"space":{"track":"koor","preset":"rondom"},"listen_mode":"speakers"}"#,
+    )
+    .unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    let draft = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("Richting audition");
+    let p = Project::parse(&draft.proposed_text).unwrap();
+    assert_eq!(
+        p.tracks["koor"].space,
+        Some(nada_core::SpacePreset::AroundYou.space())
+    );
+    assert_eq!(p.listen_mode, nada_core::ListenMode::Speakers);
+    assert_eq!(draft.original_text, KAMERBAND_TRIO);
+    let rocker = egui::Id::unique("richting_listen_rocker");
+    ui.draw(vec![]);
+    let rect = ui.ctx.read_response(rocker).unwrap().rect;
+    ui.click(rect.center());
+    let revised = &ui.studio.pending_change.as_ref().unwrap().proposed_text;
+    let revised = Project::parse(revised).unwrap();
+    assert_eq!(revised.listen_mode, nada_core::ListenMode::Koptelefoon);
+    assert_eq!(p.tracks["koor"].space, revised.tracks["koor"].space);
+}
+
+#[test]
+fn agent_listen_mode_alone_switches_live_without_starting_transport() {
+    let mut ui = kamerband_ui();
+    let action = nada_agent::StudioAction::parse_json(r#"{"listen_mode":"speakers"}"#).unwrap();
+    ui.studio
+        .apply_studio_actions_inner(&ui.ctx, &[action], None);
+    assert!(!ui.studio.running && ui.studio.pending_change.is_none());
+    assert_eq!(
+        ui.studio.doc.as_ref().unwrap().project.listen_mode,
+        nada_core::ListenMode::Speakers
+    );
+    assert!(ui.audio.try_iter().any(|cmd| matches!(
+        cmd,
+        AudioCommand::SetListenMode(nada_core::ListenMode::Speakers)
+    )));
+}

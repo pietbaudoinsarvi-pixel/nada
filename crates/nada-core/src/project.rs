@@ -1,5 +1,5 @@
 //! The document a person, a model, and the renderer share.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use toml::Value;
 
@@ -94,7 +94,135 @@ impl Setting {
 }
 pub type Automation = BTreeMap<String, Vec<(f64, Setting)>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListenMode {
+    #[default]
+    Koptelefoon,
+    Speakers,
+}
+
+impl ListenMode {
+    pub fn from_slug(value: &str) -> Option<Self> {
+        match value {
+            "koptelefoon" => Some(Self::Koptelefoon),
+            "speakers" => Some(Self::Speakers),
+            _ => None,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Koptelefoon => "koptelefoon",
+            Self::Speakers => "speakers",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Decode for ListenMode {
+    fn decode(value: &Value, path: &str, errors: &mut Vec<String>) -> Option<Self> {
+        value.as_str().and_then(Self::from_slug).or_else(|| {
+            errors.push(format!("{path}: choose koptelefoon or speakers"));
+            None
+        })
+    }
+}
+
+record!(
+    #[derive(Copy, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    TrackSpace {
+        angle_deg: f64 = 0.0, false;
+        height_deg: f64 = 0.0, false;
+        distance_m: f64 = 1.0, false;
+        orbit: f64 = 0.0, false;
+        doppler: f64 = 0.0, false;
+    }
+);
+
+impl TrackSpace {
+    pub(crate) fn coordinate(&mut self, slot: usize) -> Option<&mut f64> {
+        use crate::devices::knobs::space::Slot;
+        match slot {
+            i if i == Slot::angle_deg as usize => Some(&mut self.angle_deg),
+            i if i == Slot::height_deg as usize => Some(&mut self.height_deg),
+            i if i == Slot::distance_m as usize => Some(&mut self.distance_m),
+            i if i == Slot::orbit as usize => Some(&mut self.orbit),
+            i if i == Slot::doppler as usize => Some(&mut self.doppler),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpacePreset {
+    #[serde(rename = "oor")]
+    LeftEar,
+    #[serde(rename = "voor")]
+    Front,
+    #[serde(rename = "achter")]
+    BehindShoulder,
+    #[serde(rename = "boven")]
+    AboveHead,
+    #[serde(rename = "rondom")]
+    AroundYou,
+}
+
+impl SpacePreset {
+    pub const ALL: [Self; 5] = [
+        Self::LeftEar,
+        Self::Front,
+        Self::BehindShoulder,
+        Self::AboveHead,
+        Self::AroundYou,
+    ];
+
+    pub fn from_slug(value: &str) -> Option<Self> {
+        match value {
+            "oor" => Some(Self::LeftEar),
+            "voor" => Some(Self::Front),
+            "achter" => Some(Self::BehindShoulder),
+            "boven" => Some(Self::AboveHead),
+            "rondom" => Some(Self::AroundYou),
+            _ => None,
+        }
+    }
+
+    pub fn label_nl(self) -> &'static str {
+        match self {
+            Self::LeftEar => "Bij je linkeroor",
+            Self::Front => "Recht voor je",
+            Self::BehindShoulder => "Achter je schouder",
+            Self::AboveHead => "Boven je hoofd",
+            Self::AroundYou => "Om je heen",
+        }
+    }
+
+    pub fn space(self) -> TrackSpace {
+        let (angle_deg, height_deg, distance_m, orbit) = match self {
+            Self::LeftEar => (-78.0, 0.0, 0.35, 0.0),
+            Self::Front => (0.0, 0.0, 1.0, 0.0),
+            Self::BehindShoulder => (-142.0, 0.0, 1.4, 0.0),
+            Self::AboveHead => (0.0, 68.0, 1.6, 0.0),
+            Self::AroundYou => (0.0, 0.0, 1.8, 0.42),
+        };
+        TrackSpace {
+            angle_deg,
+            height_deg,
+            distance_m,
+            orbit,
+            doppler: 0.0,
+        }
+    }
+}
+
 record!(Project {
+    #[serde(default, skip_serializing_if = "ListenMode::is_default")]
+    listen_mode: ListenMode = ListenMode::default(), false;
     tempo_bpm: f64 = 120.0, false;
     time_signature: [u8;2] = [4,4], false;
     key: String = String::new(), false;
@@ -193,6 +321,8 @@ fn knob_default(device: &str, knob: &str) -> f64 {
 }
 
 record!(Track {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<TrackSpace> = None, false;
     gain_db: f64 = knob_default("mixer","gain_db"), false;
     pan: f64 = knob_default("mixer","pan"), false;
     mute: bool = knob_default("mixer","mute") != 0.0, false;

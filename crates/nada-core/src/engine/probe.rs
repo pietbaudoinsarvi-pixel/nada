@@ -65,7 +65,8 @@ impl Engine {
         self.probe_tag = tag;
         if let Some((owner, slot)) = decode_probe(tag)
             && let Some(strip) = self.strip_for_owner_mut(owner)
-            && slot.map_or(strip.instrument.is_some(), |i| i < strip.effects.len())
+            && (slot.map_or(strip.instrument.is_some(), |i| i < strip.effects.len())
+                || slot == Some(crate::live::SPATIAL_SLOT) && strip.placed.is_some())
         {
             strip.tap = Some(Tap {
                 slot,
@@ -100,6 +101,10 @@ impl Engine {
         out.flags = if audible { PROBE_SIGNAL } else { 0 };
         out.wet = tap.wet;
         out.tag = tag;
+        out.spatial = strip
+            .placed
+            .as_ref()
+            .map_or_else(Default::default, |p| p.stage.telemetry());
         out.ear_phase = slot.map_or(0.0, |idx| strip.ear_phase(idx));
         if let Some(hop) = hop {
             // Keep the audio timeline continuous behind the frozen glass. On a
@@ -113,7 +118,9 @@ impl Engine {
         if !audible && !fresh {
             return;
         }
-        if let Some(fx) = slot.and_then(|i| strip.effects.get(i)) {
+        if slot == Some(crate::live::SPATIAL_SLOT) {
+            out.family = crate::live::ProbeFamily::Spatial as u8;
+        } else if let Some(fx) = slot.and_then(|i| strip.effects.get(i)) {
             out.gr_db = fx.dsp.gain_reduction_db().unwrap_or(0.0);
             out.family = fx.dsp.probe_state(&mut out.state) as u8;
         } else if let Some(inst) = &strip.instrument {

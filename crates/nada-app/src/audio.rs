@@ -57,6 +57,7 @@ pub enum AudioCommand {
     OrganismProject(Option<Arc<Document>>),
     ModWheel(u8),
     ProjectLight(f64),
+    SetListenMode(nada_core::project::ListenMode),
     Audition(Option<Arc<[Frame]>>),
     AuditionPair(u64, Arc<live::PreparedTake>),
     CancelPair(u64),
@@ -470,6 +471,11 @@ impl Audio {
                 self.selected = track;
                 if let Some(live) = &self.live {
                     live.watch_visual_track(self.selected.as_deref());
+                }
+            }
+            AudioCommand::SetListenMode(mode) => {
+                if let Some(live) = &mut self.live {
+                    live.set_listen_mode(mode)?;
                 }
             }
             AudioCommand::WatchProbe(request, target) => {

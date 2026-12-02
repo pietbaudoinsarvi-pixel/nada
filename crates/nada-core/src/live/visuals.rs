@@ -32,11 +32,19 @@ pub enum ProbeFamily {
     Eq,
     Compressor,
     NeuralAmp,
+    Spatial,
 }
 
 /// A full address includes the deck generation. Zero is reserved for an unarmed probe.
 pub fn probe_tag(generation: u32, owner: super::ProbeOwner, fx_index: Option<usize>) -> u64 {
     use super::ProbeOwner::*;
+    if let (Track(i), Some(super::SPATIAL_SLOT)) = (owner, fx_index) {
+        return if i <= 0xffff {
+            (u64::from(generation) << 32) | ((i as u64) << 14) | 1
+        } else {
+            0
+        };
+    }
     let (kind, index) = match owner {
         Track(i) => (1, i),
         Return(i) => (2, i),
@@ -53,6 +61,7 @@ pub(crate) fn decode_probe(tag: u64) -> Option<(super::ProbeOwner, Option<usize>
     use super::ProbeOwner::*;
     let index = ((tag >> 14) & 0xffff) as usize;
     let owner = match (tag >> 30) & 3 {
+        0 if tag & 0x3fff == 1 => return Some((Track(index), Some(super::SPATIAL_SLOT))),
         1 => Track(index),
         2 => Return(index),
         3 => Master,
@@ -82,10 +91,11 @@ pub struct CausalProbe {
     pub wet: f32,
     pub gr_db: f32,
     pub ear_phase: f32,
+    pub spatial: crate::spatial::SpatialTelemetry,
     pub family: u8,
     pub flags: u8,
 }
-const _: () = assert!(size_of::<CausalProbe>() == 344);
+const _: () = assert!(size_of::<CausalProbe>() == 376);
 
 /// Directed project-order slots. Magnitudes are stereo RMS scaled to 0..=65535.
 #[repr(C)]
@@ -293,6 +303,7 @@ impl VisualWriter {
         self.trace.fill([0.0; 4]);
         self.probe.flags = 0;
         self.probe.ear_phase = 0.0;
+        self.probe.spatial = Default::default();
     }
 
     #[inline]

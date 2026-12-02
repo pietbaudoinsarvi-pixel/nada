@@ -27,13 +27,17 @@ pub mod rigs;
 pub mod room_band;
 pub mod samaveda;
 pub mod songkits;
+pub mod spatial;
 pub mod spectral;
 
 pub use audio::{Assets, Frame, Peaks, Waveform, resample_frames};
 pub use engine::{ChannelMeter, Engine, depth_light_db};
 pub use export::{BitDepth, ExportOptions, ExportResult, TailMode, export_all_stems, export_wav};
 pub use history::{commit, commit_if_current, new_project, new_project_from_text, redo, undo};
-pub use project::{GuidePlan, PartRole, PlanStep, PlanWorkform, Project, TunedNote, describe};
+pub use project::{
+    GuidePlan, ListenMode, PartRole, PlanStep, PlanWorkform, Project, SpacePreset, TrackSpace,
+    TunedNote, describe,
+};
 
 use std::path::{Path, PathBuf};
 pub const SAMPLE_RATE: u32 = 48_000;

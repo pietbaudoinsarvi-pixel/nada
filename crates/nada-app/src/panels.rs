@@ -317,8 +317,49 @@ impl Studio {
         }
     }
 
+    pub(super) fn heard_listen_mode(&self, doc: &Document) -> nada_core::ListenMode {
+        self.pending_change
+            .as_ref()
+            .filter(|_| self.hear_after)
+            .map_or(doc.project.listen_mode, |draft| {
+                draft.diff.proposed_listen_mode
+            })
+    }
+
+    fn toggle_listen_mode(&mut self, doc: &Arc<Document>) -> Result<(), String> {
+        let mode = crate::spatial_ui::other_mode(self.heard_listen_mode(doc));
+        if let Some(draft) = self.pending_change.as_mut().filter(|_| self.hear_after) {
+            let before = Project::parse(&draft.proposed_text)?;
+            let mut project = before.clone();
+            project.listen_mode = mode;
+            let text = project_io::edited_project_text(&draft.proposed_text, &before, &project)?;
+            Self::revise_change(draft, &mut self.guide.proef, text);
+            self.audio(AudioCommand::SetListenMode(mode));
+            self.restore_heard_project();
+        } else {
+            let mut project = doc.project.clone();
+            project.listen_mode = mode;
+            self.audio(AudioCommand::SetListenMode(mode));
+            self.edit(doc, project);
+        }
+        Ok(())
+    }
+
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
+        let mut left = ui.available_rect_before_wrap();
+        if let Some(doc) = self.doc.clone() {
+            let rect =
+                egui::Rect::from_center_size(left.right_center() - vec2(30., 0.), vec2(60., 22.));
+            if crate::spatial_ui::listen_rocker(ui, rect, self.heard_listen_mode(&doc)).clicked()
+                && let Err(error) = self.toggle_listen_mode(&doc)
+            {
+                self.error(error);
+            }
+            left.max.x = rect.left() - 6.;
+        }
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(left));
+        content.set_clip_rect(left.intersect(ui.clip_rect()));
+        content.horizontal_centered(|ui| {
             let info = glyphs::button(ui, Mark::Info, "Info", self.info_view, 0.0);
             if info.clicked() {
                 self.toggle_info_view();
@@ -372,10 +413,13 @@ impl Studio {
             let status = self.status.lines().next().unwrap_or_default();
             if !status.is_empty() {
                 ui.separator();
-                ui.label(
-                    RichText::new(status)
-                        .color(if self.fault { GOLD } else { FAINT })
-                        .size(11.),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(status)
+                            .color(if self.fault { GOLD } else { FAINT })
+                            .size(11.),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(&self.status);
             }

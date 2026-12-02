@@ -7,7 +7,9 @@ mod messages;
 mod project;
 mod providers;
 mod reply;
+mod space;
 mod tools;
+pub use space::SpaceAction;
 
 pub use agy::{agy_is_warm, agy_is_warming, reset_agy, warm_agy};
 pub use diff::ProjectDiff;
@@ -180,6 +182,8 @@ pub struct StudioAction {
     pub mix_breath: Option<bool>,
     pub samavikara: Option<nada_core::samaveda::SamavikaraOp>,
     pub chant_school: Option<nada_core::samaveda::ChantSchool>,
+    pub space: Option<SpaceAction>,
+    pub listen_mode: Option<nada_core::project::ListenMode>,
     /// Place the band in one shared room: `"hout"`, `"zaal"`, or `"mist"`.
     #[serde(default)]
     pub room_band: Option<String>,
