@@ -36,6 +36,11 @@ enum EarBaseline {
 
 enum EarStage {
     Insert,
+    Anchored {
+        start: u64,
+        before: u64,
+        total: u64,
+    },
     Preparing(EarBaseline),
     Before {
         candidate: Box<Project>,
@@ -54,6 +59,8 @@ struct EarAudition {
     held: bool,
     changed_project: bool,
     base: Option<Arc<Document>>,
+    bands: Option<[f64; 4]>,
+    cancel_render: Option<Arc<std::sync::atomic::AtomicBool>>,
     stage: EarStage,
 }
 
@@ -143,7 +150,13 @@ impl Studio {
     pub(crate) fn audition_loop(&mut self, owner: AuditionOwner, frames: Arc<[Frame]>) {
         self.claim_audition(owner);
         self.audition.begin(None);
-        self.audio(AudioCommand::AuditionLoop(frames));
+        self.audio(
+            if self.on_start() && self.audition.is(&AuditionOwner::VoiceGround) {
+                AudioCommand::GroundLoop(frames)
+            } else {
+                AudioCommand::AuditionLoop(frames)
+            },
+        );
     }
 
     pub(crate) fn release_audition(&mut self, owner: &AuditionOwner) {
@@ -168,6 +181,15 @@ impl Studio {
         match owner {
             AuditionOwner::EarGlimpse(_) => {
                 let Some(ear) = old.ear else { return };
+                if let Some(flag) = &ear.cancel_render {
+                    flag.store(true, std::sync::atomic::Ordering::Release);
+                }
+                if matches!(ear.stage, EarStage::Anchored { .. }) {
+                    if end != AuditionEnd::Finished {
+                        self.audio(AudioCommand::CancelPair(ear.token));
+                    }
+                    return;
+                }
                 if matches!(ear.stage, EarStage::Insert) {
                     if end != AuditionEnd::Finished {
                         self.audio(AudioCommand::CancelGlimpse);
@@ -242,6 +264,8 @@ impl Studio {
             held: false,
             changed_project: false,
             base: self.doc.clone(),
+            bands: None,
+            cancel_render: None,
             stage,
         });
         token
@@ -285,6 +309,11 @@ impl Studio {
         }
         let Some(base) = self.doc.clone() else { return };
         let token = self.claim_ear(title, beat, EarStage::Preparing(EarBaseline::Saved));
+        if let crate::project_io::EarCandidate::Anchored(_, _, flag) = &candidate
+            && let Some(ear) = &mut self.audition.ear
+        {
+            ear.cancel_render = Some(flag.clone());
+        }
         self.send(Command::PrepareEar {
             base,
             reference: None,
@@ -390,6 +419,21 @@ impl Studio {
             .is_some_and(|ear| ear.changed_project)
     }
 
+    pub(crate) fn ear_bands(&self, title: &str) -> Option<[f64; 4]> {
+        if self.ear_base_changed()
+            || !matches!(self.audition.owner(),Some(AuditionOwner::EarGlimpse(t)) if t==title)
+        {
+            return None;
+        }
+        self.audition.ear.as_ref()?.bands
+    }
+
+    pub(crate) fn receive_ear_bands(&mut self, tag: u64, bands: [f64; 4]) {
+        if let Some(ear) = self.audition.ear.as_mut().filter(|ear| ear.token == tag) {
+            ear.bands = bands.iter().all(|v| v.is_finite()).then_some(bands);
+        }
+    }
+
     pub(crate) fn ear_matches(&self, token: u64) -> bool {
         self.audition
             .ear
@@ -415,6 +459,19 @@ impl Studio {
             (self.position.output_frame.saturating_sub(start) as f32 / length as f32).min(1.0)
         };
         match &ear.stage {
+            EarStage::Anchored {
+                start,
+                before,
+                total,
+            } => {
+                let elapsed = self.position.output_frame.saturating_sub(*start);
+                if elapsed <= *before {
+                    0.5 * elapsed as f32 / (*before).max(1) as f32
+                } else {
+                    0.5 + 0.5
+                        * ((elapsed - *before) as f32 / (*total - *before).max(1) as f32).min(1.)
+                }
+            }
             EarStage::Before {
                 start: Some(start), ..
             } => 0.5 * progress(*start, EAR_PHRASE),
@@ -424,6 +481,37 @@ impl Studio {
                 0.5 + 0.5 * progress(*start, length)
             }
             _ => 0.0,
+        }
+    }
+
+    pub(crate) fn play_ear_pair(
+        &mut self,
+        token: u64,
+        result: Result<crate::project_io::EarPair, String>,
+    ) {
+        if !self.ear_matches(token) {
+            return;
+        }
+        if self.ear_base_changed() {
+            self.stop_all_auditions();
+            return;
+        }
+        match result {
+            Ok(pair) => {
+                let Some(ear) = &mut self.audition.ear else {
+                    return;
+                };
+                ear.stage = EarStage::Anchored {
+                    start: self.position.output_frame,
+                    before: pair.before_len as u64,
+                    total: pair.frames.len() as u64,
+                };
+                self.audio(AudioCommand::AuditionPair(token, pair.frames));
+            }
+            Err(e) => {
+                self.stop_all_auditions();
+                self.error(e);
+            }
         }
     }
 
@@ -608,6 +696,54 @@ mod tests {
         assert!(ui.studio.audition.owner().is_none());
         assert!(!ui.studio.running);
         assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &base));
+    }
+
+    #[test]
+    fn anchored_ear_drops_stale_worker_results_without_moving_transport() {
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        let render = || {
+            let mut take = nada_core::live::PreparedTake::default();
+            take.append(&frames()).unwrap();
+            Ok(crate::project_io::EarPair {
+                frames: Arc::new(take),
+                before_len: 240,
+            })
+        };
+        let start = |studio: &mut Studio| {
+            studio.start_ear_preview("Houd de zin even in", base.project.clone(), 0.);
+            studio.audition.ear.as_ref().unwrap().token
+        };
+        let old = start(&mut ui.studio);
+        let fresh = start(&mut ui.studio);
+        ui.studio.play_ear_pair(old, render());
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::AuditionPair(..)))
+        );
+        ui.studio.play_ear_pair(fresh, render());
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|c| matches!(c,AudioCommand::AuditionPair(tag,_) if tag==fresh))
+        );
+        ui.studio.panic_silence();
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|c| matches!(c,AudioCommand::CancelPair(tag) if tag==fresh))
+        );
+        let old = start(&mut ui.studio);
+        ui.studio.doc = Some(Arc::new(base.with_project(Project::default())));
+        ui.studio.play_ear_pair(old, render());
+        assert!(ui.studio.audition.owner().is_none());
+        assert!(!ui.studio.running);
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::AuditionPair(..)))
+        );
     }
 
     #[test]

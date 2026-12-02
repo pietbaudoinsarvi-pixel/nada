@@ -492,41 +492,91 @@ fn stereo_width(x: Frame, width: f64, mono_below: f64, state: &mut WidthState) -
     [mid + side, mid - side]
 }
 
-fn equalize(mut x: Frame, p: &[f64], stages: &mut [Svf; 6]) -> Frame {
+#[derive(Clone, Copy)]
+struct EqStage {
+    g: f32,
+    k: f32,
+    mix: [f32; 3],
+}
+
+fn eq_stage(index: usize, p: &[f64], prewarp: impl FnOnce(f64) -> f32) -> Option<EqStage> {
     use eq::Slot::*;
-    if p[low_cut_hz as usize] > 0. {
-        x = stages[0].filter(x, p[low_cut_hz as usize], FRAC_1_SQRT_2, 1);
-    } else {
-        stages[0].reset();
-    }
-    if p[high_cut_hz as usize] < 22000. {
-        x = stages[1].filter(x, p[high_cut_hz as usize], FRAC_1_SQRT_2, 0);
-    } else {
-        stages[1].reset();
-    }
-    for (index, (freq, gain, q)) in [
-        (low_shelf_hz, low_db, FRAC_1_SQRT_2),
-        (high_shelf_hz, high_db, FRAC_1_SQRT_2),
-        (mid_hz, mid_db, p[mid_q as usize]),
-        (bell2_hz, bell2_db, p[bell2_q as usize]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let db = p[gain as usize];
-        if db == 0. {
-            stages[index + 2].reset();
-            continue;
+    let k = FRAC_1_SQRT_2.recip() as f32;
+    let (g, k, mix) = match index {
+        0 if p[low_cut_hz as usize] > 0. => (prewarp(p[low_cut_hz as usize]), k, [1., -k, -1.]),
+        1 if p[high_cut_hz as usize] < 22000. => {
+            (prewarp(p[high_cut_hz as usize]), k, [0., 0., 1.])
         }
-        let a = amp(db * 0.5) as f32;
-        let g = (PI * p[freq as usize] / RATE).tan() as f32;
-        let k = (1. / q) as f32;
-        let (g, k, m) = match index {
-            0 => (g / a.sqrt(), k, [1., k * (a - 1.), a * a - 1.]),
-            1 => (g * a.sqrt(), k, [a * a, k * (1. - a) * a, 1. - a * a]),
-            _ => (g, k / a, [1., k / a * (a * a - 1.), 0.]),
-        };
-        x = stages[index + 2].run(x, g, k, m);
+        0 | 1 => return None,
+        _ => {
+            let (freq, db, q) = match index {
+                2 => (low_shelf_hz, low_db, FRAC_1_SQRT_2),
+                3 => (high_shelf_hz, high_db, FRAC_1_SQRT_2),
+                4 => (mid_hz, mid_db, p[mid_q as usize]),
+                _ => (bell2_hz, bell2_db, p[bell2_q as usize]),
+            };
+            let db = p[db as usize];
+            if db == 0. {
+                return None;
+            }
+            let a = amp(db * 0.5) as f32;
+            let g = prewarp(p[freq as usize]);
+            let k = q.recip() as f32;
+            match index {
+                2 => (g / a.sqrt(), k, [1., k * (a - 1.), a * a - 1.]),
+                3 => (g * a.sqrt(), k, [a * a, k * (1. - a) * a, 1. - a * a]),
+                _ => (g, k / a, [1., k / a * (a * a - 1.), 0.]),
+            }
+        }
+    };
+    Some(EqStage { g, k, mix })
+}
+
+/// Settled response of the six stages actually used by the stereo insert.
+pub struct EqResponse([Option<EqStage>; 6]);
+
+impl EqResponse {
+    pub fn new(device: &crate::project::Device) -> Self {
+        if device.bypass || device.kind != "eq" {
+            return Self([None; 6]);
+        }
+        let params: [f64; eq::SPEC.params.len()] = std::array::from_fn(|i| {
+            let spec = &eq::SPEC.params[i];
+            device
+                .params
+                .get(spec.name)
+                .and_then(|v| v.value(spec).ok())
+                .unwrap_or(spec.default)
+        });
+        Self(std::array::from_fn(|i| {
+            eq_stage(i, &params, |hz| (PI * hz / RATE).tan() as f32)
+        }))
+    }
+
+    pub fn db(&self, hz: f64) -> f64 {
+        let warped = (PI * hz / RATE).tan();
+        self.0
+            .iter()
+            .flatten()
+            .map(|stage| {
+                let [dry, band, low] = stage.mix.map(f64::from);
+                let r = warped / f64::from(stage.g);
+                let k = f64::from(stage.k);
+                let real = 1. - r * r;
+                let numerator = (dry * real + low).hypot((dry * k + band) * r);
+                20. * (numerator / real.hypot(k * r)).log10()
+            })
+            .sum()
+    }
+}
+
+fn equalize(mut x: Frame, p: &[f64], stages: &mut [Svf; 6]) -> Frame {
+    for (i, state) in stages.iter_mut().enumerate() {
+        if let Some(stage) = eq_stage(i, p, |hz| state.tan_g(hz)) {
+            x = state.run(x, stage.g, stage.k, stage.mix);
+        } else {
+            state.reset();
+        }
     }
     x
 }
@@ -1519,5 +1569,63 @@ impl Room {
         let mid = (wet[0] + wet[1]) * 0.5;
         let side = (wet[0] - wet[1]) * 0.5 * p[width as usize] as f32;
         blend(x, [mid + side, mid - side], p[mix as usize])
+    }
+}
+
+#[cfg(test)]
+mod eq_transfer_tests {
+    use super::*;
+    use crate::project::{Device, Setting};
+
+    #[test]
+    fn eq_glass_matches_settled_sine_sweep() {
+        let mut device = Device {
+            kind: "eq".into(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("low_cut_hz", 75.),
+            ("high_cut_hz", 14500.),
+            ("low_db", 6.),
+            ("high_db", -4.),
+            ("mid_db", 8.),
+            ("mid_q", 2.5),
+            ("bell2_db", -9.),
+            ("bell2_q", 3.),
+        ] {
+            device.params.insert(k.into(), Setting::Number(v));
+        }
+        let params: Vec<_> = eq::SPEC
+            .params
+            .iter()
+            .map(|p| {
+                device
+                    .params
+                    .get(p.name)
+                    .and_then(|v| v.value(p).ok())
+                    .unwrap_or(p.default)
+            })
+            .collect();
+        let response = EqResponse::new(&device);
+        for hz in [
+            40., 100., 250., 500., 1000., 2000., 3200., 6000., 12000., 16000.,
+        ] {
+            let mut states = Default::default();
+            let (mut dry, mut wet) = (0., 0.);
+            for n in 0..12000 {
+                let x = (0.1 * (TAU * hz * f64::from(n) / RATE).sin()) as f32;
+                let y = equalize([x, x], &params, &mut states)[0];
+                if n >= 7200 {
+                    dry += f64::from(x).powi(2);
+                    wet += f64::from(y).powi(2);
+                }
+            }
+            let measured = 10. * (wet / dry).log10();
+            assert!(
+                (response.db(hz) - measured).abs() < 0.1,
+                "{hz} Hz: {measured} vs {}",
+                response.db(hz)
+            );
+        }
     }
 }

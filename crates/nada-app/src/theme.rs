@@ -6,7 +6,111 @@ use std::sync::Arc;
 
 pub const OBSIDIAN: Color32 = Color32::from_rgb(14, 16, 20);
 pub const DARK: Color32 = Color32::from_rgb(20, 22, 27);
-pub const INK: Color32 = Color32::from_rgb(25, 28, 34);
+pub const BRONZE: Color32 = Color32::from_rgb(176, 120, 66);
+pub const COOL_STUDIO_STEEL: Color32 = Color32::from_rgb(25, 28, 34);
+pub const WARM_TEMPLE_OBSIDIAN: Color32 = Color32::from_rgb(11, 9, 7);
+pub const INK: Color32 = COOL_STUDIO_STEEL;
+
+/// Signed field polarity in display sRGB bytes, with a warm neutral midpoint.
+pub fn polarity(t: f32) -> Color32 {
+    let bronze = [BRONZE.r(), BRONZE.g(), BRONZE.b()].map(f32::from);
+    let ivory = [244., 224., 190.];
+    let violet = [NEON.r(), NEON.g(), NEON.b()].map(f32::from);
+    let t = if t.is_finite() { t.clamp(0., 1.) } else { 0.5 };
+    let (a, b, u) = if t <= 0.5 {
+        (bronze, ivory, t * 2.)
+    } else {
+        (ivory, violet, t * 2. - 1.)
+    };
+    let [r, g, b] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * u).round() as u8);
+    Color32::from_rgb(r, g, b)
+}
+#[cfg(test)]
+#[test]
+fn polarity_passes_through_warm_ivory_in_display_bytes() {
+    for (t, rgb) in [
+        (0., [176, 120, 66]),
+        (0.25, [210, 172, 128]),
+        (0.5, [244, 224, 190]),
+        (0.75, [206, 155, 219]),
+        (1., [168, 85, 247]),
+    ] {
+        assert_eq!(polarity(t).to_array(), [rgb[0], rgb[1], rgb[2], 255]);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Material {
+    catch: Color32,
+    shade: Color32,
+    base: Color32,
+}
+impl Material {
+    fn for_ui(ui: &Ui) -> Self {
+        if ui.visuals().panel_fill == WARM_TEMPLE_OBSIDIAN {
+            Self {
+                base: WARM_TEMPLE_OBSIDIAN,
+                catch: Color32::from_rgba_unmultiplied(246, 222, 186, 50),
+                shade: Color32::from_black_alpha(208),
+            }
+        } else {
+            Self::steel()
+        }
+    }
+    fn steel() -> Self {
+        Self {
+            base: COOL_STUDIO_STEEL,
+            catch: Color32::from_rgba_unmultiplied(224, 229, 236, 58),
+            shade: Color32::from_rgba_unmultiplied(3, 4, 6, 184),
+        }
+    }
+}
+
+/// Straight machined edges stop at the corner radii. The lamp is fixed at 10:30.
+fn bevel_edges(
+    rect: egui::Rect,
+    radius: f32,
+    top_left: Stroke,
+    bottom_right: Stroke,
+) -> [egui::Shape; 4] {
+    let r = radius.min(rect.height() * 0.45).min(rect.width() * 0.45);
+    let at = rect.shrink(1.);
+    [
+        egui::Shape::line_segment(
+            [at.left_top() + vec2(r, 0.), at.right_top() - vec2(r, 0.)],
+            top_left,
+        ),
+        egui::Shape::line_segment(
+            [at.left_top() + vec2(0., r), at.left_bottom() - vec2(0., r)],
+            top_left,
+        ),
+        egui::Shape::line_segment(
+            [
+                at.left_bottom() + vec2(r, 0.),
+                at.right_bottom() - vec2(r, 0.),
+            ],
+            bottom_right,
+        ),
+        egui::Shape::line_segment(
+            [
+                at.right_top() + vec2(0., r),
+                at.right_bottom() - vec2(0., r),
+            ],
+            bottom_right,
+        ),
+    ]
+}
+
+pub(crate) fn recessed_bevel(p: &egui::Painter, rect: egui::Rect, radius: f32) {
+    let steel = Material::steel();
+    p.extend(bevel_edges(
+        rect,
+        radius,
+        Stroke::new(2., steel.shade),
+        Stroke::new(1., steel.catch),
+    ));
+}
+
 pub const FIELD: Color32 = Color32::from_rgb(17, 19, 24);
 pub const PANEL: Color32 = Color32::from_rgb(33, 37, 44);
 pub const RAISED: Color32 = Color32::from_rgb(46, 51, 61);
@@ -48,6 +152,10 @@ fn bold_family() -> FontFamily {
     FontFamily::Name("Lato Bold".into())
 }
 
+pub(crate) fn animation_time(reduced: bool) -> f32 {
+    if reduced { 0. } else { 0.14 }
+}
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
@@ -77,7 +185,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let mut style = (*ctx.global_style()).clone();
     // Crisp, interruptible 140 ms micro-transitions (hover, toggles, focus rings).
-    style.animation_time = 0.14;
+    style.animation_time = animation_time(false);
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(11.)),
         (TextStyle::Body, FontId::proportional(14.)),
@@ -222,17 +330,51 @@ fn brushed_metal_texture(ctx: &egui::Context) -> egui::TextureHandle {
 }
 
 /// Overlay fine procedural anisotropic brushed-metal grain onto any panel or hardware face.
-pub fn paint_brushed_surface(
-    ui: &Ui,
-    rect: egui::Rect,
-    radius: f32,
-    strength: f32,
-    top_neon_accent: bool,
-) {
+pub fn paint_brushed_surface(ui: &Ui, rect: egui::Rect, radius: f32, strength: f32, raised: bool) {
     if rect.width() >= 2. && rect.height() >= 2. {
-        ui.painter_at(rect)
-            .add(brushed_surface(ui, rect, radius, strength, top_neon_accent));
+        ui.painter_at(rect.expand(2.))
+            .add(brushed_surface(ui, rect, radius, strength, raised));
     }
+}
+
+// The lettering lives in the central band. Keep one quarter of the grain
+// beneath it and let the full cut of the metal emerge at the plate margins.
+fn brushed_grain(ui: &Ui, rect: egui::Rect, radius: f32, strength: f32) -> egui::Shape {
+    let texture = brushed_metal_texture(ui.ctx());
+    let uv_at = |p: egui::Pos2| pos2(p.x / 256., p.y / 256.);
+    let tint =
+        |a: f32| Color32::from_white_alpha((strength.clamp(0., 1.) * a * 255.).round() as u8);
+    let base = egui::epaint::RectShape::filled(rect, radius, tint(0.25)).with_texture(
+        texture.id(),
+        egui::Rect::from_min_max(uv_at(rect.min), uv_at(rect.max)),
+    );
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let inset = radius.min(rect.width() * 0.4);
+    let feather = 5_f32.min(rect.height() * 0.25);
+    for (i, (y, weight)) in [
+        (rect.top(), 0.75),
+        (rect.top() + feather, 0.),
+        (rect.bottom() - feather, 0.),
+        (rect.bottom(), 0.75),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for x in [rect.left() + inset, rect.right() - inset] {
+            let pos = pos2(x, y);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv: uv_at(pos),
+                color: tint(weight),
+            });
+        }
+        if i == 1 || i == 3 {
+            let n = 2 * i as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    egui::Shape::Vec(vec![base.into(), egui::Shape::mesh(mesh)])
 }
 
 fn brushed_surface(
@@ -240,50 +382,23 @@ fn brushed_surface(
     rect: egui::Rect,
     radius: f32,
     strength: f32,
-    top_neon_accent: bool,
+    raised: bool,
 ) -> egui::Shape {
-    let tex = brushed_metal_texture(ui.ctx());
-    let uv = egui::Rect::from_min_max(
-        pos2(rect.left() / 256., rect.top() / 256.),
-        pos2(rect.right() / 256., rect.bottom() / 256.),
-    );
-    let tint = Color32::from_white_alpha((strength.clamp(0., 1.) * 255.) as u8);
-    let mut shapes = vec![
-        egui::epaint::RectShape::filled(rect, radius, tint)
-            .with_texture(tex.id(), uv)
-            .into(),
-    ];
-    let inset = (radius + 1.).min(rect.width() * 0.4);
-    let top = rect.top() + 1.;
-    let rule = |left, right, stroke| {
-        egui::Shape::line_segment([pos2(left, top), pos2(right, top)], stroke)
-    };
-    shapes.push(rule(
-        rect.left() + inset,
-        rect.right() - inset,
-        Stroke::new(
-            1.0,
-            if top_neon_accent {
-                NEON_SOFT
-            } else {
-                STEEL_SPECULAR.gamma_multiply(0.14)
-            },
-        ),
-    ));
-    if top_neon_accent {
-        let span = (rect.width() * 0.28).clamp(36., 180.);
-        let cx = rect.center().x;
-        shapes.push(rule(
-            cx - span * 0.50,
-            cx + span * 0.50,
-            Stroke::new(2.2, NEON_GLOW),
-        ));
-        shapes.push(rule(
-            cx - span * 0.45,
-            cx + span * 0.45,
-            Stroke::new(1.0, NEON_BRIGHT.gamma_multiply(0.85)),
-        ));
+    let mut shapes = Vec::with_capacity(if raised { 7 } else { 5 });
+    if raised {
+        let contact = rect.translate(vec2(1., 2.));
+        let shade = Stroke::new(1.7, Color32::from_black_alpha(89));
+        let [_, _, bottom, right] = bevel_edges(contact, radius, Stroke::NONE, shade);
+        shapes.extend([bottom, right]);
     }
+    shapes.push(brushed_grain(ui, rect, radius, strength));
+    let material = Material::for_ui(ui);
+    shapes.extend(bevel_edges(
+        rect,
+        radius,
+        Stroke::new(1., material.catch),
+        Stroke::new(1., material.shade),
+    ));
     egui::Shape::Vec(shapes)
 }
 
@@ -371,58 +486,56 @@ pub fn paint_tactile_keycap(
 
     let p = ui.painter();
     let face = rect.translate(vec2(0., press * 2.));
-    let lift = 2.6 * (1. - 0.72 * press);
-    p.rect_filled(rect.translate(vec2(0., 2.2)), radius, OBSIDIAN);
-    let glow = (0.52 * hover + 0.44 * active + 0.45 * pulse).min(1.);
+    let material = Material::for_ui(ui);
+    let lift = 2. - 1.5 * press;
+    p.rect_filled(
+        face.translate(vec2(1. - 0.75 * press, lift)),
+        radius,
+        Color32::from_black_alpha(89),
+    );
+    let glow = hover.max(active).max(pulse);
+    if glow > 0.01 {
+        for (extent, opacity) in [(3., 0.035), (2., 0.07), (1., 0.12)] {
+            p.rect_stroke(
+                face.expand(extent),
+                radius + extent,
+                Stroke::new(1., accent.gamma_multiply(glow * opacity)),
+                Outside,
+            );
+        }
+    }
+    let raised = material.base.lerp_to_gamma(STEEL_SPECULAR, 0.11);
+    let fill = raised
+        .lerp_to_gamma(accent, (0.12 * hover + 0.16 * active).min(0.21))
+        .lerp_to_gamma(material.base, press * 0.45);
+    p.rect_filled(face, radius, fill);
+    p.add(brushed_grain(ui, face, radius, 0.80));
+    p.rect_stroke(face, radius, Stroke::new(1., SOFT_LINE), Inside);
+    p.extend(bevel_edges(
+        face.shrink(0.5),
+        radius,
+        Stroke::new(1., material.catch),
+        Stroke::new(1., material.shade),
+    ));
     if glow > 0.01 {
         p.rect_stroke(
-            rect.expand(2.2),
-            radius + 2.,
-            Stroke::new(1.6, NEON_GLOW.gamma_multiply(glow * 0.85)),
-            Outside,
-        );
-        p.rect_stroke(
-            rect.expand(1.0),
-            radius + 0.9,
-            Stroke::new(1.15, accent.gamma_multiply(glow * 0.28)),
-            Outside,
+            face,
+            radius,
+            Stroke::new(1., accent.gamma_multiply(0.55 * glow)),
+            Inside,
         );
     }
-    p.rect_filled(
-        face.translate(vec2(0., lift)),
-        radius,
-        DARK.lerp_to_gamma(SOFT_LINE, 0.65),
-    );
-    let fill = RAISED
-        .lerp_to_gamma(NEON_DEEP, (0.55 * hover + 0.65 * active).min(0.85))
-        .lerp_to_gamma(PRESSED, press * 0.78);
-    let edge = LINE
-        .lerp_to_gamma(NEON, hover.max(active) * 0.85)
-        .lerp_to_gamma(accent, (active * 0.62 + press * 0.35).min(1.));
-    p.rect_filled(face, radius, fill);
-    // Fine horizontal brushed-aluminum grain across the machined keycap face.
-    let tex = brushed_metal_texture(ctx);
-    let uv = egui::Rect::from_min_max(
-        pos2(face.left() / 256., face.top() / 256.),
-        pos2(face.right() / 256., face.bottom() / 256.),
-    );
-    p.add(
-        egui::epaint::RectShape::filled(face, radius, Color32::from_white_alpha(205))
-            .with_texture(tex.id(), uv),
-    );
-    p.rect_stroke(face, radius, Stroke::new(1.05 + 0.25 * glow, edge), Inside);
-    let inset = (radius + 1.).min(face.width() * 0.38);
-    let specular = STEEL_SPECULAR.lerp_to_gamma(accent, (hover * 0.35 + active * 0.45).min(0.7));
-    p.line_segment(
-        [
-            pos2(face.left() + inset, face.top() + 1.4),
-            pos2(face.right() - inset, face.top() + 1.4),
-        ],
-        Stroke::new(
-            1.,
-            specular.gamma_multiply(0.24 + 0.18 * hover * (1. - 0.65 * press)),
-        ),
-    );
+    if ui.memory(|m| m.has_focus(id)) {
+        for (at, direction) in [
+            (face.left_top() + vec2(1., 1.), 1.),
+            (face.right_bottom() - vec2(1., 1.), -1.),
+        ] {
+            p.line_segment(
+                [at + vec2(0., 5. * direction), at + vec2(5. * direction, 0.)],
+                Stroke::new(1.5, BONE),
+            );
+        }
+    }
     if pulse > 0. {
         p.rect_filled(
             face.shrink(1.6),
@@ -954,6 +1067,7 @@ pub(crate) fn titanium_fader(
         Stroke::new(1., LINE),
         egui::StrokeKind::Inside,
     );
+    recessed_bevel(p, rail.expand(2.), 4.);
     for step in 0..=10 {
         let x = egui::lerp(rail.x_range(), step as f32 / 10.);
         p.vline(
@@ -994,12 +1108,7 @@ pub(crate) fn titanium_fader(
 }
 
 pub(crate) fn gold_switch(ui: &mut Ui, title: &str, active: bool) -> egui::Response {
-    ui.add(
-        Keycap::selectable(active, title)
-            .small()
-            .accent(GOLD)
-            .led(if active { GOLD } else { MUTED }),
-    )
+    ui.add(Keycap::selectable(active, title).small().led(GOLD))
 }
 
 pub(crate) fn cycle_ring(ui: &mut Ui, label: &str, turn: f32, held: bool) -> egui::Response {
@@ -1249,12 +1358,24 @@ pub fn paint_rotary(
         }
         p.add(egui::Shape::line(
             sweep,
-            Stroke::new(1.5, NEON.lerp_to_gamma(GOLD, glow)),
+            Stroke::new(1.5, NEON.lerp_to_gamma(NEON_BRIGHT, glow)),
         ));
     }
-    let tip = point(cap, value, radius * 0.55);
-    p.circle_filled(tip, 3.0, NEON_GLOW.gamma_multiply(0.35 + 0.65 * glow));
-    p.circle_filled(tip, 1.45, GOLD);
+    let highlight = cap + vec2(-0.30 * radius, -0.36 * radius);
+    for (size, strength) in [(0.23, 0.06), (0.14, 0.09), (0.075, 0.16)] {
+        p.circle_filled(
+            highlight,
+            radius * size,
+            STEEL_SPECULAR.gamma_multiply(strength),
+        );
+    }
+    let start = point(cap, value, radius * 0.32);
+    let tip = point(cap, value, radius * 0.64);
+    p.line_segment([start, tip], Stroke::new(3., OBSIDIAN));
+    p.line_segment(
+        [start + vec2(0.5, 0.5), tip + vec2(0.5, 0.5)],
+        Stroke::new(1.2, BONE),
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -1264,13 +1385,14 @@ pub enum Glyph {
 
 pub fn glyph_button(ui: &mut Ui, glyph: Glyph, active: bool, name: &str) -> egui::Response {
     let id = egui::IdSalt::new("record");
+    let accent = if active { CLIP } else { BONE };
     let result = Keycap::selectable(active, egui::Atom::custom(id, vec2(16., 16.)))
         .min_size(vec2(28., 25.))
-        .accent(if active { CLIP } else { NEON_BRIGHT })
+        .accent(accent)
         .small()
         .atom_ui(ui);
     if let Some(rect) = result.rect(id) {
-        paint_glyph(ui, rect.center(), glyph, if active { CLIP } else { BONE });
+        paint_glyph(ui, rect.center(), glyph, accent);
     }
     result.response.on_hover_text(name)
 }

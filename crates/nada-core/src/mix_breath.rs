@@ -60,6 +60,12 @@ pub struct MixBreathReport {
 }
 
 impl MixBreathReport {
+    pub fn band_deltas_db(&self) -> Option<[f64; 4]> {
+        let deltas =
+            std::array::from_fn(|i| self.after.band_power_dbfs[i] - self.before.band_power_dbfs[i]);
+        deltas.iter().all(|v| v.is_finite()).then_some(deltas)
+    }
+
     pub fn summary_nl(&self) -> String {
         if self.notes_nl.is_empty() {
             return format!(
@@ -581,6 +587,15 @@ mod tests {
     fn mix_breath_clears_low_mid_spreads_beds_and_keeps_safe_headroom() {
         let mut p = dense_test_project();
         let report = apply_mix_breath(&mut p, Path::new(".")).expect("mix breath");
+        assert_eq!(
+            report.band_deltas_db(),
+            Some(std::array::from_fn(
+                |i| report.after.band_power_dbfs[i] - report.before.band_power_dbfs[i]
+            ))
+        );
+        let mut invalid = report.clone();
+        invalid.after.band_power_dbfs[2] = f64::NEG_INFINITY;
+        assert!(invalid.band_deltas_db().is_none());
         eprintln!("DENSE MIX: {}", report.summary_nl());
         assert!(!report.adjusted_tracks.is_empty());
         assert!(

@@ -2,7 +2,7 @@
 //! All editing happens on document data, outside playback.
 mod ornament;
 pub(crate) use ornament::OrnamentGate;
-pub use ornament::{ChantSchool, PitchOrnament};
+pub use ornament::{ChantSchool, PitchOrnament, yama_contour};
 
 mod yoni;
 pub use yoni::{AnchorKind, YoniAnchor, extract_yoni, uha_adapt};
@@ -54,13 +54,13 @@ impl SamavikaraOp {
 
     pub fn label_nl(self) -> &'static str {
         match self {
-            Self::Vikara => "Klinker verschuiven",
-            Self::Vislesana => "Splits lange toon",
-            Self::Vikarsana => "Rek omlaag uit",
-            Self::Abhyasa => "Dubbele cel",
-            Self::Virama => "Snijd met stilte",
-            Self::Stobha => "Zingende adem-brug",
-            Self::Parvan => "Vrije adem-maat",
+            Self::Vikara => "Kleur de klinker donkerder",
+            Self::Vislesana => "Open de lange toon",
+            Self::Vikarsana => "Zak langzaam weg",
+            Self::Abhyasa => "Echo vlak voor het slot",
+            Self::Virama => "Houd de zin even in",
+            Self::Stobha => "Zing door de pauze heen",
+            Self::Parvan => "Tijd die ademt",
         }
     }
 
@@ -474,7 +474,7 @@ pub fn apply_parvan_timing(
     }
     write_clip(clip, &mut notes, tempo_bpm)?;
     Ok(format!(
-        "Vrije adem-maat toegepast op {} noten.",
+        "Tijd die ademt toegepast op {} noten.",
         notes.len()
     ))
 }
@@ -613,7 +613,33 @@ fn reserve_events(budget: &mut usize, cycles: u64, per_cycle: usize) -> Result<(
 }
 
 /// Use the union of sounding ranges across chords, recordings and repeated clips.
-fn project_bridges(project: &mut Project, source: &str, indices: &[usize]) -> Result<(), String> {
+/// Sample positions for one rendition of a structural edit. The sounding
+/// approach [start, approach_end) alone supplies the loudness reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EarAnchor {
+    pub start: u64,
+    pub approach_end: u64,
+    pub end: u64,
+}
+
+impl EarAnchor {
+    pub(crate) fn from_beats(start: f64, approach_end: f64, end: f64, bpm: f64) -> Self {
+        let frame = |beat| crate::engine::frame_at(beat, bpm);
+        Self {
+            // The final second of a sustained approach identifies the syllable while
+            // keeping an hour-long held note from expanding the audition buffer.
+            start: frame(start).max(frame(approach_end).saturating_sub(u64::from(SAMPLE_RATE))),
+            approach_end: frame(approach_end),
+            end: frame(end),
+        }
+    }
+}
+
+fn project_bridges(
+    project: &mut Project,
+    source: &str,
+    indices: &[usize],
+) -> Result<Option<EarAnchor>, String> {
     if source == BRIDGE {
         return Err("Kies de melodie die het koor moet beantwoorden.".into());
     }
@@ -677,6 +703,23 @@ fn project_bridges(project: &mut Project, source: &str, indices: &[usize]) -> Re
     }
     sounding.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
     let new_notes = bridges(&sounding, |beat| project.key_at(beat));
+    let anchor = new_notes.first().and_then(|bridge| {
+        let prior = sounding
+            .iter()
+            .filter(|n| n.start_beats < bridge.start_beats)
+            .max_by(|a, b| {
+                (a.start_beats + a.length_beats).total_cmp(&(b.start_beats + b.length_beats))
+            })?;
+        let resume = sounding
+            .iter()
+            .find(|n| n.start_beats >= bridge.start_beats + bridge.length_beats)?;
+        Some(EarAnchor::from_beats(
+            prior.start_beats,
+            prior.start_beats + prior.length_beats,
+            resume.start_beats + resume.length_beats.min(project.tempo_bpm / 60.),
+            project.tempo_bpm,
+        ))
+    });
     if let Some(t) = project.tracks.get(BRIDGE) {
         if !t
             .instrument
@@ -741,7 +784,7 @@ fn project_bridges(project: &mut Project, source: &str, indices: &[usize]) -> Re
     track
         .clips
         .sort_by(|a, b| clip_bounds(a).0.total_cmp(&clip_bounds(b).0));
-    Ok(())
+    Ok(anchor)
 }
 
 pub fn apply_samavikara_project(
@@ -750,6 +793,16 @@ pub fn apply_samavikara_project(
     clip_idx: Option<usize>,
     op: SamavikaraOp,
 ) -> Result<String, String> {
+    apply_samavikara_anchored(project, track_name, clip_idx, op).map(|(summary, _)| summary)
+}
+
+pub fn apply_samavikara_anchored(
+    project: &mut Project,
+    track_name: &str,
+    clip_idx: Option<usize>,
+    op: SamavikaraOp,
+) -> Result<(String, Option<[EarAnchor; 2]>), String> {
+    let mut anchors = None;
     project.validate()?;
     let mut next = project.clone();
     let mut budget = MAX_WRITTEN_EVENTS;
@@ -761,7 +814,7 @@ pub fn apply_samavikara_project(
     let school = ChantSchool::from_project(&next);
     let bpm = next.tempo_bpm;
     if op == SamavikaraOp::Stobha {
-        project_bridges(&mut next, track_name, &indices)?;
+        anchors = project_bridges(&mut next, track_name, &indices)?.map(|a| [a, a]);
     } else {
         for &idx in &indices {
             let track = &next.tracks[track_name];
@@ -778,7 +831,32 @@ pub fn apply_samavikara_project(
             let Clip::Notes(clip) = &mut track.clips[idx] else {
                 unreachable!()
             };
+            let original = if op == SamavikaraOp::Virama && anchors.is_none() {
+                let notes = read_clip(clip, bpm)?;
+                let cut = breath_cut(&notes);
+                notes
+                    .into_iter()
+                    .rev()
+                    .find(|n| n.start_beats < cut && n.start_beats + n.length_beats > cut)
+                    .map(|n| (cut, n))
+            } else {
+                None
+            };
             let silence = transform(clip, &key, bpm, school, op, bounded)?;
+            if let (Some((cut, n)), Some((a, b))) = (original, silence) {
+                let factor = a / cut;
+                let shared = n.start_beats;
+                let resume = (n.start_beats + n.length_beats - cut).min(bpm / 60.);
+                anchors = Some([
+                    EarAnchor::from_beats(start + shared, start + cut, start + cut + resume, bpm),
+                    EarAnchor::from_beats(
+                        start + shared * factor,
+                        start + a,
+                        start + b + resume * factor,
+                        bpm,
+                    ),
+                ]);
+            }
             let period = pattern(clip);
             let length = clip.length_beats;
             let chimera = track
@@ -841,7 +919,10 @@ pub fn apply_samavikara_project(
     }
     next.validate()?;
     *project = next;
-    Ok(format!("{} toegepast op {track_name}.", op.label_nl()))
+    Ok((
+        format!("{} toegepast op {track_name}.", op.label_nl()),
+        anchors,
+    ))
 }
 
 #[cfg(test)]

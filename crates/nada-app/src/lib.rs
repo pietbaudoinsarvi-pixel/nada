@@ -179,8 +179,10 @@ enum ExportReply {
     Done(Result<String, String>),
 }
 
+type MixResult = (Option<String>, String, Option<[f64; 4]>);
+
 struct MasterJob {
-    rx: Receiver<Result<(Option<String>, String), String>>,
+    rx: Receiver<Result<MixResult, String>>,
     dir: PathBuf,
     from_pending: bool,
     source_text: String,
@@ -330,6 +332,8 @@ struct Studio {
     songkits_open: bool,
     songkits: songkits_ui::SongKitsState,
     stillness: bool,
+    remainder: Option<(u64, bool)>,
+    threshold: stillness::Threshold,
     stillness_state: stillness::StillnessState,
     shortcuts_open: bool,
     shortcuts_focus: Option<egui::Id>,
@@ -472,6 +476,8 @@ impl Studio {
             songkits_open: false,
             songkits: songkits_ui::SongKitsState::default(),
             stillness: false,
+            remainder: None,
+            threshold: Default::default(),
             stillness_state: stillness::StillnessState::default(),
             shortcuts_open: false,
             shortcuts_focus: None,
@@ -524,6 +530,7 @@ impl Studio {
             self.guide.detour = None;
         }
         if reset {
+            self.cancel_remainder();
             self.moments = MomentBank::load(&doc.dir);
             self.reset_live_memory();
             self.start_requested = false;
@@ -739,12 +746,38 @@ impl Studio {
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
+                Event::EarPair(token, result) => self.play_ear_pair(token, result),
+                Event::EarBands(tag, bands) => self.receive_ear_bands(tag, bands),
                 Event::EarPrepared(token, result) => self.ear_prepared(token, result),
                 Event::EarInstalled(token, result) => self.ear_installed(token, result),
                 Event::Loaded(doc, reset, mode) if reset || self.doc.is_some() => {
                     self.loaded(doc, reset, mode);
                 }
                 Event::Loaded(..) => {}
+                Event::RemainderFailed(tag, error) => {
+                    if self.remainder.is_some_and(|(pending, _)| pending == tag) {
+                        self.cancel_remainder();
+                        self.error(error);
+                    }
+                }
+                Event::Remainder { tag, kept, name } => {
+                    if let Some((_, in_temple)) =
+                        self.remainder.filter(|(pending, _)| *pending == tag)
+                    {
+                        self.remainder = None;
+                        if in_temple {
+                            self.stillness_state.capture_result(kept);
+                        }
+                        if !kept {
+                            self.notice("De laatste 4 seconden waren stil.");
+                        } else if !in_temple && !self.stillness {
+                            self.library_for_project_sounds();
+                            self.notice(format!(
+                                "Naklank bewaard als {name} voor Paint of Kruisklank"
+                            ));
+                        }
+                    }
+                }
                 Event::Barrier(tag, res) if self.replacement_capture_save == Some(tag) => {
                     self.replacement_capture_save = None;
                     if let Err(error) = res {
@@ -944,6 +977,9 @@ impl Studio {
                 }
                 Event::CraftSound(name) => self.guide.crafter.attach(name),
                 Event::Preferences(prefs) => {
+                    ctx.global_style_mut(|s| {
+                        s.animation_time = theme::animation_time(prefs.reduced_motion)
+                    });
                     self.audio(AudioCommand::Setup(prefs.clone()));
                     self.info_view = prefs.info_view;
                     self.organism_keys = prefs.organism_keys;
@@ -977,7 +1013,11 @@ impl Studio {
                 AudioEvent::ProbeArmed(request, tag, bridges) => {
                     self.visuals.probe_armed(request, tag, bridges)
                 }
-                AudioEvent::Visual(visual) => self.visuals.ingest(*visual),
+                AudioEvent::Visual(mailbox) => {
+                    if let Some(visual) = mailbox.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        self.visuals.ingest(visual);
+                    }
+                }
                 AudioEvent::Note(channel, pitch, value, beat) => {
                     self.record_event(&channel, pitch, value, beat)
                 }
@@ -1058,29 +1098,16 @@ impl Studio {
                         }
                     }
                 }
-                AudioEvent::Remainder(frames) => {
-                    if frames.is_empty() {
-                        self.notice("De laatste 4 seconden waren stil");
-                    } else if let Some(doc) = self.doc.clone() {
-                        match dialogs::save_painted_wav_into_project(
-                            &doc.dir,
-                            &doc.project,
-                            "remainder",
-                            &frames,
-                            Some("Opgevangen tijdens het spelen"),
-                        ) {
-                            Ok(saved) => {
-                                let name = saved.name.clone();
-                                let mut project = doc.project.clone();
-                                project.sounds.insert(saved.name, saved.sound);
-                                self.edit(&doc, project);
-                                self.library_for_project_sounds();
-                                self.notice(format!(
-                                    "Naklank bewaard als {name} voor Paint of Kruisklank"
-                                ));
-                            }
-                            Err(error) => self.error(error),
-                        }
+                AudioEvent::Remainder(tag, frames) => {
+                    if self.remainder.is_some_and(|(pending, _)| pending == tag)
+                        && let Some(base) = self.doc.clone()
+                        && self
+                            .file
+                            .send(Command::SaveRemainder(tag, base, frames))
+                            .is_err()
+                    {
+                        self.cancel_remainder();
+                        self.error("De naklank kon niet worden bewaard.");
                     }
                 }
             }
@@ -1105,11 +1132,11 @@ impl Studio {
             let autoplay = job.panic_generation == self.panic_generation;
             self.master_job = None;
             match result {
-                Ok((None, summary)) => {
+                Ok((None, summary, _)) => {
                     self.notice(summary);
                     self.drain_queued_exports(ctx);
                 }
-                Ok((Some(proposed_text), summary)) => {
+                Ok((Some(proposed_text), summary, bands)) => {
                     if let Some(doc) = self.doc.clone()
                         && doc.dir == job_dir
                     {
@@ -1150,6 +1177,11 @@ impl Studio {
                             };
                             self.pending_change = Some(Box::new(change));
                             self.announce_proef_at(title, summary, beat, autoplay);
+                            if let Some(summary) =
+                                self.guide.proef.as_mut().and_then(|p| p.summary.as_mut())
+                            {
+                                summary.band_deltas = bands;
+                            }
                             self.drain_queued_exports(ctx);
                         } else {
                             self.pending_exports_after_master.clear();
@@ -1265,7 +1297,9 @@ impl Studio {
             let outcome = match analysis {
                 MixAnalysis::Master(style) => {
                     nada_core::master::auto_master(&source_project, &dir, style).and_then(
-                        |(mastered, report)| Ok((Some(mastered.to_text()?), report.summary())),
+                        |(mastered, report)| {
+                            Ok((Some(mastered.to_text()?), report.summary(), None))
+                        },
                     )
                 }
                 MixAnalysis::Finish(style, mut project) => {
@@ -1274,7 +1308,7 @@ impl Studio {
                             let before = Project::parse(&source_text)?;
                             let proposed =
                                 project_io::edited_project_text(&source_text, &before, &project)?;
-                            Ok((Some(proposed), report.summary_nl))
+                            Ok((Some(proposed), report.summary_nl, None))
                         },
                     )
                 }
@@ -1286,6 +1320,11 @@ impl Studio {
                     ..
                 } => {
                     nada_core::mix_breath::apply_mix_breath(&mut project, &dir).and_then(|report| {
+                        let bands = if master.is_none() {
+                            report.band_deltas_db()
+                        } else {
+                            None
+                        };
                         summaries.push(report.summary_nl());
                         if let Some(style) = master {
                             let (mastered, report) =
@@ -1297,7 +1336,7 @@ impl Studio {
                         let proposed = (before != *project)
                             .then(|| project_io::edited_project_text(&text, &before, &project))
                             .transpose()?;
-                        Ok((proposed, summaries.join(" ")))
+                        Ok((proposed, summaries.join(" "), bands))
                     })
                 }
             };
@@ -1814,7 +1853,7 @@ impl Studio {
                 deferred_post_ops.push(DeferredPostOp::Record(rec.clone()));
             }
             if action.capture_remainder == Some(true) {
-                self.audio(AudioCommand::CaptureRemainder(4.0));
+                self.capture_remainder();
             }
             if let Some(auto) = &action.show_automation {
                 deferred_post_ops.push(DeferredPostOp::ShowAutomation(
@@ -3086,6 +3125,7 @@ impl Studio {
             previous.map_or(beat, |proof| proof.beat),
             previous.and_then(|proof| proof.module.clone()),
             Some(guide::ProefSummary {
+                band_deltas: None,
                 title: name,
                 text: summary,
             }),
@@ -3187,6 +3227,7 @@ impl Studio {
                 0.,
                 None,
                 Some(guide::ProefSummary {
+                    band_deltas: None,
                     title: "Luisterkompas",
                     text,
                 }),
@@ -3590,6 +3631,7 @@ impl Studio {
         if self.start_requested || self.project_replacement.is_some() || self.obsidian.creating {
             return;
         }
+        self.cancel_remainder();
         self.compass_job = None;
         self.obsidian.creating = true;
         self.project_replacement = Some(command);
@@ -3705,6 +3747,7 @@ impl Studio {
             return;
         }
         self.reset_live_memory();
+        self.cancel_remainder();
         self.start_requested = true;
         self.drain_project_capture();
         self.finish_return_to_start(ctx);
@@ -4798,8 +4841,14 @@ fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.voice_mic_escape(&ctx);
-        self.atlas_shortcuts(&ctx);
+        if self.crossing_threshold()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.escape_stillness(&ctx);
+        } else {
+            self.voice_mic_escape(&ctx);
+            self.atlas_shortcuts(&ctx);
+        }
         self.studio_ui(ui);
         self.shortcuts_overlay(&ctx);
     }
@@ -4809,6 +4858,7 @@ impl Studio {
     fn studio_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.hover_info = None;
+        self.remember_master(&ctx);
         self.poll(&ctx);
         self.voice_mic_tick(&ctx);
         self.finish_return_to_start(&ctx);
@@ -4826,7 +4876,24 @@ impl Studio {
         } else if self.agent_nada.open && nada_agent::agy_is_warming() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let library_keys = !self.shortcuts_open && !self.stillness && self.library_keyboard(&ctx);
+        let crossing = self.crossing_threshold();
+        let library_keys =
+            !crossing && !self.shortcuts_open && !self.stillness && self.library_keyboard(&ctx);
+        let temple_key = crossing
+            || (!library_keys
+                && self.doc.is_some()
+                && !self.voice_mic.busy()
+                && self.workspace_keys(&ctx)
+                && (self.stillness || (self.editor_keys(&ctx) && !self.lens_has_focus(&ctx))));
+        if temple_key
+            && self.stillness
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.escape_stillness(&ctx);
+        } else if temple_key && stillness::plain_key_tap(ui, Key::Tab) {
+            self.toggle_threshold(&ctx);
+        }
+        self.threshold_frame(&ctx);
         if !self.stillness && self.editor_keys(&ctx) {
             // Consume Space before egui can also activate the focused preview button.
             if self.running
@@ -4837,14 +4904,6 @@ impl Studio {
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.panic_silence();
-            }
-            if !library_keys
-                && !self.lens_has_focus(&ctx)
-                && self.doc.is_some()
-                && !self.voice_mic.busy()
-                && ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Tab))
-            {
-                self.enter_stillness();
             }
         }
         let status_bar = Panel::bottom("status")
@@ -4945,6 +5004,7 @@ impl Studio {
             let rack = self.editor == Editor::Devices;
             let notes = self.editor == Editor::Notes;
             let mixer = self.view == View::Mixer;
+            let field = self.view == View::Field;
             let (min_editor, max_editor) = if mixer {
                 let min_editor = 148.;
                 let console = timeline::STUDIO_VIEW_HEADER_HEIGHT
@@ -4953,6 +5013,8 @@ impl Studio {
                     min_editor,
                     (ui.available_height() - console).max(min_editor),
                 )
+            } else if field {
+                (148., (ui.available_height() - 280.).max(148.))
             } else {
                 let max_editor = (ui.available_height() - 190.).max(192.);
                 (
@@ -4961,14 +5023,25 @@ impl Studio {
                 )
             };
             let h = (ui.available_height()
-                * if notes {
+                * if field {
+                    0.34
+                } else if notes {
                     0.60
                 } else if rack {
                     0.55
                 } else {
                     0.43
                 })
-            .clamp(if rack { 290. } else { 192. }, 390.)
+            .clamp(
+                if field {
+                    148.
+                } else if rack {
+                    290.
+                } else {
+                    192.
+                },
+                390.,
+            )
             .min(max_editor);
             // Paint can take most of the window; it keeps its own panel size for that.
             let tall = self.editor == Editor::Paint && self.paint.expanded;
@@ -4988,6 +5061,8 @@ impl Studio {
                     "mixer"
                 };
                 Panel::bottom((editor_id, context))
+            } else if field {
+                Panel::bottom((editor_id, "field"))
             } else {
                 Panel::bottom(editor_id)
             }

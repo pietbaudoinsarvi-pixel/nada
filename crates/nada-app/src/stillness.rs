@@ -15,17 +15,22 @@ use nada_core::{
     project::{Device, Setting},
 };
 use std::{
-    collections::VecDeque,
     f32::consts::{PI, TAU},
     time::Duration,
 };
 
-pub const OBSIDIAN: Color32 = Color32::from_rgb(0x0B, 0x09, 0x07);
+pub use crate::theme::WARM_TEMPLE_OBSIDIAN as OBSIDIAN;
 const MOLTEN: Color32 = Color32::from_rgb(0xD6, 0xA6, 0x56);
 const IVORY: Color32 = Color32::from_rgb(0xF5, 0xEF, 0xE6);
 
-/// Frames of energy the wave remembers.
-const RIBBON: usize = 60;
+/// Four seconds of stereo envelope, sampled on the same clock at every redraw rate.
+const RIBBON: usize = 240;
+const VISIBLE: usize = 120;
+const TICK: f64 = 1. / 60.;
+const WIND: f64 = 0.42;
+const CLOSE: f64 = 0.18;
+const BLOOM: f64 = 0.8;
+const SAVED: &str = "Bewaard. Een zaadje voor later.";
 /// Seconds for the energy to rise to a sound, and to let go of it.
 const RISE: f32 = 0.09;
 const FALL: f32 = 0.7;
@@ -86,13 +91,78 @@ pub struct ChimeraPad {
     pub xy: [f32; 2],
 }
 
+/// A dissolve passes through opaque temple stone. Its position is continuous on reversal.
+#[derive(Default)]
+pub(super) struct Threshold {
+    path: Option<(f64, f64, bool)>,
+}
+
+impl Threshold {
+    fn position(&self, now: f64, duration: f64) -> Option<(f64, bool)> {
+        self.path.map(|(at, start, enter)| {
+            let distance = (now - at).max(0.) / duration;
+            (
+                (start + if enter { distance } else { -distance }).clamp(0., 1.),
+                enter,
+            )
+        })
+    }
+
+    fn reverse(&mut self, now: f64, duration: f64, still: bool) {
+        let (position, enter) = self
+            .position(now, duration)
+            .unwrap_or((u8::from(still) as f64, still));
+        self.path = Some((now, position, !enter));
+    }
+}
+
+fn s5(t: f64) -> f32 {
+    let t = t.clamp(0., 1.) as f32;
+    t * t * t * (10. + t * (-15. + 6. * t))
+}
+
+#[derive(Clone, Copy)]
+enum Seal {
+    Awaiting,
+    Saved(f64),
+    Unwind { at: f64, wound: f32 },
+}
+
+struct CaptureCoil {
+    started: f64,
+    history: [[f32; 2]; RIBBON],
+    seal: Seal,
+}
+
+impl CaptureCoil {
+    fn wound(&self, now: f64) -> f32 {
+        match self.seal {
+            Seal::Unwind { at, wound } => wound * (1. - s5((now - at) / WIND)),
+            _ => s5((now - self.started) / WIND),
+        }
+    }
+
+    fn seed_age(&self, now: f64) -> Option<f64> {
+        if let Seal::Saved(at) = self.seal {
+            let age = now - at.max(self.started + WIND);
+            (age >= 0.).then_some(age)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct StillnessState {
     /// How loud each side feels, 0 to 1, with inertia.
     energy: [f32; 2],
     /// How far the two sides are apart, 0 to 1.
     width: f32,
-    /// The last `RIBBON` frames of energy, newest last.
-    ribbon: VecDeque<[f32; 2]>,
+    /// Circular stereo envelope history. Head identifies the next write.
+    ribbon: [[f32; 2]; RIBBON],
+    head: usize,
+    tick_time: f64,
+    last_time: Option<f64>,
+    coil: Option<CaptureCoil>,
     clock: f64,
     breath_turn: f32,
     breath_guide: bool,
@@ -115,7 +185,11 @@ impl Default for StillnessState {
         Self {
             energy: [0.; 2],
             width: 0.,
-            ribbon: vec![[0.; 2]; RIBBON].into(),
+            ribbon: [[0.; 2]; RIBBON],
+            head: 0,
+            tick_time: 0.,
+            last_time: None,
+            coil: None,
             clock: 0.,
             breath_turn: 0.,
             breath_guide: false,
@@ -158,7 +232,7 @@ impl StillnessState {
     /// Take in the newest master levels and move time on by `dt` seconds.
     pub fn feed(&mut self, peak: [f32; 2], rms: [f32; 2], dt: f32) {
         let dt = if dt.is_finite() {
-            dt.clamp(0., 0.25)
+            dt.clamp(0., 4.0)
         } else {
             0.
         };
@@ -171,31 +245,76 @@ impl StillnessState {
         };
         // The body of the sound, with a little of its edge.
         let levels = [0, 1].map(|side| 0.75 * clean(rms[side]) + 0.25 * clean(peak[side]));
-        for (energy, level) in self.energy.iter_mut().zip(levels) {
-            let heard = ((20. * level.max(1e-6).log10() + FLOOR_DB) / FLOOR_DB).clamp(0., 1.);
-            let next = toward(
-                *energy,
-                heard,
-                dt,
-                if heard > *energy { RISE } else { FALL },
-            );
-            *energy = if heard == 0. && next < CALM { 0. } else { next };
+        let heard = levels
+            .map(|level| ((20. * level.max(1e-6).log10() + FLOOR_DB) / FLOOR_DB).clamp(0., 1.));
+        let apart = (levels[0] - levels[1]).abs() / (levels[0] + levels[1]).max(f32::MIN_POSITIVE);
+        self.tick_time += f64::from(dt);
+        while self.tick_time + 1e-9 >= TICK {
+            self.tick_time -= TICK;
+            for (energy, heard) in self.energy.iter_mut().zip(heard) {
+                let next = toward(
+                    *energy,
+                    heard,
+                    TICK as f32,
+                    if heard > *energy { RISE } else { FALL },
+                );
+                *energy = if heard == 0. && next < CALM { 0. } else { next };
+            }
+            let width = toward(self.width, apart, TICK as f32, 0.4);
+            self.width = if apart == 0. && width < CALM {
+                0.
+            } else {
+                width
+            };
+            self.ribbon[self.head] = self.energy;
+            self.head = (self.head + 1) % RIBBON;
         }
-        let apart = if self.energy == [0.; 2] {
-            0.
-        } else {
-            (levels[0] - levels[1]).abs() / (levels[0] + levels[1]).max(f32::MIN_POSITIVE)
-        };
-        let width = toward(self.width, apart, dt, 0.4);
-        self.width = if apart == 0. && width < CALM {
-            0.
-        } else {
-            width
-        };
-        self.ribbon.pop_front();
-        self.ribbon.push_back(self.energy);
         self.clock += f64::from(dt);
         self.breath_turn = (self.breath_turn + dt / (7.5 + 2.5 * self.ascent)).fract();
+    }
+
+    fn feed_at(&mut self, now: f64, peak: [f32; 2], rms: [f32; 2]) {
+        let dt = self
+            .last_time
+            .replace(now)
+            .map_or(0., |prev| (now - prev).max(0.) as f32);
+        self.feed(peak, rms, dt);
+        // Transition deadlines follow actual UI time even after a suspended window wakes.
+        self.clock = now;
+        if self.coil.as_ref().is_some_and(|c| {
+            matches!(c.seal, Seal::Unwind { at, .. } if now >= at + WIND)
+                || c.seed_age(now)
+                    .is_some_and(|age| age >= CLOSE + f64::from(LINGER))
+        }) {
+            self.coil = None;
+        }
+    }
+
+    fn start_coil(&mut self) {
+        self.toast = 0.;
+        self.coil = Some(CaptureCoil {
+            started: self.clock,
+            history: std::array::from_fn(|age| {
+                self.ribbon[(self.head + RIBBON - 1 - age) % RIBBON]
+            }),
+            seal: Seal::Awaiting,
+        });
+    }
+
+    pub(super) fn capture_result(&mut self, kept: bool) {
+        if let Some(coil) = &mut self.coil {
+            if matches!(coil.seal, Seal::Unwind { .. }) {
+                return;
+            }
+            coil.seal = if kept {
+                Seal::Saved(self.clock)
+            } else {
+                Seal::Unwind {
+                    at: self.clock,
+                    wound: coil.wound(self.clock),
+                }
+            };
+        }
     }
 
     /// Where a cycle of `seconds` stands, 0 to 1.
@@ -206,7 +325,8 @@ impl StillnessState {
     /// The energy `age` frames ago, between the two sides by `pan`.
     fn remembered(&self, age: f32, pan: f32) -> f32 {
         let at = |frames: f32| {
-            let [left, right] = self.ribbon[RIBBON - 1 - (frames as usize).min(RIBBON - 1)];
+            let [left, right] =
+                self.ribbon[(self.head + RIBBON - 1 - (frames as usize).min(RIBBON - 1)) % RIBBON];
             left + (right - left) * pan
         };
         let (near, far) = (at(age.floor()), at(age.ceil()));
@@ -244,7 +364,7 @@ fn draw_stillness(
     draw_stillness_with_info(ui, state, scene, &mut None, true)
 }
 
-fn plain_key_tap(ui: &Ui, key: Key) -> bool {
+pub(super) fn plain_key_tap(ui: &Ui, key: Key) -> bool {
     ui.input_mut(|input| {
         let mut tapped = false;
         input.events.retain(|event| match event {
@@ -285,16 +405,22 @@ fn draw_stillness_with_info(
     let mut actions = Vec::new();
     let rect = ui.max_rect();
     let dt = ui.input(|i| i.stable_dt).min(0.1);
-    state.feed(scene.peak, scene.rms, dt);
+    if state.last_time != Some(ui.input(|i| i.time)) {
+        state.feed_at(ui.input(|i| i.time), scene.peak, scene.rms);
+    }
+    ui.visuals_mut().panel_fill = OBSIDIAN;
     if keyboard && !ui.ctx().text_edit_focused() {
-        for (key, action) in [(Key::D, ToggleGround), (Key::B, ToggleBreath)] {
+        for (key, action) in [
+            (Key::D, ToggleGround),
+            (Key::B, ToggleBreath),
+            (Key::R, CaptureRemainder),
+        ] {
             if plain_key_tap(ui, key) {
                 actions.push(action);
             }
         }
         for (key, action) in [
             (Key::Space, TogglePlay),
-            (Key::R, CaptureRemainder),
             (Key::Tab, Exit),
             (Key::Escape, Exit),
         ] {
@@ -369,7 +495,7 @@ fn draw_stillness_with_info(
         paint_pad(&painter, area, pad, state.at, hand.dragged());
     }
 
-    let stirred = !hand.dragged() && ui.input(|i| i.pointer.is_moving());
+    let stirred = !actions.is_empty() || (!hand.dragged() && ui.input(|i| i.pointer.is_moving()));
     state.awake = if stirred {
         LINGER
     } else {
@@ -386,7 +512,22 @@ fn draw_stillness_with_info(
         state.seen = scene.status.to_owned();
         state.toast = TOAST;
     }
-    if state.toast > 0. {
+    let saved_age = state
+        .coil
+        .as_ref()
+        .and_then(|coil| coil.seed_age(state.clock))
+        .map(|age| age - CLOSE)
+        .filter(|age| (0. ..f64::from(LINGER)).contains(age));
+    if let Some(age) = saved_age {
+        let glow = ((age / 0.12).min((f64::from(LINGER) - age) / 0.35)).clamp(0., 1.) as f32;
+        painter.text(
+            pos2(rect.center().x, rect.bottom() - 66.),
+            Align2::CENTER_CENTER,
+            SAVED,
+            FontId::proportional(14.),
+            GOLD.gamma_multiply(glow),
+        );
+    } else if state.toast > 0. {
         let glow = (state.toast / 0.8).min((TOAST - state.toast) / 0.3).min(1.);
         // A whisper: only the notice itself, not the advice after it.
         let whisper = state.seen.split('·').next().unwrap_or_default();
@@ -437,16 +578,16 @@ fn draw_stillness_with_info(
             .sum::<f32>();
     let middle = rect.bottom() - 32.;
     let mut x = rect.center().x - width / 2.;
-    let write = |x: &mut f32, galley: std::sync::Arc<egui::Galley>, color: Color32| {
+    let write = |x: &mut f32, travel: f32, galley: std::sync::Arc<egui::Galley>, color: Color32| {
         let size = galley.size();
         painter.galley(
-            pos2(*x, middle - size.y / 2.),
+            pos2(*x, middle - size.y / 2. + travel),
             galley,
             color.gamma_multiply(state.hint),
         );
         *x += size.x;
     };
-    write(&mut x, about, IVORY.gamma_multiply(0.7));
+    write(&mut x, 0., about, IVORY.gamma_multiply(0.7));
     for (i, (name, key, action, selected)) in ghosts.into_iter().enumerate() {
         x += gap;
         let size = vec2(
@@ -472,7 +613,7 @@ fn draw_stillness_with_info(
             ),
             CaptureRemainder => (
                 "Bewaar laatste 4 s geluid",
-                "Zet wat je zojuist hoorde als nieuwe klank in je stuk.",
+                "Wat bleef naklinken, rolt zich op. Een gouden zaadje. Daar begint je volgende stuk.",
                 "R",
             ),
             ToggleGround => (
@@ -496,18 +637,19 @@ fn draw_stillness_with_info(
             actions.push(action);
         }
         let lit = ghost.hovered() && !ground_blocked;
+        let mut travel = 0.;
         if let Some(selected) = selected {
             ghost.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, !ground_blocked, selected, title)
             });
-            if awake || lit || (action == ToggleGround && selected) {
+            if awake || lit || selected {
                 let pill = ghost.rect.shrink2(vec2(0., 4.));
                 let glow = if selected {
                     crate::theme::GOLD
                 } else {
                     crate::theme::MUTED
                 };
-                let travel = crate::theme::paint_tactile_keycap(
+                travel = crate::theme::paint_tactile_keycap(
                     ui,
                     pill,
                     ghost.id,
@@ -530,9 +672,12 @@ fn draw_stillness_with_info(
         }
         write(
             &mut x,
+            travel,
             name,
             if ground_blocked {
                 IVORY.gamma_multiply(0.39)
+            } else if selected == Some(true) {
+                GOLD
             } else if lit {
                 MOLTEN
             } else {
@@ -542,6 +687,7 @@ fn draw_stillness_with_info(
         x += key_gap;
         write(
             &mut x,
+            travel,
             key,
             MOLTEN.gamma_multiply(if lit { 0.8 } else { 0.4 }),
         );
@@ -593,37 +739,74 @@ fn paint_shesha(painter: &Painter, rect: Rect, state: &StillnessState, breath: O
     // The newest energy lives at the centre and travels outward: left ear left, right ear right.
     // When the 12-neuron Echo-State Attractor wakes chaos, a subtle 3rd harmonic ripple enters.
     let (flow, drift) = (state.turn(9.), state.turn(14.));
+    let coil = state.coil.as_ref();
+    let wound = coil.map_or(0., |c| c.wound(state.clock));
+    let seed_age = coil.and_then(|c| c.seed_age(state.clock));
+    let closing = seed_age.map_or(0., |age| s5(age / CLOSE));
+    let bloom = seed_age.map_or(1., |age| s5((age - CLOSE) / BLOOM));
     let serpent = |lag: f32, scale: f32| -> Vec<Pos2> {
-        const POINTS: usize = 180;
-        (0..=POINTS)
+        // Two ears, with the newest tick in the middle. Bringing the extra two
+        // seconds into view continuously keeps both tips attached as the coil winds.
+        let count = if coil.is_some() { RIBBON } else { VISIBLE };
+        (0..2 * count - 1)
             .map(|i| {
-                let u = i as f32 / POINTS as f32 * 2. - 1.;
+                let u = (i as f32 - (count - 1) as f32) / (count - 1) as f32;
                 let pan = (u / 0.3 + 0.5).clamp(0., 1.);
-                let heard = state.remembered(u.abs() * (RIBBON - 1) as f32, pan);
+                let age = u.abs() * ((VISIBLE - 1) as f32 + wound * (RIBBON - VISIBLE) as f32);
+                let live = state.remembered(u.abs() * (VISIBLE - 1) as f32, pan);
+                let heard = coil.map_or(live, |c| {
+                    let [left, right] = c.history[(age.round() as usize).min(RIBBON - 1)];
+                    live + (left + (right - left) * pan - live) * wound * (1. - bloom * closing)
+                });
                 let swell = (1. - u * u).powf(1.5) * (0.05 + 0.95 * heard);
                 let wave = 0.7 * (TAU * (1.3 * u - flow) + lag).sin()
                     + 0.3 * (TAU * (2.9 * u + drift) - lag).sin()
                     + 0.22 * chaos * (TAU * (5.1 * u - flow * 1.7) + lag * 1.4).sin();
-                center + vec2(u * rect.width() * 0.42, scale * swell * wave * span * 0.11)
+                let open = vec2(u * rect.width() * 0.42, scale * swell * wave * span * 0.11);
+                let radius = (4. + (0.034 + 0.038 * heard) * span * u.abs()) * (1. - closing);
+                let angle = u.abs() * TAU * 1.65 + if u < 0. { PI } else { 0. } + lag * 0.18;
+                let spiral = vec2(angle.cos(), angle.sin() * 0.71) * radius;
+                center + open * (1. - wound + closing * bloom) + spiral * wound
             })
             .collect()
     };
-    let gold = serpent(0., 1.);
+    let strand = serpent(0., 1.);
+    let metal = if coil.is_some() && closing < 1. {
+        Color32::from_rgb(176, 120, 66)
+    } else {
+        MOLTEN
+    };
+    let brightness = (0.16 + 0.74 * energy).max(0.78 * wound * (1. - closing));
     for (points, width, color, glow) in [
-        (gold.clone(), 5., MOLTEN, 0.04 + 0.10 * energy),
+        (strand.clone(), 5., metal, 0.04 + 0.10 * energy),
         (serpent(0.9, 0.6), 1., IVORY, 0.05 + 0.35 * energy),
-        (gold, 1.6, MOLTEN, 0.16 + 0.74 * energy),
+        (strand, 1.6, metal, brightness),
     ] {
         painter.add(Shape::line(
             points,
             Stroke::new(width, color.gamma_multiply(glow)),
         ));
     }
-    painter.circle_filled(
-        center,
-        1.6 + 1.6 * energy,
-        IVORY.gamma_multiply(0.18 + 0.6 * energy),
-    );
+    if let Some(age) = seed_age {
+        let light = closing * (1. - s5((age - CLOSE - 2.) / 0.5));
+        painter.add(halo(
+            center,
+            Vec2::splat(21.),
+            GOLD.gamma_multiply(0.29 * light),
+        ));
+        painter.circle_stroke(
+            center,
+            7. + 2. * closing,
+            Stroke::new(1.1, GOLD.gamma_multiply(0.86 * light)),
+        );
+        painter.circle_filled(center, 3., GOLD.gamma_multiply(light));
+    } else if coil.is_none() {
+        painter.circle_filled(
+            center,
+            1.6 + 1.6 * energy,
+            IVORY.gamma_multiply(0.18 + 0.6 * energy),
+        );
+    }
 }
 
 /// A soft light that is `color` in the middle and nothing at `radius`.
@@ -699,16 +882,102 @@ pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
 }
 
 impl Studio {
+    pub(super) fn capture_remainder(&mut self) {
+        if self.remainder.is_some() || self.doc.is_none() || self.project_replacement.is_some() {
+            return;
+        }
+        let tag = crate::next_barrier_tag();
+        if self.audio.send(AudioCommand::CaptureRemainder(tag)).is_ok() {
+            self.remainder = Some((tag, self.stillness));
+            if self.stillness {
+                self.stillness_state.start_coil();
+            }
+        } else {
+            self.error("De naklank kon niet worden opgehaald.");
+        }
+    }
+
+    pub(super) fn cancel_remainder(&mut self) {
+        self.remainder = None;
+        self.stillness_state.capture_result(false);
+    }
+
+    /// Keep all four seconds, including the music before the listener pressed Tab.
+    pub(super) fn remember_master(&mut self, ctx: &egui::Context) {
+        self.stillness_state.feed_at(
+            ctx.input(|i| i.time),
+            self.position.master,
+            self.position.rms.first().copied().unwrap_or_default(),
+        );
+    }
+
+    fn threshold_duration(ctx: &egui::Context) -> f64 {
+        if ctx.global_style().animation_time <= 0. {
+            0.08
+        } else {
+            0.30
+        }
+    }
+
+    pub(super) fn toggle_threshold(&mut self, ctx: &egui::Context) {
+        self.threshold.reverse(
+            ctx.input(|i| i.time),
+            Self::threshold_duration(ctx),
+            self.stillness,
+        );
+        ctx.request_repaint();
+    }
+
+    pub(super) fn threshold_frame(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some((position, entering)) =
+            self.threshold.position(now, Self::threshold_duration(ctx))
+        else {
+            return;
+        };
+        let inside = position >= 0.5;
+        if inside && !self.stillness {
+            self.enter_stillness();
+        } else if !inside && self.stillness {
+            self.cancel_gestures();
+            self.stillness = false;
+            ctx.set_cursor_icon(CursorIcon::Default);
+        }
+        if (entering && position >= 1.) || (!entering && position <= 0.) || self.doc.is_none() {
+            self.threshold.path = None;
+            return;
+        }
+        let alpha = s5(1. - (2. * position - 1.).abs());
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("temple threshold"),
+        ))
+        .rect_filled(ctx.content_rect(), 0., OBSIDIAN.gamma_multiply(alpha));
+        ctx.request_repaint();
+    }
+
+    pub(super) fn crossing_threshold(&self) -> bool {
+        self.threshold.path.is_some()
+    }
+
+    pub(super) fn escape_stillness(&mut self, ctx: &egui::Context) {
+        self.threshold.path = None;
+        self.stillness = false;
+        self.panic_silence();
+        ctx.set_cursor_icon(CursorIcon::Default);
+        ctx.request_repaint();
+    }
+
     pub(crate) fn enter_stillness(&mut self) {
         if self.doc.is_none() || self.voice_mic.busy() {
             return;
         }
         self.cancel_gestures();
         self.stillness = true;
-        self.stillness_state = StillnessState {
-            seen: self.status.clone(),
-            ..Default::default()
-        };
+        self.stillness_state.awake = LINGER;
+        self.stillness_state.hint = 1.;
+        self.stillness_state.seen.clone_from(&self.status);
+        self.stillness_state.toast = 0.;
     }
 
     /// If Stillness draws the frame, return the top of its bottom bar.
@@ -813,17 +1082,14 @@ impl Studio {
                     self.stillness_state.breath_guide = !self.stillness_state.breath_guide;
                 }
                 (StillnessAction::CaptureRemainder, _) => {
-                    self.audio(AudioCommand::CaptureRemainder(4.0));
+                    self.capture_remainder();
                 }
                 (StillnessAction::Exit, _) => {
                     if escaped {
-                        self.panic_silence();
+                        self.escape_stillness(&ctx);
                     } else {
-                        self.cancel_gestures();
+                        self.toggle_threshold(&ctx);
                     }
-                    self.stillness = false;
-                    ctx.set_cursor_icon(CursorIcon::Default);
-                    ctx.request_repaint();
                 }
                 (StillnessAction::PreviewChimeraXy(x, y), Some(track)) => {
                     self.preview(&doc, || morphed(&doc.project, track, [x, y]));
@@ -954,6 +1220,168 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn stillness_fixed_ticks_capture_and_exit_are_deterministic() {
+        let run = |hz: u32, hitch: bool| {
+            let mut s = StillnessState::default();
+            for second in 0..4 {
+                // All four clocks observe the same envelope with transitions on whole seconds.
+                let input = [0.12 + 0.08 * second as f32, 0.13];
+                if hitch {
+                    for _ in 0..10 {
+                        s.feed(input, input, 0.1);
+                    }
+                } else {
+                    for _ in 0..hz {
+                        s.feed(input, input, 1. / hz as f32);
+                    }
+                }
+            }
+            s
+        };
+        let mut reference = run(60, false);
+        assert_eq!(reference.head, 0);
+        for (rate, hitch) in [(30, false), (144, false), (60, true)] {
+            let other = run(rate, hitch);
+            assert_eq!(other.head, reference.head);
+            assert_eq!(other.ribbon, reference.ribbon);
+        }
+        reference.start_coil();
+        let coil = reference.coil.as_ref().unwrap();
+        assert_eq!(coil.history[RIBBON - 1], reference.ribbon[0]);
+        assert_eq!(coil.wound(coil.started), 0.);
+        assert_eq!(coil.wound(coil.started + 0.42), 1.);
+        assert!(coil.seed_age(coil.started + 4.).is_none());
+        let start = coil.started;
+        reference.clock = start + 0.12;
+        reference.capture_result(true);
+        assert!(
+            reference
+                .coil
+                .as_ref()
+                .unwrap()
+                .seed_age(start + 0.41)
+                .is_none()
+        );
+        assert_eq!(
+            reference.coil.as_ref().unwrap().seed_age(start + 0.42),
+            Some(0.)
+        );
+        reference.clock = start + 1.;
+        reference.capture_result(false);
+        assert!(
+            reference
+                .coil
+                .as_ref()
+                .unwrap()
+                .seed_age(start + 2.)
+                .is_none()
+        );
+        assert_eq!(reference.coil.as_ref().unwrap().wound(start + 2.), 0.);
+
+        let mut ui = crate::test_ui::TestUi::new();
+        ui.open_empty_project();
+        ui.studio.running = true;
+        ui.studio.agent_nada.open = false;
+        let release = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        ui.draw_at(vec![key(Key::Tab)], Some(2.));
+        ui.draw_at(vec![release(Key::Tab)], Some(2.1));
+        assert!(ui.studio.crossing_threshold() && ui.studio.running);
+        let before = ui.studio.threshold.position(2.1, 0.3).unwrap().0;
+        ui.draw_at(vec![key(Key::Tab)], Some(2.1));
+        assert!((ui.studio.threshold.position(2.1, 0.3).unwrap().0 - before).abs() < 1e-8);
+        ui.draw_at(vec![release(Key::Tab)], Some(2.22));
+        assert!(!ui.studio.stillness && !ui.studio.crossing_threshold() && ui.studio.running);
+        ui.draw_at(vec![key(Key::Tab)], Some(3.));
+        ui.draw_at(vec![release(Key::Tab)], Some(3.19));
+        assert!(ui.studio.stillness && ui.studio.crossing_threshold() && ui.studio.running);
+        let escaping = ui.draw_at(vec![key(Key::Escape)], Some(3.2));
+        assert!(!ui.studio.stillness && !ui.studio.running && !ui.studio.crossing_threshold());
+        assert_eq!(escaping.platform_output.cursor_icon, CursorIcon::Default);
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::Panic(_)))
+        );
+
+        ui.ctx.global_style_mut(|s| s.animation_time = 0.);
+        ui.draw_at(vec![release(Key::Escape), key(Key::Tab)], Some(3.4));
+        ui.draw_at(vec![release(Key::Tab)], Some(3.481));
+        assert!(ui.studio.stillness && !ui.studio.crossing_threshold());
+        ui.draw_at(vec![key(Key::R)], Some(4.));
+        let tag = ui
+            .audio
+            .try_iter()
+            .find_map(|c| match c {
+                AudioCommand::CaptureRemainder(tag) => Some(tag),
+                _ => None,
+            })
+            .unwrap();
+        ui.replies
+            .send(crate::Event::Remainder {
+                tag,
+                kept: true,
+                name: "remainder".into(),
+            })
+            .unwrap();
+        for n in 1..=4 {
+            ui.draw_at(
+                vec![Event::Key {
+                    key: Key::R,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: true,
+                    modifiers: Modifiers::NONE,
+                }],
+                Some(4. + f64::from(n) * 0.2),
+            );
+        }
+        assert!(
+            !ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::CaptureRemainder(_)))
+        );
+        assert!(ui.studio.stillness && !ui.studio.sounds_open);
+        assert!(
+            ui.studio
+                .stillness_state
+                .coil
+                .as_ref()
+                .unwrap()
+                .seed_age(4.8)
+                .is_some()
+        );
+        // A new document retires the outstanding receipt and unrolls the captured history.
+        ui.draw_at(vec![release(Key::R)], Some(5.));
+        ui.draw_at(vec![key(Key::R)], Some(5.1));
+        let (stale, _) = ui.studio.remainder.unwrap();
+        ui.studio.replace_document(crate::Command::NewVoid);
+        ui.replies
+            .send(crate::Event::Remainder {
+                tag: stale,
+                kept: true,
+                name: "old".into(),
+            })
+            .unwrap();
+        ui.draw_at(vec![release(Key::R)], Some(5.2));
+        assert!(ui.studio.remainder.is_none());
+        assert!(
+            ui.studio
+                .stillness_state
+                .coil
+                .as_ref()
+                .unwrap()
+                .seed_age(5.2)
+                .is_none()
+        );
     }
 
     #[test]

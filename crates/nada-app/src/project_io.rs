@@ -217,7 +217,96 @@ pub enum LaunchMode {
     Kweek,
 }
 
+pub struct EarPair {
+    pub frames: Arc<nada_core::live::PreparedTake>,
+    pub before_len: usize,
+}
+
+fn render_ear_pair(
+    session: &Session,
+    projects: [&Project; 2],
+    anchors: [nada_core::samaveda::EarAnchor; 2],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<EarPair, String> {
+    let check = || {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            Err("De luisterproef is ingetrokken.".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let mut take = nada_core::live::PreparedTake::default();
+    let mut before_len = 0;
+    let mut power = [0.; 2];
+    let mut gains = [1_f64; 2];
+    for (i, (project, a)) in projects.into_iter().zip(anchors).enumerate() {
+        check()?;
+        if a.approach_end <= a.start || a.end < a.approach_end {
+            return Err("Deze frase heeft geen gedeelde aanloop.".into());
+        }
+        let mut engine = session.preview(project)?;
+        // Offline render compensates master PDC; a real lead-in primes voices, returns and detectors.
+        let lead = (u64::from(nada_core::SAMPLE_RATE) * 2).max(engine.latency_frames() as u64);
+        engine.seek_offline(a.start.saturating_sub(lead));
+        let mut scratch = [[0.; 2]; 1024];
+        while engine.position() < a.start {
+            check()?;
+            let n = (a.start - engine.position()).min(scratch.len() as u64) as usize;
+            engine.render(&mut scratch[..n]);
+        }
+        let mut sounding = Vec::new();
+        let mut peak = nada_core::measure::TruePeakMeter::new();
+        while engine.position() < a.end {
+            check()?;
+            let at = engine.position();
+            let n = (a.end - at).min(scratch.len() as u64) as usize;
+            let block = &mut scratch[..n];
+            engine.render(block);
+            for (k, f) in block.iter_mut().enumerate() {
+                let t = at + k as u64;
+                let edge = ((t - a.start).min(a.end - t - 1) as f32 / 96.).min(1.);
+                *f = f.map(|x| x * (edge * edge * (3. - 2. * edge)));
+                peak.add_frame(f.map(f64::from));
+            }
+            let shared = a.approach_end.saturating_sub(at).min(n as u64) as usize;
+            sounding.try_reserve(shared).map_err(|e| e.to_string())?;
+            sounding.extend_from_slice(&block[..shared]);
+            take.append(block)?;
+        }
+        power[i] = nada_core::measure::approach_power(&sounding);
+        let true_peak = peak.finish();
+        if true_peak > 0.95 {
+            gains[i] = 0.95 / true_peak;
+        }
+        if i == 0 {
+            before_len = take.len();
+        }
+    }
+    if !power.iter().all(|v| v.is_finite() && *v > 0.) {
+        return Err(
+            "De gedeelde aanloop is stil. Er klinkt nog geen lettergreep om te vergelijken.".into(),
+        );
+    }
+    let target = (power[0] * gains[0].powi(2)).min(power[1] * gains[1].powi(2));
+    for (i, range) in [0..before_len, before_len..take.len()]
+        .into_iter()
+        .enumerate()
+    {
+        check()?;
+        take.apply_gain(range, (target / power[i]).sqrt().min(1.) as f32);
+    }
+    Ok(EarPair {
+        frames: Arc::new(take),
+        before_len,
+    })
+}
+
 pub enum EarCandidate {
+    Anchored(
+        Box<Project>,
+        [nada_core::samaveda::EarAnchor; 2],
+        Arc<std::sync::atomic::AtomicBool>,
+    ),
     Project(Box<Project>),
     Balance,
 }
@@ -235,6 +324,7 @@ pub enum Command {
     NewVoid,
     SaveAs(PathBuf),
     Edit(Arc<Document>, Box<Project>),
+    SaveRemainder(u64, Arc<Document>, Vec<Frame>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
     ListenChange(Option<String>, f64, u64, Option<u64>),
@@ -279,6 +369,8 @@ pub struct Capture {
 }
 
 pub enum Event {
+    EarPair(u64, Result<EarPair, String>),
+    EarBands(u64, [f64; 4]),
     EarPrepared(u64, Result<Box<Project>, String>),
     EarInstalled(u64, Result<(), String>),
     Loaded(Arc<Document>, bool, LaunchMode),
@@ -292,6 +384,12 @@ pub enum Event {
     Preferences(crate::preferences::Preferences),
     /// A staged take is now this project sound.
     Kept(PathBuf, String),
+    RemainderFailed(u64, String),
+    Remainder {
+        tag: u64,
+        kept: bool,
+        name: String,
+    },
 }
 
 /// A generated take waiting in `.nada/staging`, with what the project should remember of it.
@@ -622,6 +720,42 @@ impl Worker {
                 self.open(path, LaunchMode::New, emit)
             }
             Command::Edit(base, project) => self.edit(&base, &project, emit),
+            Command::SaveRemainder(tag, base, frames) => {
+                let save = (|| {
+                    if frames.is_empty() {
+                        return Ok(None);
+                    }
+                    self.active(&base)?;
+                    let saved = crate::dialogs::save_painted_wav_into_project(
+                        &base.dir,
+                        &base.project,
+                        "remainder",
+                        &frames,
+                        Some("Opgevangen tijdens het spelen"),
+                    )?;
+                    let path = base.dir.join(&saved.sound.file);
+                    let mut project = base.project.clone();
+                    project.sounds.insert(saved.name.clone(), saved.sound);
+                    let commit = edited_text(&base, &project).and_then(|text| {
+                        nada_core::commit_if_current(&base.dir, &base.text, &text)
+                    });
+                    if let Err(error) = commit {
+                        let _ = fs::remove_file(path);
+                        return Err(error);
+                    }
+                    self.reload(emit)?;
+                    Ok(Some(saved.name))
+                })();
+                match save {
+                    Ok(name) => emit(Event::Remainder {
+                        tag,
+                        kept: name.is_some(),
+                        name: name.unwrap_or_default(),
+                    }),
+                    Err(error) => emit(Event::RemainderFailed(tag, error)),
+                }
+                Ok(())
+            }
             Command::PreviewText(text) => {
                 if let Some((doc, _)) = &self.current {
                     let session = Session::for_studio(&doc.dir, &text)?;
@@ -664,14 +798,33 @@ impl Worker {
                 beat,
                 tag,
             } => {
+                if let EarCandidate::Anchored(project, anchors, cancelled) = &candidate {
+                    let result = self.active(&base).and_then(|session| {
+                        render_ear_pair(
+                            session,
+                            [reference.as_deref().unwrap_or(&base.project), project],
+                            *anchors,
+                            cancelled,
+                        )
+                    });
+                    if !cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                        emit(Event::EarPair(tag, result));
+                    }
+                    return Ok(());
+                }
                 let result = (|| {
                     let session = self.active(&base)?;
                     let reference = reference.as_deref().unwrap_or(&base.project);
                     let mut candidate = match candidate {
+                        EarCandidate::Anchored(..) => unreachable!(),
                         EarCandidate::Project(candidate) => candidate,
                         EarCandidate::Balance => {
                             let mut candidate = Box::new(reference.clone());
-                            nada_core::mix_breath::apply_mix_breath(&mut candidate, &base.dir)?;
+                            let report =
+                                nada_core::mix_breath::apply_mix_breath(&mut candidate, &base.dir)?;
+                            if let Some(bands) = report.band_deltas_db() {
+                                emit(Event::EarBands(tag, bands));
+                            }
                             candidate
                         }
                     };
@@ -1266,6 +1419,104 @@ fn write_wave(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_and_anchored_ear_match_source_dsp() {
+        use nada_core::{
+            SAMPLE_RATE,
+            live::Live,
+            measure::{approach_power, true_peak},
+            samaveda::{SamavikaraOp, apply_samavikara_anchored},
+        };
+        let text = r#"tempo_bpm=120
+order=['stem']
+[tracks.stem.instrument]
+kind='synth'
+[[tracks.stem.clips]]
+kind='notes'
+start_beats=0
+length_beats=12
+notes='''0 D4 1 0.8
+2 F4 2 0.8
+4 G4 2 0.8
+6 D4 2 0.8'''"#;
+        let session = Session::for_studio(Path::new("."), text).unwrap();
+        let base = &session.project;
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let huge = nada_core::samaveda::EarAnchor {
+            start: 0,
+            approach_end: 24000,
+            end: 1 << 50,
+        };
+        assert!(render_ear_pair(&session, [base, base], [huge; 2], &cancelled).is_err());
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let long = nada_core::samaveda::EarAnchor {
+            start: 0,
+            approach_end: 24000,
+            end: 10 * u64::from(SAMPLE_RATE),
+        };
+        assert_eq!(
+            render_ear_pair(&session, [base, base], [long; 2], &active)
+                .unwrap()
+                .frames
+                .len(),
+            20 * SAMPLE_RATE as usize
+        );
+        for op in [Some(SamavikaraOp::Virama), Some(SamavikaraOp::Stobha), None] {
+            let mut candidate = base.clone();
+            let pair = if let Some(op) = op {
+                apply_samavikara_anchored(&mut candidate, "stem", Some(0), op)
+                    .unwrap()
+                    .1
+                    .unwrap()
+            } else {
+                nada_core::arranger::arrange_project(
+                    &mut candidate,
+                    nada_core::arranger::VormBoog::SamavedaKoor,
+                )
+                .unwrap()
+                .ear_anchors
+                .unwrap()
+            };
+            candidate.master.gain_db -= 8.;
+            let heard = render_ear_pair(&session, [base, &candidate], pair, &active).unwrap();
+            let pcm: Vec<_> = heard.frames.samples().collect();
+            let (before, after) = pcm.split_at(heard.before_len);
+            let approach = |s: &[Frame], a: nada_core::samaveda::EarAnchor| {
+                approach_power(&s[..(a.approach_end - a.start) as usize])
+            };
+            let delta = 10. * (approach(before, pair[0]) / approach(after, pair[1])).log10();
+            assert!(delta.abs() <= 0.2, "{op:?}: {delta} dB");
+            assert!(true_peak(&pcm) <= 0.951);
+            assert_eq!(before.len(), (pair[0].end - pair[0].start) as usize);
+            assert_eq!(after.len(), (pair[1].end - pair[1].start) as usize);
+            if op == Some(SamavikaraOp::Virama) {
+                let gap = (after.len() - before.len()) as f64 / f64::from(SAMPLE_RATE);
+                assert!((gap - 0.72).abs() < 0.001);
+                let from =
+                    (pair[1].approach_end - pair[1].start) as usize + SAMPLE_RATE as usize / 2;
+                assert!(
+                    approach_power(&after[from..from + 240]) < 1e-5,
+                    "pause was boosted"
+                );
+            }
+            if op == Some(SamavikaraOp::Stobha) {
+                assert_eq!(pair[0], pair[1]);
+            }
+            if op.is_none() {
+                assert!(pair[1].start > pair[0].start);
+            }
+            let (mut live, mut output) = Live::null(session.preview(base).unwrap());
+            live.play().unwrap();
+            live.audition_pair(71, heard.frames.clone()).unwrap();
+            let mut block = vec![[0.; 2]; heard.frames.len() - 1];
+            output.render(&mut block);
+            assert_eq!(live.take_finished_pair(), None);
+            assert_eq!(block[4096], pcm[4096]);
+            output.render(&mut [[0.; 2]; 1]);
+            assert_eq!(live.take_finished_pair(), Some(71));
+        }
+    }
 
     #[test]
     fn ear_worker_matches_the_two_heard_phrases_without_saving_or_installing() {

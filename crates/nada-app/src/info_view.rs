@@ -145,7 +145,7 @@ impl Studio {
         help: &str,
         kind: &str,
     ) {
-        self.note_hover(response, title, help, None);
+        HoverInfo::record(&mut self.hover_info, response, title, help, None);
         self.tag_composition(response, title, kind);
     }
 
@@ -293,8 +293,10 @@ impl Studio {
             self.cue
         };
         let mut project = doc.project.clone();
+        let mut anchors = None;
         if matches!(t.kind.as_str(), "samaveda" | "motif") {
-            let Some(candidate) = self.lens_line_project(&info.title) else {
+            let Some((candidate, paired)) = self.lens_line_project(&info.title) else {
+                self.notice("Kies een notenclip met een frase voor deze vergelijking.");
                 return;
             };
             if let Some(Clip::Notes(c)) = self
@@ -310,6 +312,7 @@ impl Studio {
                         .unwrap_or(0.);
             }
             project = candidate;
+            anchors = paired;
         } else if t.kind == "balance" {
             self.start_ear_candidate(&info.title, crate::project_io::EarCandidate::Balance, beat);
             return;
@@ -319,9 +322,12 @@ impl Studio {
                 .into_iter()
                 .find(|f| f.label_nl() == info.title)
                 .unwrap_or_default();
-            if let Err(e) = arrange_project(&mut project, shape) {
-                self.notice(e);
-                return;
+            match arrange_project(&mut project, shape) {
+                Ok(report) => anchors = report.ear_anchors,
+                Err(e) => {
+                    self.notice(e);
+                    return;
+                }
             }
         } else if t.kind == "room" {
             let feel = RoomFeel::ALL
@@ -333,7 +339,21 @@ impl Studio {
                 return;
             }
         } else if t.kind == "field" {
-            if !apply_weave(&mut project) {
+            if matches!(info.title.as_str(), "Deel klankkleur" | "Deel ritme") {
+                let Some(link) = self
+                    .field
+                    .selected_link
+                    .and_then(|i| project.links.get_mut(i))
+                else {
+                    return;
+                };
+                let (amount, contrast) = if info.title == "Deel ritme" {
+                    (&mut link.cadence_warp, 0.45)
+                } else {
+                    (&mut link.sound_warp, 0.62)
+                };
+                *amount = if *amount > 0. { 0. } else { contrast };
+            } else if !apply_weave(&mut project) {
                 self.notice("Kies twee sporen om hun wisselwerking te horen.");
                 return;
             }
@@ -407,7 +427,29 @@ impl Studio {
         } else {
             return;
         }
-        self.start_ear_preview(&info.title, project, beat);
+        let structural = [
+            nada_core::samaveda::SamavikaraOp::Virama.label_nl(),
+            nada_core::samaveda::SamavikaraOp::Stobha.label_nl(),
+            nada_core::arranger::VormBoog::SamavedaKoor.label_nl(),
+        ]
+        .contains(&info.title.as_str());
+        if structural && anchors.is_none() {
+            self.notice("Deze beweging heeft nog geen gedeelde aanloop om te vergelijken.");
+            return;
+        }
+        if let Some(pair) = anchors {
+            self.start_ear_candidate(
+                &info.title,
+                crate::project_io::EarCandidate::Anchored(
+                    Box::new(project),
+                    pair,
+                    Default::default(),
+                ),
+                beat,
+            );
+        } else {
+            self.start_ear_preview(&info.title, project, beat);
+        }
     }
 
     pub(crate) fn rack_lens_hover(
@@ -623,7 +665,15 @@ impl Studio {
             return;
         }
         if let Some(t) = &info.target
-            && let Some(reading) = glass::for_control(&t.kind, &info.title)
+            && let Some(reading) = glass::for_control(
+                &t.kind,
+                &info.title,
+                self.doc
+                    .as_ref()
+                    .and_then(|d| d.project.tuning.as_deref())
+                    .and_then(TuningSystem::from_slug)
+                    == Some(TuningSystem::Shruti22),
+            )
         {
             self.show_family_lens(ctx, workspace, &info, t, reading);
             return;
@@ -729,6 +779,25 @@ impl Studio {
             })
             .copied()
             .filter(|_| target.installed);
+        let mut plot = glass::Plot::default();
+        if target.kind == "eq"
+            && let Some(ch) = &target.channel
+            && let Some(slot) = self.doc.as_ref().and_then(|d| target.slot(&d.project))
+            && let Some(device) = self.displayed_device(ch, slot).filter(|d| d.kind == "eq")
+        {
+            plot = self.eq_lens_plot(ch, slot, device);
+        } else if target.kind == "balance" {
+            plot.bands = self
+                .guide
+                .proef
+                .as_ref()
+                .zip(self.pending_change.as_ref())
+                .filter(|(p, c)| p.text == c.proposed_text)
+                .and_then(|(p, _)| p.summary.as_ref()?.band_deltas);
+            plot.bands = self.ear_bands(&info.title).or(plot.bands);
+        } else if target.kind == "samaveda" {
+            plot.ladder = self.lens_ladder(&info.title, ctx.global_style().animation_time > 0.);
+        }
         let preview_phase = self.ear_preview_phase(&info.title);
         let phase = probe.map_or(0., |p| p.ear_phase).max(preview_phase);
         let (press, held, released, ask) = Area::new(id)
@@ -778,7 +847,7 @@ impl Studio {
                 let width = (f.width() * 0.3925).min(146.);
                 let glass_rect =
                     Rect::from_min_size(pos2(f.left(), f.top() + 26.), vec2(width, 60.));
-                glass::paint(&p, glass_rect, &target.kind, probe.as_ref(), true);
+                glass::paint_plot(&p, glass_rect, &target.kind, probe.as_ref(), true, &plot);
                 if preview_phase > 0. {
                     let pane = glass_rect.shrink(6.);
                     p.vline(
@@ -793,13 +862,34 @@ impl Studio {
                 );
                 if pro {
                     let galley = p.layout(
-                        info.tip.as_deref().unwrap_or(reading.detail).to_string(),
+                        if target.kind == "samaveda" {
+                            let school = plot.ladder.school;
+                            let (_, hz, depth) = school.profile();
+                            let rungs = school
+                                .yamas()
+                                .iter()
+                                .map(|c| format!("{c:.2}"))
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            format!("{rungs} cent. Trilling {depth:.0} cent op {hz:.1} Hz.")
+                        } else {
+                            info.tip.as_deref().unwrap_or(reading.detail).to_string()
+                        },
                         FontId::proportional(11.),
                         BONE,
                         seal.width() - 4.,
                     );
                     p.with_clip_rect(seal)
                         .galley(seal.left_top() + vec2(2., 2.), galley, BONE);
+                } else if let Some(text) = reading.significance {
+                    let inset = seal.shrink2(vec2(2., 1.));
+                    let galley =
+                        p.layout(text.into(), FontId::proportional(12.), BONE, inset.width());
+                    p.with_clip_rect(inset).galley(
+                        inset.left_center() - vec2(0., galley.size().y * 0.5),
+                        galley,
+                        BONE,
+                    );
                 } else {
                     for (i, text) in reading.beats.into_iter().enumerate() {
                         let y = seal.top() + 9. + 20. * i as f32;

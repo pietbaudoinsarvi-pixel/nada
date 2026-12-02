@@ -81,6 +81,7 @@ pub(super) struct SoundLab {
     pending: Option<(Preview, Instant)>,
     obsolete: bool,
     playing: Option<Preview>,
+    against_ground: bool,
     waveform: Vec<f32>,
     seconds: f32,
     spectrum: Vec<f32>,
@@ -555,6 +556,7 @@ impl Studio {
                 match result {
                     Ok(Ok(frames)) => {
                         lab.scope(&frames);
+                        lab.against_ground = against_ground;
                         lab.playing = (!against_ground).then_some(preview);
                         match preview {
                             Preview::Phrase => self.audition_loop(AuditionOwner::SoundLab, frames),
@@ -1365,6 +1367,7 @@ fn graph(ui: &mut Ui, title: &str, interactive: bool) -> (Response, Rect, egui::
     let glass = plate.shrink2(vec2(4., 4.));
     p.rect_filled(glass, 4., OBSIDIAN);
     p.rect_stroke(glass, 4., Stroke::new(1., SOFT_LINE), StrokeKind::Inside);
+    crate::theme::recessed_bevel(&p, glass, 4.);
     p.rect_stroke(plate, 6., Stroke::new(1., LINE), StrokeKind::Inside);
     let plot = Rect::from_min_max(glass.min + vec2(7., 22.), glass.max - vec2(7., 7.));
     p.text(
@@ -1492,7 +1495,7 @@ fn body_trim(spec: &SoundCraftSpec) -> f64 {
     trim * (1. - distance / 0.15).clamp(0., 1.)
 }
 
-fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec) {
+fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec, energy: f32) {
     let (plate, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), GRAPH_HEIGHT),
         Sense::click_and_drag(),
@@ -1562,16 +1565,22 @@ fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec) {
     p.hline(
         cursor.x - 12. ..=cursor.x + 12.,
         cursor.y,
-        Stroke::new(1., NEON),
+        Stroke::new(1., NEON_SOFT),
     );
     p.vline(
         cursor.x,
         cursor.y - 12. ..=cursor.y + 12.,
-        Stroke::new(1., NEON),
+        Stroke::new(1., NEON_SOFT),
     );
-    p.circle_filled(cursor, 9.5, NEON_GLOW);
-    p.circle_stroke(cursor, 5.3, Stroke::new(1.1, NEON_BRIGHT));
-    p.circle_filled(cursor, 2.8, GOLD);
+    p.circle_stroke(cursor, 4.8, Stroke::new(1., NEON_SOFT));
+    p.circle_filled(cursor, 1.8, NEON);
+    // Audition lanes run at safe monitor level. A quiet note still lights the
+    // contact, while its measured release brings the gold all the way to zero.
+    let bloom = (energy * 48.).clamp(0., 1.).sqrt();
+    if bloom > 0.01 {
+        p.circle_filled(cursor, 4. + 6. * bloom, GOLD.gamma_multiply(0.18 * bloom));
+        p.circle_filled(cursor, 1.8 + 3. * bloom, GOLD.gamma_multiply(bloom));
+    }
     for (at, align, title, size, tint) in [
         (
             plate.min + vec2(8., 4.),
@@ -1612,13 +1621,13 @@ fn klanklichaam(ui: &mut Ui, spec: &mut SoundCraftSpec) {
         .on_hover_text("Sleep tussen donker en dichtbij, helder en snel, of zacht en ruim.");
 }
 
-fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>) {
+fn displays(ui: &mut Ui, lab: &mut SoundLab, elapsed: Option<f32>, energy: f32) {
     let detail = ui.input(|input| input.modifiers.shift);
     ui.columns(5, |columns| {
         let [scope, field, filter, envelope, morph] = columns else {
             unreachable!()
         };
-        klanklichaam(field, &mut lab.spec);
+        klanklichaam(field, &mut lab.spec, energy);
         let (_, plot, painter) = graph(
             scope,
             if detail {
@@ -2332,7 +2341,21 @@ impl Studio {
             ui.spacing_mut().item_spacing.y = 2.;
             machine_controls(self, ui, &mut state.spec, &mut state.key, &mut state.tempo);
         });
-        displays(ui, &mut state, elapsed);
+        let [preview, contact] = self.visuals.latest.audition_energy;
+        let energy = if elapsed.is_some() && state.playing.is_some() {
+            preview
+        } else if state.against_ground && self.grondtoon_active() {
+            contact
+        } else if self.running && self.position.master_audible(&doc.project) {
+            state
+                .target
+                .as_ref()
+                .and_then(|target| target.resolve(&doc.project).1)
+                .map_or(0., |name| self.position.track_rms(name))
+        } else {
+            0.
+        };
+        displays(ui, &mut state, elapsed, energy);
         knobs(ui, &mut state.spec, &state.initial);
         let pad = self.sound_lab_pads(ui, &state, &doc.project);
         let previous_tab = state.tab;
@@ -2515,6 +2538,31 @@ mod tests {
         ui.studio.studio_sound_lab = true;
         ui.draw(vec![]);
         ui
+    }
+
+    #[test]
+    fn body_blooms_on_the_setting_mark_only_with_energy() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let mut settings = SoundCraftSpec::default();
+        let mut read_points = |energy| {
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                klanklichaam(ui, &mut settings, energy);
+            });
+            frame.textures_delta.clear();
+            let center = |ink| {
+                frame.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) if c.fill == ink => Some(c.center),
+                    _ => None,
+                })
+            };
+            (center(NEON).unwrap(), center(GOLD))
+        };
+        let (mark, idle) = read_points(0.);
+        assert_eq!(idle, None);
+        let (lit_mark, bloom) = read_points(0.25);
+        assert_eq!(lit_mark, mark);
+        assert_eq!(bloom, Some(mark));
     }
 
     #[test]

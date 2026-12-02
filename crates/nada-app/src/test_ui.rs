@@ -78,7 +78,7 @@ impl TestUi {
         assert!(self.studio.can_keep_proef());
     }
 
-    fn draw_at(&mut self, events: Vec<UiEvent>, time: Option<f64>) -> FullOutput {
+    pub(crate) fn draw_at(&mut self, events: Vec<UiEvent>, time: Option<f64>) -> FullOutput {
         let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -289,6 +289,61 @@ fn run_worker_command(
         .run(command, &|event| ui.replies.send(event).unwrap())
         .unwrap();
     ui.draw(vec![]);
+}
+
+#[test]
+fn shesha_seals_only_the_remainder_the_project_worker_kept() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.studio.enter_stillness();
+    ui.studio.agent_nada.open = false;
+    let capture =
+        |ui: &mut TestUi, worker: &mut project_io::Worker, samples: Vec<nada_core::Frame>, now| {
+            ui.draw_at(vec![key_event(Key::R, true)], Some(now));
+            let id = ui
+                .audio
+                .try_iter()
+                .find_map(|cmd| match cmd {
+                    AudioCommand::CaptureRemainder(id) => Some(id),
+                    _ => None,
+                })
+                .expect("R takes one copy of the master tail");
+            ui.audio_events
+                .send(AudioEvent::Remainder(id, samples))
+                .unwrap();
+            ui.draw_at(vec![key_event(Key::R, false)], Some(now + 0.1));
+            let pending = ui.draw_at(vec![], Some(now + 0.8));
+            assert!(text_rects(&pending, "Bewaard. Een zaadje voor later.").is_empty());
+            let command = ui
+                .commands
+                .try_iter()
+                .find(|c| matches!(c, Command::SaveRemainder(..)))
+                .unwrap();
+            worker
+                .run(command, &|e| ui.replies.send(e).unwrap())
+                .unwrap();
+            ui.draw_at(vec![], Some(now + 1.));
+            ui.draw_at(vec![], Some(now + 1.4))
+        };
+    let silent = capture(&mut ui, &mut worker, vec![], 10.);
+    assert_eq!(ui.studio.status, "De laatste 4 seconden waren stil.");
+    assert!(text_rects(&silent, "Bewaard. Een zaadje voor later.").is_empty());
+    assert!(ui.studio.doc.as_ref().unwrap().project.sounds.is_empty());
+
+    let saved = capture(&mut ui, &mut worker, vec![[0.12, -0.07]; 4_800], 14.);
+    text_rect(&saved, "Bewaard. Een zaadje voor later.");
+    let doc = ui.studio.doc.as_ref().unwrap();
+    let sound = &doc.project.sounds["remainder"];
+    assert!(dir.join(&sound.file).is_file());
+    assert_eq!(
+        Project::parse(&std::fs::read_to_string(dir.join(nada_core::PROJECT_FILE)).unwrap())
+            .unwrap()
+            .sounds["remainder"],
+        *sound
+    );
+    assert!(ui.studio.stillness && !ui.studio.sounds_open);
+    let elapsed = ui.draw_at(vec![], Some(18.));
+    assert!(text_rects(&elapsed, "Bewaard. Een zaadje voor later.").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn moment_key(frame: &FullOutput, label: &str) -> Rect {
@@ -1119,7 +1174,7 @@ fn studio_voice_keys_keep_one_note_selected_and_undo_restores_the_original() {
     ui.studio.editor = Editor::Notes;
     ui.studio.piano.select_for_test(1);
     let frame = ui.draw(vec![]);
-    ui.click(text_rect(&frame, "Felle trilling").center());
+    ui.click(text_rect(&frame, "Tril en laat los").center());
     run_worker_command(&mut ui, &mut worker, |c| matches!(c, Command::Edit(..)));
     let notes = feel_notes(&ui.studio.doc.as_ref().unwrap().project);
     assert!(matches!(notes[1].ornament, PitchOrnament::Kampa { .. }));
@@ -1662,6 +1717,7 @@ fn a_master_result_after_panic_is_ready_to_compare_without_starting_playback() {
     send.send(Ok((
         Some(mastered.to_text().unwrap()),
         "Je eindmix staat klaar.".into(),
+        None,
     )))
     .unwrap();
     ui.draw(vec![]);

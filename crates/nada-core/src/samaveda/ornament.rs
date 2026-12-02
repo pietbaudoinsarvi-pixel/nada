@@ -36,9 +36,9 @@ impl ChantSchool {
 
     pub const fn label_nl(self) -> &'static str {
         match self {
-            Self::KauthumaNoord => "Stille kern",
-            Self::KauthumaZuid => "Zachte boog",
-            Self::Jaiminiya => "Diepe keeltrilling",
+            Self::KauthumaNoord => "Dicht bij huis",
+            Self::KauthumaZuid => "Brede boog",
+            Self::Jaiminiya => "Donkere keelstem",
         }
     }
 
@@ -73,7 +73,8 @@ impl ChantSchool {
         }
     }
 
-    fn profile(self) -> (f32, f32, f32) {
+    /// Descent hold fraction, tremor frequency in Hz, and habitual tremor depth in cents.
+    pub fn profile(self) -> (f32, f32, f32) {
         match self {
             Self::KauthumaNoord => (0.52, 6.2, 16.),
             Self::KauthumaZuid => (0.46, 6.8, 22.),
@@ -268,6 +269,19 @@ impl PitchOrnament {
             }
         }
     }
+}
+
+/// Sample a sounding syllable against its local tonic. The second component is
+/// the bow softening used by the instrument on exactly this sample.
+pub fn yama_contour(
+    school: ChantSchool,
+    ornament: PitchOrnament,
+    start_cents: f32,
+    age_s: f32,
+    duration_s: f32,
+) -> (f32, f32) {
+    let (bend, _, bow) = ornament.eval_cents(age_s, duration_s, school);
+    (start_cents + bend, bow)
 }
 
 /// A copied gate shared by transport starts, seeks and live edits.

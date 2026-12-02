@@ -22,6 +22,7 @@ pub struct Preferences {
     /// Cumulative Guide actions so mentor depth grows gently over time.
     pub mentor_xp: u32,
     pub info_view: bool,
+    pub reduced_motion: bool,
     pub organism_keys: bool,
 }
 impl Default for Preferences {
@@ -41,6 +42,7 @@ impl Default for Preferences {
             mentor_level: 0,
             mentor_xp: 0,
             info_view: true,
+            reduced_motion: false,
             organism_keys: false,
         }
     }

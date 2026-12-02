@@ -624,6 +624,14 @@ impl Project {
                 &[("gain_db", b.gain_db), ("pan", b.pan)],
                 errors,
             );
+            if let Some(feel) = &b.room_feel
+                && (path != "returns.kamerband"
+                    || crate::room_band::RoomFeel::from_slug(feel).is_none())
+            {
+                errors.push(format!(
+                    "{path}.room_feel: use a known room on returns.kamerband"
+                ));
+            }
             self.check_channel(path, &b.fx, None, &empty, &b.automation, errors);
         };
         for (name, b) in &self.returns {

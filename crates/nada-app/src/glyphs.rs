@@ -34,6 +34,15 @@ pub(crate) enum GlyphState {
     Active,
 }
 
+fn key_accent(glyph: Glyph, active: bool) -> Color32 {
+    match glyph {
+        Glyph::Play | Glyph::Stop => SAFFRON,
+        Glyph::Mic if active => EMBER,
+        Glyph::Stilte => EMBER,
+        _ => NEON_BRIGHT,
+    }
+}
+
 pub(crate) fn paint_glyph(p: &Painter, rect: Rect, glyph: Glyph, state: GlyphState, live: f32) {
     paint_glyph_sized(p, rect, glyph, state, live, 16.);
 }
@@ -46,6 +55,26 @@ pub(crate) fn paint_glyph_sized(
     live: f32,
     size: f32,
 ) {
+    paint_with_accent(
+        p,
+        rect,
+        glyph,
+        state,
+        live,
+        size,
+        key_accent(glyph, matches!(state, GlyphState::Active)),
+    );
+}
+
+fn paint_with_accent(
+    p: &Painter,
+    rect: Rect,
+    glyph: Glyph,
+    state: GlyphState,
+    live: f32,
+    size: f32,
+    chosen: Color32,
+) {
     let dpi = p.pixels_per_point();
     let pixels = dpi.round().max(1.0);
     let bias = if pixels as u32 % 2 == 1 { 0.5 } else { 0.0 };
@@ -56,13 +85,11 @@ pub(crate) fn paint_glyph_sized(
     let raw = |x: f32, y: f32| origin + vec2(x, y) * scale;
     let grid = |x: f32, y: f32| pos2(snap(origin.x + x * scale), snap(origin.y + y * scale));
     let ink = match state {
-        GlyphState::Idle => ASH,
-        GlyphState::Hover | GlyphState::Active => BONE,
+        GlyphState::Idle => ASH.lerp_to_gamma(chosen, 0.18),
+        GlyphState::Hover => BONE.lerp_to_gamma(chosen, 0.45),
+        GlyphState::Active => chosen,
     };
-    let accent = match state {
-        GlyphState::Active => SAFFRON,
-        _ => ink,
-    };
+    let accent = ink;
     let stroke = Stroke::new(pixels / dpi, ink);
     let live = if live.is_finite() {
         live.clamp(0.0, 1.0)
@@ -121,7 +148,7 @@ pub(crate) fn paint_glyph_sized(
             );
             p.line_segment(
                 [grid(12., 3.), grid(12., 13.)],
-                Stroke::new(stroke.width, EMBER),
+                Stroke::new(stroke.width, chosen),
             );
         }
         Glyph::Kweek => {
@@ -231,14 +258,14 @@ pub(crate) fn paint_glyph_sized(
                 p.rect_filled(
                     capsule.expand(1.),
                     3,
-                    EMBER.gamma_multiply(0.14 + 0.18 * live),
+                    chosen.gamma_multiply(0.14 + 0.18 * live),
                 );
             }
             p.rect_filled(
                 capsule,
                 2,
                 if matches!(state, GlyphState::Active) {
-                    EMBER
+                    chosen
                 } else {
                     ink
                 },
@@ -339,11 +366,7 @@ fn widget(
 ) -> egui::Response {
     let id = egui::IdSalt::new("semantic glyph");
     let atoms = egui::Atom::custom(id, vec2(16., 16.));
-    let accent = match glyph {
-        Glyph::Play | Glyph::Stop => SAFFRON,
-        Glyph::Mic if active => EMBER,
-        _ => NEON_BRIGHT,
-    };
+    let accent = key_accent(glyph, active);
     let label = egui::RichText::new(text).color(if active || glyph == Glyph::Play {
         accent
     } else {
@@ -376,7 +399,7 @@ fn widget(
         } else {
             GlyphState::Idle
         };
-        paint_glyph(ui.painter(), rect, glyph, state, live);
+        paint_with_accent(ui.painter(), rect, glyph, state, live, 16., accent);
     }
     response
 }
@@ -406,7 +429,10 @@ pub(crate) fn library_star(ui: &mut Ui, selected: bool, name: &str) -> egui::Res
     use crate::theme::GOLD;
     let id = egui::IdSalt::new("library star");
     let atom = egui::Atom::custom(id, vec2(12., 12.));
-    let result = Keycap::new(atom).small().atom_ui(ui);
+    let result = Keycap::selectable(selected, atom)
+        .accent(GOLD)
+        .small()
+        .atom_ui(ui);
     if let Some(rect) = result.rect(id) {
         let mut mesh = egui::Mesh::default();
         let gold = if selected { GOLD } else { crate::theme::MUTED };
@@ -473,8 +499,12 @@ mod tests {
     #[test]
     fn mic_capsule_is_pixel_snapped_and_pulses_in_ember() {
         for (dpi, state, ink) in [
-            (1.0, GlyphState::Idle, ASH),
-            (1.5, GlyphState::Hover, BONE),
+            (1.0, GlyphState::Idle, ASH.lerp_to_gamma(NEON_BRIGHT, 0.18)),
+            (
+                1.5,
+                GlyphState::Hover,
+                BONE.lerp_to_gamma(NEON_BRIGHT, 0.45),
+            ),
             (2.0, GlyphState::Active, EMBER),
         ] {
             let ctx = egui::Context::default();

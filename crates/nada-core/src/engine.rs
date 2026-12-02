@@ -381,6 +381,7 @@ impl TrackDepth {
 // One signal path for tracks, returns and the master. A bus simply has no sources.
 struct Strip {
     tap: Option<probe::Tap>,
+    forest: Option<(usize, crate::room_band::ForestResonance)>,
     instrument: Option<Processor<Instrument>>,
     tide_inst: TideInstKind,
     effects: Vec<Processor<Effect>>,
@@ -425,6 +426,9 @@ struct Routing<'a> {
 impl Strip {
     fn clear_audio(&mut self) {
         self.ear = EarGlimpse::default();
+        if let Some((_, mode)) = &mut self.forest {
+            mode.clear();
+        }
         if let Some(inst) = &mut self.instrument {
             inst.dsp.clear();
         }
@@ -703,6 +707,7 @@ impl Strip {
             initialized: false,
             direct: Gate(None),
             tap: None,
+            forest: None,
             solo_gate: Gate(None),
         })
     }
@@ -925,6 +930,11 @@ impl Strip {
             total
         };
         for idx in 0..pre_count {
+            if let Some((at, mode)) = &mut self.forest
+                && *at == idx
+            {
+                frame = mode.process(frame);
+            }
             frame = self.run_effect_at(
                 idx,
                 frame,
@@ -935,6 +945,11 @@ impl Strip {
                 warp,
                 &mut min_gr_db,
             );
+        }
+        if let Some((at, mode)) = &mut self.forest
+            && *at == pre_count
+        {
+            frame = mode.process(frame);
         }
         self.initialized = true;
         if let Some(depth) = &mut self.depth {
@@ -1653,6 +1668,31 @@ pub struct Engine {
     panic_idle: bool,
 }
 
+/// Field donors are sampled ahead of the solo/stem gate. Only a receiver routed to
+/// the master can make its cable light up, including when a return is soloed.
+fn field_routing<'a>(
+    sources: &'a [Source],
+    returns: &'a [Strip],
+    stem: Option<usize>,
+    output_on: bool,
+    track_solo: bool,
+    return_solo: bool,
+) -> impl Fn(usize, usize) -> bool + 'a {
+    move |donor, host| {
+        let receiver = &sources[host].strip;
+        output_on
+            && !sources[donor].strip.mixer.muted()
+            && !receiver.mixer.muted()
+            && stem.is_none_or(|s| s == host)
+            && (!track_solo || receiver.mixer.solo())
+            && (!return_solo
+                || receiver.sends.iter().any(|send| {
+                    let bus = &returns[send.bus].mixer;
+                    bus.solo() && !bus.muted() && send.gain.target() > 0.
+                }))
+    }
+}
+
 impl Engine {
     fn strip_for_owner_mut(&mut self, owner: FxOwner) -> Option<&mut Strip> {
         match owner {
@@ -1741,7 +1781,14 @@ impl Engine {
         let post_track_lat = max_track_lat + field_warp_lat;
         let returns = project
             .ordered_returns()
-            .map(|name| Strip::bus(&project.returns[name], &routing, post_track_lat))
+            .map(|name| -> Result<Strip, String> {
+                let bus = &project.returns[name];
+                let mut strip = Strip::bus(bus, &routing, post_track_lat)?;
+                if name == crate::room_band::KAMERBAND_RETURN {
+                    strip.forest = crate::room_band::ForestResonance::prepare(project, bus);
+                }
+                Ok(strip)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let max_ret_lat = returns.iter().map(|r| r.latency).max().unwrap_or(0);
         let return_pdc: Vec<_> = returns
@@ -2026,6 +2073,27 @@ impl Engine {
     pub fn field_telemetry(&self) -> FieldTelemetry {
         self.attractor.telemetry()
     }
+    pub(crate) fn arm_field_meter(&mut self) {
+        self.field_warp.metering = true;
+    }
+
+    pub(crate) fn collect_field_transfers(
+        &mut self,
+        selected: Option<(u16, u16)>,
+        out: &mut crate::live::VisualTelemetry,
+    ) {
+        let solo = self.stem.is_none() && self.sources.iter().any(|s| s.strip.mixer.solo());
+        let routed = field_routing(
+            &self.sources,
+            &self.returns,
+            self.stem,
+            !self.panic_idle && !self.master.mixer.muted(),
+            solo,
+            self.returns.iter().any(|b| b.mixer.solo()),
+        );
+        self.field_warp.collect(selected, out, routed);
+    }
+
     pub(crate) fn fill_visual_telemetry(
         &self,
         watch: Option<usize>,
@@ -2424,8 +2492,16 @@ impl Engine {
         }
         // Live cross-track STFT Spectral/Cepstral Morph & Cadence/Pause Gravity across Field links & proximity!
         if self.field_warp.is_active() {
+            let routed = field_routing(
+                &self.sources,
+                &self.returns,
+                self.stem,
+                !self.master.mixer.muted(),
+                track_solo,
+                return_solo,
+            );
             self.field_warp
-                .process_tracks(&mut self.post_signals, beat, telemetry);
+                .process_routed(&mut self.post_signals, beat, telemetry, routed);
         }
         for (i, source) in self.sources.iter_mut().enumerate() {
             let audible =

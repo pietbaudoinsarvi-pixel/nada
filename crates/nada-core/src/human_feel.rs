@@ -53,7 +53,7 @@ impl FeelPreset {
             Self::ZachteAdem => "Zachte adem",
             Self::NatuurlijkeHand => "Natuurlijke hand",
             Self::VrijeZang => "Vrije zang",
-            Self::AdemZang => "Vrije adem-maat",
+            Self::AdemZang => "Tijd die ademt",
         }
     }
 

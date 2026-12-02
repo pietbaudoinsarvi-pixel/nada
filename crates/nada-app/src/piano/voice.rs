@@ -3,15 +3,15 @@ use nada_core::samaveda::{ChantSchool, PitchOrnament};
 
 const KEYS: [(&str, &str); 4] = [
     (
-        "Dalende sleep",
+        "Op één adem omlaag",
         "Glijdt op één adem langs twee of drie lagere tonen.",
     ),
     (
-        "Felle trilling",
+        "Tril en laat los",
         "Laat de toon snel trillen en rustig uitklinken.",
     ),
     (
-        "Slinger omhoog",
+        "Wip op en veer terug",
         "Tikt een hogere toon aan en zwaait vloeiend terug.",
     ),
     (
@@ -21,6 +21,34 @@ const KEYS: [(&str, &str); 4] = [
 ];
 
 impl Studio {
+    pub(super) fn lens_voice_project(&self, title: &str) -> Option<Project> {
+        let doc = self.doc.as_ref()?;
+        let (track, index, _, cached) = self.selected_notes(doc)?;
+        let mut next = doc.project.clone();
+        let school = ChantSchool::from_project(&next);
+        if let Some(school) = ChantSchool::ALL.into_iter().find(|s| s.label_nl() == title) {
+            next.chant_school = Some(school.slug().into());
+        } else {
+            let i = KEYS.iter().position(|(label, _)| *label == title)?;
+            let Clip::Notes(clip) = next.tracks.get_mut(track)?.clips.get_mut(index)? else {
+                return None;
+            };
+            clip.notes = self.voiced_notes(cached, school.ornaments()[i]);
+        }
+        Some(next)
+    }
+
+    fn voiced_notes(&self, cached: &project_io::Notes, value: PitchOrnament) -> String {
+        let mut ornaments = cached.ornaments.clone();
+        ornaments.resize(cached.notes.len(), PitchOrnament::None);
+        for (i, ornament) in ornaments.iter_mut().enumerate() {
+            if self.piano.selected.is_empty() || self.piano.selected.contains(&i) {
+                *ornament = value;
+            }
+        }
+        crate::model::ornamented_text(&cached.notes, &cached.cents, &ornaments)
+    }
+
     pub(super) fn voice_strip(
         &mut self,
         ui: &mut Ui,
@@ -59,7 +87,7 @@ impl Studio {
                     ui.horizontal_wrapped(|ui| {
                         for other in ChantSchool::ALL {
                             let key = ui.add(Keycap::selectable(other == school, other.label_nl()).led(GOLD));
-                            self.note_hover(&key, other.label_nl(), other.help_nl(), None);
+                            self.note_lens_family(&key, other.label_nl(), other.help_nl(), "samaveda");
                             if key.clicked() && other != school {
                                 new_school = Some(other);
                             }
@@ -69,7 +97,7 @@ impl Studio {
                     ui.horizontal_wrapped(|ui| {
                         for (((label, help), value), active) in KEYS.into_iter().zip(school.ornaments()).zip(all_of_kind) {
                             let key = ui.add(Keycap::selectable(active, label).led(NEON));
-                            self.note_hover(&key, label, help, Some("Kies eerst losse noten of verander de hele lijn. Klik nog eens om weg te halen."));
+                            self.note_lens_family(&key, label, help, "samaveda");
                             if key.hovered() { preview = value; }
                             if key.clicked() { choice = Some(if active { PitchOrnament::None } else { value }); }
                             if !self.info_view { key.on_hover_text(help); }
@@ -95,18 +123,10 @@ impl Studio {
         if let Some(other) = new_school {
             project.chant_school = Some(other.slug().into());
         }
-        if let Some(value) = choice {
-            let mut ornaments = cached.ornaments.clone();
-            ornaments.resize(cached.notes.len(), PitchOrnament::None);
-            for (i, ornament) in ornaments.iter_mut().enumerate() {
-                if self.piano.selected.is_empty() || self.piano.selected.contains(&i) {
-                    *ornament = value;
-                }
-            }
-            if let Clip::Notes(clip) = &mut project.tracks.get_mut(track).unwrap().clips[index] {
-                clip.notes =
-                    crate::model::ornamented_text(&cached.notes, &cached.cents, &ornaments);
-            }
+        if let Some(value) = choice
+            && let Clip::Notes(clip) = &mut project.tracks.get_mut(track).unwrap().clips[index]
+        {
+            clip.notes = self.voiced_notes(cached, value);
         }
         self.piano_focus = true;
         self.edit(doc, project);

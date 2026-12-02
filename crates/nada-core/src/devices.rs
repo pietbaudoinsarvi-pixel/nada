@@ -15,7 +15,7 @@ mod sinc;
 pub mod tanpura;
 pub(crate) use e8::RAMP_FRAMES as E8_RAMP_FRAMES;
 pub(crate) use effects::Effect;
-pub use effects::neural_amp_params;
+pub use effects::{EqResponse, neural_amp_params};
 pub(crate) use instruments::Instrument;
 pub use instruments::{
     bansuri_params, chimera_params, guitar_params, kala_params, kit_params, tanpura_params,

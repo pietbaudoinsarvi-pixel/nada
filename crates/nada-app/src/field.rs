@@ -9,7 +9,7 @@
 use super::*;
 use eframe::egui::{
     Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, UiBuilder, pos2,
+    UiBuilder, pos2,
 };
 use nada_core::project::WarpLink;
 
@@ -92,16 +92,47 @@ mod tests {
     }
 
     #[test]
-    fn link_pulse_needs_a_sounding_recipient_and_freezes_without_audio() {
+    fn link_pulse_consumes_edges_that_ended_between_ui_frames() {
         let mut pulse = LinkPulse::default();
-        assert_eq!(pulse.sample(0., [0.2, 0.], true, false), None);
-        assert_eq!(pulse.sample(0.1, [0., 0.1], true, false), None);
-        assert_eq!(pulse.sample(0.2, [0.2, 0.1], true, false), Some(0.));
-        let phase = pulse.sample(0.3, [0.15, 0.09], true, false);
-        assert!(phase.is_some_and(|p| p > 0. && p < 1.));
-        assert_eq!(pulse.sample(0.4, [0.; 2], true, false), phase);
-        assert_eq!(pulse.sample(0.5, [0.; 2], false, false), phase);
-        assert_eq!(pulse.sample(0.6, [0.01, 0.2], true, true), Some(1.));
+        let mut record = nada_core::live::LinkTransferRecord {
+            routed: 1,
+            ..Default::default()
+        };
+        assert_eq!(pulse.sample(0., 1, 0, Some(&record), true), None);
+        record.rise_count = 2;
+        assert_eq!(pulse.sample(1., 1, 0, Some(&record), true), Some(0.));
+        assert!(
+            pulse
+                .sample(1.16, 1, 0, Some(&record), true)
+                .is_some_and(|p| p > 0.49 && p < 0.51)
+        );
+        assert_eq!(pulse.sample(1.33, 1, 0, Some(&record), true), Some(0.));
+        record.routed = 0;
+        assert_eq!(pulse.sample(1.38, 1, 0, Some(&record), true), None);
+    }
+
+    #[test]
+    fn wire_sockets_and_arc_length_knots_clear_an_intervening_cup() {
+        let a = pos2(20., 50.);
+        let b = pos2(280., 50.);
+        let obstacles = [pos2(150., 70.), pos2(185., 70.), pos2(126., 28.)];
+        let wire = Wire::route(
+            a,
+            b,
+            &obstacles,
+            Rect::from_min_max(pos2(0., 0.), pos2(300., 105.)),
+        );
+        assert!((wire.at(0.).distance(a) - CUP_RADIUS - 1.).abs() < 0.01);
+        assert!((wire.at(1.).distance(b) - CUP_RADIUS - 1.).abs() < 0.01);
+        for orb in obstacles {
+            assert!(wire.distance(orb) >= CUP_RADIUS + 5.9);
+        }
+        let length: f32 = wire.points.windows(2).map(|p| p[0].distance(p[1])).sum();
+        for t in [0.2, 0.4, 0.6, 0.8] {
+            let i = wire.lengths.partition_point(|&d| d < t) - 1;
+            let travelled = wire.lengths[i] * length + wire.points[i].distance(wire.at(t));
+            assert!((travelled - t * length).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -182,49 +213,64 @@ mod tests {
     }
 }
 
-/// Onsets come from the donor's unsmoothed RMS meter. Travel follows audible
-/// transport beats while the receiving track is sounding, including during loops.
+/// A slow paint loop consumes counted edges even after the underlying hop fell silent.
 #[derive(Default)]
 struct LinkPulse {
-    from: String,
-    to: String,
-    last_beat: Option<f64>,
-    levels: [f32; 2],
-    phase: Option<f32>,
-    reverse: bool,
+    count: Option<u16>,
+    generation: u32,
+    start: Option<f64>,
+    pending: u16,
 }
-
 impl LinkPulse {
-    fn sample(&mut self, beat: f64, levels: [f32; 2], running: bool, both: bool) -> Option<f32> {
-        if !running {
-            self.last_beat = None;
-            self.levels = [0.; 2];
-            return self.phase.map(|p| if self.reverse { 1. - p } else { p });
+    fn sample(
+        &mut self,
+        now: f64,
+        generation: u32,
+        frame: u32,
+        record: Option<&nada_core::live::LinkTransferRecord>,
+        enabled: bool,
+    ) -> Option<f32> {
+        let rec = record?;
+        let previous = self.count.replace(rec.rise_count);
+        let fresh = match previous {
+            Some(p) if self.generation == generation => rec.rise_count.wrapping_sub(p),
+            Some(p) if p <= rec.rise_count => rec.rise_count - p,
+            // On first observation, a pulse may already have crossed the Schmitt threshold
+            // and subsided between repaints. Do not replay old history when opening the field.
+            _ => u16::from(
+                rec.rise_count != 0
+                    && frame.wrapping_sub(rec.last_frame_lo) < nada_core::SAMPLE_RATE,
+            ),
+        };
+        self.generation = generation;
+        if !enabled || rec.routed == 0 {
+            self.pending = 0;
+            self.start = None;
+            return None;
         }
-        let delta = self.last_beat.replace(beat).map_or(0., |prev| beat - prev);
-        if !(0. ..=1.).contains(&delta) {
-            self.phase = None;
-            self.levels = [0.; 2];
+        self.pending = self.pending.saturating_add(fresh);
+        if self.start.is_some_and(|start| now - start >= 0.32) {
+            self.start = None;
         }
-        let rises = [levels[0] - self.levels[0], levels[1] - self.levels[1]];
-        self.levels = levels;
-        let donor = usize::from(both && rises[1] > rises[0]);
-        if levels[1 - donor] > 0.0003 && rises[donor] > 0.0015_f32.max(levels[donor] * 0.28) {
-            self.reverse = donor == 1;
-            self.phase = Some(0.);
-        } else if let Some(phase) = self.phase
-            && levels[usize::from(!self.reverse)] > 0.0003
-        {
-            let next = phase + 2. * delta.clamp(0., 1.) as f32;
-            self.phase = (next <= 1.).then_some(next);
+        if self.start.is_none() && self.pending > 0 {
+            self.pending -= 1;
+            self.start = Some(now);
         }
-        self.phase.map(|p| if self.reverse { 1. - p } else { p })
+        self.start
+            .map(|start| ((now - start) / 0.32).clamp(0., 1.) as f32)
     }
 }
-
+#[derive(Default)]
+struct ThreadPulses {
+    from: String,
+    to: String,
+    directions: [LinkPulse; 2],
+}
 #[derive(Default)]
 pub struct FieldState {
-    pulses: Vec<LinkPulse>,
+    pulses: Vec<ThreadPulses>,
+    watch: Option<(String, String)>,
+    whisper: usize,
     sounding_orbit: Option<(f64, f64, f64)>,
     pub link_mode: bool,
     pub selected_link: Option<usize>,
@@ -250,13 +296,243 @@ fn control_point(a: Pos2, b: Pos2) -> Pos2 {
     pos2(mid.x - dy / len * lift, mid.y + dx / len * lift)
 }
 
-fn dist_to_bezier(pt: Pos2, a: Pos2, c: Pos2, b: Pos2) -> f32 {
-    let mut best = f32::INFINITY;
-    for s in 0..=16 {
-        let q = quad_bezier(a, c, b, s as f32 / 16.0);
-        best = best.min(pt.distance(q));
+const CUP_RADIUS: f32 = 14.;
+
+fn segment_distance(pt: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let v = b - a;
+    let t = ((pt - a).dot(v) / v.length_sq().max(1e-8)).clamp(0., 1.);
+    pt.distance(a + v * t)
+}
+
+struct Wire {
+    points: Vec<Pos2>,
+    lengths: Vec<f32>,
+    bounds: Rect,
+}
+impl Wire {
+    fn route(a: Pos2, b: Pos2, obstacles: &[Pos2], canvas: Rect) -> Self {
+        let chord = b - a;
+        let normal = vec2(-chord.y, chord.x).normalized();
+        let mid = a + chord * 0.5;
+        let safe = |a, b| {
+            obstacles
+                .iter()
+                .all(|&p| segment_distance(p, a, b) >= CUP_RADIUS + 6.)
+        };
+        let mut path = Vec::new();
+        // Prefer a single, shallow drawn curve. Use the other side of a third cup if necessary.
+        for lift in [1., -1., 1.7, -1.7, 2.7, -2.7, 4., -4.] {
+            let ctrl = mid + normal * (chord.length() * 0.16).clamp(12., 64.) * lift;
+            path.clear();
+            path.extend((0..=48).map(|i| quad_bezier(a, ctrl, b, i as f32 / 48.)));
+            if path.iter().all(|&pt| canvas.contains(pt))
+                && path.windows(2).all(|w| safe(w[0], w[1]))
+            {
+                break;
+            }
+        }
+        if !path.windows(2).all(|w| safe(w[0], w[1])) || !path.iter().all(|&pt| canvas.contains(pt))
+        {
+            // Visibility graph around the cups. Circumscribed shoulders leave room for the sheath
+            // and its clearance even where a multi-cup detour changes direction.
+            let mut candidates = vec![a, b];
+            for &orb in obstacles {
+                for k in 0..8 {
+                    let t = k as f32 * std::f32::consts::TAU / 8.;
+                    let pos = orb + vec2(t.cos(), t.sin()) * (CUP_RADIUS + 9.);
+                    if canvas.contains(pos) && safe(pos, pos) {
+                        candidates.push(pos);
+                    }
+                }
+            }
+            let mut cost = vec![f32::INFINITY; candidates.len()];
+            let mut previous = vec![0; candidates.len()];
+            let mut done = vec![false; candidates.len()];
+            cost[0] = 0.;
+            while let Some(i) = (0..cost.len())
+                .filter(|&i| !done[i] && cost[i].is_finite())
+                .min_by(|&i, &j| cost[i].total_cmp(&cost[j]))
+            {
+                if i == 1 {
+                    break;
+                }
+                done[i] = true;
+                for (j, &pt) in candidates.iter().enumerate() {
+                    let next = cost[i] + pt.distance(candidates[i]);
+                    if !done[j] && next < cost[j] && safe(candidates[i], pt) {
+                        cost[j] = next;
+                        previous[j] = i;
+                    }
+                }
+            }
+            if cost[1].is_finite() {
+                path.clear();
+                let mut i = 1;
+                path.push(b);
+                while i != 0 {
+                    i = previous[i];
+                    path.push(candidates[i]);
+                }
+                path.reverse();
+            }
+        }
+        // Terminate on the physical sockets. Distances below refer to the visible cable.
+        let left = path
+            .iter()
+            .position(|&pt| pt.distance(a) > CUP_RADIUS)
+            .unwrap_or(1);
+        let right = path
+            .iter()
+            .rposition(|&pt| pt.distance(b) > CUP_RADIUS)
+            .unwrap_or(0);
+        let mut points = vec![a + (path[left] - a).normalized() * (CUP_RADIUS + 1.)];
+        if left <= right {
+            points.extend_from_slice(&path[left..=right]);
+        }
+        points.push(b + (path[right] - b).normalized() * (CUP_RADIUS + 1.));
+        let mut lengths = vec![0.];
+        let mut total = 0.;
+        for w in points.windows(2) {
+            total += w[0].distance(w[1]);
+            lengths.push(total);
+        }
+        for d in &mut lengths {
+            *d /= total.max(1e-6);
+        }
+        let bounds = Rect::from_points(&points);
+        Self {
+            points,
+            lengths,
+            bounds,
+        }
     }
-    best
+
+    fn at(&self, t: f32) -> Pos2 {
+        let i = self
+            .lengths
+            .partition_point(|&d| d < t)
+            .clamp(1, self.points.len() - 1);
+        let ratio = (t - self.lengths[i - 1]) / (self.lengths[i] - self.lengths[i - 1]).max(1e-8);
+        self.points[i - 1].lerp(self.points[i], ratio.clamp(0., 1.))
+    }
+
+    /// Expose a narrow strip of substrate only where two actual cables cross.
+    /// The lower cable's full selected sheath is included in its outer width.
+    fn cut_crossings(&self, p: &egui::Painter, lower: &Wire, outer_width: f32, clearance: f32) {
+        if !self.bounds.intersects(lower.bounds) {
+            return;
+        }
+        let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+        for lo in lower.points.windows(2) {
+            let lb = Rect::from_two_pos(lo[0], lo[1]);
+            let v = lo[1] - lo[0];
+            for hi in self.points.windows(2) {
+                if !lb.intersects(Rect::from_two_pos(hi[0], hi[1])) {
+                    continue;
+                }
+                let w = hi[1] - hi[0];
+                let denom = cross(v, w);
+                if denom.abs() < 1e-5 {
+                    continue;
+                }
+                let d = hi[0] - lo[0];
+                let t = cross(d, w) / denom;
+                let u = cross(d, v) / denom;
+                if (0. ..=1.).contains(&t) && (0. ..=1.).contains(&u) {
+                    let center = lo[0] + v * t;
+                    // At shallow crossings the required clearance grows along the lower cable.
+                    let sin = denom.abs() / (v.length() * w.length()).max(1e-6);
+                    let cut = v.normalized() * (clearance / sin.max(0.20));
+                    p.line_segment(
+                        [center - cut, center + cut],
+                        Stroke::new(outer_width + 1.5, OBSIDIAN),
+                    );
+                }
+            }
+        }
+    }
+
+    fn distance(&self, pt: Pos2) -> f32 {
+        self.points
+            .windows(2)
+            .map(|w| segment_distance(pt, w[0], w[1]))
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
+fn link_fader(
+    ui: &mut Ui,
+    id: Id,
+    saved: f64,
+    width: f32,
+    title: &str,
+    rhythm: bool,
+) -> (SliderAct, egui::Response) {
+    let held = ui.data(|d| d.get_temp::<f64>(id));
+    let mut value = held.unwrap_or(saved) as f32;
+    let response = theme::titanium_fader(ui, id, &mut value, width, title);
+    let p = ui.painter();
+    let rail = response.rect.shrink2(vec2(9., 9.));
+    let x = egui::lerp(rail.x_range(), value);
+    let stroke = Stroke::new(0.9, BONE.gamma_multiply(0.60));
+    let point = |t: f32| {
+        pos2(
+            egui::lerp(rail.x_range(), t),
+            rail.center().y
+                + if rhythm {
+                    0.
+                } else {
+                    1.6 * (t * std::f32::consts::TAU).sin()
+                },
+        )
+    };
+    for k in 0..24 {
+        let a = point(k as f32 / 24.);
+        let b = point((k + 1) as f32 / 24.);
+        if b.x < x - 7. || a.x > x + 7. {
+            p.line_segment([a, b], stroke);
+        }
+    }
+    if rhythm {
+        for t in [0.2, 0.4, 0.6, 0.8] {
+            let pt = point(t);
+            if (pt.x - x).abs() > 7. {
+                p.circle_filled(pt, 1.35, stroke.color);
+            }
+        }
+    }
+    if response.dragged() || response.has_focus() {
+        p.text(
+            response.rect.center_top() - vec2(0., 1.),
+            Align2::CENTER_BOTTOM,
+            format!("{:.0}%", 100. * value),
+            FontId::proportional(10.),
+            BONE,
+        );
+    }
+    let val = f64::from(value);
+    let act = if response.drag_stopped() {
+        ui.data_mut(|d| d.remove_temp::<f64>(id));
+        let release = response
+            .interact_pointer_pos()
+            .filter(|_| !ui.input(|i| i.modifiers.shift))
+            .map_or(val, |p| {
+                f64::from(((p.x - rail.left()) / rail.width()).clamp(0., 1.))
+            });
+        SliderAct::Commit(release)
+    } else if response.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, val));
+        if response.changed() {
+            SliderAct::Preview(val)
+        } else {
+            SliderAct::None
+        }
+    } else if response.changed() {
+        SliderAct::Commit(val)
+    } else {
+        SliderAct::None
+    };
+    (act, response)
 }
 
 impl Studio {
@@ -434,53 +710,16 @@ impl Studio {
                         self.notice(note);
                     }
 
-                    // Right side: Live 12-neuron Echo-State Attractor telemetry
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ft = self.position.field;
-                        let mini_bar = |ui: &mut Ui, title: &str, val: f32, col: Color32| {
-                            let v = val.clamp(0.0, 1.0);
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(46.0, 10.0), Sense::hover());
-                            let p = ui.painter();
-                            p.rect_filled(rect, 3.0, FIELD);
-                            p.rect_filled(
-                                Rect::from_min_size(rect.min, vec2(rect.width() * v, rect.height())),
-                                3.0,
-                                col,
-                            );
-                            p.rect_stroke(rect, 3.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
-                            ui.label(RichText::new(format!("{title} {:.0}%", 100. * v)).size(10.5).color(MUTED));
-                        };
-                        mini_bar(ui, "Chaos", ft.chaos_pull, NEON_BRIGHT);
-                        mini_bar(ui, "Herhaling", ft.predictability, NEON);
-                        mini_bar(ui, "Beweging", ft.flux, NEON_BRIGHT);
-                        if ft.pause_depth > 0.35 {
-                            ui.label(
-                                RichText::new("STILTE")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(BONE),
-                            );
-                        }
-                        ui.label(
-                            RichText::new("KLANKGEDRAG")
-                                .size(10.0)
-                                .color(FAINT),
-                        )
-                        .on_hover_text(
-                            "Luistert naar veranderingen in de klank, herhaling en diepe stiltes.",
-                        );
-                    });
                 });
             },
         );
 
         // --- Main Obsidian Cosmic Field Canvas ---
+        let bg = ui.interact(canvas, Id::unique("field_bg"), Sense::click());
         let p = ui.painter_at(canvas);
         p.rect_filled(canvas, 0.0, OBSIDIAN);
 
-        let pad = 42.0;
-        let inner = canvas.shrink(pad);
+        let inner = canvas.shrink2(vec2(48., (canvas.height() * 0.20).clamp(20., 46.)));
         let to_screen = |x: f64, y: f64| -> Pos2 {
             pos2(
                 inner.left() + x.clamp(0.0, 1.0) as f32 * inner.width(),
@@ -496,8 +735,124 @@ impl Studio {
 
         // Concentric subtle cosmos rings & crosshairs
         let center = inner.center();
-        let max_r = inner.width().min(inner.height()) * 0.48;
-        for frac in [0.33_f32, 0.66, 1.0] {
+        let max_r = (0.5 * canvas.height() - 19.)
+            .min(inner.width() * 0.48)
+            .max(4.);
+        let ft = self.position.field;
+        let warp = doc.project.warp as f32;
+        let beat = self.position.beat;
+        let buckle = |theta: f32| {
+            ft.chaos_pull
+                * (1. - ft.pause_depth)
+                * (0.045 * (ft.phase_x * (2. * theta).cos() + ft.phase_y * (2. * theta).sin())
+                    + 0.025 * ft.phase_x * ft.phase_y * (3. * theta).cos())
+        };
+        let polar = |angle: f32| vec2(angle.cos(), angle.sin());
+        let hoop = |theta| {
+            center
+                + polar(theta)
+                    * if warp > 0. {
+                        max_r * (1. - 0.10 * ft.pause_depth) * (1. + buckle(theta))
+                    } else {
+                        max_r
+                    }
+        };
+        let bronze = theme::BRONZE;
+        let mut hoop_distance = f32::INFINITY;
+        for i in 0..160 {
+            let at = |i| hoop(std::f32::consts::TAU * i as f32 / 160.);
+            let segment = [at(i), at(i + 1)];
+            if let Some(ptr) = ui.ctx().pointer_hover_pos() {
+                hoop_distance = hoop_distance.min(segment_distance(ptr, segment[0], segment[1]));
+            }
+            if warp > 0. || i % 4 < 2 {
+                let col = if warp > 0. {
+                    theme::polarity(ft.chaos_pull).gamma_multiply(0.76)
+                } else {
+                    Color32::from_rgba_unmultiplied(176, 120, 66, 97)
+                };
+                p.line_segment(
+                    segment,
+                    Stroke::new(if warp > 0. { 1. + 1.4 * ft.flux } else { 1. }, col),
+                );
+            }
+        }
+        if warp > 0. {
+            let bar = doc.project.beats_per_bar();
+            let beats = doc.project.time_signature[0].max(1);
+            let step = beat.rem_euclid(bar);
+            let theta =
+                |s: f64| (std::f64::consts::TAU * s / bar - std::f64::consts::FRAC_PI_2) as f32;
+            for k in 0..beats {
+                let notch_beat = bar * f64::from(k) / f64::from(beats);
+                let a = theta(notch_beat);
+                p.line_segment(
+                    [hoop(a) - polar(a) * 4.5, hoop(a) + polar(a) * 2.],
+                    Stroke::new(1.6, bronze.gamma_multiply(0.15 + 0.75 * ft.predictability)),
+                );
+                if self.running && notch_beat <= step {
+                    p.circle_filled(hoop(a) - polar(a) * 6.5, 1.4, GOLD.gamma_multiply(0.75));
+                }
+            }
+            let a = theta(step);
+            if self.running {
+                p.line_segment(
+                    [hoop(a) - polar(a) * 9., hoop(a) + polar(a) * 2.5],
+                    Stroke::new(1.6, GOLD),
+                );
+            }
+            if ft.pause_depth > 0.005 {
+                p.circle_stroke(
+                    center,
+                    max_r * ft.pause_depth,
+                    Stroke::new(1., GOLD.gamma_multiply(0.58 * ft.pause_depth)),
+                );
+            }
+            if hoop_distance < 8.
+                && let Some(ptr) = ui.ctx().pointer_hover_pos()
+            {
+                let resp = ui.interact(
+                    Rect::from_center_size(ptr, vec2(4., 4.)),
+                    Id::unique("field_hoop_lens"),
+                    Sense::hover(),
+                );
+                self.note_lens_family(
+                    &resp,
+                    "Klankveld",
+                    "De buitenring volgt de maat en buigt mee met de klank.",
+                    "field",
+                );
+                if let Some(info) = self.hover_info.as_mut().filter(|h| h.title == "Klankveld") {
+                    info.tip = Some(format!(
+                        "Herhaling {:.0}% · Chaos {:.0}% · Stilte {:.0}% · Beweging {:.0}%",
+                        100. * ft.predictability,
+                        100. * ft.chaos_pull,
+                        100. * ft.pause_depth,
+                        100. * ft.flux
+                    ));
+                }
+            }
+            let scores = [ft.predictability + 0.22, ft.chaos_pull, ft.pause_depth];
+            let mut voice = self.field.whisper;
+            for (i, &score) in scores.iter().enumerate() {
+                if score > scores[voice] + 0.12 {
+                    voice = i;
+                }
+            }
+            self.field.whisper = voice;
+            p.text(
+                pos2(center.x, canvas.bottom() - 2.),
+                Align2::CENTER_BOTTOM,
+                [
+                    "Het patroon keert terug",
+                    "Het ritme begint te zwerven",
+                    "De kamer ademt mee",
+                ][voice],
+                FontId::proportional(11.),
+                MUTED,
+            );
+        }
+        for frac in [0.33_f32, 0.66] {
             p.circle_stroke(
                 center,
                 max_r * frac,
@@ -531,14 +886,14 @@ impl Studio {
             NEON_BRIGHT,
         );
         p.text(
-            pos2(center.x, canvas.top() + 14.0),
+            pos2(inner.left(), canvas.top() + 9.0),
             Align2::CENTER_TOP,
             "LUCHT · STEM",
             axis_font.clone(),
             MUTED.gamma_multiply(0.72),
         );
         p.text(
-            pos2(center.x, canvas.bottom() - 14.0),
+            pos2(inner.left(), canvas.bottom() - 8.0),
             Align2::CENTER_BOTTOM,
             "BODEM · RITME",
             axis_font,
@@ -546,8 +901,6 @@ impl Studio {
         );
 
         // Compute live node positions for every track
-        let ft = self.position.field;
-        let beat = self.position.beat;
         if self.running
             && self
                 .position
@@ -609,84 +962,177 @@ impl Studio {
             }
         }
 
-        // Draw explicit [[links]] as glowing curved Bezier warp threads with directional flow pulses
+        // A cable's control, selection and hit-test share one arc-length geometry.
+        let visual = &self.visuals.latest;
+        let records = &visual.links[..(visual.link_count as usize).min(visual.links.len())];
+        let now = ui.input(|i| i.time);
+        let mut arrivals = vec![0f32; nodes.len()];
+        let order_matches = self.position.track_names.as_ref() == doc.project.order.as_slice();
         self.field
             .pulses
-            .resize_with(doc.project.links.len(), LinkPulse::default);
-        let master_audible = self.position.master_audible(&doc.project);
-        let mut link_geoms: Vec<(usize, Pos2, Pos2, Pos2)> = Vec::new();
+            .resize_with(doc.project.links.len(), ThreadPulses::default);
+        let mut link_geoms: Vec<(usize, Wire)> = Vec::new();
         for (li, link) in doc.project.links.iter().enumerate() {
-            let Some((_, _, a, _)) = nodes.iter().find(|n| n.0 == link.from) else {
+            let Some(ai) = nodes.iter().position(|n| n.0 == link.from) else {
                 continue;
             };
-            let Some((_, _, b, _)) = nodes.iter().find(|n| n.0 == link.to) else {
+            let Some(bi) = nodes.iter().position(|n| n.0 == link.to) else {
                 continue;
             };
-            let ctrl = control_point(*a, *b);
-            link_geoms.push((li, *a, ctrl, *b));
+            let a = nodes[ai].2;
+            let b = nodes[bi].2;
+            if a.distance(b) < 2. * CUP_RADIUS + 3. {
+                continue;
+            }
+            let obstacles: Vec<_> = nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, n)| {
+                    *i != ai
+                        && *i != bi
+                        && n.2.distance(a) > CUP_RADIUS + 7.
+                        && n.2.distance(b) > CUP_RADIUS + 7.
+                })
+                .map(|(_, n)| n.2)
+                .collect();
+            let wire = Wire::route(a, b, &obstacles, canvas.shrink(5.));
+            let selected = self.field.selected_link == Some(li);
+            let hovered = ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|p| wire.distance(p) < 8.);
             let s = link.sound_warp as f32;
             let c = link.cadence_warp as f32;
-            let total = (s + c).max(0.01);
-            let tint = NEON_BRIGHT.lerp_to_gamma(NEON, c / total);
-            let selected = self.field.selected_link == Some(li);
-            let width = if selected {
-                3.4
-            } else {
-                1.5 + (s.max(c)) * 2.4
+            let width = |t| {
+                if s <= 0. {
+                    1.
+                } else {
+                    (1.2 + 3. * s) * if link.bidirectional { 1. } else { 1. - 0.5 * t }
+                }
             };
-            let stroke_col = if selected {
-                NEON_BRIGHT
-            } else {
-                tint.gamma_multiply(0.84)
+            let from_ink = theme::track_color(&link.from);
+            let to_ink = theme::track_color(&link.to);
+            let ink = |t| {
+                if s <= 0. {
+                    MUTED.gamma_multiply(0.65)
+                } else {
+                    from_ink.lerp_to_gamma(to_ink, t)
+                }
             };
-            let mut prev = *a;
-            for step in 1..=20 {
-                let pt = quad_bezier(*a, ctrl, *b, step as f32 / 20.0);
-                p.line_segment([prev, pt], Stroke::new(width, stroke_col));
-                prev = pt;
+            for (prev, lower) in &link_geoms {
+                let other = &doc.project.links[*prev];
+                let lower_width = if other.sound_warp == 0. {
+                    1.
+                } else {
+                    1.2 + 3. * other.sound_warp as f32
+                };
+                let sheath = if self.field.selected_link == Some(*prev) {
+                    4.
+                } else {
+                    0.
+                };
+                wire.cut_crossings(
+                    &p,
+                    lower,
+                    lower_width + sheath,
+                    0.5 * width(0.) + if selected { 4. } else { 2. },
+                );
             }
-            let pulse = &mut self.field.pulses[li];
-            if pulse.from != link.from || pulse.to != link.to {
-                *pulse = LinkPulse {
+            for layer in 1..4 {
+                if !selected && (1..=2).contains(&layer) {
+                    continue;
+                }
+                for (i, w) in wire.points.windows(2).enumerate() {
+                    let t = 0.5 * (wire.lengths[i] + wire.lengths[i + 1]);
+                    let (extra, col) = match layer {
+                        1 => (4., BONE.gamma_multiply(0.50)),
+                        2 => (2., OBSIDIAN),
+                        _ => (0., ink(t)),
+                    };
+                    p.line_segment([w[0], w[1]], Stroke::new(width(t) + extra, col));
+                }
+            }
+            let pulses = &mut self.field.pulses[li];
+            if pulses.from != link.from || pulses.to != link.to {
+                *pulses = ThreadPulses {
                     from: link.from.clone(),
                     to: link.to.clone(),
                     ..Default::default()
                 };
             }
-            if !master_audible {
-                pulse.sample(beat, [0.; 2], false, link.bidirectional);
-            }
-            if s.max(c) > 0.
-                && master_audible
-                && let Some(phase) = pulse.sample(
-                    beat,
-                    [
-                        self.position.track_rms(&link.from),
-                        self.position.track_rms(&link.to),
-                    ],
-                    self.running,
-                    link.bidirectional,
-                )
-            {
-                let bead = quad_bezier(*a, ctrl, *b, phase);
-                p.circle_filled(bead, 6., GOLD.gamma_multiply(0.19));
-                p.circle_filled(bead, 2.9, GOLD);
-            }
-            // The selected connection already has its two values in the inspector.
-            if !selected {
-                let apex = quad_bezier(*a, ctrl, *b, 0.5);
-                let tag = format!(
-                    "{}Kleur {}% · Ritme {}%",
-                    if link.bidirectional { "↔ " } else { "" },
-                    (s * 100.).round() as u32,
-                    (c * 100.).round() as u32
+            let mut beads = [None; 2];
+            for (dir, (d, h)) in [(ai, bi), (bi, ai)].into_iter().enumerate() {
+                if dir == 1 && !link.bidirectional {
+                    continue;
+                }
+                let record = records.iter().find(|r| {
+                    order_matches && r.donor_slot as usize == d && r.recv_slot as usize == h
+                });
+                if let Some(r) = record {
+                    arrivals[h] = arrivals[h]
+                        .max(f32::from(r.sound_transfer.max(r.cadence_transfer)) / 65535.);
+                }
+                let travel = pulses.directions[dir].sample(
+                    now,
+                    (visual.watch_generation >> 32) as u32,
+                    visual.frame as u32,
+                    record,
+                    c > 0.,
                 );
-                let layout = p.layout_no_wrap(tag, FontId::proportional(10.), MUTED);
-                let label = Align2::CENTER_BOTTOM.anchor_size(apex - vec2(0., 8.), layout.size());
-                if nodes.iter().all(|n| label.distance_to_pos(n.2) > 36.) {
-                    p.galley(label.min, layout, MUTED);
+                if let Some(phase) = travel {
+                    beads[dir] = Some(if dir == 0 { phase } else { 1. - phase });
+                    // A counted cadence hit can have already ended on the audio thread.
+                    // Give its bead a short receiver glint as it reaches the socket.
+                    arrivals[h] = arrivals[h].max(0.06 * ((phase - 0.8) * 5.).clamp(0., 1.));
                 }
             }
+            for t in [0.2, 0.4, 0.6, 0.8] {
+                let knot = wire.at(t);
+                let lit = beads.iter().flatten().any(|&v| (t - v).abs() < 0.055);
+                p.circle_filled(knot, 1.65 + 1.6 * c, OBSIDIAN);
+                p.circle_filled(knot, 1. + 1.6 * c, if lit { GOLD } else { bronze });
+                p.circle_filled(knot - vec2(0.4, 0.6), 0.55, BONE.gamma_multiply(0.7));
+            }
+            for t in beads.into_iter().flatten() {
+                let bead = wire.at(t);
+                p.circle_filled(bead, 5.5, GOLD.gamma_multiply(0.22));
+                p.circle_filled(bead, 2.5, GOLD);
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
+            for t in [0., 1.] {
+                let socket = wire.at(t);
+                p.circle_filled(socket, 3.8, OBSIDIAN);
+                p.circle_stroke(socket, 2.75, Stroke::new(1.3, ink(t)));
+            }
+            if hovered || selected {
+                let tag = format!("Kleur {:.0}% · Ritme {:.0}%", 100. * s, 100. * c);
+                let galley = p.layout_no_wrap(tag, FontId::proportional(10.5), BONE);
+                let at = |t, lift| {
+                    Align2::CENTER_BOTTOM.anchor_size(wire.at(t) - vec2(0., lift), galley.size())
+                };
+                let mut label = at(0.5, 17.);
+                'place: for t in [0.5, 0.34, 0.66, 0.24, 0.76] {
+                    for lift in [8., 14., 20., 28., 36.] {
+                        let candidate = at(t, lift);
+                        let clear = candidate.expand(5.);
+                        if canvas.contains_rect(clear)
+                            && nodes
+                                .iter()
+                                .all(|n| clear.distance_to_pos(n.2) > CUP_RADIUS)
+                            && wire
+                                .points
+                                .windows(2)
+                                .all(|w| !clear.intersects(Rect::from_two_pos(w[0], w[1])))
+                        {
+                            label = candidate;
+                            break 'place;
+                        }
+                    }
+                }
+                p.rect_filled(label.expand2(vec2(4., 1.)), 3., OBSIDIAN);
+                p.galley(label.min, galley, BONE);
+            }
+            link_geoms.push((li, wire));
         }
 
         // Draw active drag-link preview line if drawing a thread
@@ -712,69 +1158,87 @@ impl Studio {
         let mut pending_orbit: Option<(String, f64)> = None;
         let mut pending_reset: Option<String> = None;
 
-        for (name, norm, pos, peak) in &nodes {
+        for (i, (name, _, pos, peak)) in nodes.iter().enumerate() {
             let Some(track) = doc.project.tracks.get(name) else {
                 continue;
             };
-            let selected = self.track.as_ref() == Some(&Channel::Track(name.clone()));
+            let selected = matches!(&self.track,Some(Channel::Track(n)) if n==name);
             let name_label = display_nl::human_label(name);
-            let name_width = p
-                .layout_no_wrap(name_label.clone(), FontId::proportional(9.5), BONE)
-                .size()
-                .x;
-            let radius = (name_width * 0.5 + 7.).clamp(28., 40.) + peak.clamp(0., 1.) * 6.;
-            let base_col = NEON_BRIGHT.lerp_to_gamma(NEON, norm.0 as f32);
-
-            // Orbit halo ring when autonomous orbit is enabled
+            let radius = CUP_RADIUS;
+            let base_col = theme::track_color(name);
             if track.field_orbit > 0.01 {
                 p.circle_stroke(
                     *pos,
-                    radius + 9.0,
-                    Stroke::new(1.2, base_col.gamma_multiply(0.46)),
+                    radius + 5.5,
+                    Stroke::new(0.9, base_col.gamma_multiply(0.42)),
                 );
             }
             let level = peak.clamp(0., 1.);
+            let cup =
+                |angle: f32, r: f32| *pos + polar(angle) * r * (1. + 0.58 * warp * buckle(angle));
+            let arc = |lo: f32, hi: f32, r: f32, stroke: Stroke| {
+                let mut prev = cup(lo, r);
+                for k in 1..=32 {
+                    let next = cup(egui::lerp(lo..=hi, k as f32 / 32.), r);
+                    p.line_segment([prev, next], stroke);
+                    prev = next;
+                }
+            };
             p.circle_filled(
-                *pos,
-                radius + 5. + 14. * level,
-                base_col.gamma_multiply(0.06 + 0.21 * level),
+                *pos + vec2(1., 2.),
+                radius + 1.,
+                Color32::from_black_alpha(90),
             );
-            p.circle_filled(*pos + vec2(0., 3.), radius + 1., OBSIDIAN);
-            p.circle_filled(*pos, radius, LINE);
-            let metal = PANEL.lerp_to_gamma(base_col, 0.17);
-            for layer in 0..10 {
-                let t = layer as f32 / 10.;
-                let offset = vec2(-0.15, -0.3) * radius * t;
-                p.circle_filled(
-                    *pos + offset,
-                    (radius - 2.) * (1. - t * 0.80),
-                    metal.lerp_to_gamma(RAISED.lerp_to_gamma(base_col, 0.36), t),
-                );
-            }
-            p.circle_stroke(
-                *pos,
+            p.circle_filled(*pos, radius, Color32::from_rgb(63, 45, 33));
+            arc(
+                0.,
+                std::f32::consts::TAU,
                 radius,
-                Stroke::new(if selected { 1.8 } else { 1.1 }, base_col),
+                Stroke::new(1.15, bronze.gamma_multiply(0.80)),
             );
-            for (label, y, size, color) in [
-                (name_label.as_str(), -5.0_f32, 9.5, BONE),
-                (display_nl::instrument_badge(track), 8.0, 9.0, MUTED),
-            ] {
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    label.into(),
-                    FontId::proportional(size),
-                    color,
+            p.circle_filled(*pos, radius - 2., OBSIDIAN);
+            for k in 0..8 {
+                let f = k as f32 / 8.;
+                p.circle_filled(
+                    *pos + vec2(-0.30, -0.36) * radius * f,
+                    (radius - 3.) * (1. - 0.80 * f),
+                    OBSIDIAN.lerp_to_gamma(base_col, 0.09 + 0.27 * f),
                 );
-                let inset_radius = radius - 3.5;
-                let edge_y = y.abs() + size * 0.6;
-                job.wrap.max_width = 2.0 * (inset_radius.powi(2) - edge_y.powi(2)).sqrt();
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
-                let galley = p.layout_job(job);
-                let center = pos2(pos.x, pos.y + y);
-                p.galley(center - galley.size() * 0.5, galley, color);
             }
-
+            arc(
+                3.43,
+                4.52,
+                radius - 0.8,
+                Stroke::new(1.5, BONE.gamma_multiply(0.74)),
+            );
+            let arrival = (arrivals[i] * 12.).sqrt().min(1.);
+            if arrival > 0. {
+                arc(
+                    0.,
+                    std::f32::consts::TAU,
+                    radius + 1.3,
+                    Stroke::new(1. + arrival, GOLD.gamma_multiply(arrival)),
+                );
+            }
+            if level > 0. {
+                let span = level.sqrt() * 1.35;
+                arc(
+                    1.57 - span,
+                    1.57 + span,
+                    radius - 2.,
+                    Stroke::new(2., GOLD.gamma_multiply(0.4 + 0.6 * level)),
+                );
+            }
+            if selected {
+                for start in [-0.60, 2.54] {
+                    arc(
+                        start,
+                        start + 0.86,
+                        radius + 2.6,
+                        Stroke::new(2., NEON_BRIGHT),
+                    );
+                }
+            }
             let hit = Rect::from_center_size(*pos, vec2(radius * 2.4, radius * 2.4));
             let r = ui
                 .interact(hit, Id::unique(("field_node", name)), Sense::click_and_drag())
@@ -788,6 +1252,23 @@ impl Studio {
                     display_nl::instrument_badge(track)
                 ));
 
+            let label_pos = *pos + vec2(0., radius + 5.);
+            let highlight = selected || r.has_focus() || r.hovered();
+            let ink = if highlight { BONE } else { MUTED };
+            let galley = p.layout_no_wrap(
+                name_label,
+                FontId::proportional(if highlight { 12. } else { 10.5 }),
+                ink,
+            );
+            let name_rect = Align2::CENTER_TOP.anchor_size(label_pos, galley.size());
+            let left = name_rect.left().clamp(
+                canvas.left() + 2.,
+                (canvas.right() - name_rect.width() - 2.).max(canvas.left() + 2.),
+            );
+            let top = name_rect.top().min(canvas.bottom() - name_rect.height());
+            let name_rect = Rect::from_min_size(pos2(left, top), name_rect.size());
+            p.rect_filled(name_rect.expand2(vec2(3., 1.)), 2., OBSIDIAN);
+            p.galley(name_rect.min, galley, ink);
             if r.clicked() {
                 node_interacted = true;
                 self.field.selected_link = None;
@@ -927,20 +1408,30 @@ impl Studio {
         }
 
         // Click on background to select a warp thread (or clear selection)
-        let bg = ui.interact(canvas, Id::unique("field_bg"), Sense::click());
         if !node_interacted
             && bg.clicked()
             && let Some(ptr) = bg.interact_pointer_pos()
         {
             let hit_link = link_geoms
                 .iter()
-                .filter_map(|&(li, a, c, b)| {
-                    let d = dist_to_bezier(ptr, a, c, b);
-                    (d < 16.0).then_some((li, d))
+                .filter_map(|(li, wire)| {
+                    let d = wire.distance(ptr);
+                    (d < 12.0).then_some((*li, d))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(li, _)| li);
             self.field.selected_link = hit_link;
+        }
+
+        let watch = self
+            .field
+            .selected_link
+            .and_then(|i| doc.project.links.get(i))
+            .map(|l| (&l.from, &l.to));
+        if self.field.watch.as_ref().map(|(a, b)| (a, b)) != watch {
+            let watch = watch.map(|(a, b)| (a.clone(), b.clone()));
+            self.audio(AudioCommand::WatchFieldLink(watch.clone()));
+            self.field.watch = watch;
         }
 
         // --- Bottom Contextual Inspector Strip ---
@@ -970,36 +1461,22 @@ impl Studio {
                             )
                             .color(BONE),
                         );
-                        ui.label(
-                            RichText::new("Deel klankkleur")
-                                .size(11.5)
-                                .color(BONE),
+                        let width = if narrow_bot { 72. } else { 106. };
+                        ui.label(RichText::new("Deel klankkleur").size(11.5).color(BONE));
+                        let (sound_action, sound_response) = link_fader(
+                            ui, Id::unique(("field_link_sw", li)), link.sound_warp,
+                            width, "Deel klankkleur", false,
                         );
-                        ui.spacing_mut().slider_width = if narrow_bot { 72.0 } else { 110.0 };
-                        let sw_act = live_slider(
-                            ui,
-                            Id::unique(("field_link_sw", li)),
-                            link.sound_warp,
-                            |v| {
-                                egui::Slider::new(v, 0.0..=1.0).custom_formatter(|x, _| {
-                                    format!("{}%", (x * 100.0).round() as u32)
-                                })
-                            },
+                        self.note_lens_family(
+                            &sound_response, "Deel klankkleur", "Het ene spoor kleurt het andere.", "field",
                         );
-                        ui.label(
-                            RichText::new("Deel ritme")
-                                .size(11.5)
-                                .color(NEON_BRIGHT),
+                        ui.label(RichText::new("Deel ritme").size(11.5).color(BONE));
+                        let (cadence_action, cadence_response) = link_fader(
+                            ui, Id::unique(("field_link_cw", li)), link.cadence_warp,
+                            width, "Deel ritme", true,
                         );
-                        let cw_act = live_slider(
-                            ui,
-                            Id::unique(("field_link_cw", li)),
-                            link.cadence_warp,
-                            |v| {
-                                egui::Slider::new(v, 0.0..=1.0).custom_formatter(|x, _| {
-                                    format!("{}%", (x * 100.0).round() as u32)
-                                })
-                            },
+                        self.note_lens_family(
+                            &cadence_response, "Deel ritme", "Het ene spoor tikt het andere aan.", "field",
                         );
                         let apply_link = |val: f64, is_sw: bool| {
                             let mut p = doc.project.clone();
@@ -1013,12 +1490,12 @@ impl Studio {
                             }
                             p
                         };
-                        match sw_act {
+                        match sound_action {
                             SliderAct::Preview(v) => self.preview(doc, || apply_link(v, true)),
                             SliderAct::Commit(v) => self.edit(doc, apply_link(v, true)),
                             SliderAct::None => {}
                         }
-                        match cw_act {
+                        match cadence_action {
                             SliderAct::Preview(v) => self.preview(doc, || apply_link(v, false)),
                             SliderAct::Commit(v) => self.edit(doc, apply_link(v, false)),
                             SliderAct::None => {}

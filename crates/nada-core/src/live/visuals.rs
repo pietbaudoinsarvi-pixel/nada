@@ -87,6 +87,22 @@ pub struct CausalProbe {
 }
 const _: () = assert!(size_of::<CausalProbe>() == 344);
 
+/// Directed project-order slots. Magnitudes are stereo RMS scaled to 0..=65535.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub struct LinkTransferRecord {
+    pub donor_slot: u16,
+    pub recv_slot: u16,
+    pub sound_transfer: u16,
+    pub cadence_transfer: u16,
+    pub rise_count: u16,
+    /// True when the receiver is routed to this mix.
+    pub routed: u16,
+    pub last_frame_lo: u32,
+}
+const _: () = assert!(size_of::<LinkTransferRecord>() == 16);
+pub const LINK_CAPACITY: usize = 48;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VisualTelemetry {
@@ -96,11 +112,16 @@ pub struct VisualTelemetry {
     pub release_frame: u64,
     /// Address responsible for the two bridge energies and felt/damage lanes.
     pub bridge_tag: u64,
+    pub link_count: u32,
+    pub link_total: u32,
+    pub links: [LinkTransferRecord; LINK_CAPACITY],
     pub flags: u32,
     pub probe: CausalProbe,
     pub current_tide: f32,
     /// Oldest to newest. Each entry is one 256-frame stereo master RMS.
     pub rms_history: [f32; 64],
+    /// Sounding preview and contact envelopes, measured independently of the mix.
+    pub audition_energy: [f32; 2],
     /// RMS energy, L-minus-R phase in radians, and magnitude coherence.
     pub master: [[f32; 3]; 16],
     pub slow: [f32; 16],
@@ -122,10 +143,14 @@ impl Default for VisualTelemetry {
             watch_generation: 0,
             release_frame: u64::MAX,
             bridge_tag: 0,
+            link_count: 0,
+            link_total: 0,
+            links: [LinkTransferRecord::default(); LINK_CAPACITY],
             flags: 0,
             probe: CausalProbe::default(),
             current_tide: 0.0,
             rms_history: [0.0; 64],
+            audition_energy: [0.; 2],
             master: [[0.0; 3]; 16],
             slow: [0.0; 16],
             theta: [0.0; 16],
@@ -145,6 +170,7 @@ struct Triple {
     middle: AtomicU8,
     watch: AtomicU64,
     probe_watch: AtomicU64,
+    link_watch: AtomicU64,
     spectrum_on: AtomicBool,
 }
 
@@ -175,6 +201,10 @@ impl VisualReader {
         self.shared.probe_watch.store(tag, Release);
     }
 
+    pub(super) fn watch_link(&self, tag: u64) {
+        self.shared.link_watch.store(tag, Release);
+    }
+
     pub(super) fn spectrum_on(&self, on: bool) {
         self.shared.spectrum_on.store(on, Release);
     }
@@ -194,6 +224,8 @@ pub(super) struct VisualWriter {
     frame: u64,
     rms: [f32; 64],
     sum_sq: f32,
+    audition_squares: [f32; 2],
+    audition_energy: [f32; 2],
 }
 
 pub(super) fn watch_tag(generation: u32, slot: u32) -> u64 {
@@ -207,6 +239,7 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
         watch: AtomicU64::new(watch_tag(1, 0)),
         probe_watch: AtomicU64::new(0),
         spectrum_on: AtomicBool::new(true),
+        link_watch: AtomicU64::new(0),
     });
     (
         VisualReader {
@@ -223,6 +256,8 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
             frame: 0,
             rms: [0.0; 64],
             sum_sq: 0.0,
+            audition_squares: [0.; 2],
+            audition_energy: [0.; 2],
         },
     )
 }
@@ -230,6 +265,7 @@ pub(super) fn visual_buffer() -> (VisualReader, VisualWriter) {
 impl VisualWriter {
     pub(super) fn arm(&self, engine: &mut Engine, generation: u32) {
         let tag = self.shared.probe_watch.load(Acquire);
+        engine.arm_field_meter();
         engine.arm_probe(if (tag >> 32) as u32 == generation {
             tag
         } else {
@@ -250,6 +286,8 @@ impl VisualWriter {
     pub(super) fn clear(&mut self) {
         self.rms.fill(0.0);
         self.sum_sq = 0.0;
+        self.audition_squares = [0.; 2];
+        self.audition_energy = [0.; 2];
         self.spectrum.clear();
         self.measured = [[0.0; 3]; 16];
         self.trace.fill([0.0; 4]);
@@ -258,15 +296,36 @@ impl VisualWriter {
     }
 
     #[inline]
-    pub(super) fn observe(&mut self, out: Frame) {
+    pub(super) fn observe(&mut self, out: Frame, preview: Frame, contact: Frame) {
+        for (sum, [l, r]) in self.audition_squares.iter_mut().zip([preview, contact]) {
+            *sum += l * l + r * r;
+        }
         self.spectrum.input[self.frame as usize % WINDOW] = Complex32::new(out[0], out[1]);
         self.sum_sq += out[0] * out[0] + out[1] * out[1];
         self.frame += 1;
     }
 
-    pub(super) fn publish_if_due(&mut self, engine: &mut Engine, generation: u32, running: bool) {
+    pub(super) fn publish_if_due(
+        &mut self,
+        engine: &mut Engine,
+        generation: u32,
+        running: bool,
+        arrangement_audible: bool,
+    ) {
         if self.until_publish() != VISUAL_HOP {
             return;
+        }
+        // Release over ~110 ms, independent of paint/control-thread cadence.
+        for (level, sum) in self
+            .audition_energy
+            .iter_mut()
+            .zip(&mut self.audition_squares)
+        {
+            let rms = (std::mem::take(sum) / (2 * VISUAL_HOP) as f32).sqrt();
+            *level = rms.max(*level * 0.953);
+            if *level < 1e-5 {
+                *level = 0.;
+            }
         }
         self.rms.rotate_left(1);
         self.rms[63] = (std::mem::take(&mut self.sum_sq) / (2 * VISUAL_HOP) as f32).sqrt();
@@ -287,11 +346,18 @@ impl VisualWriter {
             watch_generation: watch_tag(generation, slot),
             flags: if running { VISUAL_RUNNING } else { 0 },
             rms_history: self.rms,
+            audition_energy: self.audition_energy,
             master: self.measured,
             probe: self.probe,
             current_tide: engine.current_tide(),
             ..VisualTelemetry::default()
         };
+        if arrangement_audible {
+            let link = self.shared.link_watch.load(Acquire);
+            let selected =
+                ((link >> 32) as u32 == generation).then_some(((link >> 16) as u16, link as u16));
+            engine.collect_field_transfers(selected, &mut snapshot);
+        }
         engine.fill_visual_telemetry(slot.checked_sub(1).map(|i| i as usize), &mut snapshot);
         self.publish(snapshot);
     }

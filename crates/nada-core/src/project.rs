@@ -370,6 +370,8 @@ pub fn tide_value(points: &[TidePoint], beat: f64) -> f64 {
 }
 
 record!(Bus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room_feel: Option<String> = None, false;
     gain_db: f64 = knob_default("mixer","gain_db"), false;
     pan: f64 = knob_default("mixer","pan"), false;
     mute: bool = knob_default("mixer","mute") != 0.0, false;

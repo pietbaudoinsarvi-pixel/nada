@@ -298,6 +298,9 @@ impl StripEdit {
     }
     fn apply(&self, next: &mut Strip, old: &mut Strip) {
         next.mixer.inherit(&mut old.mixer);
+        if let (Some((_, mode)), Some((_, previous))) = (&mut next.forest, &old.forest) {
+            mode.inherit(previous);
+        }
         if let (Some(next), Some(old)) = (&mut next.depth, &old.depth) {
             next.inherit(old);
         }

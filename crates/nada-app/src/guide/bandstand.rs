@@ -225,7 +225,7 @@ impl Studio {
                             .small()
                             .led(NEON_BRIGHT),
                     );
-                    self.note_hover(&response, feel.label_nl(), feel.help_nl(), None);
+                    self.note_lens_family(&response, feel.label_nl(), feel.help_nl(), "room");
                     if response.clicked() {
                         selected = feel;
                         ui.data_mut(|data| data.insert_temp(id, feel));

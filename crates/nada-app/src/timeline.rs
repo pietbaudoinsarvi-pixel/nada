@@ -905,7 +905,7 @@ impl Studio {
         let val_for = |y: f32| -> f64 {
             f64::from(((lane.bottom() - pad - y) / (lane.height() - 2.0 * pad)).clamp(0.0, 1.0))
         };
-        let tide_color = |val: f64| GOLD.lerp_to_gamma(NEON, val.clamp(0., 1.) as f32);
+        let tide_color = |val: f64| theme::polarity(val as f32);
 
         // Draw luminous curve sampled across pixels (from drawn [[tide]] and/or continuous warp).
         let pts = &doc.project.tide;
@@ -933,8 +933,9 @@ impl Studio {
                 let x = chart.x(self.position.beat);
                 if lane.x_range().contains(x) {
                     let at = pos2(x, y_for(f64::from(self.visuals.latest.current_tide)));
-                    p.circle_filled(at, 6., NEON.gamma_multiply(0.25));
-                    p.circle_filled(at, 2.8, NEON);
+                    let ink = theme::polarity(self.visuals.latest.current_tide);
+                    p.circle_filled(at, 6., ink.gamma_multiply(0.25));
+                    p.circle_filled(at, 2.8, ink);
                 }
             }
             // Highlight hard threshold snaps with crisp vertical lines.

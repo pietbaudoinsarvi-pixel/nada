@@ -1257,3 +1257,228 @@ fn replacing_a_glimpse_preserves_the_latest_cue_and_exclusive_audio() {
         "keep the chosen beat in the new tempo"
     );
 }
+
+#[test]
+fn field_warp_gold_tracks_audible_counterfactual_without_allocations() {
+    use nada_core::{
+        live::{Live, VISUAL_HOP},
+        project::WarpLink,
+    };
+    let mut project = Project::parse(
+        r#"
+order = ["reed", "bass", "voice"]
+[tracks.reed.instrument]
+kind = "synth"
+params = { wave_a="sine", osc_mix=0, attack_ms=0 }
+[tracks.bass.instrument]
+kind = "synth"
+params = { wave_a="pulse", osc_mix=0, attack_ms=0 }
+[tracks.voice]
+solo = true
+[tracks.voice.instrument]
+kind = "synth"
+params = { wave_a="saw", osc_mix=0, attack_ms=0 }
+"#,
+    )
+    .unwrap();
+    let link = |a: &str, b: &str, s, c| WarpLink {
+        from: a.into(),
+        to: b.into(),
+        sound_warp: s,
+        cadence_warp: c,
+        bidirectional: false,
+    };
+    project.links = vec![
+        link("reed", "voice", 0.86, 0.),
+        link("bass", "voice", 0.77, 0.),
+    ];
+    let deck = |p: &Project, stem| Live::null(Engine::prepare(p, Path::new("."), stem).unwrap());
+    let (mut full, mut full_out) = deck(&project, None);
+    let mut minus = project.clone();
+    minus.links.remove(0);
+    let (mut without, mut without_out) = deck(&minus, None);
+    let strike = |live: &mut Live| {
+        for (name, pitch) in [("reed", 78), ("bass", 36), ("voice", 54)] {
+            live.note_on(name, pitch, 0.65).unwrap();
+        }
+    };
+    strike(&mut full);
+    strike(&mut without);
+    let mut a = [[0.; 2]; VISUAL_HOP];
+    let mut b = a;
+    let mut maximum = 0f32;
+    for hop in 0..24 {
+        callback(&mut full_out, &mut a);
+        callback(&mut without_out, &mut b);
+        if hop >= 8 {
+            let actual = (a
+                .iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .map(|(&x, &y)| (x - y).powi(2))
+                .sum::<f32>()
+                / (VISUAL_HOP * 2) as f32)
+                .sqrt();
+            let rec = full.visual_telemetry().links[0];
+            assert_eq!((rec.donor_slot, rec.recv_slot, rec.rise_count), (0, 2, 0));
+            let measured = f32::from(rec.sound_transfer) / 65535.;
+            assert!(
+                (actual - measured).abs() <= 1.1 / 65535.,
+                "hop {hop}: receiver difference {actual} vs meter {measured}"
+            );
+            maximum = maximum.max(actual);
+        }
+    }
+    assert!(maximum > 0.001, "solo recipient lost non-muted donors");
+    for (mute, solo, master, stem) in [
+        (true, false, false, None),
+        (false, true, false, None),
+        (false, false, true, None),
+        (false, false, false, Some("reed")),
+    ] {
+        let mut p = project.clone();
+        p.tracks.get_mut("voice").unwrap().mute = mute;
+        p.tracks.get_mut("voice").unwrap().solo = false;
+        p.tracks.get_mut("reed").unwrap().solo = solo;
+        p.master.mute = master;
+        let (mut live, mut out) = deck(&p, stem);
+        strike(&mut live);
+        for _ in 0..8 {
+            callback(&mut out, &mut a);
+        }
+        let r = live.visual_telemetry().links[0];
+        assert_eq!(
+            (r.sound_transfer, r.cadence_transfer, r.rise_count, r.routed),
+            (0, 0, 0, 0)
+        );
+    }
+    // A real donor arms cadence. A loud receiver plus a silent donor cannot earn an edge.
+    project.links = vec![link("reed", "voice", 0., 0.9)];
+    let (mut live, mut out) = deck(&project, None);
+    let mut reference = project.clone();
+    reference.links[0].cadence_warp = 0.;
+    let (mut neutral, mut neutral_out) = deck(&reference, None);
+    for stream in [&mut live, &mut neutral] {
+        stream.note_on("voice", 60, 0.8).unwrap();
+    }
+    for _ in 0..16 {
+        callback(&mut out, &mut a);
+        callback(&mut neutral_out, &mut b);
+    }
+    let idle = live.visual_telemetry().links[0];
+    assert_eq!(
+        (idle.sound_transfer, idle.cadence_transfer, idle.rise_count),
+        (0, 0, 0)
+    );
+    let mut previous = b[VISUAL_HOP - 1];
+    for stream in [&mut live, &mut neutral] {
+        stream.note_on("reed", 74, 0.85).unwrap();
+    }
+    for hop in 0..8 {
+        callback(&mut out, &mut a);
+        callback(&mut neutral_out, &mut b);
+        let mut delta_sq = 0.;
+        for (&wet, &dry) in a.iter().zip(&b) {
+            for c in 0..2 {
+                delta_sq += (wet[c] - previous[c]).powi(2);
+            }
+            previous = dry;
+        }
+        let expected = (delta_sq / (2 * VISUAL_HOP) as f32).sqrt();
+        let meter = f32::from(live.visual_telemetry().links[0].cadence_transfer) / 65535.;
+        // The donor's first oscillator sample can be exactly zero before arming.
+        if hop > 0 {
+            assert!(
+                (expected - meter).abs() < 1.1 / 65535.,
+                "cadence {expected} vs {meter}"
+            );
+        }
+    }
+    let hit = live.visual_telemetry().links[0];
+    assert!(hit.cadence_transfer > 0 && hit.rise_count > 0);
+    live.note_off("voice", 60).unwrap();
+    for _ in 0..350 {
+        callback(&mut out, &mut a);
+    }
+    let rest = live.visual_telemetry().links[0];
+    assert_eq!(rest.cadence_transfer, 0);
+    assert!(rest.rise_count >= hit.rise_count && rest.last_frame_lo >= hit.last_frame_lo);
+
+    // Disabling a live edge releases the causal line smoothly but never reports a new arrival.
+    live.swap(Engine::prepare(&reference, Path::new("."), None).unwrap())
+        .unwrap();
+    live.note_on("voice", 68, 0.85).unwrap();
+    for _ in 0..8 {
+        callback(&mut out, &mut a);
+        let tail = live.visual_telemetry().links[0];
+        assert_eq!(
+            (tail.cadence_transfer, tail.rise_count),
+            (0, rest.rise_count)
+        );
+    }
+
+    let mut many = Project::default();
+    for i in 0..9 {
+        let name = format!("track{i}");
+        many.order.push(name.clone());
+        many.tracks.insert(name, Default::default());
+    }
+    for a in &many.order {
+        for b in &many.order {
+            if a != b {
+                many.links.push(link(a, b, 0., 0.5));
+            }
+        }
+    }
+    many.links.last_mut().unwrap().bidirectional = true;
+    for name in ["track8", "track7"] {
+        many.tracks.get_mut(name).unwrap().instrument = project.tracks["voice"].instrument.clone();
+    }
+    let (mut live, mut out) = deck(&many, None);
+    live.note_on("track7", 55, 0.8).unwrap();
+    live.note_on("track8", 62, 0.8).unwrap();
+    live.watch_field_link(Some(("track8", "track7")));
+    for _ in 0..16 {
+        callback(&mut out, &mut a);
+    }
+    let snapshot = live.visual_telemetry();
+    assert!(snapshot.links[0].cadence_transfer > 0);
+    assert_eq!((snapshot.link_count, snapshot.link_total), (48, 72));
+    assert_eq!(
+        (snapshot.links[0].donor_slot, snapshot.links[0].recv_slot),
+        (8, 7)
+    );
+    assert_eq!(
+        (snapshot.links[1].donor_slot, snapshot.links[1].recv_slot),
+        (7, 8)
+    );
+}
+
+#[test]
+fn structural_ear_plays_sparse_silence_and_cancels_with_a_full_queue() {
+    use nada_core::live::{Live, PreparedTake};
+    use std::sync::Arc;
+    let (mut live, mut output) = Live::null(keys(120., 0.));
+    let mut take = PreparedTake::default();
+    for amplitude in [0.2, 0., 0., 0.3] {
+        take.append(&[[amplitude; 2]; 1024]).unwrap();
+    }
+    let take = Arc::new(take);
+    live.audition_pair(1, take.clone()).unwrap();
+    let mut frames = [[0.; 2]; 1024];
+    callback(&mut output, &mut frames);
+    assert_eq!(frames[900], [0.2; 2]);
+    for _ in 0..2 {
+        callback(&mut output, &mut frames);
+        assert!(frames.iter().all(|f| *f == [0.; 2]));
+    }
+    callback(&mut output, &mut frames);
+    assert_eq!(frames[512], [0.3; 2]);
+    assert_eq!(live.take_finished_pair(), Some(1));
+    live.audition_pair(2, take).unwrap();
+    while live.stop().is_ok() {}
+    live.cancel_pair(2);
+    callback(&mut output, &mut frames);
+    assert!(frames[512..].iter().all(|f| *f == [0.; 2]));
+    assert_eq!(live.take_finished_pair(), None);
+}

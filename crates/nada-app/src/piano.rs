@@ -781,14 +781,91 @@ impl Studio {
         ui.allocate_rect(area, Sense::hover());
     }
 
-    pub(crate) fn lens_line_project(&self, title: &str) -> Option<Project> {
+    pub(crate) fn lens_line_project(
+        &self,
+        title: &str,
+    ) -> Option<(Project, Option<[nada_core::samaveda::EarAnchor; 2]>)> {
         let doc = self.doc.as_ref()?;
         let (track, index, _, _) = self.selected_notes(doc)?;
+        let Some(shape) = LineShape::from_label(title) else {
+            return self.lens_voice_project(title).map(|p| (p, None));
+        };
         let mut next = doc.project.clone();
-        LineShape::from_label(title)?
-            .apply(&mut next, track, index)
-            .ok()?;
-        Some(next)
+        let anchors = if let LineShape::Voice(op) = shape {
+            nada_core::samaveda::apply_samavikara_anchored(&mut next, track, Some(index), op)
+                .ok()?
+                .1
+        } else {
+            shape.apply(&mut next, track, index).ok()?;
+            None
+        };
+        Some((next, anchors))
+    }
+
+    pub(super) fn lens_ladder(&self, title: &str, motion: bool) -> info_view::glass::Ladder {
+        use info_view::glass::{Ladder, Syllable};
+        use nada_core::samaveda::ChantSchool;
+        let mut data = Ladder::default();
+        let Some(doc) = self.doc.as_ref() else {
+            return data;
+        };
+        data.school = ChantSchool::ALL
+            .into_iter()
+            .find(|s| s.label_nl() == title)
+            .unwrap_or_else(|| ChantSchool::from_project(&doc.project));
+        let Some((_, _, clip, notes)) = self.selected_notes(doc) else {
+            return data;
+        };
+        let second = (60. / doc.project.tempo_bpm) as f32;
+        let local = self.position.beat - clip.start_beats;
+        if self.running
+            && motion
+            && local >= 0.
+            && (local - clip.length_beats) * f64::from(second) < 0.3
+        {
+            let at = if let Some(period) = clip.loop_beats {
+                let cycle = (local.min((clip.length_beats - 1e-9).max(0.)) / period).floor();
+                data.preceding_loop = (cycle >= 1.).then_some(period as f32 * second);
+                local - cycle * period
+            } else {
+                local
+            };
+            data.playhead = Some(at as f32 * second);
+        }
+        // Keep only the three latest selected onsets. Clip line indices need not be chronological.
+        for &i in &self.piano.selected {
+            let Some(note) = notes.notes.get(i) else {
+                continue;
+            };
+            let start = note.start_beats as f32 * second;
+            if data.count == 3 && start < data.notes[0].start {
+                continue;
+            }
+            let syllable = Syllable {
+                start,
+                duration: note.length_beats as f32 * second,
+                cents: f32::from(note.pitch) * 100.
+                    + notes.cents.get(i).copied().unwrap_or_default(),
+                ornament: notes.ornaments.get(i).copied().unwrap_or_default(),
+            };
+            if data.count == 3 {
+                data.notes[0] = syllable;
+            } else {
+                data.notes[data.count] = syllable;
+                data.count += 1;
+            }
+            data.notes[..data.count].sort_unstable_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        if data.count > 0 {
+            // One ground for the phrase preserves its actual intervals across octave boundaries.
+            let beat = clip.start_beats + f64::from(data.notes[0].start / second);
+            let root = f32::from(parse_tonic_pc(doc.project.key_at(beat))) * 100.;
+            let tonic = root + 1200. * ((data.notes[0].cents - root) / 1200.).round();
+            for n in &mut data.notes[..data.count] {
+                n.cents -= tonic;
+            }
+        }
+        data
     }
 
     fn selected_notes<'a>(

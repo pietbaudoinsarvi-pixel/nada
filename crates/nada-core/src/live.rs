@@ -28,8 +28,8 @@ use std::{
 };
 pub(crate) use visuals::decode_probe;
 pub use visuals::{
-    AUDIBLE_BRIDGE, AUDIBLE_E8, CausalProbe, PROBE_SIGNAL, ProbeFamily, VISUAL_HOP, VISUAL_RUNNING,
-    VisualTelemetry, probe_tag,
+    AUDIBLE_BRIDGE, AUDIBLE_E8, CausalProbe, LINK_CAPACITY, LinkTransferRecord, PROBE_SIGNAL,
+    ProbeFamily, VISUAL_HOP, VISUAL_RUNNING, VisualTelemetry, probe_tag,
 };
 use visuals::{VisualReader, VisualWriter, visual_buffer};
 
@@ -330,6 +330,93 @@ impl Deck {
     }
 }
 
+/// An offline-rendered monitor take. Silent blocks keep their exact length on
+/// the sample clock without consuming PCM storage.
+#[derive(Default)]
+pub struct PreparedTake {
+    pcm: Vec<Frame>,
+    spans: Vec<(std::ops::Range<usize>, usize)>,
+    len: usize,
+}
+
+impl PreparedTake {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn append(&mut self, frames: &[Frame]) -> Result<(), String> {
+        let start = self.len;
+        let end = start
+            .checked_add(frames.len())
+            .ok_or("De luisterproef past niet in het geheugen.")?;
+        if frames.iter().any(|f| f[0] != 0. || f[1] != 0.) {
+            self.pcm
+                .try_reserve(frames.len())
+                .map_err(|e| e.to_string())?;
+            if let Some((span, _)) = self.spans.last_mut().filter(|(r, _)| r.end == start) {
+                span.end = end;
+            } else {
+                self.spans.try_reserve(1).map_err(|e| e.to_string())?;
+                self.spans.push((start..end, self.pcm.len()));
+            }
+            self.pcm.extend_from_slice(frames);
+        }
+        self.len = end;
+        Ok(())
+    }
+
+    pub fn apply_gain(&mut self, range: std::ops::Range<usize>, gain: f32) {
+        for (span, offset) in &self.spans {
+            let from = range.start.max(span.start);
+            let until = range.end.min(span.end);
+            if from < until {
+                for f in &mut self.pcm[offset + (from - span.start)..offset + (until - span.start)]
+                {
+                    *f = f.map(|x| x * gain);
+                }
+            }
+        }
+    }
+
+    fn sample(&self, index: usize, span_index: &mut usize) -> Frame {
+        if self
+            .spans
+            .get(*span_index)
+            .is_some_and(|(span, _)| index >= span.end)
+        {
+            *span_index += 1;
+        }
+        self.spans
+            .get(*span_index)
+            .filter(|(span, _)| span.contains(&index))
+            .and_then(|(span, offset)| self.pcm.get(offset + (index - span.start)))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn samples(&self) -> impl Iterator<Item = Frame> + '_ {
+        let mut span = 0;
+        (0..self.len).map(move |i| self.sample(i, &mut span))
+    }
+}
+
+enum AuditionSound {
+    Wave(Arc<[Frame]>),
+    Take(Arc<PreparedTake>),
+}
+
+impl AuditionSound {
+    fn len(&self) -> usize {
+        match self {
+            Self::Wave(w) => w.len(),
+            Self::Take(t) => t.len(),
+        }
+    }
+}
+
 enum Command {
     Glimpse {
         owner: FxOwner,
@@ -365,27 +452,45 @@ enum Command {
     Swap(Box<Deck>),
     Audition {
         lane: usize,
-        sound: Option<Arc<[Frame]>>,
+        sound: Option<AuditionSound>,
         repeat: bool,
+        fade_in: u32,
+        pair_tag: u64,
     },
     Monitor(Option<Consumer<Frame>>),
 }
 
 #[derive(Default)]
 struct AuditionVoice {
-    sound: Option<Arc<[Frame]>>,
+    sound: Option<AuditionSound>,
     cursor: usize,
     repeat: bool,
+    fade_in: u32,
+    fade_age: u32,
+    span: usize,
+    pair_tag: u64,
     cut: Declick,
 }
 
 impl AuditionVoice {
     fn next(&mut self) -> Frame {
         let sample = self.sound.as_ref().map_or([0.; 2], |frames| {
-            let Some(sample) = frames.get(self.cursor) else {
+            if self.cursor >= frames.len() {
                 return [0.; 2];
+            }
+            let sample = match frames {
+                AuditionSound::Wave(w) => w.get(self.cursor).copied().unwrap_or_default(),
+                AuditionSound::Take(t) => t.sample(self.cursor, &mut self.span),
             };
-            let gain = 0.5 * fade((frames.len() - self.cursor) as f64, EDGE as f64);
+            let gain = if self.pair_tag == 0 { 0.5 } else { 1.0 }
+                * fade((frames.len() - self.cursor) as f64, EDGE as f64);
+            let gain = if self.fade_age < self.fade_in {
+                let attack = fade(f64::from(self.fade_age), f64::from(self.fade_in));
+                self.fade_age += 1;
+                gain * attack
+            } else {
+                gain
+            };
             self.cursor += 1;
             if self.repeat && self.cursor == frames.len() {
                 self.cursor = 0;
@@ -408,6 +513,8 @@ struct PlayingGlimpse {
 struct Player {
     glimpse: Option<PlayingGlimpse>,
     glimpse_done: Arc<AtomicUsize>,
+    pair_done: Arc<AtomicU64>,
+    requested_pair: Arc<AtomicU64>,
     listen_tag: u64,
     rendered_listen: Arc<AtomicU64>,
     current: Box<Deck>,
@@ -418,7 +525,7 @@ struct Player {
     processed: usize,
     panic_boundary: Option<usize>,
     retired: Producer<Box<Deck>>,
-    retired_sounds: Producer<Arc<[Frame]>>,
+    retired_sounds: Producer<AuditionSound>,
     retired_monitors: Producer<Consumer<Frame>>,
     auditions: [AuditionVoice; 2],
     monitor_rx: Option<Consumer<Frame>>,
@@ -456,6 +563,7 @@ impl Player {
             voice.cut.start(EDGE);
             // Keep ownership until the next sound retires it off the callback.
             voice.cursor = usize::MAX;
+            voice.pair_tag = 0;
         }
         self.monitor_enabled.store(false, Relaxed);
     }
@@ -513,6 +621,7 @@ impl Player {
                         for voice in &mut self.auditions {
                             voice.cut.start(EDGE);
                             voice.cursor = usize::MAX;
+                            voice.pair_tag = 0;
                         }
                         let return_to = (!self.running).then(|| self.current.engine.position());
                         if let Some(cue) = return_to {
@@ -593,12 +702,18 @@ impl Player {
                     lane,
                     sound,
                     repeat,
+                    fade_in,
+                    pair_tag,
                 } => {
                     if sound.is_some() && self.glimpse.is_some() {
                         self.cut.start(TRANSITION);
                         self.finish_glimpse();
                     }
                     let voice = &mut self.auditions[lane];
+                    if voice.pair_tag != 0 || pair_tag != 0 {
+                        self.cut.start(EDGE);
+                    }
+                    voice.pair_tag = pair_tag;
                     if let Some(previous) = std::mem::replace(&mut voice.sound, sound) {
                         let _ = self.retired_sounds.push(previous);
                     }
@@ -609,6 +724,9 @@ impl Player {
                         0
                     };
                     voice.repeat = repeat;
+                    voice.fade_in = fade_in;
+                    voice.fade_age = 0;
+                    voice.span = 0;
                 }
                 Command::Monitor(rx) => {
                     if let Some(previous) = self.monitor_rx.take() {
@@ -658,6 +776,13 @@ impl Player {
                 self.panic_boundary = None;
                 self.panic();
             }
+        }
+        let voice = &mut self.auditions[PREVIEW_LANE];
+        if voice.pair_tag != 0 && voice.pair_tag != self.requested_pair.load(Acquire) {
+            voice.cursor = usize::MAX;
+            voice.pair_tag = 0;
+            voice.cut.start(EDGE);
+            self.cut.start(EDGE);
         }
         // A blocked retirement can leave older commands queued for another
         // block. Keep them from restarting voices before the panic boundary.
@@ -709,6 +834,7 @@ impl Player {
             let mut master = [0f32; 2];
             let mut master_rms_sq = [0f64; 2];
             for frame in block.iter_mut() {
+                let pair = self.auditions[PREVIEW_LANE].pair_tag;
                 let [preview, contact] = self.auditions.each_mut().map(AuditionVoice::next);
                 let mon = if mon_on {
                     self.monitor_rx
@@ -718,7 +844,15 @@ impl Player {
                 } else {
                     [0.; 2]
                 };
-                let signal = self.cut.process(*frame);
+                let signal = self.cut.process(if pair != 0 { [0.; 2] } else { *frame });
+                if pair != 0 {
+                    let voice = &mut self.auditions[PREVIEW_LANE];
+                    if voice.sound.as_ref().is_none_or(|s| voice.cursor >= s.len()) {
+                        self.pair_done.store(pair, Release);
+                        voice.pair_tag = 0;
+                        self.cut.start(EDGE);
+                    }
+                }
                 let mixed = std::array::from_fn(|c| signal[c] + preview[c] + contact[c] + mon[c]);
                 for c in 0..2 {
                     master[c] = master[c].max(mixed[c].abs());
@@ -727,12 +861,14 @@ impl Player {
                 let out = safety(mixed);
                 *frame = out;
                 self.remainder.push(out);
-                self.visuals.observe(out);
+                self.visuals.observe(out, preview, contact);
             }
+            let arrangement_audible = self.auditions[PREVIEW_LANE].pair_tag == 0;
             self.visuals.publish_if_due(
                 &mut self.current.engine,
                 self.current.visual_gen,
                 self.running,
+                arrangement_audible,
             );
             self.current.publish(master, master_rms_sq, block.len());
             let ft = self.current.engine.field_telemetry();
@@ -816,13 +952,15 @@ impl NullOutput {
 /// Commands take effect at the next block (up to 128 engine frames plus device latency).
 pub struct Live {
     glimpse_done: Arc<AtomicUsize>,
+    pair_done: Arc<AtomicU64>,
+    requested_pair: Arc<AtomicU64>,
     rendered_listen: Arc<AtomicU64>,
     commands: Producer<Command>,
     panic_pending: Arc<AtomicBool>,
     panic_through: Arc<AtomicUsize>,
     submitted: usize,
     retired: Consumer<Box<Deck>>,
-    retired_sounds: Consumer<Arc<[Frame]>>,
+    retired_sounds: Consumer<AuditionSound>,
     retired_monitors: Consumer<Consumer<Frame>>,
     position: Arc<AtomicU64>,
     tracks: Vec<(String, bool, bool)>,
@@ -874,10 +1012,14 @@ impl Live {
         let kala = Arc::new(KalaSlot::new());
         let field_telemetry: Arc<[AtomicU32; 6]> =
             Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let requested_pair = Arc::new(AtomicU64::new(0));
+        let pair_done = Arc::new(AtomicU64::new(0));
         let glimpse_done = Arc::new(AtomicUsize::new(0));
         let rendered_listen = Arc::new(AtomicU64::new(0));
         let live = Self {
             glimpse_done: glimpse_done.clone(),
+            pair_done: pair_done.clone(),
+            requested_pair: requested_pair.clone(),
             rendered_listen: rendered_listen.clone(),
             commands,
             panic_pending: panic_pending.clone(),
@@ -908,6 +1050,8 @@ impl Live {
         };
         let player = Player {
             glimpse_done,
+            pair_done,
+            requested_pair,
             rendered_listen,
             listen_tag: 0,
             glimpse: None,
@@ -1110,21 +1254,59 @@ impl Live {
         self.enqueue(Command::Panic);
         Ok(())
     }
+    /// Play a pre-matched structural comparison exclusively on the monitor while
+    /// the transport retains its clock. Completion is acknowledged on its final sample.
+    pub fn audition_pair(&mut self, tag: u64, frames: Arc<PreparedTake>) -> Result<(), String> {
+        self.requested_pair.store(tag, Release);
+        self.send(Command::Audition {
+            lane: PREVIEW_LANE,
+            sound: Some(AuditionSound::Take(frames)),
+            repeat: false,
+            fade_in: 0,
+            pair_tag: tag,
+        })
+    }
+
+    /// Revoke this worker result even if the command queue is full.
+    pub fn cancel_pair(&self, tag: u64) {
+        let _ = self
+            .requested_pair
+            .compare_exchange(tag, 0, AcqRel, Acquire);
+    }
+
+    pub fn take_finished_pair(&self) -> Option<u64> {
+        let tag = self.pair_done.swap(0, AcqRel);
+        (tag != 0).then_some(tag)
+    }
+
     /// Play a sound at half amplitude without moving the transport.
     pub fn audition(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
         self.send(Command::Audition {
             lane: PREVIEW_LANE,
-            sound,
+            pair_tag: 0,
+            sound: sound.map(AuditionSound::Wave),
             repeat: false,
+            fade_in: 0,
         })
     }
 
     /// Repeat a preview at half amplitude while the transport is stopped.
     pub fn audition_loop(&mut self, sound: Arc<[Frame]>) -> Result<(), String> {
+        self.audition_loop_with_attack(sound, 0)
+    }
+
+    /// The attack belongs to the voice and runs only once, across loop boundaries.
+    pub fn audition_loop_with_attack(
+        &mut self,
+        sound: Arc<[Frame]>,
+        fade_in: u32,
+    ) -> Result<(), String> {
         self.send(Command::Audition {
             lane: PREVIEW_LANE,
-            sound: Some(sound),
+            pair_tag: 0,
+            sound: Some(AuditionSound::Wave(sound)),
             repeat: true,
+            fade_in,
         })
     }
 
@@ -1132,8 +1314,10 @@ impl Live {
     pub fn contact(&mut self, sound: Option<Arc<[Frame]>>) -> Result<(), String> {
         self.send(Command::Audition {
             lane: CONTACT_LANE,
-            sound,
+            pair_tag: 0,
+            sound: sound.map(AuditionSound::Wave),
             repeat: false,
+            fade_in: 0,
         })
     }
 
@@ -1325,6 +1509,22 @@ impl Live {
             .map_or(0, |i| i as u32 + 1);
         self.visuals
             .watch(visuals::watch_tag(self.visual_gen, slot));
+    }
+
+    /// Reserve the first telemetry record for this directed connection, even in a dense field.
+    pub fn watch_field_link(&self, link: Option<(&str, &str)>) {
+        let slot = |name| {
+            self.tracks
+                .iter()
+                .position(|(n, _, _)| n == name)
+                .and_then(|i| u16::try_from(i).ok())
+        };
+        let tag = link
+            .and_then(|(a, b)| Some((slot(a)?, slot(b)?)))
+            .map_or(0, |(a, b)| {
+                (u64::from(self.visual_gen) << 32) | (u64::from(a) << 16) | u64::from(b)
+            });
+        self.visuals.watch_link(tag);
     }
 
     /// Match against the prepared layout actually installed on the output control.
@@ -1614,6 +1814,29 @@ kind='synth'
         let full = tape.capture(10.0);
         assert!(full.len() <= REMAINDER_CAPACITY);
         assert!(!full.is_empty());
+    }
+
+    #[test]
+    fn ground_loop_attack_runs_once_for_one_and_a_half_seconds() {
+        let signal: Arc<[Frame]> = vec![[0.6, -0.3]; 991].into();
+        let voice = |attack| AuditionVoice {
+            sound: Some(AuditionSound::Wave(signal.clone())),
+            repeat: true,
+            fade_in: attack,
+            ..Default::default()
+        };
+        let duration = SAMPLE_RATE * 3 / 2;
+        let mut ground = voice(duration);
+        let mut reference = voice(0);
+        for at in 0..duration + signal.len() as u32 * 2 {
+            let gain = fade(f64::from(at), f64::from(duration));
+            let dry = reference.next();
+            let sounding = ground.next();
+            for side in 0..2 {
+                assert!((sounding[side] - dry[side] * gain).abs() < 1e-7);
+                assert!(sounding[side].abs() <= 0.3);
+            }
+        }
     }
 
     #[test]

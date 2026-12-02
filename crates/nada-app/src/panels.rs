@@ -1030,7 +1030,7 @@ impl Studio {
                                 )
                                 .clicked()
                             {
-                                self.audio(AudioCommand::CaptureRemainder(4.0));
+                                self.capture_remainder();
                             }
                             self.bewaar_spel(ui);
                             let stillness = crate::stillness::moon_button(ui, self.doc.is_some());
@@ -2733,6 +2733,7 @@ impl Studio {
                         ui.label("Correctie invoervertraging");
                     });
                     ui.keycap_toggle(&mut self.prefs.count_in, "Tel één maat af voor de opname");
+                    ui.keycap_toggle(&mut self.prefs.reduced_motion, "Minder beweging");
                     ui.separator();
                     ui.label(label("AGENT NADA"));
                     let provider: AssistantProvider =
@@ -2818,6 +2819,9 @@ impl Studio {
                     save = action(ui, "Toepassen", true).clicked();
                 });
             if save {
+                ctx.global_style_mut(|s| {
+                    s.animation_time = theme::animation_time(self.prefs.reduced_motion)
+                });
                 self.audio(AudioCommand::Setup(self.prefs.clone()));
                 self.send(Command::SavePreferences(self.prefs.clone()));
                 self.send(Command::RestartAudio);

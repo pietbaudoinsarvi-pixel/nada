@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -58,7 +58,10 @@ pub enum AudioCommand {
     ModWheel(u8),
     ProjectLight(f64),
     Audition(Option<Arc<[Frame]>>),
+    AuditionPair(u64, Arc<live::PreparedTake>),
+    CancelPair(u64),
     AuditionLoop(Arc<[Frame]>),
+    GroundLoop(Arc<[Frame]>),
     AuditionContact(Arc<[Frame]>),
     Inspect,
     InspectInput(Option<String>),
@@ -77,8 +80,9 @@ pub enum AudioCommand {
     Watch(Option<Channel>, Vec<String>),
     WatchProbe(u64, Option<(Channel, live::DeviceIdentity)>),
     Visuals(bool),
+    WatchFieldLink(Option<(String, String)>),
     /// Capture the last few seconds of master output (Shesha remainder).
-    CaptureRemainder(f32),
+    CaptureRemainder(u64),
     /// Drop a stone into a Kala track's pool at x, y (0..1, y down) with a velocity.
     DropStone(String, f32, f32, f32),
     Shutdown,
@@ -132,7 +136,7 @@ pub enum Event {
         device: live::DeviceIdentity,
         heard: Box<nada_core::Project>,
     },
-    Visual(Box<VisualTelemetry>),
+    Visual(Arc<Mutex<Option<VisualTelemetry>>>),
     ProbeArmed(u64, u64, Vec<(String, u64)>),
     Note(String, Pitch, Option<f64>, f64),
     LiveNote(Instant, Pitch, Option<f32>, u64),
@@ -146,7 +150,7 @@ pub enum Event {
     Captured(Capture),
     CaptureEnded,
     CaptureFailed(String),
-    Remainder(Vec<Frame>),
+    Remainder(u64, Vec<Frame>),
     RetrySilent(String),
 }
 
@@ -233,6 +237,7 @@ struct Audio {
     returns: Arc<[String]>,
     tempo: f64,
     playing: bool,
+    pair_active: bool,
     glimpse: Option<(usize, u64, bool)>,
     cancel_glimpse_pending: bool,
     panic_generation: u64,
@@ -257,6 +262,9 @@ struct Audio {
     watch: Option<(Channel, Vec<String>)>,
     scratch: Vec<Frame>,
     visual_on: bool,
+    field_link: Option<(String, String)>,
+    // Control and UI threads only. One pending notification covers overwritten snapshots.
+    visual_mailbox: Arc<Mutex<Option<VisualTelemetry>>>,
     probe_watch: Option<(Channel, live::DeviceIdentity)>,
     probe_request: u64,
     visual_previous: Option<VisualTelemetry>,
@@ -346,6 +354,7 @@ impl Audio {
                 self.returns = returns;
                 if reset {
                     self.playing = false;
+                    self.pair_active = false;
                     self.held.clear();
                     if self
                         .take
@@ -356,12 +365,14 @@ impl Audio {
                     }
                     self.loop_range = None;
                     let live = self.live.as_mut().unwrap();
+                    live.panic()?;
                     live.stop()?;
                     live.audition(None)?;
                     live.contact(None)?;
                     live.seek(0)?;
                 }
                 if reset {
+                    self.field_link = None;
                     self.light_override = None;
                 } else if let Some(light) = self.light_override {
                     self.live.as_mut().unwrap().set_light(light)?;
@@ -376,6 +387,11 @@ impl Audio {
                 emit(self.arm_probe());
                 if let Some(live) = &self.live {
                     live.spectrum_enabled(self.visual_on);
+                    live.watch_field_link(
+                        self.field_link
+                            .as_ref()
+                            .map(|(a, b)| (a.as_str(), b.as_str())),
+                    );
                 }
                 self.set_loop()?;
             }
@@ -461,6 +477,16 @@ impl Audio {
                 self.probe_watch = target;
                 emit(self.arm_probe());
                 self.visual_previous = None;
+            }
+            AudioCommand::WatchFieldLink(link) => {
+                self.field_link = link;
+                if let Some(live) = &self.live {
+                    live.watch_field_link(
+                        self.field_link
+                            .as_ref()
+                            .map(|(a, b)| (a.as_str(), b.as_str())),
+                    );
+                }
             }
             AudioCommand::Visuals(on) => {
                 if let Some(live) = &self.live {
@@ -617,6 +643,7 @@ impl Audio {
             }
             AudioCommand::Panic(generation) => {
                 self.glimpse = None;
+                self.pair_active = false;
                 self.cancel_glimpse_pending = false;
                 self.panic_generation = self.panic_generation.max(generation);
                 if let Some(live) = &mut self.live {
@@ -637,7 +664,14 @@ impl Audio {
                     live.seek(frame_at(beat, self.tempo))?;
                 }
             }
+            AudioCommand::CancelPair(tag) => {
+                if let Some(live) = &self.live {
+                    live.cancel_pair(tag);
+                }
+            }
             cmd @ (AudioCommand::Audition(_)
+            | AudioCommand::AuditionPair(..)
+            | AudioCommand::GroundLoop(_)
             | AudioCommand::AuditionLoop(_)
             | AudioCommand::AuditionContact(_)) => {
                 if !matches!(cmd, AudioCommand::Audition(None))
@@ -659,8 +693,24 @@ impl Audio {
                 }
                 if let Some(live) = &mut self.live {
                     match cmd {
-                        AudioCommand::Audition(sound) => live.audition(sound)?,
+                        AudioCommand::AuditionPair(tag, sound) => {
+                            if let Err(e) = live.audition_pair(tag, sound) {
+                                self.pair_active = false;
+                                emit(Event::GlimpseFinished(tag));
+                                return Err(e);
+                            }
+                            self.pair_active = true;
+                        }
+                        AudioCommand::Audition(sound) => {
+                            if sound.is_none() {
+                                self.pair_active = false;
+                            }
+                            live.audition(sound)?;
+                        }
                         AudioCommand::AuditionLoop(sound) => live.audition_loop(sound)?,
+                        AudioCommand::GroundLoop(sound) => {
+                            live.audition_loop_with_attack(sound, SAMPLE_RATE * 3 / 2)?
+                        }
                         AudioCommand::AuditionContact(sound) => live.contact(Some(sound))?,
                         _ => unreachable!(),
                     }
@@ -677,13 +727,13 @@ impl Audio {
                 }
             }
             AudioCommand::FinishCapture => self.finish(emit),
-            AudioCommand::CaptureRemainder(seconds) => {
+            AudioCommand::CaptureRemainder(tag) => {
                 let frames = self
                     .live
                     .as_ref()
-                    .map(|live| live.capture_remainder(seconds))
+                    .map(|live| live.capture_remainder(4.))
                     .unwrap_or_default();
-                emit(Event::Remainder(frames));
+                emit(Event::Remainder(tag, frames));
             }
             AudioCommand::DropStone(track, x, y, velocity) => {
                 if let Some(live) = &mut self.live {
@@ -1127,6 +1177,10 @@ impl Audio {
     }
 
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+        if let Some(tag) = self.live.as_ref().and_then(Live::take_finished_pair) {
+            self.pair_active = false;
+            emit(Event::GlimpseFinished(tag));
+        }
         if let Some(tag) = self.live.as_ref().and_then(Live::take_rendered_listen) {
             emit(Event::OriginalHeard(tag));
         }
@@ -1179,6 +1233,9 @@ impl Audio {
                 if self.visual_previous.as_ref().is_none_or(|old| {
                     visual.frame != old.frame
                         && ((self.visual_on && (active(&visual) || active(old)))
+                            || visual.audition_energy != old.audition_energy
+                            || visual.links != old.links
+                            || visual.link_count != old.link_count
                             || visual.probe != old.probe
                             || visual.current_tide != old.current_tide
                             || visual.watch_generation != old.watch_generation
@@ -1187,7 +1244,15 @@ impl Audio {
                 }) {
                     self.visual_previous = Some(visual);
                     self.visual_sent = Some(Instant::now());
-                    emit(Event::Visual(Box::new(visual)));
+                    let notify = self
+                        .visual_mailbox
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .replace(visual)
+                        .is_none();
+                    if notify {
+                        emit(Event::Visual(self.visual_mailbox.clone()));
+                    }
                 }
             }
             let quantize = |v: f32| (32.0 * v.clamp(0.0, 1.0)).round() as u8;
@@ -1221,11 +1286,13 @@ impl Audio {
             let elapsed = visual.frame.saturating_sub(self.last_output_clock);
             self.last_output_clock = visual.frame;
             let mut next = Position {
-                output_frame: self.published.output_frame.saturating_add(if self.playing {
-                    elapsed
-                } else {
-                    0
-                }),
+                output_frame: self.published.output_frame.saturating_add(
+                    if self.playing || self.pair_active {
+                        elapsed
+                    } else {
+                        0
+                    },
+                ),
                 beat: self.position(),
                 master: master.peak,
                 track_names: self.tracks.clone(),

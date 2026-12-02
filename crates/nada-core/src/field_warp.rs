@@ -405,6 +405,8 @@ pub struct SpectralCrossWarp {
     donor_in: [[f32; FFT_SIZE]; 2],
     out_ring: [[f32; FFT_SIZE]; 2],
     dry_delay: [[f32; FFT_SIZE]; 2],
+    proof_ring: [bool; FFT_SIZE],
+    wet_proven: bool,
     pos: usize,
     hop_count: usize,
     s_smooth: f32,
@@ -449,6 +451,8 @@ impl SpectralCrossWarp {
             donor_in: [[0.0; FFT_SIZE]; 2],
             out_ring: [[0.0; FFT_SIZE]; 2],
             dry_delay: [[0.0; FFT_SIZE]; 2],
+            proof_ring: [false; FFT_SIZE],
+            wet_proven: false,
             pos: 0,
             hop_count: 0,
             s_smooth: 0.0,
@@ -494,6 +498,7 @@ impl SpectralCrossWarp {
         }
 
         let idx = self.pos;
+        self.wet_proven = std::mem::take(&mut self.proof_ring[idx]);
         let wet = [self.out_ring[0][idx], self.out_ring[1][idx]];
         self.out_ring[0][idx] = 0.0;
         self.out_ring[1][idx] = 0.0;
@@ -516,6 +521,7 @@ impl SpectralCrossWarp {
                 // Clear overlap-add ring and flux history on idle transition so proximity re-entry
                 // never blasts stale audio from an earlier encounter.
                 self.out_ring = [[0.0; FFT_SIZE]; 2];
+                self.proof_ring.fill(false);
                 self.prev_hm = [[0.0; BINS]; 2];
                 self.gain_smooth = 1.0;
                 self.was_active = false;
@@ -549,11 +555,14 @@ impl SpectralCrossWarp {
         // 1. Two packed forward FFTs: ch 0 packs (host_L, donor_L), ch 1 packs (host_R, donor_R).
         let mut host_energy = [0.0f32; 2];
         let mut donor_energy = [0.0f32; 2];
+        let mut donor_proven = false;
         for ch in 0..2 {
             for i in 0..FFT_SIZE {
                 let r = (self.pos + i) % FFT_SIZE;
                 let w = self.window[i];
-                self.fft_buf[i] = Complex32::new(self.host_in[ch][r] * w, self.donor_in[ch][r] * w);
+                let donor = self.donor_in[ch][r] * w;
+                donor_proven |= donor.abs() > 1e-8;
+                self.fft_buf[i] = Complex32::new(self.host_in[ch][r] * w, donor);
             }
             self.fwd
                 .process_with_scratch(&mut self.fft_buf, &mut self.scratch);
@@ -727,6 +736,7 @@ impl SpectralCrossWarp {
         for i in 0..FFT_SIZE {
             let out_i = (self.pos + i) % FFT_SIZE;
             let scale = self.window[i] * OLA_SCALE;
+            self.proof_ring[out_i] |= donor_proven && scale > 0.0;
             let c = self.fft_buf[i];
             self.out_ring[0][out_i] = zap(self.out_ring[0][out_i] + c.re * scale);
             self.out_ring[1][out_i] = zap(self.out_ring[1][out_i] + c.im * scale);
@@ -908,7 +918,22 @@ struct TrackFieldMeta {
     orbit: f64,
 }
 
+#[derive(Default, Clone, Copy)]
+struct TransferMeter {
+    mix: f32,
+    delta: Frame,
+    donor_excited: bool,
+    sound_sq: f32,
+    cadence_sq: f32,
+    heard: bool,
+    high: bool,
+    rise: u16,
+    last: u32,
+}
+
 struct WarpEdge {
+    paired: Option<usize>,
+    meter: TransferMeter,
     donor: usize,
     host: usize,
     explicit_sound: f32,
@@ -925,6 +950,7 @@ struct WarpEdge {
 /// Zero allocations during `process_tracks`.
 pub struct FieldWarpMatrix {
     active: bool,
+    pub(crate) metering: bool,
     has_spectral: bool,
     gravity: f64,
     meta: Vec<TrackFieldMeta>,
@@ -1038,7 +1064,14 @@ impl FieldWarpMatrix {
             *delay = TrackDelay512::new();
         }
         for edge in &mut self.edges {
+            edge.meter = TransferMeter {
+                rise: edge.meter.rise,
+                last: edge.meter.last,
+                ..Default::default()
+            };
             if let Some(warp) = &mut edge.spectral {
+                warp.proof_ring.fill(false);
+                warp.wet_proven = false;
                 warp.host_in.fill([0.0; FFT_SIZE]);
                 warp.donor_in.fill([0.0; FFT_SIZE]);
                 warp.out_ring.fill([0.0; FFT_SIZE]);
@@ -1080,7 +1113,7 @@ impl FieldWarpMatrix {
             )
         });
 
-        let edges: Vec<WarpEdge> = specs
+        let mut edges: Vec<WarpEdge> = specs
             .into_iter()
             .map(|(donor, host, explicit_sound, explicit_cadence)| {
                 // Keep SpectralCrossWarp allocated on every edge whenever any edge in the matrix
@@ -1098,6 +1131,8 @@ impl FieldWarpMatrix {
                 // `cadence_warp` down to 0.0 slews `live_cadence_w` smoothly to 0 with zero jump!
                 let cadence = Some(CadenceGravity::new());
                 WarpEdge {
+                    paired: None,
+                    meter: TransferMeter::default(),
                     donor,
                     host,
                     explicit_sound,
@@ -1112,6 +1147,18 @@ impl FieldWarpMatrix {
             })
             .collect();
 
+        for link in project.links.iter().filter(|link| link.bidirectional) {
+            let from = project.order.iter().position(|name| name == &link.from);
+            let to = project.order.iter().position(|name| name == &link.to);
+            if let (Some(a), Some(b)) = (from, to) {
+                let edge = |from, to| edges.iter().position(|e| e.donor == from && e.host == to);
+                if let (Some(i), Some(j)) = (edge(a, b), edge(b, a)) {
+                    edges[i].paired = Some(j);
+                    edges[j].paired = Some(i);
+                }
+            }
+        }
+
         let (aligned_dry, track_delay, wet_delta, wet_mix_sum) = if has_spectral {
             (
                 vec![[0.0; 2]; n],
@@ -1125,6 +1172,7 @@ impl FieldWarpMatrix {
 
         Self {
             active: !edges.is_empty(),
+            metering: false,
             has_spectral,
             gravity,
             meta,
@@ -1177,7 +1225,7 @@ impl FieldWarpMatrix {
                 None
             };
             if let Some(old_edge) = matched {
-                old_edge.donor = usize::MAX;
+                edge.meter = old_edge.meter;
                 if let (Some(ns), Some(os)) = (&mut edge.spectral, &mut old_edge.spectral) {
                     std::mem::swap(ns, os);
                 }
@@ -1194,6 +1242,73 @@ impl FieldWarpMatrix {
         }
         // Recompute proximity target weights cleanly on the very first frame after edit.
         self.pos_hop = 0;
+    }
+
+    pub(crate) fn collect(
+        &mut self,
+        selected: Option<(u16, u16)>,
+        out: &mut crate::live::VisualTelemetry,
+        routed: impl Fn(usize, usize) -> bool,
+    ) {
+        use crate::live::{LinkTransferRecord, VISUAL_HOP};
+        let selected_index = selected.and_then(|(d, h)| {
+            self.edges
+                .iter()
+                .position(|e| e.donor == usize::from(d) && e.host == usize::from(h))
+        });
+        let selected_pair = selected_index.and_then(|i| self.edges[i].paired);
+        let priority = [selected_index, selected_pair];
+        out.link_total = self.edges.len() as u32;
+        // Finalize every edge, including those outside the display budget.
+        for (index, edge) in self.edges.iter_mut().enumerate() {
+            let m = &mut edge.meter;
+            let routed = routed(edge.donor, edge.host);
+            let heard = std::mem::take(&mut m.heard) && routed;
+            let rms = |sq: &mut f32| {
+                let sum = std::mem::take(sq);
+                if heard {
+                    (sum / (2 * VISUAL_HOP) as f32).sqrt()
+                } else {
+                    0.
+                }
+            };
+            let sound = rms(&mut m.sound_sq);
+            let cadence = rms(&mut m.cadence_sq);
+            let cadence = if edge.target_cadence_w > 0.002 {
+                cadence
+            } else {
+                0.
+            };
+            if !m.high && cadence >= 0.0015 {
+                m.high = true;
+                m.rise = m.rise.wrapping_add(1);
+                m.last = out.frame as u32;
+            } else if cadence <= 0.00055 {
+                m.high = false;
+            }
+            let slot = if let Some(slot) = priority.iter().position(|&i| i == Some(index)) {
+                slot
+            } else {
+                index + priority.iter().flatten().filter(|&&i| i > index).count()
+            };
+            if let Some(record) = out.links.get_mut(slot)
+                && let (Ok(donor_slot), Ok(recv_slot)) =
+                    (u16::try_from(edge.donor), u16::try_from(edge.host))
+            {
+                let pack = |x: f32| (x.min(1.) * 65535.).round() as u16;
+                *record = LinkTransferRecord {
+                    donor_slot,
+                    recv_slot,
+                    sound_transfer: pack(sound),
+                    cadence_transfer: pack(cadence),
+                    rise_count: m.rise,
+                    routed: u16::from(routed),
+                    last_frame_lo: m.last,
+                };
+                out.link_count += 1;
+            }
+        }
+        self.metering = false;
     }
 
     fn update_positions(&mut self, beat: f64, telemetry: FieldTelemetry) {
@@ -1243,7 +1358,17 @@ impl FieldWarpMatrix {
     /// Apply cross-track STFT Spectral Morph & Cadence Gravity across post-strip track signals.
     #[inline]
     pub fn process_tracks(&mut self, signals: &mut [Frame], beat: f64, telemetry: FieldTelemetry) {
-        if !self.active || signals.len() < 2 {
+        self.process_routed(signals, beat, telemetry, |_, _| true);
+    }
+
+    pub(crate) fn process_routed(
+        &mut self,
+        signals: &mut [Frame],
+        beat: f64,
+        telemetry: FieldTelemetry,
+        routed: impl Fn(usize, usize) -> bool,
+    ) {
+        if !self.active || signals.len() < self.snap.len() {
             return;
         }
         let n = signals.len().min(self.snap.len());
@@ -1272,6 +1397,7 @@ impl FieldWarpMatrix {
             }
             // Pass 1: Parallel STFT Spectral Cross-Warp (exact 512-sample latency regardless of edge count).
             for edge in &mut self.edges {
+                edge.meter.mix = 0.;
                 if edge.target_sound_w <= 1e-4 && edge.live_sound_w <= 1e-4 {
                     edge.live_sound_w = 0.0;
                     if let Some(ref mut spectral) = edge.spectral
@@ -1291,8 +1417,13 @@ impl FieldWarpMatrix {
                     );
                     if m > 0.0 {
                         let dry = self.aligned_dry[edge.host];
-                        self.wet_delta[edge.host][0] += (wet[0] - dry[0]) * m;
-                        self.wet_delta[edge.host][1] += (wet[1] - dry[1]) * m;
+                        let d = [(wet[0] - dry[0]) * m, (wet[1] - dry[1]) * m];
+                        self.wet_delta[edge.host][0] += d[0];
+                        self.wet_delta[edge.host][1] += d[1];
+                        if spectral.wet_proven {
+                            edge.meter.mix = m;
+                            edge.meter.delta = d;
+                        }
                         self.wet_mix_sum[edge.host] += m;
                     }
                 }
@@ -1312,70 +1443,69 @@ impl FieldWarpMatrix {
                     ];
                 }
             }
-            // Pass 2: Cadence Gravity on 512-sample-aligned host & donor signals.
-            for edge in &mut self.edges {
-                if edge.target_cadence_w <= 1e-4 && edge.live_cadence_w <= 1e-4 {
-                    edge.live_cadence_w = 0.0;
-                    if let Some(ref mut cadence) = edge.cadence
-                        && (cadence.delay_samples_smooth > 1e-4
-                            || (cadence.gate_smooth - 1.0).abs() > 1e-4)
-                    {
-                        signals[edge.host] =
-                            cadence.process(signals[edge.host], self.aligned_dry[edge.donor], 0.0);
-                    }
-                    continue;
-                }
-                edge.live_cadence_w = zap(
-                    edge.live_cadence_w + 0.004 * (edge.target_cadence_w - edge.live_cadence_w)
-                );
-                if let Some(ref mut cadence) = edge.cadence {
-                    signals[edge.host] = cadence.process(
-                        signals[edge.host],
-                        self.aligned_dry[edge.donor],
-                        edge.live_cadence_w,
-                    );
+        } else {
+            signals[..n].copy_from_slice(&self.snap[..n]);
+        }
+        let donors = if self.has_spectral {
+            &self.aligned_dry
+        } else {
+            &self.snap
+        };
+        for edge in &mut self.edges {
+            let m = &mut edge.meter;
+            let measure = self.metering && routed(edge.donor, edge.host);
+            if measure && self.has_spectral && m.mix > 0. {
+                let sum = self.wet_delta[edge.host];
+                let weight = self.wet_mix_sum[edge.host];
+                for (s, d) in sum.into_iter().zip(m.delta) {
+                    let delta = s / weight.max(1.) - (s - d) / (weight - m.mix).max(1.);
+                    m.sound_sq += delta * delta;
                 }
             }
-        } else {
-            // Cadence-only FieldWarpMatrix: zero extra latency, using clamped `self.snap` inputs.
-            signals[..n].copy_from_slice(&self.snap[..n]);
-            for edge in &mut self.edges {
-                if edge.target_cadence_w <= 1e-4 && edge.live_cadence_w <= 1e-4 {
-                    edge.live_cadence_w = 0.0;
-                    if let Some(ref mut cadence) = edge.cadence
-                        && (cadence.delay_samples_smooth > 1e-4
-                            || (cadence.gate_smooth - 1.0).abs() > 1e-4)
-                    {
-                        signals[edge.host] = cadence
-                            .process(signals[edge.host], self.snap[edge.donor], 0.0)
-                            .map(|x| {
-                                if x.is_finite() {
-                                    x.clamp(-1e6, 1e6)
-                                } else {
-                                    0.0
-                                }
-                            });
-                    }
-                    continue;
+            let Some(cadence) = &mut edge.cadence else {
+                continue;
+            };
+            let donor = donors[edge.donor];
+            let host = &mut signals[edge.host];
+            if edge.target_cadence_w <= 1e-4 && edge.live_cadence_w <= 1e-4 {
+                edge.live_cadence_w = 0.;
+                m.donor_excited = false;
+                if cadence.delay_samples_smooth > 1e-4 || (cadence.gate_smooth - 1.).abs() > 1e-4 {
+                    *host = cadence.process(*host, donor, 0.);
                 }
+            } else {
                 edge.live_cadence_w = zap(
                     edge.live_cadence_w + 0.004 * (edge.target_cadence_w - edge.live_cadence_w)
                 );
-                if let Some(ref mut cadence) = edge.cadence {
-                    signals[edge.host] = cadence
-                        .process(
-                            signals[edge.host],
-                            self.snap[edge.donor],
-                            edge.live_cadence_w,
-                        )
-                        .map(|x| {
-                            if x.is_finite() {
-                                x.clamp(-1e6, 1e6)
-                            } else {
-                                0.0
-                            }
-                        });
+                let head = cadence.delay_head;
+                *host = cadence.process(*host, donor, edge.live_cadence_w);
+                if edge.target_cadence_w > 0.002 && edge.live_cadence_w > 0.002 {
+                    m.donor_excited |= donor.iter().any(|v| v.abs() > 1e-7);
+                    if measure && m.donor_excited {
+                        // Same input at the interpolator's causal offset, without gain or rubato.
+                        let reference =
+                            cadence.read_delay(head, cadence.delay_samples_smooth.min(1.));
+                        for (&wet, dry) in host.iter().zip(reference) {
+                            m.cadence_sq += (wet - dry).powi(2);
+                        }
+                    }
+                } else {
+                    m.donor_excited = false;
                 }
+            }
+            if !self.has_spectral {
+                *host = host.map(|x| {
+                    if x.is_finite() {
+                        x.clamp(-1e6, 1e6)
+                    } else {
+                        0.
+                    }
+                });
+            }
+        }
+        if self.metering {
+            for edge in &mut self.edges {
+                edge.meter.heard |= signals[edge.host].iter().any(|v| v.abs() > 1e-8);
             }
         }
     }
@@ -1424,6 +1554,21 @@ mod tests {
             paused.chaos_pull,
             rep.chaos_pull
         );
+    }
+
+    #[test]
+    fn donor_proof_travels_with_the_overlap_add_output() {
+        let mut warp = SpectralCrossWarp::new();
+        let mut arrivals = 0;
+        for i in 0..3 * FFT_SIZE {
+            let donor = if i == 64 { [0.6, 0.] } else { [0.; 2] };
+            warp.process_split([0.3, -0.2], donor, 0.8);
+            if warp.wet_proven {
+                assert!(i > HOP_SIZE && i < 2 * FFT_SIZE);
+                arrivals += 1;
+            }
+        }
+        assert!(arrivals > FFT_SIZE);
     }
 
     #[test]

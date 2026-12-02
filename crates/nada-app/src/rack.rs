@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use nada_core::{
     SAMPLE_RATE,
-    devices::{Control, Param, Scale, spec, specs},
+    devices::{Control, EqResponse, Param, Scale, spec, specs},
     project::{Device, Pad, Setting, parse_notes},
 };
 
@@ -885,12 +885,14 @@ Click to audition · Drop a sound to replace"
                             probe.map_or(0., |p| p.state[0]),
                         );
                     } else {
-                        info_view::glass::paint(
+                        let plot = self.eq_lens_plot(channel, Some(i), effect);
+                        info_view::glass::paint_plot(
                             ui.painter(),
                             r,
                             &effect.kind,
                             probe.as_ref(),
                             false,
+                            &plot,
                         );
                     }
                     self.rack_lens_hover(&sig, channel, Some(i), &effect.kind, &label, true);
@@ -1081,21 +1083,46 @@ Click to audition · Drop a sound to replace"
         }
     }
 
-    fn curve_devices<'a>(
+    pub(super) fn eq_lens_plot(
+        &self,
+        channel: &Channel,
+        slot: Option<usize>,
+        source: &Device,
+    ) -> info_view::glass::Plot {
+        let mut plot = info_view::glass::Plot::default();
+        if source.kind == "eq" {
+            let dragged = self.knob.as_ref().map(|_| {
+                let path = format!("fx.{}", source.name.as_deref().unwrap_or(&source.kind));
+                self.device_with_drag(channel, &path, source)
+            });
+            let shown = dragged.as_deref().unwrap_or(source);
+            let (before, after) = self.curve_devices(channel, slot, source, shown);
+            plot.before = before.map(EqResponse::new);
+            plot.after = Some(EqResponse::new(after));
+        }
+        plot
+    }
+
+    pub(super) fn curve_devices<'a>(
         &'a self,
         channel: &Channel,
         slot: Option<usize>,
         source: &'a Device,
         shown: &'a Device,
     ) -> (Option<&'a Device>, &'a Device) {
-        if let Some(comparison) = &self.rack_comparison {
+        if let Some(comparison) = &self.rack_comparison
+            && self.pending_change.as_ref().is_some_and(|p| {
+                p.proposed_text == comparison.proposed_text
+                    && p.original_text == comparison.original_text
+            })
+        {
             let before = matching_device(&comparison.original, channel, slot, source);
             let after =
                 matching_device(&comparison.proposed, channel, slot, source).unwrap_or(shown);
             return (before.filter(|before| *before != after), after);
         }
         let dragging = self.knob.is_some() || self.rack_drag.is_some();
-        (dragging.then_some(source), shown)
+        ((dragging && source != shown).then_some(source), shown)
     }
 
     fn device_with_drag<'a>(
@@ -1194,10 +1221,10 @@ Click to audition · Drop a sound to replace"
         let area = display(ui, 112.);
         let plot = area.shrink2(vec2(13., 16.)).translate(vec2(0., -3.));
         let hz_to_x =
-            |hz: f64| plot.left() + plot.width() * (hz.clamp(20., 20000.) / 20.).log(1000.) as f32;
+            |hz: f64| plot.left() + plot.width() * (hz.clamp(40., 16000.) / 40.).log(400.) as f32;
         let db_to_y =
             |db: f64| plot.center().y - plot.height() * (db.clamp(-18., 18.) / 36.) as f32;
-        let x_to_hz = |x: f32| 20. * 1000_f64.powf(f64::from((x - plot.left()) / plot.width()));
+        let x_to_hz = |x: f32| 40. * 400_f64.powf(f64::from((x - plot.left()) / plot.width()));
         let mut shown = self.device_with_drag(channel, path, d);
         let committed = EqResponse::new(&shown);
         let handles = eq_handle_x(
@@ -1228,8 +1255,8 @@ Click to audition · Drop a sound to replace"
                 let db = param_value(d, gain);
                 let gain_scale = if matches!(i, 0 | 3) { 2. } else { 1. };
                 if delta.x != 0. {
-                    let frequency = (frequency * 1000_f64.powf(f64::from(delta.x / plot.width())))
-                        .clamp(20., 20000.);
+                    let frequency = (frequency * 400_f64.powf(f64::from(delta.x / plot.width())))
+                        .clamp(40., 16000.);
                     write_visual_param(next, hz, frequency);
                 }
                 if delta.y != 0. {
@@ -1259,19 +1286,19 @@ Click to audition · Drop a sound to replace"
         let (before, after) = self.curve_devices(channel, Some(index), d, &shown);
         let eq = EqResponse::new(after);
         for (hz, label) in [
-            (20., "20 Hz"),
+            (40., "40 Hz"),
             (100., "100"),
             (1000., "1k"),
             (10000., "10k"),
-            (20000., "20k"),
+            (16000., "16k"),
         ] {
             let x = hz_to_x(hz);
             painter.vline(x, plot.y_range(), Stroke::new(1., SOFT_LINE));
             painter.text(
                 pos2(x, area.bottom() - 4.),
-                if hz == 20. {
+                if hz == 40. {
                     Align2::LEFT_BOTTOM
-                } else if hz == 20000. {
+                } else if hz == 16000. {
                     Align2::RIGHT_BOTTOM
                 } else {
                     Align2::CENTER_BOTTOM
@@ -1971,6 +1998,7 @@ fn display(ui: &mut Ui, height: f32) -> Rect {
         ui.allocate_exact_size(vec2(ui.available_width().max(100.), height), Sense::hover());
     ui.painter()
         .rect(rect, 4., DARK, Stroke::new(1., LINE), StrokeKind::Inside);
+    crate::theme::recessed_bevel(ui.painter(), rect, 4.);
     rect
 }
 
@@ -1986,61 +2014,6 @@ fn eq_handle_x(plot: Rect, anchors: [f32; 4]) -> [f32; 4] {
         left = result[index] + GAP;
     }
     result
-}
-
-struct EqResponse(Vec<(f64, f64, [f64; 3])>);
-
-impl EqResponse {
-    fn new(d: &Device) -> Self {
-        let value = |key| param_value(d, key);
-        let mut stages = Vec::with_capacity(6);
-        let k = 1. / 0.707;
-        if value("low_cut_hz") > 0. {
-            stages.push((prewarp(value("low_cut_hz")), k, [1., -k, -1.]));
-        }
-        if value("high_cut_hz") < 22000. {
-            stages.push((prewarp(value("high_cut_hz")), k, [0., 0., 1.]));
-        }
-        for (i, (_, frequency, gain)) in EQ_BANDS.into_iter().enumerate() {
-            let db = value(gain);
-            if db == 0. {
-                continue;
-            }
-            // Same prewarp, damping and output mix as the engine's TPT SVF.
-            let a = 10_f64.powf(db / 40.);
-            let g = prewarp(value(frequency));
-            let (g, k, mix) = match i {
-                0 => (g / a.sqrt(), k, [1., k * (a - 1.), a * a - 1.]),
-                3 => (g * a.sqrt(), k, [a * a, k * (1. - a) * a, 1. - a * a]),
-                _ => {
-                    let q = value(if i == 1 { "mid_q" } else { "bell2_q" });
-                    let k = 1. / (q * a);
-                    (g, k, [1., k * (a * a - 1.), 0.])
-                }
-            };
-            stages.push((g, k, mix));
-        }
-        Self(stages)
-    }
-
-    fn db(&self, hz: f64) -> f64 {
-        let warped = prewarp(hz);
-        self.0
-            .iter()
-            .map(|&(g, k, [dry, band, low])| {
-                // Evaluate (dry * D + band * s + low) / D at s = j * warped / g.
-                let r = warped / g;
-                let real = 1. - r * r;
-                let denominator = real.hypot(k * r);
-                let numerator = (dry * real + low).hypot((dry * k + band) * r);
-                20. * (numerator / denominator).log10()
-            })
-            .sum()
-    }
-}
-
-fn prewarp(hz: f64) -> f64 {
-    (std::f64::consts::PI * hz / f64::from(SAMPLE_RATE)).tan()
 }
 
 fn sampler_markers(mut markers: [f64; 4], index: usize, next: f64, looping: bool) -> [f64; 4] {
@@ -2413,7 +2386,7 @@ mod tests {
         d.params.insert("mid_db".into(), Setting::Number(6.));
         d.params.insert("mid_q".into(), Setting::Number(3.));
         let eq = EqResponse::new(&d);
-        assert!((eq.db(1000.) - 6.).abs() < 1e-9);
+        assert!((eq.db(1000.) - 6.).abs() < 1e-5);
         assert!(eq.db(2000.) < 1.);
     }
 

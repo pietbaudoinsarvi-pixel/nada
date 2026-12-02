@@ -74,14 +74,14 @@ const START_MODES: [(MainMode, Glyph, &str, &str, &str); 3] = [
 
 fn start_mode_card(
     ui: &mut Ui,
-    width: f32,
-    height: f32,
+    size: Vec2,
+    compact: bool,
     glyph: Glyph,
     title: &str,
     description: &Arc<egui::Galley>,
     action: &str,
 ) -> egui::Response {
-    let (_, rect) = ui.allocate_space(vec2(width, height));
+    let (_, rect) = ui.allocate_space(size);
     let response = ui.interact(
         rect,
         egui::Id::unique(("start mode", title)),
@@ -118,8 +118,17 @@ fn start_mode_card(
             egui::StrokeKind::Outside,
         );
     }
-    let inset = face.shrink(22.);
-    let mark = egui::Rect::from_min_size(inset.min, vec2(35., 34.));
+    // On a short screen the mark and title share a row, leaving the measured
+    // description and the action their own space above the project controls.
+    let inset = face.shrink(if compact { 13. } else { 22. });
+    let mark = egui::Rect::from_min_size(
+        inset.min,
+        if compact {
+            vec2(30., 29.)
+        } else {
+            vec2(35., 34.)
+        },
+    );
     p.rect_filled(mark.translate(vec2(0., 2.)), 6., OBSIDIAN);
     p.rect_filled(mark, 6., INK);
     paint_brushed_surface(ui, mark, 6., 0.7, false);
@@ -142,22 +151,28 @@ fn start_mode_card(
         20.,
     );
     p.text(
-        pos2(inset.left(), mark.bottom() + 10.),
-        egui::Align2::LEFT_TOP,
+        if compact {
+            pos2(mark.right() + 10., mark.center().y)
+        } else {
+            pos2(inset.left(), mark.bottom() + 10.)
+        },
+        if compact {
+            egui::Align2::LEFT_CENTER
+        } else {
+            egui::Align2::LEFT_TOP
+        },
         title,
         egui::FontId::proportional(26.),
         BONE,
     );
     p.galley(
-        pos2(inset.left(), mark.bottom() + 47.),
+        pos2(inset.left(), mark.bottom() + if compact { 7. } else { 47. }),
         description.clone(),
         MUTED,
     );
+    let seam = inset.bottom() - if compact { 21. } else { 27. };
     p.line_segment(
-        [
-            pos2(inset.left(), inset.bottom() - 27.),
-            pos2(inset.right(), inset.bottom() - 27.),
-        ],
+        [pos2(inset.left(), seam), pos2(inset.right(), seam)],
         Stroke::new(1., SOFT_LINE),
     );
     p.text(
@@ -174,6 +189,7 @@ impl Studio {
     pub(crate) fn obsidian_page(&mut self, ui: &mut Ui) -> Option<egui::Rect> {
         const GAP: f32 = 16.;
         const MAX_WIDTH: f32 = 1136.;
+        const LENS_BAND: f32 = 110.;
         let bounds = ui.available_rect_before_wrap();
         if !self.obsidian.creating
             && let Some(path) = ui.input(|i| {
@@ -207,16 +223,22 @@ impl Studio {
                 (card_width - 44.).max(12.),
             )
         });
-        let card_height = 157.
+        let card_height = (if short { 94. } else { 157. })
             + descriptions
                 .iter()
                 .map(|text| text.size().y)
                 .fold(34., f32::max);
+        let page_height = if self.info_view {
+            (bounds.height() - LENS_BAND).max(1.)
+        } else {
+            bounds.height()
+        };
         ScrollArea::vertical()
+            .max_height(page_height)
             .id_salt("start entry")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let slack = bounds.height() - card_height - 264.;
+                let slack = bounds.height() - card_height - 317.;
                 let center = (slack * 0.5).max(20.);
                 ui.add_space(if stack {
                     28.
@@ -245,7 +267,7 @@ impl Studio {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(width);
-                            ui.spacing_mut().item_spacing = vec2(GAP, 13.);
+                            ui.spacing_mut().item_spacing = vec2(GAP, if short { 4. } else { 13. });
                             ui.add_enabled_ui(!self.obsidian.creating, |ui| {
                                 let mut cards = |ui: &mut Ui| {
                                     for ((mode, glyph, title, description, action), text) in
@@ -260,8 +282,8 @@ impl Studio {
                                         };
                                         let response = start_mode_card(
                                             ui,
-                                            card_width,
-                                            card_height,
+                                            vec2(card_width, card_height),
+                                            short,
                                             glyph,
                                             title,
                                             text,
@@ -304,12 +326,15 @@ impl Studio {
                         },
                     );
                 });
-                ui.add_space(26.);
+                ui.add_space(if self.info_view { 4. } else { 26. });
             });
 
         (self.info_view && !ui.ctx().any_popup_open()).then(|| {
             egui::Rect::from_min_max(
-                pos2(bounds.left(), (bounds.bottom() - 110.).max(bounds.top())),
+                pos2(
+                    bounds.left(),
+                    (bounds.bottom() - LENS_BAND).max(bounds.top()),
+                ),
                 bounds.right_bottom(),
             )
         })
@@ -325,6 +350,76 @@ impl Studio {
             egui::Layout::top_down(egui::Align::Center),
             |ui| {
                 ui.set_width(width);
+                let reduced = ui.style().animation_time <= 0.;
+                let now = ui.input(|input| input.time) as f32;
+                let breath = if reduced {
+                    0.5
+                } else {
+                    0.5 - 0.5 * (std::f32::consts::TAU * now / 10.).cos()
+                };
+                let light = ui.painter().add(egui::Shape::Noop);
+                let response = ui.add(
+                    Keycap::selectable(
+                        self.grondtoon_active(),
+                        strong("Voel de grondtoon", 15.).color(BONE.lerp_to_gamma(GOLD, 0.32)),
+                    )
+                    .min_size(vec2(186., 36.))
+                    .led(GOLD),
+                );
+                let p = ui.painter();
+                p.set(
+                    light,
+                    egui::epaint::RectShape::filled(
+                        response.rect.expand(4. + 2. * breath),
+                        10.,
+                        GOLD.gamma_multiply(0.26 + 0.27 * breath),
+                    )
+                    .with_blur_width(16. + 6. * breath),
+                );
+                p.rect_stroke(
+                    response.rect.expand(0.6),
+                    7.,
+                    Stroke::new(0.8, GOLD.gamma_multiply(0.48 + 0.22 * breath)),
+                    egui::StrokeKind::Outside,
+                );
+                if response.hovered() {
+                    let baseline = response.rect.bottom() - 4.;
+                    let mut line = Vec::with_capacity(49);
+                    for i in 0..=48 {
+                        let t = i as f32 / 48.;
+                        let dy = if reduced {
+                            0.
+                        } else {
+                            (t * std::f32::consts::PI).sin() * (t * 13. - now * 9.).sin() * 1.3
+                        };
+                        line.push(pos2(
+                            response.rect.left() + 14. + (response.rect.width() - 28.) * t,
+                            baseline + dy,
+                        ));
+                    }
+                    p.add(egui::Shape::line(
+                        line,
+                        Stroke::new(0.85, GOLD.gamma_multiply(0.8)),
+                    ));
+                }
+                if response.clicked() {
+                    self.toggle_grondtoon();
+                }
+                if !reduced {
+                    ui.ctx()
+                        .request_repaint_after(Duration::from_millis(if response.hovered() {
+                            16
+                        } else {
+                            80
+                        }));
+                }
+                ui.add_space(6.);
+                ui.label(
+                    RichText::new("Raak de snaar. De stilte gaat zingen.")
+                        .color(BONE)
+                        .size(12.),
+                );
+                ui.add_space(7.);
                 for row in FELT_STATES.chunks(columns) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
@@ -372,26 +467,16 @@ impl Studio {
                         }
                     });
                 }
-                ui.add_space(5.);
-                ui.allocate_ui_with_layout(
-                    vec2(220., 24.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 9.;
-                        if ui.small_keycap("Verras me").clicked() {
-                            let alternatives = FELT_STATES
-                                .map(|(level, _, _)| level)
-                                .into_iter()
-                                .filter(|level| Some(*level) != self.obsidian.felt_state)
-                                .collect::<Vec<_>>();
-                            let index = crate::vibes::fresh_salt() as usize % alternatives.len();
-                            self.surprise_start(alternatives[index]);
-                        }
-                        if gold_switch(ui, "Voel de grondtoon", self.grondtoon_active()).clicked() {
-                            self.toggle_grondtoon();
-                        }
-                    },
-                );
+                ui.add_space(3.);
+                if ui.small_keycap("Verras me").clicked() {
+                    let alternatives = FELT_STATES
+                        .map(|(level, _, _)| level)
+                        .into_iter()
+                        .filter(|level| Some(*level) != self.obsidian.felt_state)
+                        .collect::<Vec<_>>();
+                    let index = crate::vibes::fresh_salt() as usize % alternatives.len();
+                    self.surprise_start(alternatives[index]);
+                }
             },
         );
     }
@@ -640,7 +725,7 @@ mod tests {
                 .audio
                 .try_iter()
                 .filter_map(|command| match command {
-                    AudioCommand::AuditionLoop(anchor) => Some(anchor),
+                    AudioCommand::GroundLoop(anchor) => Some(anchor),
                     _ => None,
                 })
                 .collect();

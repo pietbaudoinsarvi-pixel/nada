@@ -88,6 +88,7 @@ impl VormBoog {
 pub struct VormReport {
     pub shape: VormBoog,
     pub total_beats: f64,
+    pub ear_anchors: Option<[crate::samaveda::EarAnchor; 2]>,
     pub section_names: Vec<String>,
     pub summary_nl: String,
 }
@@ -559,6 +560,8 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
         .map(|(n, _, _, _)| (n.clone(), Vec::new()))
         .collect();
 
+    let mut ear_anchors = None;
+    let mut latest_shared = -1.;
     let mut cursor = 0.0_f64;
     for (idx, sec) in plan.iter().enumerate() {
         let sec_len = unit * sec.units as f64;
@@ -646,8 +649,59 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
                 continue;
             }
             if choir && sec.key == "landing" && *role != TrackMixRole::Rhythm {
-                let from = closing_syllable(&new_clips[name]).map(|(_, note)| note);
-                let landing = landing_clip(cursor, sec_len, tonic_class, school, from);
+                let closing = closing_syllable(&new_clips[name]);
+                let landing = landing_clip(
+                    cursor,
+                    sec_len,
+                    tonic_class,
+                    school,
+                    closing.map(|(_, n)| n),
+                );
+                let approach = closing.map(|(at, n)| (at, n.length_beats)).or_else(|| {
+                    // A recording supplies the shared lead-in for an audio-only sketch.
+                    new_clips[name]
+                        .iter()
+                        .filter_map(|clip| {
+                            if let Clip::Audio(c) = clip {
+                                let shared = c.length_beats.min(candidate.tempo_bpm / 60.);
+                                Some((c.start_beats + c.length_beats - shared, shared))
+                            } else {
+                                None
+                            }
+                        })
+                        .max_by(|a, b| a.0.total_cmp(&b.0))
+                });
+                if !candidate.tracks[name].mute
+                    && let Some((at, duration)) = approach
+                    && at > latest_shared
+                    && let Some(section) = sections
+                        .values()
+                        .find(|s| at >= s.start_beats && at < s.start_beats + s.length_beats)
+                    && let Clip::Notes(cl) = &landing
+                    && let Some(arrival) = parse_tuned_notes(&cl.notes)?.last()
+                {
+                    // Tiling copies the source at exactly these offsets, including partial loop repeats.
+                    let source = (at - section.start_beats) % pat_len.max(1.);
+                    let shared = duration.min(cursor - at);
+                    latest_shared = at;
+                    let hear_landing =
+                        arrival.start_beats + arrival.length_beats.min(candidate.tempo_bpm / 60.);
+                    let bpm = candidate.tempo_bpm;
+                    ear_anchors = Some([
+                        crate::samaveda::EarAnchor::from_beats(
+                            source,
+                            source + shared,
+                            source + cursor - at + hear_landing,
+                            bpm,
+                        ),
+                        crate::samaveda::EarAnchor::from_beats(
+                            at,
+                            at + shared,
+                            cursor + hear_landing,
+                            bpm,
+                        ),
+                    ]);
+                }
                 new_clips.get_mut(name).expect("known voice").push(landing);
                 continue;
             }
@@ -730,6 +784,7 @@ pub fn arrange_project(project: &mut Project, shape: VormBoog) -> Result<VormRep
     Ok(VormReport {
         shape,
         total_beats: cursor,
+        ear_anchors,
         section_names,
         summary_nl,
     })

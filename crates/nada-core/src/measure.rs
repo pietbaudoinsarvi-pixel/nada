@@ -41,15 +41,21 @@ fn tp_kernel() -> &'static TpKernel {
 /// 4x oversampled stereo true-peak detector.
 const TP_BUF: usize = 16; // power of two >= TP_TAPS for branchless mask indexing
 
-pub(crate) struct TruePeakMeter {
+pub struct TruePeakMeter {
     kernel: &'static TpKernel,
     hist: [[f64; TP_BUF]; 2],
     pos: usize,
     peak: f64,
 }
 
+impl Default for TruePeakMeter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TruePeakMeter {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             kernel: tp_kernel(),
             hist: [[0.0; TP_BUF]; 2],
@@ -59,7 +65,7 @@ impl TruePeakMeter {
     }
 
     #[inline]
-    pub(crate) fn add_frame(&mut self, frame: [f64; 2]) {
+    pub fn add_frame(&mut self, frame: [f64; 2]) {
         const MASK: usize = TP_BUF - 1;
         let write = self.pos;
         self.pos = (write + 1) & MASK;
@@ -96,7 +102,7 @@ impl TruePeakMeter {
         }
     }
 
-    pub(crate) fn finish(&mut self) -> f64 {
+    pub fn finish(&mut self) -> f64 {
         for _ in 0..(TP_TAPS / 2) {
             self.add_frame([0.0, 0.0]);
         }
@@ -161,6 +167,10 @@ impl Channel {
             high = high_pass.sample(high);
         }
         sums[3] += high * high;
+        self.weighted_power(x)
+    }
+
+    fn weighted_power(&mut self, x: f64) -> f64 {
         let shelved = self.weight[0].sample(x);
         self.weight[1].sample(shelved).powi(2)
     }
@@ -268,6 +278,27 @@ pub struct Measurements {
     pub width_percent: f64,
     /// Stereo mean-square power in four approximate bands split at 120, 500 and 2000 Hz.
     pub band_power_dbfs: [f64; 4],
+}
+
+/// K-weighted power over a known sounding approach. Short syllables are
+/// valid here even when they cannot fill a 400 ms integrated loudness block.
+pub fn approach_power(frames: &[[f32; 2]]) -> f64 {
+    let mut channels = [Channel::new(), Channel::new()];
+    let mut sum = 0.;
+    for frame in frames {
+        for (c, x) in channels.iter_mut().zip(frame) {
+            sum += c.weighted_power(f64::from(*x));
+        }
+    }
+    sum / frames.len().max(1) as f64
+}
+
+pub fn true_peak(frames: &[[f32; 2]]) -> f64 {
+    let mut meter = TruePeakMeter::new();
+    for frame in frames {
+        meter.add_frame(frame.map(f64::from));
+    }
+    meter.finish()
 }
 
 impl Measurements {

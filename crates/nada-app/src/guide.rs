@@ -189,6 +189,7 @@ pub(crate) struct GuideProef {
 }
 
 pub(crate) struct ProefSummary {
+    pub(crate) band_deltas: Option<[f64; 4]>,
     pub(crate) title: &'static str,
     pub(crate) text: String,
 }
@@ -863,6 +864,7 @@ impl Studio {
                     0.,
                     None,
                     Some(ProefSummary {
+                        band_deltas: None,
                         title: "Levend spel",
                         text: report.summary_nl,
                     }),
@@ -1932,7 +1934,7 @@ impl Studio {
                         Keycap::selectable(self.guide.vormboog == shape, shape.label_nl())
                             .led(NEON),
                     );
-                    self.note_hover(&key, shape.label_nl(), shape.help_nl(), None);
+                    self.note_lens_family(&key, shape.label_nl(), shape.help_nl(), "shape");
                     if key.clicked() {
                         self.guide.vormboog = shape;
                     }

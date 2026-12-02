@@ -61,8 +61,8 @@ impl RoomFeel {
             Self::HoutenKamer => "Warme houtkamer",
             Self::OpenKapel => "Open kapel",
             Self::Nachtmist => "Nachtmist",
-            Self::Gramageya => "Dichtbij in huis",
-            Self::Aranyageya => "Open bosruimte",
+            Self::Gramageya => "Bij het haardvuur",
+            Self::Aranyageya => "Open plek in het bos",
         }
     }
 
@@ -80,6 +80,114 @@ impl RoomFeel {
                 "Een verre weerklank tussen de bomen komt tevoorschijn zodra de stem ademhaalt."
             }
         }
+    }
+}
+
+/// One damped rotating mode on the wet return. All coefficients are prepared
+/// when compiling the project, including the real-input image at minus omega.
+pub(crate) struct ForestResonance {
+    pole: [f64; 2],
+    injection: f64,
+    gain: f64,
+    state: [[f64; 2]; 2],
+}
+
+impl ForestResonance {
+    pub(crate) fn prepare(project: &Project, bus: &Bus) -> Option<(usize, Self)> {
+        use crate::nada_yoga::{TuningSystem, parse_tonic_pc, tonic_pc_to_sa_hz};
+        if project.tuning.as_deref().and_then(TuningSystem::from_slug)
+            != Some(TuningSystem::Shruti22)
+        {
+            return None;
+        }
+        let reverb = bus
+            .fx
+            .iter()
+            .find(|d| d.name.as_deref() == Some("kamerband_reverb") && d.kind == "reverb")?;
+        // Documents predating room_feel store the original forest reflections and memory span.
+        let forest = bus.room_feel.as_ref().map_or_else(
+            || {
+                reverb.params.get("pre_delay_ms") == Some(&Setting::Number(52.))
+                    && bus.fx.iter().any(|d| {
+                        d.name.as_deref() == Some("kamerband_nabeeld")
+                            && d.params.get("span_ms") == Some(&Setting::Number(1340.))
+                    })
+            },
+            |s| RoomFeel::from_slug(s) == Some(RoomFeel::Aranyageya),
+        );
+        if !forest {
+            return None;
+        }
+        let cutoff = |key, fallback| match reverb.params.get(key) {
+            Some(Setting::Number(hz)) => *hz,
+            _ => fallback,
+        };
+        let mut hz = f64::from(tonic_pc_to_sa_hz(parse_tonic_pc(&project.key)));
+        let low = cutoff("low_cut_hz", 230.);
+        let high = cutoff("high_cut_hz", 5400.);
+        if !low.is_finite() || !high.is_finite() || high <= 0. || low > high {
+            return None;
+        }
+        while hz > high {
+            hz *= 0.5;
+        }
+        while hz < low {
+            hz *= 2.;
+        }
+        if hz > high {
+            return None;
+        }
+        let sr = f64::from(crate::SAMPLE_RATE);
+        let radius = (-1. / (0.220 * sr)).exp();
+        let angle = std::f64::consts::TAU * hz / sr;
+        let (sin, cos) = angle.sin_cos();
+        // Re(z) responds to a real sine as half the sum of two conjugate filters.
+        use rustfft::num_complex::Complex64;
+        let image = (1. - radius) / (1. - Complex64::from_polar(radius, -2. * angle));
+        let gain = 10_f64.powf(-14. / 20.) / ((1. + image) * 0.5_f64).norm();
+        let index = bus
+            .fx
+            .iter()
+            .position(|d| {
+                d.name.as_deref() == Some(KAMERBAND_BREATH_COMP) && d.kind == "compressor"
+            })
+            .unwrap_or(bus.fx.len());
+        Some((
+            index,
+            Self {
+                pole: [radius * cos, radius * sin],
+                injection: 1. - radius,
+                gain,
+                state: [[0.; 2]; 2],
+            },
+        ))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.state = [[0.; 2]; 2];
+    }
+    pub(crate) fn inherit(&mut self, previous: &Self) {
+        if self.pole == previous.pole {
+            self.state = previous.state;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn process(&mut self, mut wet: crate::Frame) -> crate::Frame {
+        let [a, b] = self.pole;
+        for (sample, state) in wet.iter_mut().zip(&mut self.state) {
+            let [re, im] = *state;
+            *state = [
+                a * re - b * im + self.injection * f64::from(*sample),
+                b * re + a * im,
+            ];
+            // Stop the inaudible tail well before the pole enters subnormal arithmetic.
+            if state[0].abs().max(state[1].abs()) < 1e-30 {
+                *state = [0.; 2];
+            }
+            *sample += (self.gain * state[0]) as f32;
+        }
+        wet
     }
 }
 
@@ -203,6 +311,7 @@ fn build_room_bus(feel: RoomFeel, lead_track: Option<&str>) -> Bus {
     }
 
     Bus {
+        room_feel: Some(feel.slug().into()),
         gain_db: -3.5,
         fx,
         ..Bus::default()
@@ -470,6 +579,74 @@ mod tests {
         );
         p.order = p.tracks.keys().cloned().collect();
         p
+    }
+
+    #[test]
+    fn forest_sa_tracks_shared_tonic_without_latency() {
+        use crate::nada_yoga::{parse_tonic_pc, tonic_pc_to_sa_hz};
+        let mut p = band_project();
+        apply_kamerband(&mut p, RoomFeel::Aranyageya, DEFAULT_AMOUNT).unwrap();
+        let same_frames = |p: &Project| {
+            let mut engine = Engine::prepare(p, Path::new("."), None).unwrap();
+            let mut audio = vec![[0.; 2]; 48_000];
+            engine.render(&mut audio);
+            (engine.latency_frames(), audio)
+        };
+        let unmanaged = |p: &Project| {
+            let mut reference = p.clone();
+            reference.returns.get_mut(KAMERBAND_RETURN).unwrap().fx[0].name = Some("reverb".into());
+            same_frames(&reference)
+        };
+        let (latency, equal) = same_frames(&p);
+        assert!(ForestResonance::prepare(&p, &p.returns[KAMERBAND_RETURN]).is_none());
+        p.tuning = Some(crate::nada_yoga::TuningSystem::TwelveTet.slug().into());
+        assert_eq!(same_frames(&p).1, equal);
+        assert_eq!(unmanaged(&p).1, equal);
+        p.tuning = Some("22_shruti".into());
+        let (resonant_latency, active) = same_frames(&p);
+        assert_eq!(resonant_latency, latency);
+        assert_ne!(active, unmanaged(&p).1);
+        let mut legacy = p.clone();
+        legacy.returns.get_mut(KAMERBAND_RETURN).unwrap().room_feel = None;
+        assert_eq!(same_frames(&legacy).1, active);
+
+        for key in ["C major", "D minor", "B major"] {
+            p.key = key.into();
+            let bus = &p.returns[KAMERBAND_RETURN];
+            let (at, mut mode) = ForestResonance::prepare(&p, bus).unwrap();
+            assert_eq!(bus.fx[at].name.as_deref(), Some(KAMERBAND_BREATH_COMP));
+            let mut hz = f64::from(tonic_pc_to_sa_hz(parse_tonic_pc(key)));
+            while hz < 230. {
+                hz *= 2.;
+            }
+            let mut powers = [0.; 2];
+            for i in 0..96_000 {
+                let x = (f64::from(i) * std::f64::consts::TAU * hz / 48_000.).cos() as f32;
+                let [y, right] = mode.process([x, 0.]);
+                assert_eq!(right, 0.);
+                if i == 0 {
+                    assert!(y > x);
+                }
+                if i >= 84_000 {
+                    powers[0] += f64::from(x).powi(2);
+                    powers[1] += f64::from(y - x).powi(2);
+                }
+            }
+            assert!((10. * (powers[1] / powers[0]).log10() + 14.).abs() < 0.2);
+            let amplitude = |mode: &ForestResonance| mode.state[0][0].hypot(mode.state[0][1]);
+            let start = amplitude(&mode);
+            for _ in 0..10_560 {
+                mode.process([0.; 2]);
+            }
+            assert!((20. * (amplitude(&mode) / start).log10() + 8.686).abs() < 0.1);
+            for _ in 0..800_000 {
+                mode.process([0.; 2]);
+            }
+            assert_eq!(mode.state, [[0.; 2]; 2]);
+        }
+        apply_kamerband(&mut p, RoomFeel::Gramageya, DEFAULT_AMOUNT).unwrap();
+        assert_eq!(unmanaged(&p).1, same_frames(&p).1);
+        assert!(ForestResonance::prepare(&p, &p.returns[KAMERBAND_RETURN]).is_none());
     }
 
     #[test]

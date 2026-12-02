@@ -1,12 +1,13 @@
 //! The same causal drawing lives on the rack face and under the listening lens.
 //! The etched contour is the reference. Only a tagged audio snapshot moves the ink.
 use super::*;
-use egui::{Align2, FontId, Painter, Pos2, Rect, Shape, StrokeKind, pos2};
+use egui::{Align2, FontId, Painter, Pos2, Rect, StrokeKind, pos2};
 
 pub(crate) struct Reading {
     pub name: &'static str,
     pub beats: [&'static str; 3],
     pub detail: &'static str,
+    pub significance: Option<&'static str>,
 }
 
 pub(crate) fn reading(kind: &str) -> Option<Reading> {
@@ -206,11 +207,41 @@ pub(crate) fn reading(kind: &str) -> Option<Reading> {
         name,
         beats,
         detail,
+        significance: match kind {
+            "samaveda" => {
+                Some("Eén adem, drie tonen omlaag. Je stem buigt mee. Eeuwenoud, en toch van jou.")
+            }
+            "tuning" => Some(
+                "De terts houdt op met zweven. De klank staat stil. Twee tonen worden één adem.",
+            ),
+            _ => None,
+        },
     })
 }
 
-pub(crate) fn for_control(kind: &str, title: &str) -> Option<Reading> {
+pub(crate) fn for_control(kind: &str, title: &str, pure_forest: bool) -> Option<Reading> {
     let mut r = reading(kind)?;
+    r.significance = match (kind, title) {
+        ("room", "Bij het haardvuur") => Some(
+            "Stemmen schuiven dichterbij. Het hout kraakt zacht mee. Je zingt voor vrienden, niet voor een zaal.",
+        ),
+        ("room", "Open plek in het bos") if pure_forest => Some(
+            "Op de open plek draagt de galm je grondtoon het langst. Daarom blijft die toon in elke stilte zacht naklinken.",
+        ),
+        ("room", "Open plek in het bos") => Some(
+            "De stemmen wijken uiteen. Je klank reist tussen bomen. Waar je stopt, antwoordt het bos.",
+        ),
+        ("field", "Deel klankkleur") => {
+            Some("Twee sporen raken elkaar. Het ene kleurt het andere. Je hoort ze samen ademen.")
+        }
+        ("field", "Deel ritme") => {
+            Some("Het ene spoor tikt aan. Het andere loopt mee. Samen vallen ze in de pas.")
+        }
+        ("shape", "Samen naar één toon") => {
+            Some("De laatste stemmen zakken samen. Je hoort ze thuiskomen in één toon.")
+        }
+        _ => r.significance,
+    };
     r.beats = match (kind, title) {
         ("motif", "Spiegel toonhoogte") => [
             "Hoog wordt laag",
@@ -232,37 +263,37 @@ pub(crate) fn for_control(kind: &str, title: &str) -> Option<Reading> {
             "De afstand tussen inzetten halveert",
             "Vlak voor de volgende tel",
         ],
-        ("samaveda", "Klinker verschuiven") => [
+        ("samaveda", "Kleur de klinker donkerder") => [
             "De zang kleurt donkerder",
             "Middentonen zakken iets",
             "In het hart van je zin",
         ],
-        ("samaveda", "Splits lange toon") => [
+        ("samaveda", "Open de lange toon") => [
             "Een toon opent",
             "Losse lettergrepen dragen hem",
             "Midden in je zanglijn",
         ],
-        ("samaveda", "Rek omlaag uit") => [
+        ("samaveda", "Zak langzaam weg") => [
             "De toon daalt",
             "Eén adem verbindt de treden",
             "Op een aangehouden klinker",
         ],
-        ("samaveda", "Dubbele cel") => [
+        ("samaveda", "Echo vlak voor het slot") => [
             "Een stukje keert terug",
             "De herhaling klinkt zachter",
             "Vlak voor je slotnoot",
         ],
-        ("samaveda", "Snijd met stilte") => [
+        ("samaveda", "Houd de zin even in") => [
             "De zin houdt in",
             "Stilte scheidt twee gebaren",
             "Waar de zanger inademt",
         ],
-        ("samaveda", "Zingende adem-brug") => [
+        ("samaveda", "Zing door de pauze heen") => [
             "Een koor antwoordt",
             "Zachte stemmen vullen de opening",
             "Tussen twee zangzinnen",
         ],
-        ("samaveda", "Vrije adem-maat") => [
+        ("samaveda", "Tijd die ademt") => [
             "Elke zin ademt",
             "Tonen krijgen verschillende lengtes",
             "Als een vaste tel knelt",
@@ -292,24 +323,216 @@ pub(crate) fn for_control(kind: &str, title: &str) -> Option<Reading> {
     Some(r)
 }
 
-fn line(p: &Painter, pts: &[Pos2], ghost: bool, width: f32, intensity: f32) {
-    if ghost {
-        p.add(Shape::dashed_line(
-            pts,
-            Stroke::new(width, MUTED.gamma_multiply(intensity)),
-            3.,
-            2.5,
-        ));
-    } else {
-        p.add(Shape::line(
-            pts.to_vec(),
-            Stroke::new(width + 2.3, NEON.gamma_multiply(intensity * 0.16)),
-        ));
-        p.add(Shape::line(
-            pts.to_vec(),
-            Stroke::new(width, NEON.gamma_multiply(intensity)),
-        ));
+fn dashed(p: &Painter, a: Pos2, b: Pos2, stroke: Stroke, phase: &mut f32) {
+    let delta = b - a;
+    let length = delta.length();
+    if length <= f32::EPSILON {
+        return;
     }
+    let dir = delta / length;
+    let mut at = 0.;
+    while at < length {
+        let on = *phase < 3.;
+        let end = (at + if on { 3. - *phase } else { 5.5 - *phase }).min(length);
+        if end <= at {
+            break;
+        }
+        if on {
+            p.line_segment([a + at * dir, a + end * dir], stroke);
+        }
+        *phase = (*phase + end - at) % 5.5;
+        at = end;
+    }
+}
+
+fn line(p: &Painter, pts: impl IntoIterator<Item = Pos2>, ghost: bool, width: f32, intensity: f32) {
+    let mut points = pts.into_iter();
+    let Some(mut a) = points.next() else { return };
+    let mut phase = 0.;
+    for b in points {
+        if ghost {
+            dashed(
+                p,
+                a,
+                b,
+                Stroke::new(width, MUTED.gamma_multiply(intensity)),
+                &mut phase,
+            );
+        } else {
+            p.line_segment(
+                [a, b],
+                Stroke::new(width + 2.3, NEON.gamma_multiply(intensity * 0.16)),
+            );
+            p.line_segment([a, b], Stroke::new(width, NEON.gamma_multiply(intensity)));
+        }
+        a = b;
+    }
+}
+
+use nada_core::devices::EqResponse;
+use nada_core::samaveda::{ChantSchool, PitchOrnament, yama_contour};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Syllable {
+    pub start: f32,
+    pub duration: f32,
+    pub cents: f32,
+    pub ornament: PitchOrnament,
+}
+
+#[derive(Default)]
+pub(crate) struct Ladder {
+    pub school: ChantSchool,
+    pub notes: [Syllable; 3],
+    pub count: usize,
+    /// Playback seconds relative to the beginning of the containing pattern.
+    pub playhead: Option<f32>,
+    pub preceding_loop: Option<f32>,
+}
+
+fn draw_ladder(p: &Painter, field: Rect, data: &Ladder) {
+    let school = data.school;
+    let sample = Syllable {
+        start: 0.,
+        duration: 1.,
+        cents: school.yama_offsets()[2],
+        ornament: school.ornaments()[0],
+    };
+    let notes = if data.count == 0 {
+        std::slice::from_ref(&sample)
+    } else {
+        &data.notes[..data.count]
+    };
+    const SAMPLES: usize = 135;
+    let mut contours = [[(0., 0.); SAMPLES]; 3];
+    let rungs = school.yamas();
+    let mut low = rungs.last().copied().unwrap_or_default() - 30.;
+    let mut high = rungs[0] + 30.;
+    let mut start = f32::INFINITY;
+    let mut end = f32::NEG_INFINITY;
+    for (n, values) in notes.iter().zip(&mut contours) {
+        start = start.min(n.start);
+        end = end.max(n.start + n.duration);
+        for (i, point) in values.iter_mut().enumerate() {
+            *point = yama_contour(
+                school,
+                n.ornament,
+                n.cents,
+                n.duration * i as f32 / (SAMPLES - 1) as f32,
+                n.duration,
+            );
+            low = low.min(point.0);
+            high = high.max(point.0);
+        }
+    }
+    let y = |c: f32| {
+        egui::lerp(
+            field.bottom() - 2.5..=field.top() + 2.5,
+            (c - low) / (high - low),
+        )
+    };
+    let x = |t: f32| {
+        egui::lerp(
+            field.left() + 5.0..=field.right() - 7.,
+            (t - start) / (end - start).max(0.00001),
+        )
+    };
+    for (i, &rung) in rungs.iter().enumerate() {
+        let wt = i as f32 / (rungs.len() - 1) as f32;
+        let mut flare: f32 = 0.;
+        if data.count > 0
+            && let Some(now) = data.playhead
+        {
+            for (note, curve) in notes.iter().zip(&contours) {
+                let mut elapsed = now - (note.start + note.duration);
+                if elapsed < 0.
+                    && let Some(period) = data.preceding_loop
+                {
+                    elapsed += period;
+                }
+                if (0.0..0.300).contains(&elapsed) && (curve[SAMPLES - 1].0 - rung).abs() <= 21.51 {
+                    flare = flare.max(1. - elapsed / 0.300);
+                }
+            }
+        }
+        let base = if rung == 0. { 0.55 } else { 0.28 + 0.5 * wt };
+        let ink = if rung == 0. || flare > 0. { GOLD } else { BONE };
+        let stroke = Stroke::new(
+            if rung == 0. { 1.4 } else { 0.8 + 0.4 * wt },
+            ink.gamma_multiply(base + (1. - base) * flare),
+        );
+        let a = pos2(field.left(), y(rung));
+        let b = pos2(field.right(), a.y);
+        if rung < 0. {
+            dashed(p, a, b, stroke, &mut 0.);
+        } else {
+            p.line_segment([a, b], stroke);
+        }
+        if rung == 0. {
+            let at = a + vec2(2.5, 0.);
+            p.line_segment(
+                [pos2(at.x, field.top()), at],
+                Stroke::new(0.8, GOLD.gamma_multiply(0.36)),
+            );
+            for dy in [-1., 1.] {
+                for dx in [-1., 1.] {
+                    p.line_segment(
+                        [at + vec2(0., dy * 2.5), at + vec2(dx * 2.5, 0.)],
+                        Stroke::new(1., GOLD),
+                    );
+                }
+            }
+        }
+    }
+    for (note, values) in notes.iter().zip(&contours) {
+        let point = |i: usize| {
+            pos2(
+                x(note.start + note.duration * i as f32 / (SAMPLES - 1) as f32),
+                y(values[i].0),
+            )
+        };
+        let mut start = 0;
+        for (i, &(_, bow)) in values.iter().enumerate().skip(1) {
+            // egui snaps the ends of individual horizontal line segments to pixels.
+            // Draw a held terrace in one stroke so sub-pixel samples never leave holes.
+            let a = point(start);
+            let b = point(i);
+            if i + 1 < SAMPLES
+                && a.y == b.y
+                && b.y == point(i + 1).y
+                && values[start].1 == bow
+                && values[i + 1].1 == bow
+            {
+                continue;
+            }
+            p.line_segment([a, b], Stroke::new(1.4 * (1. - 0.4 * bow), NEON));
+            start = i;
+        }
+    }
+    // Draw the landing last. One full obsidian pixel separates its edge from both the curve and the rung.
+    for (note, values) in notes.iter().zip(&contours) {
+        let cents = values[SAMPLES - 1].0;
+        let ppp = p.ctx().pixels_per_point();
+        let center_pixel = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
+        let at = pos2(
+            center_pixel(x(note.start + note.duration)),
+            center_pixel(y(cents)),
+        );
+        p.circle_filled(at, 3.5, OBSIDIAN);
+        if rungs.iter().any(|r| (r - cents).abs() <= 21.51) {
+            p.circle_filled(at, 2.5, GOLD);
+        } else {
+            p.circle_stroke(at, 2., Stroke::new(1., MUTED));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Plot {
+    pub(crate) before: Option<EqResponse>,
+    pub(crate) after: Option<EqResponse>,
+    pub(crate) bands: Option<[f64; 4]>,
+    pub(crate) ladder: Ladder,
 }
 
 pub(crate) fn paint(
@@ -318,6 +541,17 @@ pub(crate) fn paint(
     kind: &str,
     probe: Option<&CausalProbe>,
     legends: bool,
+) {
+    paint_plot(p, rect, kind, probe, legends, &Plot::default());
+}
+
+pub(crate) fn paint_plot(
+    p: &Painter,
+    rect: Rect,
+    kind: &str,
+    probe: Option<&CausalProbe>,
+    legends: bool,
+    plot: &Plot,
 ) {
     let compact = rect.width() < 30.;
     let rim = if compact { 2. } else { 4. };
@@ -328,6 +562,9 @@ pub(crate) fn paint(
         Stroke::new(1., LINE),
         StrokeKind::Inside,
     );
+    if !compact {
+        theme::recessed_bevel(p, rect, rim);
+    }
     let gutter = if compact { 1. } else { 6. };
     let mut field = rect.shrink(gutter);
     if legends {
@@ -344,10 +581,10 @@ pub(crate) fn paint(
     let live = probe.is_some();
     let bright = if live { 1. } else { 0.53 };
     let axis = |pts: &[(f32, f32)], ghost| {
-        let v: Vec<_> = pts.iter().map(|&(x, y)| at(x, y)).collect();
+        let v = pts.iter().map(|&(x, y)| at(x, y));
         line(
             p,
-            &v,
+            v,
             ghost,
             if compact { 0.8 } else { 1.4 },
             if ghost { 0.65 } else { bright },
@@ -360,22 +597,19 @@ pub(crate) fn paint(
         p.circle_filled(center, r, NEON.gamma_multiply(bright));
     };
     let orbit = |cx, cy, rx: f32, ry: f32, ghost| {
-        let pts = (0..=48)
-            .map(|i| {
-                let (sn, cs) = (i as f32 * std::f32::consts::TAU / 48.).sin_cos();
-                at(cx + rx * cs, cy + ry * sn)
-            })
-            .collect::<Vec<_>>();
-        line(p, &pts, ghost, 1., if ghost { 0.48 } else { bright });
+        let pts = (0..=48).map(|i| {
+            let (sn, cs) = (i as f32 * std::f32::consts::TAU / 48.).sin_cos();
+            at(cx + rx * cs, cy + ry * sn)
+        });
+        line(p, pts, ghost, 1., if ghost { 0.48 } else { bright });
     };
     let trace = |col: usize, y: f32, height: f32, ghost: bool| {
         let pts = q
             .trace
             .iter()
             .enumerate()
-            .map(|(i, f)| at(i as f32 / 15., y + height * f[col].max(0.).sqrt().min(1.)))
-            .collect::<Vec<_>>();
-        line(p, &pts, ghost, 1., if ghost { 0.75 } else { bright });
+            .map(|(i, f)| at(i as f32 / 15., y + height * f[col].max(0.).sqrt().min(1.)));
+        line(p, pts, ghost, 1., if ghost { 0.75 } else { bright });
     };
     let mut moment = 0.52;
     match kind {
@@ -452,18 +686,13 @@ pub(crate) fn paint(
                 ],
                 true,
             );
-            let pts: Vec<_> = (0..23)
-                .map(|i| {
-                    let x = i as f32 / 22.;
-                    (
-                        x,
-                        0.15 + 0.62
-                            * (1. - x)
-                            * (0.55 + 0.45 * (i % 2) as f32)
-                            * (1. - s[0] * 0.55),
-                    )
-                })
-                .collect();
+            let pts: [_; 23] = std::array::from_fn(|i| {
+                let x = i as f32 / 22.;
+                (
+                    x,
+                    0.15 + 0.62 * (1. - x) * (0.55 + 0.45 * (i % 2) as f32) * (1. - s[0] * 0.55),
+                )
+            });
             axis(&pts, false);
             for i in 0..3 {
                 let x = 0.7 + i as f32 * 0.1;
@@ -500,11 +729,14 @@ pub(crate) fn paint(
                 ]
             };
             axis(seq, true);
-            let reflected = seq
-                .iter()
-                .map(|&(x, y)| (1. - x, if staircase { 1. - y } else { y }))
-                .collect::<Vec<_>>();
-            axis(&reflected, false);
+            line(
+                p,
+                seq.iter()
+                    .map(|&(x, y)| at(1. - x, if staircase { 1. - y } else { y })),
+                false,
+                1.4,
+                bright,
+            );
             if live && !staircase {
                 for phase in s[1..5].iter().filter(|v| **v > 0.) {
                     dot(0.5 + 0.48 * phase, 0.52, 1.5);
@@ -567,21 +799,19 @@ pub(crate) fn paint(
             for n in 0..4 {
                 let y = 0.16 + n as f32 * 0.22;
                 axis(&[(0., y), (1., y)], true);
-                let pts = (0..=32)
-                    .map(|i| {
-                        let x = i as f32 / 32.;
-                        (
-                            x,
-                            y + (x * std::f32::consts::PI).sin()
-                                * (x * 12. + s[2] * 6.).sin()
-                                * if n == active {
-                                    0.06 + 0.06 * s[3]
-                                } else {
-                                    0.01
-                                },
-                        )
-                    })
-                    .collect::<Vec<_>>();
+                let pts: [_; 33] = std::array::from_fn(|i| {
+                    let x = i as f32 / 32.;
+                    (
+                        x,
+                        y + (x * std::f32::consts::PI).sin()
+                            * (x * 12. + s[2] * 6.).sin()
+                            * if n == active {
+                                0.06 + 0.06 * s[3]
+                            } else {
+                                0.01
+                            },
+                    )
+                });
                 axis(&pts, false);
             }
         }
@@ -595,38 +825,32 @@ pub(crate) fn paint(
                 );
             }
         }
-        "eq" if live => {
-            // Compare the actual brightness on both sides on the same hop axis.
-            trace(2, 0.06, 0.88, true);
-            trace(3, 0.06, 0.88, false);
-        }
         "eq" => {
-            axis(&[(0., 0.5), (1., 0.5)], true);
-            axis(
-                &[
-                    (0., 0.24),
-                    (0.12, 0.5),
-                    (0.3, 0.5),
-                    (0.47, 0.8),
-                    (0.61, 0.47),
-                    (0.77, 0.39),
-                    (1., 0.52),
-                ],
-                false,
-            );
+            let curve = |response: &EqResponse, ghost| {
+                line(
+                    p,
+                    (0..=96).map(|i| {
+                        let t = f64::from(i) / 96.;
+                        at(
+                            t as f32,
+                            (0.5 + response.db(40. * 400f64.powf(t)).clamp(-18., 18.) / 36.) as f32,
+                        )
+                    }),
+                    ghost,
+                    1.3,
+                    1.,
+                );
+            };
+            if let Some(eq) = &plot.before {
+                curve(eq, true);
+            }
+            if let Some(eq) = &plot.after {
+                curve(eq, false);
+            } else {
+                axis(&[(0., 0.5), (1., 0.5)], true);
+            }
         }
-        "compressor" | "limiter" => {
-            axis(&[(0., 0.08), (1., 0.92)], true);
-            axis(
-                &[
-                    (0., 0.08),
-                    (0.5, 0.5),
-                    (1., 0.7 - 0.2 * (q.gr_db.abs() / 24.).min(1.)),
-                ],
-                false,
-            );
-        }
-        "neural_amp" if live => {
+        "neural_amp" | "compressor" | "limiter" if live => {
             // Distance from the unity diagonal shows how far the amp pushed
             // each measured input level. The most recent hop gets the halo.
             axis(&[(0., 0.), (1., 1.)], true);
@@ -635,19 +859,8 @@ pub(crate) fn paint(
             let (input, output) = levels[15];
             dot(input, output, 2.);
         }
-        "neural_amp" => {
-            axis(&[(0., 0.07), (1., 0.93)], true);
-            axis(
-                &[
-                    (0., 0.2),
-                    (0.23, 0.22),
-                    (0.37, 0.28),
-                    (0.63, 0.73),
-                    (0.77, 0.8),
-                    (1., 0.82),
-                ],
-                false,
-            );
+        "neural_amp" | "compressor" | "limiter" => {
+            axis(&[(0., 0.), (1., 1.)], true);
         }
         "field" | "room" => {
             let nodes = if kind == "room" {
@@ -671,36 +884,37 @@ pub(crate) fn paint(
                 );
             }
         }
-        "tuning" | "samaveda" => {
-            let wave = |x: f32, shift: f32| {
-                if kind == "tuning" {
-                    0.5 + 0.34 * (x * 22. + shift).sin()
-                } else {
-                    0.28 + 0.5 * (x * std::f32::consts::PI).sin().powi(3) + shift * 0.09
-                }
-            };
-            for g in [true, false] {
-                let pts = (0..50)
-                    .map(|i| {
+        "tuning" => {
+            for ghost in [true, false] {
+                line(
+                    p,
+                    (0..50).map(|i| {
                         let x = i as f32 / 49.;
-                        (x, wave(x, if g { x * 2.7 } else { 0. }))
-                    })
-                    .collect::<Vec<_>>();
-                axis(&pts, g);
+                        at(
+                            x,
+                            0.5 + 0.34 * (x * 22. + if ghost { x * 2.7 } else { 0. }).sin(),
+                        )
+                    }),
+                    ghost,
+                    1.4,
+                    bright,
+                );
             }
         }
+        "samaveda" => draw_ladder(p, field, &plot.ladder),
         "balance" => {
-            for i in 0..7 {
-                let x = 0.06 + i as f32 * 0.145;
-                let h = 0.4 + 0.4 * (i as f32 * 1.3).sin().abs();
-                axis(&[(x - 0.025, 0.12), (x - 0.025, h)], true);
-                axis(
-                    &[
-                        (x + 0.025, 0.12),
-                        (x + 0.025, h * if i == 3 { 1.1 } else { 0.74 }),
-                    ],
-                    false,
-                );
+            axis(&[(0., 0.5), (1., 0.5)], true);
+            if let Some(bands) = plot
+                .bands
+                .filter(|bands| bands.iter().all(|d| d.is_finite()))
+            {
+                for (i, delta) in bands.into_iter().enumerate() {
+                    let x = (i as f32 + 0.5) / 4.;
+                    axis(
+                        &[(x, 0.5), (x, 0.5 + (delta / 24.).clamp(-0.49, 0.49) as f32)],
+                        false,
+                    );
+                }
             }
         }
         "shape" => {
@@ -724,6 +938,36 @@ pub(crate) fn paint(
     }
     if legends {
         let y = rect.bottom() - 7.;
+        if matches!(kind, "eq" | "balance" | "samaveda")
+            || (!live && matches!(kind, "neural_amp" | "compressor" | "limiter"))
+        {
+            let label = match kind {
+                "eq" if plot.before.is_some() => "Voor  ·  Na       40 Hz tot 16 kHz",
+                "eq" => "40 Hz tot 16 kHz",
+                "balance" if plot.bands.is_some() => "Laag                         Hoog",
+                "samaveda" => "Grondtoon",
+                _ => "",
+            };
+            p.text(
+                pos2(field.left() + 1., y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(9.),
+                MUTED,
+            );
+            return;
+        }
+        if !live {
+            // The etched mechanism is an illustration. A/B legends belong to a measured probe.
+            p.text(
+                pos2(field.left() + 1., y),
+                Align2::LEFT_CENTER,
+                "Werking",
+                FontId::proportional(9.),
+                MUTED,
+            );
+            return;
+        }
         for (x, label, col) in [
             (field.left(), "Voor", MUTED),
             (field.left() + 43., "Na", NEON),
@@ -736,39 +980,34 @@ pub(crate) fn paint(
                 col,
             );
             let pts = [pos2(x, y), pos2(x + 8., y)];
-            line(p, &pts, label == "Voor", 1., 1.);
+            line(p, pts, label == "Voor", 1., 1.);
         }
         // Both traces use the same local scale. Stereo RMS avoids cancellation; the
         // brightness contribution makes a change in timbre visible at constant level.
-        if live && field.width() > 100. {
+        if field.width() > 100. {
             let width = (field.width() - 80.).clamp(16., 75.);
             let scope = |after: usize| {
-                q.trace
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| {
-                        let level = f[after].clamp(0., 1.).sqrt();
-                        let bright = f[2 + after].clamp(0., 2.) * 0.5;
-                        pos2(
-                            field.right() - width + width * i as f32 / 15.,
-                            y + 3. - level * (2. + 6. * bright),
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                q.trace.iter().enumerate().map(move |(i, f)| {
+                    let level = f[after].clamp(0., 1.).sqrt();
+                    let bright = f[2 + after].clamp(0., 2.) * 0.5;
+                    pos2(
+                        field.right() - width + width * i as f32 / 15.,
+                        y + 3. - level * (2. + 6. * bright),
+                    )
+                })
             };
-            line(p, &scope(0), true, 1., 0.9);
-            line(p, &scope(1), false, 1., bright);
+            line(p, scope(0), true, 1., 0.9);
+            line(p, scope(1), false, 1., bright);
         }
         let x = at(moment, 0.).x;
-        p.add(Shape::convex_polygon(
-            vec![
-                pos2(x - 2.8, field.top()),
-                pos2(x + 2.8, field.top()),
-                pos2(x, field.top() + 4.),
-            ],
-            GOLD,
-            Stroke::NONE,
-        ));
+        for i in 0..4 {
+            let half = 2.8 * (1. - i as f32 / 4.);
+            p.hline(
+                x - half..=x + half,
+                field.top() + i as f32,
+                Stroke::new(1., GOLD),
+            );
+        }
         if q.ear_phase > 0. {
             p.vline(
                 at(q.ear_phase, 0.).x,
@@ -776,5 +1015,111 @@ pub(crate) fn paint(
                 Stroke::new(1.2, GOLD),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, epaint::Primitive};
+
+    #[test]
+    fn yama_ladder_landing_dot_is_separable_from_ground_rung_at_widest_span() {
+        let ctx = egui::Context::default();
+        let field = Rect::from_min_size(pos2(20., 20.), vec2(134., 37.));
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let p = ui.painter();
+            p.rect_filled(field, 0., OBSIDIAN);
+            draw_ladder(
+                p,
+                field,
+                &Ladder {
+                    school: ChantSchool::KauthumaZuid,
+                    ..Default::default()
+                },
+            );
+        });
+        let atlas = &out.textures_delta.set[&egui::TextureId::default()][0];
+        let egui::ImageData::Color(atlas) = atlas.image.clone();
+        let texture = |uv: egui::Vec2| {
+            let tx = (uv.x * atlas.width() as f32 - 0.5).clamp(0., (atlas.width() - 1) as f32);
+            let ty = (uv.y * atlas.height() as f32 - 0.5).clamp(0., (atlas.height() - 1) as f32);
+            let texel =
+                |i: usize, j: usize| atlas[(i.min(atlas.width() - 1), j.min(atlas.height() - 1))];
+            let (x, y) = (tx as usize, ty as usize);
+            let (fx, fy) = (tx.fract(), ty.fract());
+            std::array::from_fn::<_, 4, _>(|k| {
+                let row = |j| {
+                    egui::lerp(
+                        f32::from(texel(x, j)[k])..=f32::from(texel(x + 1, j)[k]),
+                        fx,
+                    )
+                };
+                egui::lerp(row(y)..=row(y + 1), fy) / 255.
+            })
+        };
+        out.textures_delta.clear();
+        let meshes = ctx.tessellate(out.shapes, out.pixels_per_point);
+        // Rasterize the actual frame at the three pixel centers. The flat-color
+        // engraving includes pre-rasterized atlas discs and premultiplied source-over blending.
+        let pixel = |x: i32, y: i32| {
+            let at = pos2(x as f32 + 0.5, y as f32 + 0.5);
+            let mut rgb = [0_f32; 3];
+            for clipped in &meshes {
+                if !clipped.clip_rect.contains(at) {
+                    continue;
+                }
+                let Primitive::Mesh(mesh) = &clipped.primitive else {
+                    continue;
+                };
+                for ix in mesh.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = [ix[0], ix[1], ix[2]].map(|i| mesh.vertices[i as usize]);
+                    let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+                    let den = cross(b.pos - a.pos, c.pos - a.pos);
+                    if den.abs() < 1e-8 {
+                        continue;
+                    }
+                    let u = cross(at - a.pos, c.pos - a.pos) / den;
+                    let v = cross(b.pos - a.pos, at - a.pos) / den;
+                    let w = 1. - u - v;
+                    if u.min(v).min(w) < -1e-5 {
+                        continue;
+                    }
+                    let texel =
+                        texture(w * a.uv.to_vec2() + u * b.uv.to_vec2() + v * c.uv.to_vec2());
+                    let color: [f32; 4] = std::array::from_fn(|i| {
+                        texel[i]
+                            * (w * f32::from(a.color[i])
+                                + u * f32::from(b.color[i])
+                                + v * f32::from(c.color[i]))
+                    });
+                    for (dst, src) in rgb.iter_mut().zip(color) {
+                        *dst = src + *dst * (1. - color[3] / 255.);
+                    }
+                }
+            }
+            Color32::from_rgb(
+                rgb[0].round() as u8,
+                rgb[1].round() as u8,
+                rgb[2].round() as u8,
+            )
+        };
+        let row = (field.bottom()
+            - 2.5
+            - (field.height() - 5.) * (294.13 + 30.) / (498.04 + 294.13 + 60.))
+            .floor() as i32;
+        let x = (field.right() - 7.) as i32;
+        let center = pixel(x - 1, row);
+        assert!(
+            center.r() > 225 && center.g() > 180 && center.b() < 130,
+            "landed gold: {center:?}"
+        );
+        let edge = pixel(x - 3, row);
+        let rung = pixel(x + 5, row);
+        assert!(edge.r() < 90 && edge.g() < 70, "obsidian keyline: {edge:?}");
+        assert!(
+            rung.r() > edge.r() + 35 && rung.g() > edge.g() + 22,
+            "ground rung {rung:?}, edge {edge:?}"
+        );
     }
 }
