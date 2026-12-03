@@ -815,8 +815,20 @@ fn killed_writer_leaves_only_invisible_staging_and_open_sweeps_stale_entries() {
             fs::create_dir(&path).unwrap();
             path
         };
-        fs::File::open(old)
-            .unwrap()
+        #[cfg(unix)]
+        let dir_handle = fs::File::open(&old).unwrap();
+        #[cfg(windows)]
+        let dir_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+            fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&old)
+                .unwrap()
+        };
+        dir_handle
             .set_modified(SystemTime::now() - Duration::from_secs(3601))
             .unwrap();
     }
