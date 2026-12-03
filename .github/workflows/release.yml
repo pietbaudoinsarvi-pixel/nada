@@ -166,8 +166,8 @@ jobs:
           - **Mac (Intel):** `Nada-Shesha-macOS-Intel.zip` → sleep **Nada Shesha.app** naar Programma's
           - **Linux:** `Nada-Shesha-Linux-x64.tar.gz` → uitpakken → draai `./installeer.sh` (of dubbelklik direct op `nada-shesha`)
           NOTES
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" release-assets/* --title "Nada Shesha $TAG" --notes-file release-notes.md
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "Nada Shesha $TAG" --notes-file release-notes.md
           fi
