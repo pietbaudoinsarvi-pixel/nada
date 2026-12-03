@@ -199,7 +199,7 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     assert!(!ui.studio.can_keep_proef());
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None, _) if text == proposed)
     ));
 
     let frame = ui.draw(vec![]);
@@ -210,7 +210,7 @@ fn bandstand_klankbalans_auditions_and_keeps_one_valid_revision() {
     click_text(&mut ui, "Voorstel");
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(
-        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
+        |command| matches!(command, Command::ListenChange(Some(text), 0., _, None, _) if text == proposed)
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), doc.text);
     click_text(&mut ui, "Zet in mijn stuk");
@@ -1009,7 +1009,7 @@ fn spoken_ideas_reopen_with_the_chat_and_never_become_project_audio() {
 }
 
 #[test]
-fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
+fn a_plan_only_turn_waits_in_proef_despite_a_model_keep() {
     let mut ui = TestUi::new();
     let temp = TempProject::new();
     let doc = temp.write_doc(Project::default());
@@ -1039,19 +1039,41 @@ fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
             committed: false,
             usage: Default::default(),
             pending: Some(change(&proposed)),
-            studio_actions: vec![action],
+            studio_actions: vec![nada_agent::StudioAction {
+                preview_decision: Some("keep".into()),
+                ..action
+            }],
         },
         ui.studio.studio_action_origin(),
     );
-    assert!(ui.studio.pending_change.is_none());
-    assert!(
-        matches!(ui.commands.try_recv(), Ok(Command::Edit(_, project)) if *project == proposed)
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        proposed.to_text().unwrap()
     );
-    assert!(ui.commands.try_recv().is_err());
-    assert_eq!(ui.studio.doc.as_ref().unwrap().project, proposed);
+    assert!(
+        !ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Edit(..)))
+    );
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+    assert_eq!(ui.studio.doc.as_ref().unwrap().project, doc.project);
 
     proposed.tempo_bpm = 104.;
-    ui.studio.pending_change = Some(change(&proposed));
+    ui.studio.finish_agent_outcome(
+        &ui.ctx,
+        nada_agent::Outcome {
+            answer: "Proef dit tempo.".into(),
+            committed: false,
+            usage: Default::default(),
+            pending: Some(change(&proposed)),
+            studio_actions: vec![nada_agent::StudioAction {
+                preview_decision: Some("keep".into()),
+                ..Default::default()
+            }],
+        },
+        ui.studio.studio_action_origin(),
+    );
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
     ui.studio.hear_change(true);
     ui.studio.play(true);
     ui.studio.panic_silence();
@@ -1066,6 +1088,48 @@ fn a_plan_only_turn_installs_one_revision_and_stilte_keeps_the_draft() {
             .try_iter()
             .any(|command| matches!(command, AudioCommand::Panic(_)))
     );
+}
+
+#[test]
+fn keep_release_can_only_commit_the_revision_where_the_press_started() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let propose = |ui: &mut TestUi, tempo_bpm| {
+        let project = Project {
+            tempo_bpm,
+            ..doc.project.clone()
+        };
+        let proposed_text = project.to_text().unwrap();
+        ui.studio.pending_change = Some(Box::new(PendingChange {
+            dir: doc.dir.clone(),
+            original_text: doc.text.clone(),
+            diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+            proposed_text,
+            generated_files: vec![],
+            wrote_full_project: false,
+        }));
+        ui.draw(vec![])
+    };
+    let label = "Zet in mijn stuk";
+    let pos = text_rect(&propose(&mut ui, 110.), label).center();
+    let pointer = |pressed| UiEvent::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    ui.draw(vec![UiEvent::PointerMoved(pos)]);
+    ui.draw(vec![pointer(true)]);
+    let replaced = propose(&mut ui, 120.);
+    assert!(text_rect(&replaced, label).contains(pos));
+    ui.draw(vec![pointer(false)]);
+    assert!(ui.studio.pending_change.is_some());
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+    click_text(&mut ui, label);
+    assert!(ui.studio.pending_change.is_none());
+    assert_eq!(nada_core::load(&doc.dir).unwrap().tempo_bpm, 120.);
 }
 
 #[test]
@@ -1239,6 +1303,90 @@ fn master_picker_closes_with_its_composer_without_losing_the_lenses() {
 }
 
 #[test]
+fn standalone_percussion_action_creates_and_revises_proef_without_saving() {
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(doc.clone());
+    let mut origin = ui.studio.studio_action_origin();
+    origin.agent = true;
+    for (style, total) in [("western_studio", 2), ("alien_shots", 4)] {
+        let action = nada_agent::StudioAction {
+            add_perc_ensemble: Some(style.into()),
+            ..Default::default()
+        };
+        ui.studio
+            .apply_studio_actions_with_origin(&ui.ctx, &[action], None, false, origin);
+        let change = ui.studio.pending_change.as_ref().expect("PROEF");
+        assert_eq!(change.original_text, doc.text);
+        assert_eq!(
+            Project::parse(&change.proposed_text).unwrap().order.len(),
+            total
+        );
+        assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+    }
+    assert!(
+        ui.commands
+            .try_iter()
+            .all(|command| !matches!(command, Command::Edit(..)))
+    );
+    ui.studio.hear_change(false);
+    ui.acknowledge_original();
+    assert!(ui.studio.keep_change(false).is_some());
+    assert_eq!(nada_core::load(&doc.dir).unwrap().order.len(), 4);
+}
+
+#[test]
+fn agent_remainder_becomes_a_proposal_with_a_discardable_wav() {
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    let mut ui = TestUi::new();
+    let mut worker = project_io::Worker::for_test(ui.studio.audio.clone());
+    worker
+        .run(Command::Open(doc.dir.clone()), &|event| {
+            ui.replies.send(event).unwrap()
+        })
+        .unwrap();
+    ui.draw(vec![]);
+    let action = nada_agent::StudioAction {
+        capture_remainder: Some(true),
+        ..Default::default()
+    };
+    ui.studio.run_agent_choice(&ui.ctx, action);
+    let tag = ui
+        .audio
+        .try_iter()
+        .find_map(|command| match command {
+            AudioCommand::CaptureRemainder(tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    ui.audio_events
+        .send(AudioEvent::Remainder(tag, vec![[0.1, -0.1]; 480]))
+        .unwrap();
+    ui.draw(vec![]);
+    let command = ui
+        .commands
+        .try_iter()
+        .find(|cmd| matches!(cmd, Command::ProposeRemainder(..)))
+        .unwrap();
+    worker
+        .run(command, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    ui.draw(vec![]);
+    let change = ui.studio.pending_change.as_ref().unwrap();
+    assert_eq!(
+        Project::parse(&change.proposed_text).unwrap().sounds.len(),
+        1
+    );
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+    let path = change.generated_files[0].clone();
+    assert!(path.exists());
+    ui.studio.discard_change();
+    assert!(!path.exists());
+}
+
+#[test]
 fn klankreis_actions_open_one_preview_without_writing_the_project() {
     let temp = TempProject::new();
     let doc = temp.write_doc(Project::default());
@@ -1265,7 +1413,7 @@ fn klankreis_actions_open_one_preview_without_writing_the_project() {
     assert!(ui.studio.hear_after);
     assert!(matches!(
         ui.commands.try_recv().unwrap(),
-        Command::PreviewText(_)
+        Command::PreviewProposal(..)
     ));
 }
 
@@ -1298,6 +1446,75 @@ fn a_follow_up_uses_the_heard_proposal_as_its_working_context() {
     assert_eq!(
         fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
         doc.text
+    );
+}
+
+#[test]
+fn paused_refinement_without_streamed_layers_installs_the_revised_proposal() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let mut proposal = doc.project.clone();
+    proposal.tempo_bpm += 8.;
+    ui.studio
+        .stage_master_change(&doc, proposal.clone(), 4.)
+        .unwrap();
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio
+        .ask_agent_nada(&ui.ctx, "Maak dit nog iets sneller".into());
+    let (request, reply) = requests.try_recv().unwrap();
+    ui.studio.play(false);
+    ui.commands.try_iter().for_each(drop);
+    proposal.tempo_bpm += 4.;
+    let proposed = proposal.to_text().unwrap();
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                answer: "De versnelling staat klaar.".into(),
+                committed: false,
+                usage: Default::default(),
+                studio_actions: vec![],
+                pending: Some(Box::new(PendingChange {
+                    dir: doc.dir.clone(),
+                    original_text: doc.text.clone(),
+                    proposed_text: proposed.clone(),
+                    diff: nada_agent::ProjectDiff::between(&doc.text, &proposed),
+                    generated_files: vec![],
+                    wrote_full_project: false,
+                })),
+            },
+        ))))
+        .unwrap();
+    ui.studio.poll_agent_nada(&ui.ctx);
+    assert!(!ui.studio.running);
+    assert_eq!(ui.studio.studio_document().unwrap().text, proposed);
+    assert!(
+        matches!(ui.commands.try_iter().last(), Some(Command::PreviewProposal(text, flag))
+        if text == proposed && flag.is_current())
+    );
+    // A standalone arrangement action can also revise this same paused proposal.
+    ui.studio
+        .ask_agent_nada(&ui.ctx, "Voeg percussie toe".into());
+    let turn = requests.try_recv().unwrap();
+    ui.studio.play(true);
+    ui.studio.play(false);
+    ui.commands.try_iter().for_each(drop);
+    finish_with_action(
+        turn,
+        nada_agent::StudioAction {
+            add_perc_ensemble: Some("western_studio".into()),
+            ..Default::default()
+        },
+    );
+    ui.studio.poll_agent_nada(&ui.ctx);
+    assert!(!ui.studio.running);
+    let revised = ui.studio.studio_document().unwrap();
+    assert_eq!(revised.project.order.len(), 2);
+    assert!(
+        matches!(ui.commands.try_iter().last(), Some(Command::PreviewProposal(text, flag))
+        if text == revised.text && flag.is_current())
     );
 }
 
@@ -1551,5 +1768,880 @@ fn failed_voice_proof_turn_stages_local_inserts_on_the_recorded_or_example_phras
         assert_eq!(proposed.sounds, project.sounds);
         assert_eq!(nada_core::load(&temp.0).unwrap(), project);
         assert!(ui.studio.hear_after);
+    }
+}
+
+fn live_bass_layer(before: &Project) -> Project {
+    let mut project = before.clone();
+    project.tempo_bpm = 124.;
+    let mut bass = model::device("sub808", &project.sounds);
+    for (param, value) in [("glide_ms", 84.), ("grit", 0.42), ("punch", 0.68)] {
+        bass.params
+            .insert(param.into(), nada_core::project::Setting::Number(value));
+    }
+    let track = model::add_track(&mut project, "Sub-808", Some(bass));
+    project
+        .tracks
+        .get_mut(&track)
+        .unwrap()
+        .clips
+        .push(Clip::Notes(NoteClip {
+            length_beats: 8.,
+            notes: "0 D2 1.5 0.85\n2 A1 0.75 0.79\n3 C2 0.75 0.74\n4 D2 2.5 0.91\n7 F2 0.75 0.83"
+                .into(),
+            ..Default::default()
+        }));
+    project
+}
+
+fn stream_bass_layer(reply: &std::sync::mpsc::Sender<cloud::Reply>, project: &Project) {
+    use nada_agent::{Event, Update};
+    for update in [
+        Event::ToolStarted("Baslijn leggen".into()).into(),
+        Event::ToolFinished("Baslijn klaar".into()).into(),
+        Update::LiveDraft {
+            proposed_text: project.to_text().unwrap(),
+            summary: "Sub-808 speelt een antwoord op de kick".into(),
+        },
+        Event::ToolStarted("Ruimte rond de bas maken".into()).into(),
+    ] {
+        reply.send(cloud::Reply::Stream(update)).unwrap();
+    }
+}
+
+#[test]
+fn recording_a_proposed_track_waits_for_keep_before_opening_the_mic() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let layer = live_bass_layer(&doc.project);
+    let name = layer.order.last().unwrap().clone();
+    let proposed_text = layer.to_text().unwrap();
+    ui.studio.pending_change = Some(Box::new(PendingChange {
+        dir: doc.dir.clone(),
+        diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+        original_text: doc.text.clone(),
+        proposed_text: proposed_text.clone(),
+        generated_files: vec![],
+        wrote_full_project: false,
+    }));
+    ui.studio.hear_change(true);
+    ui.studio.capture_mode = CaptureMode::Audio;
+    for live in [false, true] {
+        if live {
+            ui.studio.show_agent_layer(&ui.ctx, proposed_text.clone());
+        }
+        // Both the selected track and an explicitly armed one can be proposal-only.
+        for armed in [false, true] {
+            ui.studio.armed = armed.then(|| name.clone());
+            ui.studio.track = Some(if armed {
+                Channel::Master
+            } else {
+                Channel::Track(name.clone())
+            });
+            ui.studio.record(false);
+            assert!(ui.studio.audio_capture.is_none());
+            assert_eq!(
+                ui.studio.status,
+                "Zet het voorstel eerst in je stuk voordat je op dit nieuwe spoor opneemt."
+            );
+            assert!(
+                !ui.audio
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, AudioCommand::Capture(..)))
+            );
+        }
+    }
+}
+
+#[test]
+fn blocked_harvest_preserves_the_phrase_for_a_second_attempt() {
+    let mut ui = TestUi::new();
+    let doc = ui.open_empty_project();
+    ui.studio
+        .show_agent_layer(&ui.ctx, live_bass_layer(&doc.project).to_text().unwrap());
+    for (time, pitch) in [(0.2, 62), (0.6, 65)] {
+        ui.studio.live_memory.record_on(time, pitch, 0., 0.8);
+        ui.studio.live_memory.record_off(time + 0.2, pitch);
+    }
+    ui.studio.harvest_live_memory(1.);
+    assert_eq!(ui.studio.live_memory.recent_note_count(1.), 2);
+    assert_eq!(
+        ui.studio.status,
+        "Stop Agent Nada om deze laag zelf te bewerken"
+    );
+    ui.studio.take_live_draft();
+    ui.studio.harvest_live_memory(1.);
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Edit(..)))
+    );
+    assert_eq!(ui.studio.live_memory.recent_note_count(1.), 0);
+}
+
+#[test]
+fn recalling_a_moment_keeps_the_live_layer_and_selection_intact() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.capture_moment(MomentSlot::A);
+    ui.studio.moments.active = None;
+    ui.studio.hear_after = true;
+    ui.studio
+        .show_agent_layer(&ui.ctx, live_bass_layer(&doc.project).to_text().unwrap());
+    ui.studio.recall_moment(MomentSlot::A);
+    assert!(ui.studio.hear_after && ui.studio.live_agent_draft.is_some());
+    assert_eq!(ui.studio.moments.active, None);
+    assert_eq!(
+        ui.studio.status,
+        "Stop Agent Nada om deze laag zelf te bewerken"
+    );
+}
+
+#[test]
+fn studio_draws_streamed_bass_and_stops_without_a_disk_edit() {
+    use crate::live_glow::{GlowTarget, TransportControl};
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.editor = Editor::Devices;
+    ui.studio.agent_nada.open = true;
+    ui.studio.prefs.reduced_motion = true;
+    let requests = mock_worker(&mut ui.studio);
+    type_in(&mut ui, INPUT_ID, "Maak een heel nummer");
+    ui.draw(tap(Key::Enter, Modifiers::NONE));
+    let (request, reply) = requests.try_recv().expect("agent turn started");
+    let project = live_bass_layer(&doc.project);
+    let name = project.order.last().unwrap().clone();
+    stream_bass_layer(&reply, &project);
+    ui.draw(vec![]);
+    let frame = ui.draw(vec![]);
+    text_rect(&frame, "Agent Nada bouwt live mee…");
+    text_rect(&frame, "Sub-808 speelt een antwoord op de kick");
+    text_rect(&frame, "Ruimte rond de bas maken");
+    for label in ["Glijden", "Korrel", "Klap", "Puls"] {
+        text_rect(&frame, label);
+    }
+    ui.draw(tap(Key::Space, Modifiers::NONE));
+    assert!(ui.studio.running);
+    assert_eq!(ui.studio.track, Some(Channel::Track(name.clone())));
+    assert_eq!(ui.studio.studio_document().unwrap().project, project);
+    assert!(ui.studio.pending_change.is_none());
+    let targets = [
+        GlowTarget::Track(name.clone()),
+        GlowTarget::Clip(name.clone(), 0),
+        GlowTarget::Transport(TransportControl::Tempo),
+        GlowTarget::Knob {
+            channel: name,
+            path: "instrument".into(),
+            param: "glide_ms".into(),
+        },
+    ];
+    for target in &targets {
+        assert!(ui.studio.live_glow.strength(target, true) > 0.);
+    }
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::LiveAgentPreview { .. }))
+    );
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+    click_text(&mut ui, "Stop");
+    assert!(request.cancel.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(&ui.studio.studio_document().unwrap(), &doc));
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Restore))
+    );
+    assert!(
+        targets
+            .iter()
+            .all(|target| ui.studio.live_glow.strength(target, true) == 0.)
+    );
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+}
+
+#[test]
+fn streamed_proef_compares_both_sides_and_failed_refinement_restores_its_audio() {
+    use crate::live_glow::{GlowTarget, TransportControl};
+    let mut ui = TestUi::new();
+    ui.size = vec2(1280., 760.);
+    let temp = TempProject::new();
+    let mut original = Project::default();
+    model::add_track(&mut original, "Grond", None);
+    let doc = temp.write_doc(original);
+    ui.studio.doc = Some(doc.clone());
+    ui.studio.agent_nada.open = true;
+    ui.studio.prefs.reduced_motion = true;
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio.ask_agent_nada(&ui.ctx, "Leg een baslijn".into());
+    let (request, reply) = requests.try_recv().expect("agent turn started");
+    let layer = live_bass_layer(&doc.project);
+    stream_bass_layer(&reply, &layer);
+    ui.draw(vec![]);
+    let bass = Channel::Track(layer.order.last().unwrap().clone());
+    assert_eq!(ui.studio.track, Some(bass.clone()));
+    let clip = ui
+        .ctx
+        .read_response(Id::unique(("clip", bass.name(), 0_usize)))
+        .unwrap();
+    ui.click(clip.rect.center());
+    assert!(ui.studio.agent_nada.job.as_ref().unwrap().manual_selection);
+    let mut final_layer = layer.clone();
+    model::add_track(&mut final_layer, "Tegenstem", None);
+    final_layer.tempo_bpm = 117.;
+    stream_bass_layer(&reply, &final_layer);
+    ui.draw(vec![]);
+    assert_eq!(ui.studio.track, Some(bass.clone()));
+
+    ui.studio.play(true);
+    ui.studio.play(false);
+    ui.commands.try_iter().for_each(drop);
+    final_layer.tempo_bpm = 116.;
+    let proposed = final_layer.to_text().unwrap();
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                answer: "De baslijn ligt klaar.".into(),
+                committed: false,
+                usage: Default::default(),
+                studio_actions: vec![nada_agent::StudioAction {
+                    select_track: Some("Tegenstem".into()),
+                    ..Default::default()
+                }],
+                pending: Some(Box::new(PendingChange {
+                    dir: doc.dir.clone(),
+                    original_text: doc.text.clone(),
+                    proposed_text: proposed.clone(),
+                    diff: nada_agent::ProjectDiff::between(&doc.text, &proposed),
+                    generated_files: vec![],
+                    wrote_full_project: false,
+                })),
+            },
+        ))))
+        .unwrap();
+    ui.draw(vec![]);
+    assert!(!ui.studio.running);
+    assert_eq!(ui.studio.track, Some(bass));
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::PreviewProposal(ref text, _) if text == &proposed))
+    );
+    assert!(ui.studio.live_agent_draft.is_none());
+    assert_eq!(ui.studio.studio_document().unwrap().text, proposed);
+    let target = GlowTarget::Transport(TransportControl::Tempo);
+    assert!(ui.studio.live_glow.strength(&target, true) > 0.);
+    for (button, expected) in [("Mijn stuk", &doc.text), ("Voorstel", &proposed)] {
+        let control = text_rect(&ui.draw(vec![]), button);
+        ui.studio.live_glow.clear();
+        ui.click(control.center());
+        assert_eq!(&ui.studio.studio_document().unwrap().text, expected);
+        let now = Instant::now();
+        let bronze = ui.studio.live_glow.strength_at(&target, true, now);
+        assert!(bronze > 0.);
+        assert_eq!(
+            ui.studio
+                .live_glow
+                .strength_at(&target, true, now + Duration::from_secs(1)),
+            bronze
+        );
+        assert_eq!(
+            ui.studio
+                .live_glow
+                .strength_at(&target, true, now + Duration::from_secs(2)),
+            0.
+        );
+    }
+    ui.studio
+        .ask_agent_nada(&ui.ctx, "Maak de bas donkerder".into());
+    let (_, reply) = requests.try_recv().expect("agent turn started");
+    stream_bass_layer(&reply, &layer);
+    ui.draw(vec![]);
+    assert_eq!(ui.studio.studio_document().unwrap().project, layer);
+    ui.commands.try_iter().for_each(drop);
+    reply
+        .send(cloud::Reply::Done(Err("Verbinding verbroken".into())))
+        .unwrap();
+    ui.draw(vec![]);
+    assert_eq!(ui.studio.studio_document().unwrap().text, proposed);
+    assert!(ui.studio.live_glow.is_empty());
+    assert!(
+        ui.commands
+            .try_iter()
+            .any(|c| matches!(c, Command::PreviewProposal(ref text, _) if text == &proposed))
+    );
+    assert_eq!(
+        fs::read_to_string(doc.dir.join(nada_core::PROJECT_FILE)).unwrap(),
+        doc.text
+    );
+}
+
+#[test]
+fn an_agent_turn_waits_for_the_save_and_its_queued_edit() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let requests = mock_worker(&mut ui.studio);
+    let mut first = doc.project.clone();
+    first.tempo_bpm = 111.;
+    let mut second = first.clone();
+    second.tempo_bpm = 123.;
+    ui.studio.edit(&doc, first.clone());
+    ui.studio
+        .edit(&ui.studio.doc.clone().unwrap(), second.clone());
+    assert!(ui.studio.ask_agent_nada(&ui.ctx, "Leg een baslijn".into()));
+    assert!(requests.try_recv().is_err());
+
+    let saved =
+        |project: Project| Arc::new(doc.with_committed(project.to_text().unwrap(), project));
+    for project in [first, second.clone()] {
+        ui.replies
+            .send(Event::Loaded(saved(project), false, LaunchMode::Normal))
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+        if ui.studio.pending {
+            assert!(requests.try_recv().is_err());
+        }
+    }
+    let request = requests
+        .try_recv()
+        .expect("turn starts after the final save");
+    assert_eq!(
+        ui.studio
+            .agent_nada
+            .job
+            .as_ref()
+            .unwrap()
+            .base
+            .as_ref()
+            .unwrap()
+            .project,
+        second
+    );
+    finish(request, "De toon valt goed op de tel.");
+    ui.studio.poll(&ui.ctx);
+    assert!(!ui.studio.agent_nada.busy());
+}
+
+#[test]
+fn a_failed_live_layer_preserves_the_paid_turn_and_restores_proef_actions() {
+    let mut ui = TestUi::new();
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    ui.studio.doc = Some(doc.clone());
+    let mut prior = doc.project.clone();
+    prior.tempo_bpm = 110.;
+    let prior = prior.to_text().unwrap();
+    let pending = |text: String| {
+        Box::new(PendingChange {
+            dir: doc.dir.clone(),
+            diff: nada_agent::ProjectDiff::between(&doc.text, &text),
+            original_text: doc.text.clone(),
+            proposed_text: text,
+            generated_files: vec![],
+            wrote_full_project: false,
+        })
+    };
+    ui.studio.pending_change = Some(pending(prior.clone()));
+    ui.studio.hear_change(true);
+    let requests = mock_worker(&mut ui.studio);
+    assert!(ui.studio.ask_agent_nada(&ui.ctx, "Leg een baslijn".into()));
+    let (request, reply) = requests.try_recv().unwrap();
+    let layer = live_bass_layer(&doc.project);
+    stream_bass_layer(&reply, &layer);
+    ui.studio.poll(&ui.ctx);
+    let live = ui.studio.live_agent_draft.as_ref().unwrap().current.clone();
+    assert!(ui.studio.keep_change(false).is_none());
+    ui.studio.discard_change();
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        prior
+    );
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+
+    ui.replies
+        .send(Event::LiveAgentPreviewFailed(live.clone()))
+        .unwrap();
+    ui.studio.poll(&ui.ctx);
+    assert!(!live.is_current());
+    assert!(!request.cancel.load(Ordering::Acquire));
+    assert!(ui.studio.live_agent_draft.is_none());
+    assert!(ui.studio.can_keep_proef());
+
+    let final_text = layer.to_text().unwrap();
+    stream_bass_layer(&reply, &layer);
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                answer: "De bas speelt een tegenzin.".into(),
+                committed: false,
+                usage: Default::default(),
+                pending: Some(pending(final_text.clone())),
+                studio_actions: vec![],
+            },
+        ))))
+        .unwrap();
+    ui.studio.poll(&ui.ctx);
+    assert!(ui.studio.live_agent_draft.is_none());
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        final_text
+    );
+    assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+}
+
+#[test]
+fn keep_merges_a_finished_agent_turn_with_an_edit_made_during_the_turn() {
+    for streamed in [false, true] {
+        let temp = TempProject::new();
+        let doc = temp.write_doc(Project::default());
+        let mut ui = TestUi::new();
+        ui.studio.doc = Some(doc.clone());
+        let requests = mock_worker(&mut ui.studio);
+        ui.studio.ask_agent_nada(&ui.ctx, "Leg een baslijn".into());
+        let (request, reply) = requests.try_recv().unwrap();
+        let proposed = live_bass_layer(&doc.project);
+        if streamed {
+            stream_bass_layer(&reply, &proposed);
+            ui.studio.poll(&ui.ctx);
+            assert!(ui.studio.live_agent_draft.is_some());
+        }
+        let mut edited = doc.project.clone();
+        edited.key = "D minor".into();
+        let saved_edit = Arc::new(doc.with_committed(edited.to_text().unwrap(), edited.clone()));
+        if streamed {
+            nada_core::commit(&doc.dir, &saved_edit.text).unwrap();
+            ui.studio
+                .loaded(saved_edit.clone(), false, LaunchMode::Normal);
+        } else {
+            ui.studio.edit(&doc, edited.clone());
+        }
+        stream_bass_layer(&reply, &proposed);
+        ui.studio.poll(&ui.ctx);
+        assert!(ui.studio.live_agent_draft.is_none());
+        assert!(!request.cancel.load(Ordering::Acquire));
+
+        let text = proposed.to_text().unwrap();
+        reply
+            .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+                request.conversation,
+                nada_agent::Outcome {
+                    answer: "De bas speelt een tegenzin.".into(),
+                    committed: false,
+                    usage: Default::default(),
+                    pending: Some(Box::new(PendingChange {
+                        dir: doc.dir.clone(),
+                        original_text: doc.text.clone(),
+                        diff: nada_agent::ProjectDiff::between(&doc.text, &text),
+                        proposed_text: text.clone(),
+                        generated_files: vec![],
+                        wrote_full_project: false,
+                    })),
+                    studio_actions: vec![],
+                },
+            ))))
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+        assert_eq!(
+            ui.studio.pending_change.as_ref().unwrap().proposed_text,
+            text
+        );
+        if !streamed {
+            assert!(ui.studio.keep_change(false).is_none());
+            assert_eq!(nada_core::load(&doc.dir).unwrap(), doc.project);
+            nada_core::commit(&doc.dir, &saved_edit.text).unwrap();
+            ui.studio.loaded(saved_edit, false, LaunchMode::Normal);
+        }
+        assert_eq!(nada_core::load(&doc.dir).unwrap(), edited);
+        ui.studio.keep_change(false).unwrap();
+        let mut expected = proposed;
+        expected.key = edited.key;
+        assert_eq!(nada_core::load(&doc.dir).unwrap(), expected);
+    }
+}
+
+fn finish_with_action((request, reply): MockTurn, action: nada_agent::StudioAction) {
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                answer: "Klaar.".into(),
+                committed: false,
+                usage: Default::default(),
+                pending: None,
+                studio_actions: vec![action],
+            },
+        ))))
+        .unwrap();
+}
+
+#[test]
+fn a_turn_started_without_a_proef_preserves_a_proef_made_during_the_turn() {
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(doc.clone());
+    let requests = mock_worker(&mut ui.studio);
+    assert!(ui.studio.ask_agent_nada(&ui.ctx, "Leg een baslijn".into()));
+    let (request, reply) = requests.try_recv().unwrap();
+    let manual = Project {
+        tempo_bpm: 91.,
+        ..doc.project.clone()
+    };
+    ui.studio
+        .stage_project_proef(&doc, manual, 0., None, None)
+        .unwrap();
+    let proef = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .unwrap()
+        .proposed_text
+        .clone();
+    let agent = live_bass_layer(&doc.project);
+    let proposed_text = agent.to_text().unwrap();
+    reply
+        .send(cloud::Reply::Done(Ok(cloud::Completed::new(
+            request.conversation,
+            nada_agent::Outcome {
+                pending: Some(Box::new(PendingChange {
+                    dir: doc.dir.clone(),
+                    original_text: doc.text.clone(),
+                    diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+                    proposed_text,
+                    generated_files: vec![],
+                    wrote_full_project: false,
+                })),
+                answer: "De bas speelt een tegenzin.".into(),
+                committed: false,
+                usage: Default::default(),
+                studio_actions: vec![],
+            },
+        ))))
+        .unwrap();
+    ui.studio.poll(&ui.ctx);
+    assert_eq!(
+        ui.studio.pending_change.as_ref().unwrap().proposed_text,
+        proef
+    );
+    assert_eq!(ui.studio.guide.proef.as_ref().unwrap().text, proef);
+}
+
+#[test]
+fn stilte_rejects_late_monitoring_on_and_allows_late_monitoring_off() {
+    let temp = TempProject::new();
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(temp.write_doc(Project::default()));
+    let requests = mock_worker(&mut ui.studio);
+    for on in [true, false] {
+        assert!(
+            ui.studio
+                .ask_agent_nada(&ui.ctx, "Regel mijn microfoon".into())
+        );
+        let turn = requests.try_recv().unwrap();
+        ui.studio.panic_silence();
+        if !on {
+            // The musician can turn monitoring on deliberately after Stilte.
+            ui.studio.monitoring = true;
+        }
+        finish_with_action(
+            turn,
+            nada_agent::StudioAction {
+                monitoring: Some(on),
+                ..Default::default()
+            },
+        );
+        ui.studio.poll(&ui.ctx);
+        assert!(!ui.studio.monitoring);
+        assert_eq!(
+            ui.audio
+                .try_iter()
+                .filter_map(|command| match command {
+                    AudioCommand::Monitor(on) => Some(on),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            if on { vec![] } else { vec![false] },
+        );
+    }
+}
+
+fn write_test_wave(sounds: &std::path::Path, name: &str) -> PathBuf {
+    let path = sounds.join(format!("{name}.wav"));
+    let mut wav = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    wav.write_sample(1_i16).unwrap();
+    wav.finalize().unwrap();
+    path
+}
+
+#[test]
+fn keep_removes_only_unused_generated_media_after_commit() {
+    for force in [false, true] {
+        let temp = TempProject::new();
+        let doc = temp.write_doc(Project::default());
+        let mut ui = TestUi::new();
+        ui.studio.doc = Some(doc.clone());
+        let sounds = doc.dir.join("sounds");
+        fs::create_dir_all(&sounds).unwrap();
+        let used = write_test_wave(&sounds, "kept");
+        let unused = write_test_wave(&sounds, "removed");
+        let unrelated = write_test_wave(&sounds, "unrelated");
+        let mut project = doc.project.clone();
+        project.sounds.insert(
+            "kept".into(),
+            nada_core::project::Sound {
+                file: "sounds/kept.wav".into(),
+                ..Default::default()
+            },
+        );
+        let proposed_text = project.to_text().unwrap();
+        ui.studio.pending_change = Some(Box::new(PendingChange {
+            dir: doc.dir.clone(),
+            original_text: doc.text.clone(),
+            diff: nada_agent::ProjectDiff::between(&doc.text, &proposed_text),
+            proposed_text,
+            generated_files: vec![used.clone(), unused.clone()],
+            wrote_full_project: false,
+        }));
+        assert!(ui.studio.keep_change(force).is_some());
+        assert_eq!(nada_core::load(&doc.dir).unwrap(), project);
+        assert!(used.is_file() && unrelated.is_file());
+        assert!(!unused.exists());
+    }
+}
+
+#[test]
+fn quick_keep_revokes_the_listen_before_saving_and_stays_paused_on_conflict() {
+    for conflict in [false, true] {
+        let temp = TempProject::new();
+        let base = temp.write_doc(Project::default());
+        let mut ui = TestUi::new();
+        ui.studio.doc = Some(base.clone());
+        let mut proposed = base.project.clone();
+        proposed.tempo_bpm += 8.;
+        ui.studio
+            .stage_master_change(&base, proposed.clone(), 2.)
+            .unwrap();
+        ui.studio.hear_change(false);
+        ui.acknowledge_original();
+        ui.studio.hear_change(true);
+        let Some(Command::ListenChange(_, _, _, _, token)) = ui.commands.try_iter().last() else {
+            panic!("expected listen");
+        };
+        if conflict {
+            let mut external = base.project.clone();
+            external.tempo_bpm += 16.;
+            nada_core::commit(&base.dir, &external.to_text().unwrap()).unwrap();
+        }
+        let lock = nada_core::ProjectHistory::read(&base.dir).unwrap();
+        std::thread::scope(|scope| {
+            let revoked_before_unlock = scope.spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                while token.is_current() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let revoked = !token.is_current();
+                drop(lock);
+                revoked
+            });
+            assert_eq!(ui.studio.keep_change(false).is_none(), conflict);
+            assert!(revoked_before_unlock.join().unwrap());
+        });
+        assert!(!ui.studio.running);
+        if conflict {
+            assert!(ui.studio.keep_conflict.is_some());
+            assert!(
+                matches!(ui.commands.try_iter().last(), Some(Command::PreviewProposal(_, token)) if token.is_current())
+            );
+        } else {
+            assert_eq!(nada_core::load(&base.dir).unwrap(), proposed);
+        }
+    }
+}
+
+#[test]
+fn keep_cleanup_preserves_force_keep_undo_and_reachable_redo_media() {
+    for protect_redo in [false, true] {
+        let temp = TempProject::new();
+        let doc = temp.write_doc(Project::default());
+        let sounds = doc.dir.join("sounds");
+        fs::create_dir_all(&sounds).unwrap();
+        let wave = write_test_wave(&sounds, "echo");
+        let mut external = doc.project.clone();
+        external.sounds.insert(
+            "echo".into(),
+            nada_core::project::Sound {
+                file: "sounds/echo.wav".into(),
+                ..Default::default()
+            },
+        );
+        let external = external.to_text().unwrap();
+        if protect_redo {
+            nada_core::commit(&doc.dir, &external).unwrap();
+            nada_core::undo(&doc.dir).unwrap();
+        } else {
+            // Force Keep must preserve this direct edit as the next Undo target.
+            fs::write(doc.dir.join(nada_core::PROJECT_FILE), &external).unwrap();
+        }
+        let mut ui = TestUi::new();
+        ui.studio.doc = Some(doc.clone());
+        ui.studio.pending_change = Some(Box::new(PendingChange {
+            dir: doc.dir.clone(),
+            original_text: doc.text.clone(),
+            diff: nada_agent::ProjectDiff::between(&doc.text, &doc.text),
+            proposed_text: doc.text.clone(),
+            generated_files: vec![wave.clone()],
+            wrote_full_project: false,
+        }));
+        assert!(ui.studio.keep_change(!protect_redo).is_some());
+        if protect_redo {
+            nada_core::redo(&doc.dir).unwrap();
+        } else {
+            nada_core::undo(&doc.dir).unwrap();
+        }
+        let restored = nada_core::load(&doc.dir).unwrap();
+        let path = doc.dir.join(&restored.sounds["echo"].file);
+        assert_eq!(path, wave);
+        assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1);
+    }
+}
+
+#[test]
+fn a_prompt_queued_for_save_keeps_its_original_playback_authority() {
+    let temp = TempProject::new();
+    let doc = temp.write_doc(Project::default());
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(doc.clone());
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio.pending = true;
+    ui.studio.ask_agent_nada(&ui.ctx, "Speel mijn stuk".into());
+    ui.studio.panic_silence();
+    ui.studio.loaded(doc.clone(), false, LaunchMode::Normal);
+    ui.studio.poll(&ui.ctx);
+    let (request, reply) = requests.try_recv().unwrap();
+    stream_bass_layer(&reply, &live_bass_layer(&doc.project));
+    finish_with_action(
+        (request, reply),
+        nada_agent::StudioAction {
+            transport: Some("play".into()),
+            ..Default::default()
+        },
+    );
+    ui.studio.poll(&ui.ctx);
+    assert!(ui.studio.live_agent_draft.is_none());
+    assert!(!ui.studio.agent_nada.busy());
+    assert!(!ui.studio.running);
+    assert!(
+        ui.audio
+            .try_iter()
+            .all(|c| !matches!(c, AudioCommand::Play(true)))
+    );
+}
+
+#[test]
+fn stopping_a_queued_prompt_recovers_its_text_in_the_empty_composer() {
+    let temp = TempProject::new();
+    let mut ui = TestUi::new();
+    ui.studio.doc = Some(temp.write_doc(Project::default()));
+    ui.studio.agent_nada.open = true;
+    let requests = mock_worker(&mut ui.studio);
+    ui.studio.pending = true;
+    let prompt = "Laat de tweede stem later invallen";
+    for typed in ["", "Mijn volgende idee"] {
+        ui.studio.ask_agent_nada(&ui.ctx, prompt.into());
+        ui.studio.agent_nada.input = typed.into();
+        click_text(&mut ui, "Stop");
+        assert_eq!(
+            ui.studio.agent_nada.input,
+            if typed.is_empty() { prompt } else { typed }
+        );
+        assert!(!ui.studio.agent_nada.busy());
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[test]
+fn stilte_blocks_recording_from_running_and_deferred_agent_turns_but_allows_stop() {
+    for deferred in [false, true] {
+        let temp = TempProject::new();
+        let mut project = Project::default();
+        let name = model::add_track(&mut project, "Mijn_stem", None);
+        let doc = temp.write_doc(project);
+        let mut ui = TestUi::new();
+        ui.studio.doc = Some(doc.clone());
+        ui.studio.select(Channel::Track(name), None);
+        let requests = mock_worker(&mut ui.studio);
+        ui.studio
+            .ask_agent_nada(&ui.ctx, "Neem mijn stem op".into());
+        let turn = requests.try_recv().unwrap();
+        if deferred {
+            ui.studio.pending = true;
+        } else {
+            ui.studio.panic_silence();
+        }
+        finish_with_action(
+            turn,
+            nada_agent::StudioAction {
+                record: Some("audio".into()),
+                ..Default::default()
+            },
+        );
+        ui.studio.poll(&ui.ctx);
+        if deferred {
+            assert!(ui.studio.pending_record.is_some());
+            ui.studio.panic_silence();
+            assert!(ui.studio.pending_record.is_none());
+            ui.studio.loaded(doc, false, LaunchMode::Normal);
+        }
+        assert!(ui.studio.audio_capture.is_none());
+        assert!(
+            ui.audio
+                .try_iter()
+                .all(|c| !matches!(c, AudioCommand::Capture(..)))
+        );
+
+        ui.studio.ask_agent_nada(&ui.ctx, "Stop de opname".into());
+        let turn = requests.try_recv().unwrap();
+        ui.studio.panic_silence();
+        ui.studio.start_record_mode("audio", None);
+        assert_eq!(ui.studio.audio_capture, Some(false));
+        finish_with_action(
+            turn,
+            nada_agent::StudioAction {
+                record: Some("stop".into()),
+                ..Default::default()
+            },
+        );
+        ui.studio.poll(&ui.ctx);
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|c| matches!(c, AudioCommand::FinishCapture))
+        );
     }
 }

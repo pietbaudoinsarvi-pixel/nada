@@ -792,7 +792,7 @@ mod tests {
         assert!(ui.studio.spatial_drag.is_none());
         assert!(ui.studio.hear_after);
         let commands: Vec<_> = ui.commands.try_iter().collect();
-        assert!(commands.iter().any(|cmd| matches!(cmd, Command::ListenChange(Some(text), 2., _, None) if text == &proposed_text)));
+        assert!(commands.iter().any(|cmd| matches!(cmd, Command::ListenChange(Some(text), 2., _, None, _) if text == &proposed_text)));
         assert!(
             !commands
                 .iter()

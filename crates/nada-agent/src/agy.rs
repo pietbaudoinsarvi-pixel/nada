@@ -89,7 +89,7 @@ pub fn warm_agy(model: Option<&str>, effort: Option<&str>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn warm_binary(binary: &Path) {
     prewarm(Launch::new(binary, "", "")).join().unwrap();
 }

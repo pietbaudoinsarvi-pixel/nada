@@ -2,6 +2,7 @@
 //!
 //! Nothing here touches the studio: `draw_mixer` returns what the hand did as `MixerAction`s and
 //! the caller sends them to `preview` (while dragging) or `edit` (once, on release).
+use crate::live_glow::{GlowTarget, MixerControl};
 use crate::theme::Keycap;
 use crate::{
     model::{Channel, add_track, unique},
@@ -359,6 +360,10 @@ fn dial(ui: &Ui, rect: Rect, unit: f32, from: f32, active: bool) {
 /// A compact gain pill for a track header: drag sideways or up and down, Shift for fine,
 /// double-click for 0 dB.
 pub fn inline_gain_drag(ui: &mut Ui, gain_db: f32) -> DragEdit {
+    inline_gain_with_light(ui, gain_db, 0.)
+}
+
+pub(crate) fn inline_gain_with_light(ui: &mut Ui, gain_db: f32, light: f32) -> DragEdit {
     let (rect, response) = ui.allocate_exact_size(vec2(56., 18.), Sense::click_and_drag());
     let (shown, edit) = drag(ui, &response, gain_db, &GAIN, true);
     let active = response.hovered() || response.dragged();
@@ -386,6 +391,7 @@ pub fn inline_gain_drag(ui: &mut Ui, gain_db: f32) -> DragEdit {
         FontId::proportional(11.),
         BONE,
     );
+    changed_frame(p, rect, 9., light);
     response
         .on_hover_cursor(CursorIcon::ResizeHorizontal)
         .on_hover_text("Niveau · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB");
@@ -398,6 +404,10 @@ pub(crate) fn pan_gesture(ui: &Ui, response: &Response, pan: f32) -> (f32, DragE
 
 /// A compact pan dial for a track header: drag, Shift for fine, double-click to centre.
 pub fn inline_pan_knob(ui: &mut Ui, pan: f32) -> DragEdit {
+    inline_pan_with_light(ui, pan, 0.)
+}
+
+pub(crate) fn inline_pan_with_light(ui: &mut Ui, pan: f32, light: f32) -> DragEdit {
     let (rect, response) = ui.allocate_exact_size(vec2(18., 18.), Sense::click_and_drag());
     let (shown, edit) = drag(ui, &response, pan, &PAN, true);
     dial(
@@ -407,6 +417,7 @@ pub fn inline_pan_knob(ui: &mut Ui, pan: f32) -> DragEdit {
         0.5,
         response.hovered() || response.dragged(),
     );
+    changed_ring(ui.painter(), rect.center(), 7., light);
     response
         .on_hover_cursor(CursorIcon::ResizeVertical)
         .on_hover_text(format!(
@@ -429,21 +440,31 @@ pub fn draw_mixer(
     draw_mixer_with_info(
         ui,
         project,
-        Some(project),
+        MixerView {
+            placement: Some(project),
+            selected,
+            armed,
+            lights: ControlLights::default(),
+            read_only: false,
+        },
         meters,
-        selected,
-        armed,
         &mut None,
     )
+}
+
+pub(crate) struct MixerView<'a> {
+    pub placement: Option<&'a Project>,
+    pub selected: Option<&'a Channel>,
+    pub armed: Option<&'a str>,
+    pub lights: ControlLights<'a>,
+    pub read_only: bool,
 }
 
 pub(crate) fn draw_mixer_with_info(
     ui: &mut Ui,
     project: &Project,
-    placement: Option<&Project>,
+    view: MixerView<'_>,
     meters: &mut MixerMeterState,
-    selected: Option<&Channel>,
-    armed: Option<&str>,
     info: &mut Option<crate::info_view::HoverInfo>,
 ) -> Vec<MixerAction> {
     meters.retain_channels(project);
@@ -456,10 +477,8 @@ pub(crate) fn draw_mixer_with_info(
     let height = strip_height(send_rows, fader_height);
     let mut console = Console {
         project,
-        placement,
+        view,
         meters,
-        selected,
-        armed,
         returns: &returns,
         send_rows,
         fader_height,
@@ -547,10 +566,8 @@ fn add_column(ui: &mut Ui, text: &str, height: f32) -> bool {
 
 struct Console<'a> {
     project: &'a Project,
-    placement: Option<&'a Project>,
+    view: MixerView<'a>,
     meters: &'a mut MixerMeterState,
-    selected: Option<&'a Channel>,
-    armed: Option<&'a str>,
     returns: &'a [&'a String],
     send_rows: usize,
     fader_height: f32,
@@ -573,7 +590,7 @@ impl Console<'_> {
         // The strip is laid out by hand, in a child that leaves the console's own cursor alone.
         let ui = &mut ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
         ui.spacing_mut().button_padding = vec2(4., 2.);
-        let chosen = self.selected == Some(channel);
+        let chosen = self.view.selected == Some(channel);
         let p = ui.painter().clone();
         p.rect_filled(rect, 6., if chosen { RAISED } else { PANEL });
         p.rect_stroke(
@@ -587,6 +604,10 @@ impl Console<'_> {
             1.5,
             color,
         );
+        if let Channel::Track(name) = channel {
+            let light = self.view.lights.level(|| GlowTarget::Track(name.clone()));
+            changed_frame(&p, rect, 6., light);
+        }
         let mut top = rect.top() + TOP;
         let mut row = |height: f32| {
             let row = Rect::from_min_size(pos2(rect.left() + 8., top), vec2(width - 16., height));
@@ -633,13 +654,19 @@ impl Console<'_> {
             color,
         );
 
+        if self.view.read_only {
+            read_only_controls(ui);
+        }
         let sends = row(self.send_rows as f32 * SEND_ROW);
         if let Channel::Track(track) = channel {
             self.sends(ui, id, sends, track);
         }
 
         let pan_row = row(PAN_ROW);
-        let track = self.placement.and_then(|project| channel.track(project));
+        let track = self
+            .view
+            .placement
+            .and_then(|project| channel.track(project));
         let pan = track.map_or(pan, |track| track.pan);
         let x = pan_row.center().x;
         if let Some(track) = track {
@@ -647,6 +674,11 @@ impl Console<'_> {
             let rect = Rect::from_center_size(at, vec2(24., 24.));
             let (puck, gesture) =
                 crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, pan as f32);
+            let light = self
+                .view
+                .lights
+                .level(|| GlowTarget::Field(channel.name().into()));
+            changed_ring(&p, rect.center(), rect.width() * 0.5, light);
             match gesture {
                 DragEdit::Preview(v) => self
                     .actions
@@ -704,6 +736,12 @@ impl Console<'_> {
         );
         let active = response.hovered() || response.dragged();
         dial(ui, knob, (PAN.to_unit)(shown), 0.5, active);
+        changed_ring(
+            &p,
+            knob.center(),
+            knob.width() * 0.5 - 2.,
+            self.view.lights.mixer(channel, MixerControl::Pan),
+        );
         p.text(
             pos2(knob.center().x, knob.bottom() + 1.),
             Align2::CENTER_TOP,
@@ -806,6 +844,12 @@ impl Console<'_> {
             ],
             Stroke::new(1.5_f32, if active { GOLD } else { BONE }),
         );
+        changed_frame(
+            &p,
+            cap.expand(1.7),
+            3.,
+            self.view.lights.mixer(channel, MixerControl::Gain),
+        );
         self.info(&response, "Fader", "Bepaal hoeveel van dit spoor je in de mix hoort. Zet belangrijke gebaren iets naar voren.", Some("Shift voor fijnregeling. Dubbelklik voor 0 dB."));
         response.on_hover_text(
             "Niveau · sleep, houd Shift vast voor fijnregeling, dubbelklik voor 0 dB",
@@ -848,6 +892,11 @@ impl Console<'_> {
             let (shown, edit) = drag(ui, &response, sent, &GAIN, false);
             let active = response.hovered() || response.dragged();
             dial(ui, knob, gain_db_to_norm(shown), 0., active);
+            let light = self.view.lights.level(|| GlowTarget::Mixer {
+                track: crate::live_glow::channel_key(&Channel::Track(track.into())).into_owned(),
+                control: MixerControl::Send((*to).clone()),
+            });
+            changed_ring(ui.painter(), knob.center(), knob.width() * 0.5 - 2., light);
             let color = if active { BONE } else { FAINT };
             let mut label = egui::text::LayoutJob::simple_singleline(
                 (*to).clone(),
@@ -879,7 +928,8 @@ impl Console<'_> {
     }
 
     fn buttons(&mut self, ui: &mut Ui, row: Rect, channel: &Channel, mute: bool, solo: bool) {
-        let armed = matches!(channel, Channel::Track(name) if self.armed == Some(name.as_str()));
+        let armed =
+            matches!(channel, Channel::Track(name) if self.view.armed == Some(name.as_str()));
         let all = [
             ("M", "Demp", mute, MixerAction::ToggleMute(channel.clone())),
             ("S", "Solo", solo, MixerAction::ToggleSolo(channel.clone())),
@@ -904,6 +954,12 @@ impl Console<'_> {
                 .min_size(rect.size())
                 .selected(on);
             let response = ui.put(rect, button).on_hover_text(hint);
+            let light = match &action {
+                MixerAction::ToggleMute(_) => self.view.lights.mixer(channel, MixerControl::Mute),
+                MixerAction::ToggleSolo(_) => self.view.lights.mixer(channel, MixerControl::Solo),
+                _ => 0.,
+            };
+            changed_frame(ui.painter(), response.rect, 4., light);
             let body = match text {
                 "M" => "Maak dit spoor stil en luister wat de rest zelf draagt.",
                 "S" => "Hoor dit spoor zonder de andere, tenzij je die ook solo zet.",

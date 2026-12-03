@@ -15,6 +15,7 @@ mod info_view;
 mod journey_sound;
 mod kweek;
 mod library_ui;
+pub mod live_glow;
 pub mod mixer;
 mod model;
 mod obsidian_page;
@@ -153,6 +154,14 @@ enum CaptureMode {
     Audio,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowClose {
+    Waiting,
+    Flushing(u64),
+    Flushed,
+    Ready,
+}
+
 struct CaptureNotes {
     channel: String,
     start: f64,
@@ -198,6 +207,7 @@ struct StudioActionOrigin {
     panic_generation: u64,
     lesson: Option<StepSnapshot>,
     agent: bool,
+    preserve_selection: bool,
 }
 
 struct MasterJob {
@@ -346,18 +356,21 @@ struct Studio {
     main_mode: MainMode,
     start_requested: bool,
     project_replacement: Option<Command>,
-    replacement_capture_save: Option<u64>,
+    capture_save: Option<u64>,
+    voice_proof_waiting: Option<project_io::VoiceProposal>,
+    closing: Option<WindowClose>,
+    logic_ran: bool,
     kweek: kweek::Kweek,
     ear: ear::Ear,
     guide: guide::GuideState,
     sound_lab: sound_lab::SoundLab,
     studio_sound_lab: bool,
     pending_post_load_actions: Option<PostLoadActions>,
-    pending_record: Option<(String, Option<StepSnapshot>)>,
+    pending_record: Option<(String, StudioActionOrigin)>,
     songkits_open: bool,
     songkits: songkits_ui::SongKitsState,
     stillness: bool,
-    remainder: Option<(u64, bool, Option<StepSnapshot>)>,
+    remainder: Option<(u64, bool, Option<StepSnapshot>, Option<u64>)>,
     threshold: stillness::Threshold,
     stillness_state: stillness::StillnessState,
     shortcuts_open: bool,
@@ -366,6 +379,10 @@ struct Studio {
     meter_clock: Instant,
     pending_change: Option<Box<PendingChange>>,
     proposal_document: Option<Arc<Document>>,
+    proposal_graph: Option<Arc<nada_core::live::ProposalToken>>,
+    proposal_starts_transport: bool,
+    live_agent_draft: Option<agent_nada::LiveAgentDraft>,
+    live_glow: live_glow::LiveGlow,
     hear_after: bool,
     panic_generation: u64,
     keep_conflict: Option<String>,
@@ -379,6 +396,7 @@ struct Studio {
     icon: egui::TextureHandle,
     held_keys: BTreeSet<u8>,
     take: Option<CaptureNotes>,
+    waiting_note_takes: VecDeque<(Arc<Document>, model::RecordedNotes)>,
     armed: Option<String>,
     audio_progress: Option<(String, f64, f64)>,
     tap: Option<Instant>,
@@ -498,7 +516,10 @@ impl Studio {
             main_mode: MainMode::Studio,
             start_requested: false,
             project_replacement: None,
-            replacement_capture_save: None,
+            capture_save: None,
+            voice_proof_waiting: None,
+            closing: None,
+            logic_ran: false,
             kweek: kweek::Kweek::default(),
             ear: ear::Ear::default(),
             guide: guide::GuideState::default(),
@@ -518,6 +539,10 @@ impl Studio {
             meter_clock: Instant::now(),
             pending_change: None,
             proposal_document: None,
+            proposal_graph: None,
+            proposal_starts_transport: false,
+            live_agent_draft: None,
+            live_glow: Default::default(),
             hear_after: true,
             panic_generation: 0,
             keep_conflict: None,
@@ -530,6 +555,7 @@ impl Studio {
             icon,
             held_keys: BTreeSet::new(),
             take: None,
+            waiting_note_takes: VecDeque::new(),
             armed: None,
             audio_progress: None,
             tap: None,
@@ -544,6 +570,11 @@ impl Studio {
     }
 
     fn loaded(&mut self, doc: Arc<Document>, reset: bool, mode: LaunchMode) {
+        if reset {
+            self.invalidate_proposal_graph();
+            self.drop_live_preview_for_load();
+            self.live_glow.clear();
+        }
         self.probe_requested = None;
         let request = self.visuals.new_probe_request();
         self.audio(AudioCommand::WatchProbe(request, None));
@@ -580,7 +611,7 @@ impl Studio {
             self.reset_live_memory();
             self.start_requested = false;
             self.project_replacement = None;
-            self.replacement_capture_save = None;
+            self.capture_save = None;
             self.voice_document_reset();
             self.replace_audition_project();
             self.reset_guide_modules();
@@ -809,15 +840,161 @@ impl Studio {
             self.open_agent_nada();
         }
         if !self.pending
-            && let Some((rec, lesson)) = self.pending_record.take()
+            && let Some((rec, origin)) = self.pending_record.take()
+            && origin.panic_generation == self.panic_generation
         {
-            self.start_record_mode(&rec, lesson);
+            self.start_record_mode(&rec, origin.lesson);
         }
     }
 
-    fn poll(&mut self, ctx: &Context) {
+    fn recorded(
+        &mut self,
+        doc: Arc<Document>,
+        destination: project_io::RecordingDestination,
+        optimistic: Option<Box<Project>>,
+    ) {
+        use project_io::RecordingDestination;
+        if self.doc.as_ref().is_none_or(|open| open.dir != doc.dir) {
+            return;
+        }
+        let conflict = self.merge_recording_edit(&doc, optimistic.as_deref());
+        self.loaded(doc.clone(), false, LaunchMode::Normal);
+        match destination {
+            RecordingDestination::Track => {}
+            RecordingDestination::Notes { track, recovered } => {
+                self.notice(if recovered {
+                    format!("Je opnamespoor is weg. Je noten staan op {track}.")
+                } else {
+                    format!("Je notenopname staat op {track}.")
+                });
+            }
+            RecordingDestination::Sketch(name) => {
+                self.sound.sources[0] = name;
+                self.sound.mode = panels::Mode::Sketch;
+                self.sound.composer = true;
+            }
+            RecordingDestination::Voice(target, name, phrase) => {
+                self.voice_saved(target, &doc.dir, name, phrase);
+            }
+            RecordingDestination::MissingTrack(path) => {
+                self.notice(format!(
+                    "Je opnamespoor is weg. Je opname staat bij Klanken en is bewaard in {}",
+                    path.display()
+                ));
+            }
+        }
+        if conflict {
+            self.error("Je opname is bewaard. Je andere wijziging raakte dezelfde plek. Pas die nog eens toe.");
+        }
+    }
+
+    fn merge_recording_edit(&mut self, doc: &Document, optimistic: Option<&Project>) -> bool {
+        let Some(edit) = self.doc.as_ref().filter(|_| self.queued) else {
+            return false;
+        };
+        // The queued change was made against what the musician saw while saving.
+        let merged = (|| {
+            let base = match optimistic {
+                Some(project) => project.to_text().ok()?,
+                None => Project::parse(&edit.text).ok()?.to_text().ok()?,
+            };
+            let ours = edit.project.to_text().ok()?;
+            let theirs = doc.project.to_text().ok()?;
+            let text = nada_agent::merge_project_text(&base, &ours, &theirs)?;
+            Project::parse(&text).ok()
+        })();
+        if let Some(project) = merged {
+            self.doc = Some(Arc::new(doc.with_project(project)));
+            false
+        } else {
+            self.queued = false;
+            true
+        }
+    }
+
+    fn finish_voice_proof(&mut self) {
+        if self.pending || self.queued {
+            return;
+        }
+        let Some(project_io::VoiceProposal {
+            mut change,
+            name,
+            beat,
+            panic_generation,
+            path,
+        }) = self.voice_proof_waiting.take()
+        else {
+            return;
+        };
+        // A Guide take can already be on the file worker when the close arrives.
+        // Register that WAV without applying its proposed arrangement.
+        if self.closing.is_some() {
+            let result = (|| -> Result<(), String> {
+                let doc = self
+                    .doc
+                    .clone()
+                    .filter(|d| d.dir == change.dir)
+                    .ok_or("Het stuk is gewisseld tijdens de opname.")?;
+                let sound = Project::parse(&change.proposed_text)?
+                    .sounds
+                    .remove(&name)
+                    .ok_or("De stemopname ontbreekt in het voorstel.")?;
+                let mut project = doc.project.clone();
+                let name = model::unique(&name, |s| project.sounds.contains_key(s));
+                project.sounds.insert(name, sound);
+                self.file
+                    .send(Command::Edit(doc.clone(), Box::new(project.clone())))
+                    .map_err(|e| e.to_string())?;
+                self.doc = Some(Arc::new(doc.with_project(project)));
+                self.pending = true;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                self.error(format!(
+                    "Je stemopname is bewaard in {}. {error}",
+                    path.display()
+                ));
+            }
+            return;
+        }
+        let result = (|| {
+            if let Some(doc) = self.doc.as_ref().filter(|doc| doc.dir == change.dir) {
+                change.rebase_onto_text(&doc.text, false)?;
+            }
+            self.install_project_proef(
+                change,
+                beat,
+                self.guide.active_module.clone(),
+                None,
+                panic_generation == self.panic_generation,
+            )
+        })();
+        match result {
+            Ok(()) => {
+                self.tutorial_proof_ready(self.capture_lesson, "Stemopname");
+                self.guide.voice_sound = Some(name);
+                let question_waiting = self.return_waiting_prompt_to_composer();
+                if !self.fault {
+                    self.notice(if question_waiting {
+                        "Je stemopname staat klaar in PROEF. Je vraag staat klaar bij Agent Nada."
+                    } else {
+                        "Je stemopname staat klaar in PROEF."
+                    });
+                }
+            }
+            Err(error) => self.error(format!(
+                "Je stemopname is bewaard in {}. {error}",
+                path.display()
+            )),
+        }
+    }
+
+    fn poll_file(&mut self, ctx: &Context) {
         while let Ok(event) = self.incoming.try_recv() {
             match event {
+                Event::LiveAgentPreviewFailed(current) => {
+                    self.live_agent_preview_failed(&current);
+                }
                 Event::EarPair(token, result) => self.play_ear_pair(token, result),
                 Event::EarBands(tag, bands) => self.receive_ear_bands(tag, bands),
                 Event::EarPrepared(token, result) => self.ear_prepared(token, result),
@@ -834,7 +1011,7 @@ impl Studio {
                     }
                 }
                 Event::Remainder { tag, kept, name } => {
-                    if let Some((_, in_temple, lesson)) =
+                    if let Some((_, in_temple, lesson, _)) =
                         self.remainder.filter(|(pending, ..)| *pending == tag)
                     {
                         self.remainder = None;
@@ -854,8 +1031,55 @@ impl Studio {
                         }
                     }
                 }
-                Event::Barrier(tag, res) if self.replacement_capture_save == Some(tag) => {
-                    self.replacement_capture_save = None;
+                Event::RemainderProposed(tag, source, mut change) => {
+                    if let Some((_, in_temple, lesson, generation)) =
+                        self.remainder.filter(|(pending, ..)| *pending == tag)
+                    {
+                        self.remainder = None;
+                        if self.doc.as_ref().is_some_and(|doc| {
+                            doc.dir == change.dir && doc.text == change.original_text
+                        }) && self.live_agent_draft.is_none()
+                            && self.pending_change.as_ref().map(|old| &old.proposed_text)
+                                == source.as_ref()
+                        {
+                            if let Some(old) = self.pending_change.take() {
+                                change.original_text.clone_from(&old.original_text);
+                                change.diff = nada_agent::ProjectDiff::between(
+                                    &change.original_text,
+                                    &change.proposed_text,
+                                );
+                                change.wrote_full_project = old.wrote_full_project;
+                                Self::revise_proof(
+                                    &mut self.guide.proef,
+                                    &old.proposed_text,
+                                    &change.proposed_text,
+                                );
+                                old.discard_transferring(&mut change);
+                            }
+                            self.pending_change = Some(change);
+                            self.announce_proef_at(
+                                "Naklank",
+                                "De laatste vier seconden vormen een klank voor Paint of Kruisklank."
+                                    .into(),
+                                self.cue,
+                                !in_temple && generation == Some(self.panic_generation),
+                                lesson,
+                                None,
+                            );
+                            continue;
+                        }
+                        self.notice("Je stuk is intussen gewijzigd. Vang je naklank opnieuw.");
+                    }
+                    change.discard();
+                }
+                Event::Barrier(tag, res) if self.closing == Some(WindowClose::Flushing(tag)) => {
+                    match res {
+                        Ok(()) => self.closing = Some(WindowClose::Flushed),
+                        Err(error) => self.error(error),
+                    }
+                }
+                Event::Barrier(tag, res) if self.capture_save == Some(tag) => {
+                    self.capture_save = None;
                     if let Err(error) = res {
                         self.cancel_project_replacement();
                         self.error(error);
@@ -879,7 +1103,10 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.autoplay_change(post.origin.panic_generation);
+                                            self.autoplay_change(
+                                                post.origin.panic_generation
+                                                    == self.panic_generation,
+                                            );
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -935,7 +1162,10 @@ impl Studio {
                                             }
                                             self.pending_change = Some(draft);
                                             self.keep_conflict = None;
-                                            self.autoplay_change(post.origin.panic_generation);
+                                            self.autoplay_change(
+                                                post.origin.panic_generation
+                                                    == self.panic_generation,
+                                            );
                                             restored_draft = true;
                                         }
                                         Err(err) => {
@@ -1036,32 +1266,31 @@ impl Studio {
                     }
                     self.notice(format!("{name} bewaard · sleep de klank naar de tijdlijn"));
                 }
-                Event::Sketch(name) => {
-                    self.sound.sources[0] = name;
-                    self.sound.mode = panels::Mode::Sketch;
-                    self.sound.composer = true;
+                Event::RecordingBase(doc) => {
+                    // The save is still running. A failed save can restore this external revision.
+                    if self.doc.as_ref().is_some_and(|open| open.dir == doc.dir) {
+                        self.saved = Some(doc);
+                    }
                 }
-                Event::VoiceSaved(target, dir, name, phrase) => {
-                    self.voice_saved(target, &dir, name, phrase)
+                Event::Recorded(doc, destination, optimistic) => {
+                    self.recorded(doc, destination, optimistic)
                 }
-                Event::VoiceProposed(change, name, beat, panic_generation) => {
+                Event::VoiceProposed(proof) => {
                     self.pending = false;
                     self.start_requested = false;
                     self.cancel_project_replacement();
-                    match self.install_project_proef(
-                        change,
-                        beat,
-                        self.guide.active_module.clone(),
-                        None,
-                        panic_generation == self.panic_generation,
-                    ) {
-                        Ok(()) => {
-                            self.tutorial_proof_ready(self.capture_lesson, "Stemopname");
-                            self.guide.voice_sound = Some(name);
-                            self.notice("Je stemopname staat klaar in PROEF.");
+                    // This take proposes a layer instead of committing it. Replay queued
+                    // edits against the disk revision the take was actually saved beside.
+                    if let Some(base) = self.saved.clone().filter(|doc| {
+                        doc.dir == proof.change.dir && doc.text == proof.change.original_text
+                    }) {
+                        let conflict = self.merge_recording_edit(&base, None);
+                        self.loaded(base, false, LaunchMode::Normal);
+                        if conflict {
+                            self.error("Je opname is bewaard. Je andere wijziging raakte dezelfde plek. Pas die nog eens toe.");
                         }
-                        Err(error) => self.error(error),
                     }
+                    self.voice_proof_waiting = Some(proof);
                 }
                 Event::CraftSound(name) => self.guide.crafter.attach(name),
                 Event::JourneyStrike(result) => match result {
@@ -1081,6 +1310,9 @@ impl Studio {
                 }
             }
         }
+    }
+
+    fn poll_audio(&mut self, ctx: &Context) {
         while let Ok(event) = self.playback.try_recv() {
             match event {
                 AudioEvent::Position(position) => {
@@ -1099,7 +1331,10 @@ impl Studio {
                         self.finish_heard_tutorial_proof(tag);
                     }
                 }
-                AudioEvent::GlimpseFinished(token) => self.ear_finished(token),
+                AudioEvent::GlimpseFinished(token) => {
+                    self.journey_preview_finished(token);
+                    self.ear_finished(token);
+                }
                 AudioEvent::GlimpseMissing {
                     token,
                     channel,
@@ -1180,9 +1415,9 @@ impl Studio {
                     self.audio_progress = Some((track, start, length));
                 }
                 AudioEvent::CaptureEnded | AudioEvent::CaptureFailed(_) => {
-                    self.audio_progress = None;
                     self.capture_started = None;
                     if let AudioEvent::CaptureFailed(message) = event {
+                        self.audio_progress = None;
                         self.audio_capture = None;
                         self.voice_capture_failed(message);
                     }
@@ -1191,32 +1426,50 @@ impl Studio {
                     if take.base.is_none() {
                         self.voice_captured(take, ctx);
                     } else {
+                        self.audio_progress = None;
                         self.audio_capture = None;
                         self.tutorial_confirm_from(self.capture_lesson, StepGoal::Voice);
-                        let command = Command::Record(take);
-                        if self.project_replacement.is_some() {
-                            let tag = next_barrier_tag();
-                            self.replacement_capture_save = Some(tag);
-                            self.send(Command::Barrier(tag, Box::new(command)));
+                        let tag = next_barrier_tag();
+                        let command = Command::Barrier(tag, Box::new(Command::Record(take)));
+                        if self.file.send(command).is_ok() {
+                            self.capture_save = Some(tag);
                         } else {
-                            self.send(command);
+                            self.error("Je opname kon niet worden bewaard.");
                         }
                     }
                 }
                 AudioEvent::Remainder(tag, frames) => {
-                    if self.remainder.is_some_and(|(pending, ..)| pending == tag)
+                    if let Some((_, _, _, generation)) =
+                        self.remainder.filter(|(pending, ..)| *pending == tag)
                         && let Some(base) = self.doc.clone()
-                        && self
-                            .file
-                            .send(Command::SaveRemainder(tag, base, frames))
-                            .is_err()
                     {
-                        self.cancel_remainder();
-                        self.error("De naklank kon niet worden bewaard.");
+                        let command = if generation.is_some() {
+                            Command::ProposeRemainder(
+                                tag,
+                                base,
+                                self.pending_change
+                                    .as_ref()
+                                    .map(|old| old.proposed_text.clone()),
+                                frames,
+                            )
+                        } else {
+                            Command::SaveRemainder(tag, base, frames)
+                        };
+                        if self.file.send(command).is_err() {
+                            self.cancel_remainder();
+                            self.error("De naklank kon niet worden bewaard.");
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn poll(&mut self, ctx: &Context) {
+        self.poll_file(ctx);
+        self.poll_audio(ctx);
+        self.finish_voice_proof();
+        self.flush_note_take();
         self.poll_stage();
         self.poll_export(ctx);
         self.poll_agent_nada(ctx);
@@ -1478,31 +1731,11 @@ impl Studio {
     fn finish_agent_outcome(
         &mut self,
         ctx: &Context,
-        mut outcome: nada_agent::Outcome,
+        outcome: nada_agent::Outcome,
         origin: StudioActionOrigin,
     ) {
         let panic_generation = origin.panic_generation;
         let autoplay = panic_generation == self.panic_generation;
-        // Plan-only turns can land directly. If a plan travels with audible edits,
-        // keep the whole candidate together in the existing A/B preview.
-        if let (Some(change), Some(plan)) = (
-            &outcome.pending,
-            outcome
-                .studio_actions
-                .iter()
-                .rev()
-                .find_map(|action| action.plan.as_ref()),
-        ) && change.generated_files.is_empty()
-            && let (Ok(mut original), Ok(proposed)) = (
-                Project::parse(&change.original_text),
-                Project::parse(&change.proposed_text),
-            )
-        {
-            install_guide_plan(&mut original, plan);
-            if original == proposed {
-                outcome.pending.take().unwrap().discard();
-            }
-        }
         let had_actions = !outcome.studio_actions.is_empty();
         if let Some(message) = self.agent_nada.messages.last_mut() {
             message.answer = outcome.answer;
@@ -1519,84 +1752,52 @@ impl Studio {
         if outcome.committed {
             self.send_refresh_if_worker_stale();
         }
-        let had_open_preview = self.pending_change.is_some();
         let turn_created_pending = outcome.pending.is_some();
         let mut actions = outcome.studio_actions;
-        let mut same_turn_keep_result: Option<(String, String)> = None;
-        let mut same_turn_keep_conflicted = false;
-        if had_open_preview {
-            let mut early_decision = None;
-            for act in &mut actions {
-                if let Some(d) = act.preview_decision.take() {
-                    early_decision = Some(d);
+        if self.pending_change.is_some()
+            && let Some(decision) = actions
+                .iter_mut()
+                .filter_map(|action| action.preview_decision.take())
+                .last()
+        {
+            match decision.as_str() {
+                "discard" if !turn_created_pending => {
+                    self.discard_change();
+                    self.notice("Voorstel weggegooid");
                 }
-            }
-            if let Some(dec) = early_decision {
-                match dec.as_str() {
-                    "keep" => {
-                        if let Some(pair) = self.keep_change(false) {
-                            same_turn_keep_result = Some(pair);
-                        } else {
-                            same_turn_keep_conflicted = true;
-                        }
-                    }
-                    "discard" => {
-                        if !turn_created_pending {
-                            self.discard_change();
-                            self.notice("Voorstel weggegooid");
-                        }
-                    }
-                    "before" if autoplay => self.hear_change(false),
-                    "after" if autoplay => self.hear_change(true),
-                    _ => {}
-                }
+                "before" if autoplay => self.hear_change(false),
+                "after" if autoplay => self.hear_change(true),
+                _ => {}
             }
         }
         if let Some(mut change) = outcome.pending {
-            if same_turn_keep_conflicted {
-                change.discard();
-                let msg = self
-                    .keep_conflict
-                    .clone()
-                    .unwrap_or_else(|| "Los het verschil met je eigen bewerking eerst op voordat je een nieuw voorstel toepast.".into());
-                if let Some(message) = self.agent_nada.messages.last_mut() {
-                    message.result = msg.clone();
-                }
-                self.error(msg);
-            } else if let Some((pre_disk, post_disk)) = same_turn_keep_result {
-                let allow_sequential = pre_disk == change.original_text;
-                match change.rebase_onto_text(&post_disk, allow_sequential) {
-                    Ok(()) => {
-                        if let Some(old) = self.pending_change.take() {
-                            old.discard_transferring(&mut change);
-                        }
-                        self.pending_change = Some(change);
-                        self.keep_conflict = None;
-                        self.autoplay_change(panic_generation);
-                    }
-                    Err(err) => {
-                        change.discard();
-                        if let Some(message) = self.agent_nada.messages.last_mut() {
-                            message.result = err.clone();
-                        }
-                        self.error(err);
-                    }
-                }
-            } else {
-                if let Some(old) = self.pending_change.take() {
-                    Self::revise_proof(
-                        &mut self.guide.proef,
-                        &old.proposed_text,
-                        &change.proposed_text,
-                    );
-                    old.discard_transferring(&mut change);
-                }
-                self.pending_change = Some(change);
-                self.keep_conflict = None;
-                self.autoplay_change(panic_generation);
+            if let (Ok(before), Ok(after)) = (
+                Project::parse(
+                    self.pending_change
+                        .as_ref()
+                        .map_or(change.original_text.as_str(), |old| {
+                            old.proposed_text.as_str()
+                        }),
+                ),
+                Project::parse(&change.proposed_text),
+            ) && before.plan != after.plan
+            {
+                self.guide.selected_step = None;
+                self.guide.detour = None;
             }
+            if let Some(old) = self.pending_change.take() {
+                Self::revise_proof(
+                    &mut self.guide.proef,
+                    &old.proposed_text,
+                    &change.proposed_text,
+                );
+                old.discard_transferring(&mut change);
+            }
+            self.pending_change = Some(change);
+            self.keep_conflict = None;
+            self.autoplay_change(autoplay);
         }
-        if had_actions && !same_turn_keep_conflicted {
+        if had_actions {
             self.apply_studio_actions_with_origin(
                 ctx,
                 &actions,
@@ -1690,6 +1891,7 @@ impl Studio {
             panic_generation: self.panic_generation,
             lesson: self.tutorial_entry(),
             agent: false,
+            preserve_selection: false,
         }
     }
 
@@ -1815,14 +2017,12 @@ impl Studio {
             Record(String),
         }
         let mut working_project: Option<Project> = None;
-        let mut working_doc: Option<Arc<Document>> = None;
         let mut working_notices: Vec<String> = Vec::new();
         let mut working_select: Option<String> = None;
         let room_band = actions
             .iter()
             .rev()
             .find_map(|action| action.room_band.as_deref());
-        let mut room_plan = None;
         let mut deferred_post_ops: Vec<DeferredPostOp> = Vec::new();
         let mut deferred_module = None;
         let mut deferred_master: Option<nada_core::master::MasterStyle> = None;
@@ -1835,14 +2035,9 @@ impl Studio {
             if let Some(plan) = &action.plan {
                 if let Some(doc) = self.doc.clone() {
                     if !turn_created_pending {
-                        if room_band.is_some() && self.pending_change.is_some() {
-                            room_plan = Some(plan);
-                        } else {
-                            let project =
-                                working_project.get_or_insert_with(|| doc.project.clone());
-                            install_guide_plan(project, plan);
-                            working_doc.get_or_insert(doc);
-                        }
+                        let project =
+                            working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+                        install_guide_plan(project, plan);
                     }
                     self.guide.selected_step = None;
                     self.guide.detour = None;
@@ -1857,10 +2052,7 @@ impl Studio {
             }
             if let Some(decision) = &action.preview_decision {
                 match decision.as_str() {
-                    "keep" => {
-                        let _ = self.keep_change(false);
-                    }
-                    "discard" => {
+                    "discard" if !turn_created_pending => {
                         self.discard_change();
                         self.notice("Voorstel van Agent Nada weggegooid");
                     }
@@ -1993,7 +2185,7 @@ impl Studio {
             if let Some(arm) = &action.arm_track {
                 deferred_post_ops.push(DeferredPostOp::ArmTrack(arm.clone()));
             }
-            if let Some(mon) = action.monitoring {
+            if let Some(mon) = action.monitoring.filter(|&on| !on || autoplay) {
                 self.monitoring = mon;
                 self.audio(AudioCommand::Monitor(mon));
             }
@@ -2001,7 +2193,10 @@ impl Studio {
                 deferred_post_ops.push(DeferredPostOp::Record(rec.clone()));
             }
             if action.capture_remainder == Some(true) {
-                self.capture_remainder_from(origin.lesson);
+                self.capture_remainder_from(
+                    origin.lesson,
+                    origin.agent.then_some(panic_generation),
+                );
             }
             if let Some(auto) = &action.show_automation {
                 deferred_post_ops.push(DeferredPostOp::ShowAutomation(
@@ -2064,45 +2259,22 @@ impl Studio {
                 }
                 if !slots.is_empty() {
                     self.songkits.slots = slots.clone();
-                    if self.pending_change.is_some() {
-                        let mut summary = None;
-                        if let Some(change) = &mut self.pending_change
-                            && let Ok(mut project) = Project::parse(&change.proposed_text)
-                        {
-                            let rep = blend_songkits(&mut project, &slots, true);
-                            if let Ok(text) = project.to_text() {
-                                Self::revise_change(change, &mut self.guide.proef, text);
-                                summary = Some(format!(
-                                    "Zielen gemengd op voorstel: {} sporen ({}), {} Field-links",
-                                    rep.tracks_added.len(),
-                                    rep.tracks_added.join(", "),
-                                    rep.links_added
-                                ));
-                            }
-                        }
-                        if let Some(msg) = summary {
-                            self.autoplay_change(panic_generation);
-                            self.songkits.last_message = Some(msg.clone());
-                            self.notice(msg);
-                        }
-                    } else {
-                        let project = working_project.get_or_insert_with(|| doc.project.clone());
-                        working_doc.get_or_insert(doc);
-                        let rep = blend_songkits(project, &slots, true);
-                        if let Some(first) = rep.tracks_added.first() {
-                            working_select = Some(first.clone());
-                        }
-                        let msg = format!(
-                            "Zielen gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
-                            rep.tracks_added.len(),
-                            rep.tracks_added.join(", "),
-                            rep.links_added,
-                            rep.tempo_bpm,
-                            rep.key
-                        );
-                        self.songkits.last_message = Some(msg.clone());
-                        working_notices.push(msg);
+                    let project =
+                        working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+                    let rep = blend_songkits(project, &slots, true);
+                    if let Some(first) = rep.tracks_added.first() {
+                        working_select = Some(first.clone());
                     }
+                    let summary = format!(
+                        "Zielen gemengd: {} sporen ({}), {} Field-links · {:.0} BPM · {}",
+                        rep.tracks_added.len(),
+                        rep.tracks_added.join(", "),
+                        rep.links_added,
+                        rep.tempo_bpm,
+                        rep.key
+                    );
+                    self.songkits.last_message = Some(summary.clone());
+                    working_notices.push(summary);
                 }
             }
 
@@ -2115,91 +2287,32 @@ impl Studio {
                     "alien_shots" => nada_core::rigs::PercEnsembleStyle::AlienShotEnsemble,
                     _ => nada_core::rigs::PercEnsembleStyle::IndianSacredEnsemble,
                 };
-                if self.pending_change.is_some() {
-                    let mut summary = None;
-                    if let Some(change) = &mut self.pending_change
-                        && let Ok(mut project) = Project::parse(&change.proposed_text)
-                    {
-                        let (a, b) =
-                            nada_core::rigs::add_neural_percussion_ensemble(&mut project, style);
-                        if let Ok(text) = project.to_text() {
-                            Self::revise_change(change, &mut self.guide.proef, text);
-                            summary = Some(format!(
-                                "Percussion ensemble ({a} ↔ {b}) toegevoegd op voorstel"
-                            ));
-                        }
-                    }
-                    if let Some(msg) = summary {
-                        self.autoplay_change(panic_generation);
-                        self.notice(msg);
-                    }
-                } else {
-                    let project = working_project.get_or_insert_with(|| doc.project.clone());
-                    working_doc.get_or_insert(doc);
-                    let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(project, style);
-                    working_select = Some(a.clone());
-                    working_notices.push(format!("Percussion ensemble ({a} ↔ {b}) toegevoegd"));
-                }
+                let project =
+                    working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+                let (a, b) = nada_core::rigs::add_neural_percussion_ensemble(project, style);
+                working_select = Some(a.clone());
+                working_notices.push(format!("Percussion ensemble ({a} ↔ {b}) toegevoegd"));
             }
 
             if action.whole_song_arc == Some(true)
                 && let Some(doc) = self.doc.clone()
             {
-                if self.pending_change.is_some() {
-                    let mut updated = false;
-                    if let Some(change) = &mut self.pending_change
-                        && let Ok(mut project) = Project::parse(&change.proposed_text)
-                    {
-                        guide::apply_whole_song_arc(&mut project, true);
-                        if let Ok(text) = project.to_text() {
-                            Self::revise_change(change, &mut self.guide.proef, text);
-                            updated = true;
-                        }
-                    }
-                    if updated {
-                        self.autoplay_change(panic_generation);
-                        self.notice("Heel nummer (48 maten + levende volume/filter automation) toegepast op het voorstel");
-                    }
-                } else {
-                    let project = working_project.get_or_insert_with(|| doc.project.clone());
-                    working_doc.get_or_insert(doc);
-                    guide::apply_whole_song_arc(project, true);
-                    working_notices
-                        .push("Heel nummer (48 maten + levende automation) toegepast".into());
-                }
+                let project =
+                    working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+                guide::apply_whole_song_arc(project, true);
+                working_notices
+                    .push("Heel nummer (48 maten + levende automation) toegepast".into());
             }
 
             if action.field_auto_weave == Some(true)
                 && let Some(doc) = self.doc.clone()
             {
-                if self.pending_change.is_some() {
-                    let mut updated = false;
-                    if let Some(change) = &mut self.pending_change
-                        && let Ok(mut p) = Project::parse(&change.proposed_text)
-                        && apply_weave(&mut p)
-                        && let Ok(text) = p.to_text()
-                    {
-                        Self::revise_change(change, &mut self.guide.proef, text);
-                        updated = true;
-                    }
-                    if updated {
-                        self.autoplay_change(panic_generation);
-                        self.notice(
-                            "Verweef toegepast op het voorstel. Klankkleur, ritme en omloop bewegen samen.",
-                        );
-                    }
-                } else {
-                    let probe = working_project.as_ref().unwrap_or(&doc.project).order.len();
-                    if probe >= 2 {
-                        let project = working_project.get_or_insert_with(|| doc.project.clone());
-                        working_doc.get_or_insert(doc);
-                        if apply_weave(project) {
-                            working_notices.push(
-                                "Verweef actief. Sporen nemen elkaars klankkleur en ritme over."
-                                    .into(),
-                            );
-                        }
-                    }
+                let project =
+                    working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+                if apply_weave(project) {
+                    working_notices.push(
+                        "Verweef actief. Sporen nemen elkaars klankkleur en ritme over.".into(),
+                    );
                 }
             }
 
@@ -2232,26 +2345,9 @@ impl Studio {
         if let Some(fx_kind) = offline_alt_fx
             && let Some(doc) = self.doc.clone()
         {
-            if self.pending_change.is_some() {
-                let mut applied_msg = None;
-                if let Some(change) = &mut self.pending_change
-                    && let Ok(mut p) = Project::parse(&change.proposed_text)
-                    && let Some(msg) = Self::apply_alternating_fx(&mut p, fx_kind)
-                    && let Ok(text) = p.to_text()
-                {
-                    Self::revise_change(change, &mut self.guide.proef, text);
-                    applied_msg = Some(msg);
-                }
-                if let Some(msg) = applied_msg {
-                    self.autoplay_change(panic_generation);
-                    self.notice(msg);
-                }
-            } else {
-                let project = working_project.get_or_insert_with(|| doc.project.clone());
-                working_doc.get_or_insert(doc);
-                if let Some(msg) = Self::apply_alternating_fx(project, fx_kind) {
-                    working_notices.push(msg);
-                }
+            let project = working_project.get_or_insert_with(|| self.studio_action_project(&doc));
+            if let Some(summary) = Self::apply_alternating_fx(project, fx_kind) {
+                working_notices.push(summary);
             }
         }
 
@@ -2271,9 +2367,11 @@ impl Studio {
             .any(|a| a.chant_school.is_some() || a.samavikara.is_some());
         let monitor = actions.iter().rev().find_map(|action| action.listen_mode);
         let spatial = actions.iter().any(|a| a.space.is_some())
-            || (monitor.is_some() && self.pending_change.is_some());
+            || (monitor.is_some()
+                && (origin.agent || self.pending_change.is_some() || working_project.is_some()));
         let mut master_blocked = false;
-        if (shape.is_some()
+        if (working_project.is_some()
+            || shape.is_some()
             || spatial
             || chant
             || orbit
@@ -2290,7 +2388,12 @@ impl Studio {
                 let text = self
                     .pending_change
                     .as_ref()
-                    .filter(|_| shape.is_none() || turn_created_pending)
+                    .filter(|_| {
+                        origin.agent
+                            || shape.is_none()
+                            || turn_created_pending
+                            || candidate.is_some()
+                    })
                     .map_or(doc.text.as_str(), |change| change.proposed_text.as_str());
                 let before = Project::parse(text)?;
                 let mut project = candidate.unwrap_or_else(|| {
@@ -2300,13 +2403,10 @@ impl Studio {
                         before.clone()
                     }
                 });
-                if let Some(plan) = room_plan {
-                    install_guide_plan(&mut project, plan);
-                }
                 for action in actions {
                     action.apply_klankreis(&mut project);
                 }
-                let mut summaries = Vec::new();
+                let mut summaries = working_notices;
                 let mut orbit_beat = None;
                 let mut target = match self.track.as_ref() {
                     Some(Channel::Track(name)) => Some((name.as_str(), self.clip)),
@@ -2428,12 +2528,16 @@ impl Studio {
                             } else if chant {
                                 "Stemvormen"
                             } else {
-                                "Klankbalans"
+                                "Je voorstel"
                             };
                             self.announce_proef_at(
                                 name,
                                 summary,
-                                orbit_beat.unwrap_or(0.),
+                                orbit_beat.unwrap_or(if name == "Je voorstel" {
+                                    self.cue
+                                } else {
+                                    0.
+                                }),
                                 autoplay,
                                 origin.lesson,
                                 shape.and_then(nada_core::arranger::VormBoog::from_slug),
@@ -2441,8 +2545,14 @@ impl Studio {
                         }
                     } else {
                         self.keep_conflict = None;
-                        self.autoplay_change(panic_generation);
-                        self.notice("Luister hoe de klankreis je stuk verandert.");
+                        self.autoplay_change(autoplay);
+                        self.notice("Je voorstel staat klaar in PROEF.");
+                    }
+                    if self.hear_after
+                        && !origin.preserve_selection
+                        && let Some(track) = working_select
+                    {
+                        self.select(Channel::Track(track), None);
                     }
                 }
                 Ok((None, Some(summary), _)) => self.notice(summary),
@@ -2455,10 +2565,9 @@ impl Studio {
         } else if let (Some(mode), Some(doc)) = (monitor, self.doc.clone()) {
             self.audio(AudioCommand::SetListenMode(mode));
             if doc.project.listen_mode != mode {
-                working_project
-                    .get_or_insert_with(|| doc.project.clone())
-                    .listen_mode = mode;
-                working_doc.get_or_insert(doc);
+                let mut project = doc.project.clone();
+                project.listen_mode = mode;
+                self.try_edit(&doc, project);
             }
         } else if shape.is_some()
             || finish.is_some()
@@ -2474,19 +2583,6 @@ impl Studio {
             self.notice("Open een stuk om de mix te beluisteren.");
         }
 
-        // Commit ALL accumulated project mutations in ONE single `self.edit` step!
-        if let (Some(doc), Some(project)) = (working_doc, working_project) {
-            let optimistic = Arc::new(doc.with_project(project.clone()));
-            self.edit(&doc, project);
-            self.doc = Some(optimistic);
-            if let Some(tr) = working_select {
-                self.select(Channel::Track(tr), None);
-            }
-            if !working_notices.is_empty() {
-                self.notice(working_notices.join(" · "));
-            }
-        }
-
         for op in deferred_post_ops {
             let active_proj = self
                 .pending_change
@@ -2495,6 +2591,7 @@ impl Studio {
                 .and_then(|c| Project::parse(&c.proposed_text).ok())
                 .or_else(|| self.doc.as_ref().map(|d| d.project.clone()));
             match op {
+                DeferredPostOp::SelectTrack(_) if origin.preserve_selection => {}
                 DeferredPostOp::SelectTrack(sel) => {
                     let resolved = if sel.eq_ignore_ascii_case("master") {
                         Some(Channel::Master)
@@ -2583,7 +2680,9 @@ impl Studio {
                             self.loop_range = start..end;
                             self.looping = true;
                             self.set_loop();
-                            self.seek(start);
+                            if autoplay {
+                                self.seek(start);
+                            }
                         }
                     }
                 }
@@ -2600,7 +2699,9 @@ impl Studio {
                     self.set_loop();
                 }
                 DeferredPostOp::Seek(beat) => {
-                    self.seek(beat);
+                    if autoplay {
+                        self.seek(beat);
+                    }
                 }
                 DeferredPostOp::Transport(tr) => match tr.as_str() {
                     "play" if autoplay => self.play_from(true, origin.lesson),
@@ -2612,10 +2713,12 @@ impl Studio {
                     if rec == "stop" {
                         self.pending_record = None;
                         self.start_record_mode("stop", origin.lesson);
-                    } else if self.pending || self.queued {
-                        self.pending_record = Some((rec, origin.lesson));
-                    } else {
-                        self.start_record_mode(&rec, origin.lesson);
+                    } else if panic_generation == self.panic_generation {
+                        if self.pending || self.queued {
+                            self.pending_record = Some((rec, origin));
+                        } else {
+                            self.start_record_mode(&rec, origin.lesson);
+                        }
                     }
                 }
             }
@@ -2694,6 +2797,13 @@ impl Studio {
                 );
             }
         }
+    }
+
+    fn studio_action_project(&self, doc: &Document) -> Project {
+        self.pending_change
+            .as_ref()
+            .and_then(|change| Project::parse(&change.proposed_text).ok())
+            .unwrap_or_else(|| doc.project.clone())
     }
 
     fn apply_alternating_fx(project: &mut Project, fx_kind: &str) -> Option<String> {
@@ -3007,8 +3117,12 @@ impl Studio {
             user_text.as_str(),
             "behoud" | "behoud voorstel" | "keep" | "keep change"
         ) {
-            action.preview_decision = Some("keep".into());
-            matched = true;
+            let keep = if self.tutorial_goal().is_some() {
+                "Behoud"
+            } else {
+                "Zet in mijn stuk"
+            };
+            return Some(format!("Kies {keep} in PROEF om deze versie te bewaren."));
         } else if matches!(
             user_text.as_str(),
             "verwerp" | "verwerp voorstel" | "discard" | "discard change"
@@ -3337,9 +3451,7 @@ impl Studio {
                 text: summary,
             }),
         );
-        if autoplay {
-            self.hear_change(true);
-        }
+        self.autoplay_change(autoplay);
         self.tutorial_proof_ready(lesson, name);
         if name == "Vormgever" {
             self.tutorial_vorm_proof_ready(lesson, vorm);
@@ -3356,7 +3468,8 @@ impl Studio {
     }
 
     fn can_start_local_proef(&self) -> bool {
-        self.pending_change.is_none()
+        self.live_agent_draft.is_none()
+            && self.pending_change.is_none()
             && !self.pending
             && !self.queued
             && self.master_job.is_none()
@@ -3495,8 +3608,11 @@ impl Studio {
         summary: Option<guide::ProefSummary>,
         autoplay: bool,
     ) -> Result<(), String> {
-        if self.pending_change.is_some() || self.pending || self.voice_mic.busy() {
-            change.discard();
+        if self.live_agent_draft.is_some()
+            || self.pending_change.is_some()
+            || self.pending
+            || self.voice_mic.busy()
+        {
             return Err("Rond je huidige opname of proef af en probeer opnieuw.".into());
         }
         if self
@@ -3504,14 +3620,11 @@ impl Studio {
             .as_ref()
             .is_none_or(|doc| doc.dir != change.dir || doc.text != change.original_text)
         {
-            change.discard();
             return Err("Je stuk is intussen gewijzigd. Probeer opnieuw.".into());
         }
         self.pending_change = Some(change);
         self.prepare_proef(beat, module, summary);
-        if autoplay {
-            self.hear_change(true);
-        }
+        self.autoplay_change(autoplay);
         Ok(())
     }
 
@@ -3556,15 +3669,31 @@ impl Studio {
         }
     }
 
-    fn autoplay_change(&mut self, panic_generation: u64) {
-        if panic_generation == self.panic_generation {
+    fn autoplay_change(&mut self, autoplay: bool) {
+        if autoplay {
             self.hear_change(true);
+        } else if self.hear_after {
+            self.restore_heard_project();
         }
     }
 
     /// Hear the assistant's draft (`true`) or the project as it is (`false`).
     fn hear_change(&mut self, after: bool) {
         use nada_core::live::ListenReceipt;
+        if self.live_agent_draft.is_some() {
+            return;
+        }
+        if let Some(change) = &self.pending_change
+            && let (Some(base), Ok(next)) = (&self.doc, Project::parse(&change.proposed_text))
+        {
+            let (before, shown) = if after {
+                (&base.project, &next)
+            } else {
+                (&next, &base.project)
+            };
+            self.live_glow
+                .ignite(live_glow::diff_projects(before, shown));
+        }
         let after_tag = after.then(|| self.tutorial_listen_after()).flatten();
         let voice_comparison = matches!(
             self.tutorial_goal(),
@@ -3573,6 +3702,7 @@ impl Studio {
         if matches!(self.audition.owner(), Some(AuditionOwner::EarGlimpse(_))) {
             self.stop_all_auditions();
         }
+        self.invalidate_proposal_graph();
         self.hear_after = after;
         if !after {
             self.proposal_document = None;
@@ -3590,6 +3720,7 @@ impl Studio {
                 proof.listening_before = Some((tag, self.panic_generation));
             }
             self.stop_all_auditions();
+            let starts_transport = !self.running;
             self.running = true;
             self.follow_suspended = false;
             self.position.beat = beat;
@@ -3603,11 +3734,14 @@ impl Studio {
                 })
                 .or_else(|| after_tag.map(ListenReceipt::Voice))
                 .or_else(|| voice_comparison.then(|| ListenReceipt::Voice(next_barrier_tag())));
+            let current = self.next_proposal_graph();
+            self.proposal_starts_transport = starts_transport;
             self.send(Command::ListenChange(
                 draft,
                 beat,
                 self.panic_generation,
                 receipt,
+                current,
             ));
         } else if self.audition.guide_card().is_some() {
             self.stop_all_auditions();
@@ -3616,8 +3750,16 @@ impl Studio {
         }
     }
 
+    fn studio_document(&mut self) -> Option<Arc<Document>> {
+        let saved = self.doc.clone()?;
+        self.heard_document(&saved).or(Some(saved))
+    }
+
     /// Reuse the parsed proposal across frames and controls while its text is unchanged.
     fn heard_document(&mut self, saved: &Arc<Document>) -> Option<Arc<Document>> {
+        if let Some(live) = &self.live_agent_draft {
+            return Some(live.doc.clone());
+        }
         let Some(change) = self.pending_change.as_ref().filter(|_| self.hear_after) else {
             self.proposal_document = None;
             return Some(saved.clone());
@@ -3635,16 +3777,15 @@ impl Studio {
     }
 
     fn edit_heard_project(&mut self, base: &Arc<Document>, project: Project, commit: bool) {
-        if let Some(change) = self.pending_change.as_mut().filter(|_| self.hear_after) {
+        if self.live_agent_draft.is_some() {
             if commit {
-                match project_io::edited_text(base, &project) {
-                    Ok(text) => {
-                        Self::revise_change(change, &mut self.guide.proef, text);
-                        self.restore_heard_project();
-                    }
-                    Err(error) => self.error(error),
-                }
-                self.preview_at = None;
+                self.notice("Stop Agent Nada om deze laag zelf te bewerken");
+            }
+            return;
+        }
+        if self.pending_change.is_some() && self.hear_after {
+            if commit {
+                self.commit_heard_project(base, &project);
             } else if self.preview_due() {
                 match project.to_text() {
                     Ok(text) => {
@@ -3661,9 +3802,57 @@ impl Studio {
         }
     }
 
-    fn restore_heard_project(&self) {
+    fn commit_heard_project(&mut self, base: &Document, project: &Project) -> bool {
+        self.preview_at = None;
+        match project_io::edited_text(base, project) {
+            Ok(text) => {
+                if let Some(change) = &mut self.pending_change {
+                    Self::revise_change(change, &mut self.guide.proef, text);
+                    self.restore_heard_project();
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(error) => {
+                self.error(error);
+                false
+            }
+        }
+    }
+
+    fn invalidate_proposal_graph(&mut self) {
+        if let Some(current) = self.proposal_graph.take() {
+            let started = current.revoke();
+            if std::mem::take(&mut self.proposal_starts_transport) && !started {
+                self.running = false;
+            }
+        }
+    }
+
+    fn next_proposal_graph(&mut self) -> Arc<nada_core::live::ProposalToken> {
+        self.invalidate_proposal_graph();
+        let current = Arc::new(nada_core::live::ProposalToken::default());
+        self.proposal_graph = Some(current.clone());
+        current
+    }
+
+    fn restore_heard_project(&mut self) {
+        self.invalidate_proposal_graph();
+        if let (Some(live), Some(base)) = (&self.live_agent_draft, &self.doc) {
+            self.send(Command::LiveAgentPreview {
+                base: base.clone(),
+                doc: live.doc.clone(),
+                current: live.current.clone(),
+            });
+            return;
+        }
         match (&self.pending_change, self.hear_after) {
-            (Some(change), true) => self.send(Command::PreviewText(change.proposed_text.clone())),
+            (Some(change), true) => {
+                let text = change.proposed_text.clone();
+                let current = self.next_proposal_graph();
+                self.send(Command::PreviewProposal(text, current));
+            }
             _ => self.send(Command::Restore),
         }
     }
@@ -3726,6 +3915,17 @@ impl Studio {
     }
 
     pub(crate) fn keep_change(&mut self, force: bool) -> Option<(String, String)> {
+        if self.is_recording_any() {
+            self.notice("Stop eerst je opname voordat je het voorstel in je stuk zet.");
+            return None;
+        }
+        if self.live_agent_draft.is_some() {
+            return None;
+        }
+        if self.pending || self.queued {
+            self.notice("Je bewerking wordt opgeslagen…");
+            return None;
+        }
         if !self.can_keep_proef() {
             self.notice("Luister eerst naar je huidige stuk");
             return None;
@@ -3734,6 +3934,8 @@ impl Studio {
         let one_tone = self.tutorial_vorm_proof_matches();
         let lesson_title = self.proef_summary().map(|s| s.title);
         let change = self.pending_change.take()?;
+        let had_proposal_graph = self.proposal_graph.is_some();
+        self.invalidate_proposal_graph();
         let result = if force {
             change.force_commit().map(|changed| {
                 (
@@ -3749,6 +3951,7 @@ impl Studio {
         };
         match result {
             Ok((pre_disk, post_disk, _)) => {
+                change.remove_unreferenced_media(Some(&post_disk));
                 self.tutorial_proof_choice(lesson_title, true, own_voice, one_tone);
                 self.proposal_document = None;
                 if self.spatial_drag.take().is_some() {
@@ -3784,6 +3987,9 @@ impl Studio {
             Err(error) => {
                 self.keep_conflict = Some(error.clone());
                 self.pending_change = Some(change);
+                if had_proposal_graph {
+                    self.restore_heard_project();
+                }
                 self.error(error);
                 None
             }
@@ -3791,7 +3997,11 @@ impl Studio {
     }
 
     fn discard_change(&mut self) {
+        if self.live_agent_draft.is_some() {
+            return;
+        }
         if self.pending_change.is_some() {
+            self.invalidate_proposal_graph();
             let title = self.proef_summary().map(|s| s.title);
             self.tutorial_proof_choice(title, false, self.tutorial_voice_proof_matches(), false);
         }
@@ -3916,6 +4126,7 @@ impl Studio {
         self.fault = false;
     }
     fn error(&mut self, text: impl Into<String>) {
+        self.closing = None;
         self.status = display_nl::plain_text(&text.into()).into_owned();
         self.fault = true;
     }
@@ -3933,6 +4144,10 @@ impl Studio {
         if self.start_requested || self.project_replacement.is_some() || self.obsidian.creating {
             return;
         }
+        if self.doc.is_some() {
+            self.cancel_ask();
+        }
+        self.invalidate_proposal_graph();
         self.cancel_remainder();
         self.compass_job = None;
         self.obsidian.creating = true;
@@ -3960,7 +4175,68 @@ impl Studio {
     }
 
     fn is_recording_any(&self) -> bool {
-        self.audio_capture.is_some() || self.take.is_some() || self.voice_mic.busy()
+        self.audio_capture.is_some()
+            || self.take.is_some()
+            || self.voice_mic.busy()
+            || !self.waiting_note_takes.is_empty()
+    }
+
+    fn capture_or_save_pending(&self) -> bool {
+        self.is_recording_any() || self.pending || self.queued || self.capture_save.is_some()
+    }
+
+    fn close_work_pending(&self) -> bool {
+        self.capture_or_save_pending()
+            || self.start_requested
+            || self.obsidian.creating
+            || self.remainder.is_some()
+    }
+
+    fn request_window_close(&mut self, ctx: &Context) {
+        if self.closing == Some(WindowClose::Ready) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.closing.is_none() {
+            self.closing = Some(WindowClose::Waiting);
+            self.pending_record = None;
+            self.poll_audio(ctx);
+            self.drain_project_capture();
+        }
+    }
+
+    fn finish_window_close(&mut self, ctx: &Context) {
+        if let Some(closing) = self.closing {
+            if self.close_work_pending() {
+                if closing == WindowClose::Flushed {
+                    self.closing = Some(WindowClose::Waiting);
+                    ctx.request_repaint();
+                }
+            } else if closing == WindowClose::Waiting {
+                let tag = next_barrier_tag();
+                if self.file.send(Command::CloseBarrier(tag)).is_ok() {
+                    self.closing = Some(WindowClose::Flushing(tag));
+                } else {
+                    self.error("Je wijzigingen konden niet worden bewaard.");
+                    ctx.request_repaint();
+                }
+            } else if closing == WindowClose::Flushed {
+                self.closing = Some(WindowClose::Ready);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn recording_channel(&self, channel: &Channel) -> bool {
+        let Channel::Track(name) = channel else {
+            return false;
+        };
+        self.take.as_ref().is_some_and(|take| take.channel == *name)
+            || self
+                .audio_progress
+                .as_ref()
+                .is_some_and(|(track, ..)| track == name)
+            || self.voice_mic.recording_track() == Some(name.as_str())
     }
 
     fn drain_project_capture(&mut self) {
@@ -3973,7 +4249,7 @@ impl Studio {
     fn finish_project_replacement(&mut self) {
         if !self.pending
             && !self.is_recording_any()
-            && self.replacement_capture_save.is_none()
+            && self.capture_save.is_none()
             && let Some(command) = self.project_replacement.take()
         {
             if matches!(command, Command::Barrier(..)) {
@@ -4014,6 +4290,10 @@ impl Studio {
         let Some(doc) = self.doc.clone() else {
             return;
         };
+        if self.live_agent_draft.is_some() {
+            self.notice("Stop Agent Nada om deze laag zelf te bewerken");
+            return;
+        }
         let switched = self.moments.active.is_some_and(|last| {
             matches!(
                 (last, slot),
@@ -4027,6 +4307,7 @@ impl Studio {
         match self.moments.recall(slot) {
             Ok(project) => {
                 self.replace_audition_project();
+                self.invalidate_proposal_graph();
                 self.hear_after = false;
                 if project.plan != doc.project.plan {
                     self.guide.selected_step = None;
@@ -4066,6 +4347,7 @@ impl Studio {
         if self.start_requested || self.obsidian.creating {
             return;
         }
+        self.cancel_ask();
         self.reset_live_memory();
         self.cancel_remainder();
         self.start_requested = true;
@@ -4074,7 +4356,7 @@ impl Studio {
     }
 
     fn finish_return_to_start(&mut self, ctx: &Context) {
-        if !self.start_requested || self.pending || self.is_recording_any() {
+        if !self.start_requested || self.capture_or_save_pending() {
             return;
         }
         self.start_requested = false;
@@ -4112,6 +4394,24 @@ impl Studio {
     }
 
     fn edit(&mut self, base: &Arc<Document>, project: Project) {
+        self.try_edit(base, project);
+    }
+
+    fn try_edit(&mut self, base: &Arc<Document>, project: Project) -> bool {
+        if self.live_agent_draft.is_some() {
+            self.notice("Stop Agent Nada om deze laag zelf te bewerken");
+            return false;
+        }
+        if self.is_displayed_proposal(base) {
+            return self.commit_heard_project(base, &project);
+        }
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|doc| base.dir != doc.dir || base.text != doc.text)
+        {
+            return false;
+        }
         if project == base.project {
             self.send(Command::Restore);
         } else {
@@ -4127,12 +4427,14 @@ impl Studio {
             }
         }
         self.preview_at = None;
+        true
     }
 
     fn reine_klank_switch(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let active = reine_klank(&doc.project);
         let help = "Stem de tonen op de grondtoon, zodat samenklanken rustiger klinken.";
         let response = gold_switch(ui, "Reine klank", active);
+        self.paint_transport_glow(ui, response.rect, live_glow::TransportControl::Tuning);
         spotlight(ui, SpotlightTarget::ReineKlank, response.rect);
         self.note_hover(&response, "Reine klank", help, None);
         if response.on_hover_text(help).clicked() {
@@ -4141,6 +4443,14 @@ impl Studio {
             self.edit(doc, project);
         }
     }
+    fn is_displayed_proposal(&self, base: &Arc<Document>) -> bool {
+        self.hear_after
+            && self
+                .pending_change
+                .as_ref()
+                .is_some_and(|p| p.dir == base.dir && p.proposed_text == base.text)
+    }
+
     fn preview_due(&self) -> bool {
         !self.pending
             && self
@@ -4148,12 +4458,24 @@ impl Studio {
                 .is_none_or(|at| at.elapsed() >= Duration::from_millis(70))
     }
     fn preview(&mut self, base: &Arc<Document>, project: impl FnOnce() -> Project) {
+        if self.live_agent_draft.is_some() {
+            return;
+        }
+        if self.is_displayed_proposal(base) {
+            self.edit_heard_project(base, project(), false);
+            return;
+        }
         if self.preview_due() {
             self.preview_at = Some(Instant::now());
             self.send(Command::Preview(base.clone(), Box::new(project())));
         }
     }
     fn select(&mut self, track: Channel, clip: Option<usize>) {
+        self.mark_manual_selection();
+        self.set_selection(track, clip);
+    }
+
+    fn set_selection(&mut self, track: Channel, clip: Option<usize>) {
         self.clips_selected.clear();
         if let (Channel::Track(name), Some(index)) = (&track, clip) {
             self.clips_selected.insert((name.clone(), index));
@@ -4220,6 +4542,7 @@ impl Studio {
     }
 
     fn set_transport(&mut self, on: bool) {
+        self.proposal_starts_transport = false;
         if on {
             self.release_audition(&AuditionOwner::VoiceGround);
         }
@@ -4231,8 +4554,9 @@ impl Studio {
         }
         self.audio(AudioCommand::Play(on));
         if !on {
-            if self.audio_capture.is_some() {
-                self.audio(AudioCommand::FinishCapture);
+            if self.audio_capture.is_some() && self.audio.send(AudioCommand::FinishCapture).is_err()
+            {
+                self.error("Je opname kon niet worden afgerond.");
             }
             self.finish_notes();
             self.seek(self.cue);
@@ -4241,16 +4565,31 @@ impl Studio {
         }
     }
     fn panic_silence(&mut self) {
+        let restore_saved =
+            self.hear_after || self.proposal_graph.is_some() || self.preview_at.is_some();
         self.panic_generation += 1;
+        self.pending_record = None;
         self.cancel_journey_echo();
         self.hear_after = false;
+        self.proposal_document = None;
+        self.invalidate_proposal_graph();
+        self.silence_agent_canvas();
         self.compass_job = None;
         self.running = false;
-        self.cancel_gestures();
+        if restore_saved {
+            self.stop_all_auditions();
+            self.clear_canvas_gestures();
+        } else {
+            self.cancel_gestures();
+        }
         self.cancel_start_sketch();
         self.suspend_paint_bow();
         self.monitoring = false;
+        // Un-solo the current graph while the file worker prepares the saved one.
         self.audio(AudioCommand::Panic(self.panic_generation));
+        if restore_saved {
+            self.send(Command::Restore);
+        }
         self.finish_voice_mic();
         if self.audio_capture.is_some() {
             self.audio(AudioCommand::FinishCapture);
@@ -4314,6 +4653,10 @@ impl Studio {
         .unwrap_or_default()
     }
     fn history(&mut self, redo: bool) {
+        if self.live_agent_draft.is_some() {
+            self.cancel_ask();
+            return;
+        }
         if self.pending_change.is_some() {
             self.discard_change();
             self.notice("Voorstel weggegooid");
@@ -4330,7 +4673,11 @@ impl Studio {
     }
 
     fn record_from(&mut self, sketch: bool, lesson: Option<StepSnapshot>) {
-        if self.obsidian.creating || self.start_requested {
+        if self.obsidian.creating
+            || self.start_requested
+            || self.closing.is_some()
+            || self.capture_save.is_some()
+        {
             return;
         }
         if self.voice_mic.busy() {
@@ -4348,14 +4695,32 @@ impl Studio {
             self.play(false);
             return;
         }
+        let displayed = self.heard_document(&doc).unwrap_or_else(|| doc.clone());
         let name = self
             .armed
             .clone()
-            .filter(|name| doc.project.tracks.contains_key(name))
+            .filter(|name| {
+                doc.project.tracks.contains_key(name) || displayed.project.tracks.contains_key(name)
+            })
             .or_else(|| match &self.track {
                 Some(Channel::Track(name)) => Some(name.clone()),
                 _ => None,
             });
+        if !sketch
+            && self.capture_mode == CaptureMode::Audio
+            && name
+                .as_ref()
+                .is_some_and(|name| !doc.project.tracks.contains_key(name))
+        {
+            self.notice(
+                "Zet het voorstel eerst in je stuk voordat je op dit nieuwe spoor opneemt.",
+            );
+            return;
+        }
+        if self.live_agent_draft.is_some() {
+            self.notice("Stop Agent Nada om op dit spoor op te nemen");
+            return;
+        }
         if !sketch {
             self.armed = name.clone();
         }
@@ -4370,6 +4735,10 @@ impl Studio {
                 self.play(false);
             }
             self.capture_lesson = lesson;
+            self.audio_progress = name
+                .as_ref()
+                .filter(|_| !sketch)
+                .map(|name| (name.clone(), start, 0.));
             self.audio(AudioCommand::Capture(
                 Some(doc),
                 if sketch { None } else { name },
@@ -4547,7 +4916,9 @@ impl Studio {
             self.error(format!("Spel bewaren lukt niet. {error}"));
             return;
         }
-        self.edit(&doc, project);
+        if !self.try_edit(&doc, project) {
+            return;
+        }
         self.select(Channel::Track(track_name.clone()), Some(clip_index));
         self.editor = Editor::Notes;
         self.reset_live_memory();
@@ -4559,11 +4930,6 @@ impl Studio {
             return;
         };
         let Some(doc) = self.doc.clone() else {
-            return;
-        };
-        let mut project = doc.project.clone();
-        let Some(track) = project.tracks.get_mut(&take.channel) else {
-            self.error("Het opnamespoor is verwijderd.");
             return;
         };
         let end = self.position.beat;
@@ -4582,71 +4948,42 @@ impl Studio {
             self.notice("Geen noten opgenomen");
             return;
         }
-        if let Some(device) = track.instrument.as_ref().filter(|d| d.kind == "drums") {
-            take.notes
-                .retain(|note| device.pads.contains_key(&note.pitch.to_string()));
-        }
-        if take.notes.is_empty() {
-            self.notice("Geen noten voor de drumpads opgenomen");
+        self.waiting_note_takes.push_back((
+            doc,
+            model::RecordedNotes {
+                track: take.channel,
+                clip: take.clip,
+                notes: take.notes,
+            },
+        ));
+        self.flush_note_take();
+    }
+
+    fn flush_note_take(&mut self) {
+        if self.pending || self.queued {
             return;
         }
-        if let Some(index) = take.clip
-            && let Some(Clip::Notes(clip)) = track.clips.get_mut(index)
-            && clip.loop_beats.is_none()
-        {
-            let (mut notes, mut cents, ornaments) = model::tuned_notes(&clip.notes);
-            cents.resize(notes.len(), 0.);
-            for mut note in take.notes {
-                note.start_beats = (note.start_beats - clip.start_beats).max(0.);
-                clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
-                notes.push(Note {
-                    start_beats: note.start_beats,
-                    pitch: note.pitch,
-                    length_beats: note.length_beats,
-                    velocity: note.velocity,
-                });
-                cents.push(note.cents);
+        let Some((origin, take)) = self.waiting_note_takes.pop_front() else {
+            return;
+        };
+        let open = self.doc.clone().filter(|doc| doc.dir == origin.dir);
+        let base = open.as_ref().unwrap_or(&origin);
+        let mut project = base.project.clone();
+        let (track, index) = match take.place(&mut project) {
+            Ok(placement) => placement,
+            Err(error) => {
+                self.notice(error);
+                return;
             }
-            clip.notes = model::ornamented_text(&notes, &cents, &ornaments);
-        } else {
-            let bar = bar_beats(&doc.project);
-            let first = take
-                .notes
-                .iter()
-                .map(|n| n.start_beats)
-                .fold(f64::INFINITY, f64::min);
-            let start = (first / bar).floor() * bar;
-            let mut length: f64 = bar;
-            for note in &mut take.notes {
-                note.start_beats -= start;
-                length = length.max(note.start_beats + note.length_beats);
-            }
-            let index = track.clips.len();
-            let (notes, cents): (Vec<_>, Vec<_>) = take
-                .notes
-                .into_iter()
-                .map(|note| {
-                    (
-                        Note {
-                            start_beats: note.start_beats,
-                            pitch: note.pitch,
-                            length_beats: note.length_beats,
-                            velocity: note.velocity,
-                        },
-                        note.cents,
-                    )
-                })
-                .unzip();
-            track.clips.push(Clip::Notes(NoteClip {
-                start_beats: start,
-                length_beats: length,
-                notes: model::tuned_text(&notes, &cents),
-                ..Default::default()
-            }));
-            self.select(Channel::Track(take.channel), Some(index));
+        };
+        if open.is_some() {
+            self.tutorial_edit(&base.project, &project);
+            self.doc = Some(Arc::new(base.with_project(project.clone())));
+            self.select(Channel::Track(track), Some(index));
+            self.pending = true;
+            self.preview_at = None;
         }
-        self.edit(&doc, project);
-        self.notice("Notenopname bewaard");
+        self.send(Command::RecordNotes(base.clone(), Box::new(project), take));
     }
 
     fn advance_count(&mut self, ctx: &Context) {
@@ -4768,6 +5105,15 @@ impl Studio {
         let restoring_audition =
             self.audition.guide_card().is_some() || self.ear_restores_project();
         self.stop_all_auditions();
+        self.clear_canvas_gestures();
+        if !restoring_audition {
+            self.restore_heard_project();
+        }
+    }
+
+    fn clear_canvas_gestures(&mut self) {
+        self.field.drag_node = None;
+        self.field.drag_link_from = None;
         self.arrange_gesture = None;
         self.ruler_zoom = None;
         self.hand_pan = false;
@@ -4784,9 +5130,6 @@ impl Studio {
         }
         self.piano.cancel();
         self.preview_at = None;
-        if !restoring_audition {
-            self.restore_heard_project();
-        }
     }
 
     fn zoom_at(&mut self, multiplier: f32, pivot: f32) {
@@ -4885,7 +5228,7 @@ impl Studio {
                 }
                 // Move time indicator backward / forward with Left / Right arrows when not in Piano roll.
                 if !(self.piano_focus && self.editor == Editor::Notes)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                 {
                     let base_step = if self.pulse {
                         1.0
@@ -4946,7 +5289,7 @@ impl Studio {
                 }
                 // Ableton Live: Ctrl+Shift+L loops the selected clip.
                 if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::L)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                     && let (Some(Channel::Track(name)), Some(index)) = (&self.track, self.clip)
                     && let Some(clip) = doc
                         .project
@@ -4981,7 +5324,7 @@ impl Studio {
                 }
                 // Ableton Live: 0 mutes/deactivates the selected track or return.
                 if pressed(Key::Num0)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                     && let Some(channel) = self.track.clone()
                 {
                     let mut project = doc.project.clone();
@@ -5001,15 +5344,16 @@ impl Studio {
                 // Ableton Live track creation: Ctrl+Shift+T (Instrument), Ctrl+T (Audio),
                 // Ctrl+Alt+T (Return), plus Ctrl+Shift+K (Kala).
                 if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::T)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                 {
                     let mut project = doc.project.clone();
                     let inst = crate::model::device("synth", &doc.project.sounds);
                     let name = crate::model::add_track(&mut project, "keys", Some(inst));
-                    self.select(Channel::Track(name), None);
-                    self.edit(&doc, project);
+                    if self.try_edit(&doc, project) {
+                        self.select(Channel::Track(name), None);
+                    }
                 } else if combo(Modifiers::COMMAND | Modifiers::ALT, Key::T)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                 {
                     let mut project = doc.project.clone();
                     let name = crate::model::unique("return", |n| project.returns.contains_key(n));
@@ -5019,23 +5363,26 @@ impl Studio {
                     if !project.return_order.is_empty() {
                         project.return_order.push(name.clone());
                     }
-                    self.select(Channel::Return(name), None);
-                    self.edit(&doc, project);
+                    if self.try_edit(&doc, project) {
+                        self.select(Channel::Return(name), None);
+                    }
                 } else if combo(Modifiers::COMMAND, Key::T)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                 {
                     let mut project = doc.project.clone();
                     let name = crate::model::add_track(&mut project, "audio", None);
-                    self.select(Channel::Track(name), None);
-                    self.edit(&doc, project);
+                    if self.try_edit(&doc, project) {
+                        self.select(Channel::Track(name), None);
+                    }
                 } else if combo(Modifiers::COMMAND | Modifiers::SHIFT, Key::K)
-                    && let Some(doc) = self.doc.clone()
+                    && let Some(doc) = self.studio_document()
                 {
                     let mut project = doc.project.clone();
                     let inst = crate::model::device("kala", &doc.project.sounds);
                     let name = crate::model::add_track(&mut project, "kala", Some(inst));
-                    self.select(Channel::Track(name), None);
-                    self.edit(&doc, project);
+                    if self.try_edit(&doc, project) {
+                        self.select(Channel::Track(name), None);
+                    }
                 }
                 // Ableton Live zoom: =/+ / Ctrl+= / Z zooms in; - / Ctrl+- / X zooms out; Ctrl+0 resets.
                 let in_piano = self.piano_focus && self.editor == Editor::Notes;
@@ -5197,8 +5544,16 @@ fn install_guide_plan(project: &mut Project, plan: &nada_core::GuidePlan) {
 }
 
 impl eframe::App for Studio {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.tick_window(ctx);
+        self.logic_ran = true;
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !std::mem::take(&mut self.logic_ran) {
+            self.tick_window(&ctx);
+        }
         tutorial::register_targets(&ctx, self.tutorial_active());
         self.tutorial_input(&ctx);
         if !self.tutorial_selector_open()
@@ -5223,14 +5578,26 @@ impl eframe::App for Studio {
 }
 
 impl Studio {
+    fn tick_window(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.request_window_close(ctx);
+        }
+        self.poll(ctx);
+        self.voice_mic_tick(ctx);
+        self.finish_return_to_start(ctx);
+        self.finish_project_replacement();
+        self.finish_window_close(ctx);
+        if self.closing.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
     fn studio_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.hover_info = None;
         self.remember_master(&ctx);
-        self.poll(&ctx);
-        self.voice_mic_tick(&ctx);
-        self.finish_return_to_start(&ctx);
-        self.finish_project_replacement();
+        self.live_glow.frame(&ctx, self.prefs.reduced_motion);
         self.paint_tick(&ctx);
         if self.journey_final_stillness(ui) {
             return;
@@ -5265,6 +5632,11 @@ impl Studio {
             self.toggle_threshold(&ctx);
         }
         self.threshold_frame(&ctx);
+        if self.live_agent_draft.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.panic_silence();
+        }
         if !self.stillness && self.editor_keys(&ctx) {
             // Consume Space before egui can also activate the focused preview button.
             if self.running
@@ -5372,7 +5744,7 @@ impl Studio {
                 .show(ui, |ui| self.guide_view(ui, &doc));
             self.dropped_files(&ctx);
             guide.inner
-        } else if let Some(doc) = self.doc.clone() {
+        } else if let Some(doc) = self.studio_document() {
             let bottom = proof_top.unwrap_or(status_bar.response.rect.top());
             if self.studio_sound_lab && self.sounds_open && self.library.browsing_for_lab() {
                 egui::CentralPanel::default()
@@ -5493,7 +5865,7 @@ impl Studio {
         if !library_keys
             && self.editor_keys(&ctx)
             && self.main_mode == MainMode::Studio
-            && let Some(doc) = self.doc.clone()
+            && let Some(doc) = self.studio_document()
         {
             if self.piano_focus && self.editor == Editor::Notes {
                 self.piano_keys(&ctx, &doc, paste_notes);
@@ -5557,6 +5929,10 @@ impl Studio {
             self.error("Gebruik WAV voor klank en PNG of JPEG voor beelden in Paint.");
         }
         if wavs.is_empty() {
+            return;
+        }
+        if self.live_agent_draft.is_some() {
+            self.notice("Stop Agent Nada om opnamen aan je stuk toe te voegen.");
             return;
         }
         let place = at

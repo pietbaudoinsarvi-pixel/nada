@@ -213,6 +213,78 @@ fn channel_details(
     (details, mix_breath, room_breath)
 }
 
+/// A short musical status for one validated tool step.
+pub(crate) fn live_step_summary(
+    before: Option<&nada_core::Project>,
+    after: &nada_core::Project,
+) -> String {
+    let Some(before) = before else {
+        return "Je stuk is weer speelbaar".into();
+    };
+    let track_line = |names: Vec<&String>, verb| match names.as_slice() {
+        [] => None,
+        [one] => Some(format!("Spoor ‘{one}’ {verb}")),
+        [one, two] => Some(format!("Sporen ‘{one}’ en ‘{two}’ {verb}")),
+        many => Some(format!("{} sporen {verb}", many.len())),
+    };
+    let added = after
+        .tracks
+        .keys()
+        .filter(|name| !before.tracks.contains_key(*name));
+    let removed = before
+        .tracks
+        .keys()
+        .filter(|name| !after.tracks.contains_key(*name));
+    let edited = after.tracks.iter().filter_map(|(name, track)| {
+        before
+            .tracks
+            .get(name)
+            .filter(|old| *old != track)
+            .map(|_| name)
+    });
+    if let Some(line) = track_line(added.collect(), "toegevoegd")
+        .or_else(|| track_line(removed.collect(), "verwijderd"))
+        .or_else(|| track_line(edited.collect(), "aangepast"))
+    {
+        return line;
+    }
+    if before.tempo_bpm != after.tempo_bpm {
+        return format!("Tempo naar {} BPM", after.tempo_bpm);
+    }
+    if before.key != after.key && !after.key.is_empty() {
+        return format!("Toonsoort naar {}", after.key);
+    }
+    if let Some(sound) = after
+        .sounds
+        .keys()
+        .find(|name| !before.sounds.contains_key(*name))
+    {
+        return format!("Klank ‘{sound}’ toegevoegd");
+    }
+    for (changed, label) in [
+        (
+            before.links != after.links || before.field_gravity != after.field_gravity,
+            "Klankveld bijgewerkt",
+        ),
+        (
+            before.master != after.master || before.returns != after.returns,
+            "Mixbalans bijgewerkt",
+        ),
+        (
+            before.sections != after.sections,
+            "Opbouw van je stuk bijgewerkt",
+        ),
+        (before.tuning != after.tuning, "Stemming bijgewerkt"),
+        (before.light != after.light, "Licht in je stuk aangepast"),
+        (before.plan != after.plan, "Plan voor je stuk bijgewerkt"),
+    ] {
+        if changed {
+            return label.into();
+        }
+    }
+    "Voorstel bijgewerkt".into()
+}
+
 impl ProjectDiff {
     pub fn between(original: &str, proposed: &str) -> Self {
         let (Ok(before), Ok(after)) = (
@@ -448,7 +520,7 @@ impl ProjectDiff {
 /// Apply the draft's changes on top of an edit made meanwhile. None when both
 /// touched the same value; tables and inline tables merge key by key, so different
 /// tracks or knobs never clash.
-pub(crate) fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
+pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
     merge_with_policy(base, ours, theirs, false)
 }
 

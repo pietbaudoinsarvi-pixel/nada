@@ -25,11 +25,50 @@ pub(super) struct AgentTurn {
     pub(super) answer: String,
     pub(super) result: String,
     pub(super) thinking: String,
+    steps: Vec<AgentStep>,
     pub(super) stopped: bool,
     pub(super) error: Option<String>,
     cost: Option<String>,
     start_proposal: Option<Box<Project>>,
     pub(super) voice: Option<SpokenIdea>,
+}
+
+struct AgentStep {
+    label: String,
+    done: bool,
+}
+
+impl AgentTurn {
+    fn record_step(&mut self, label: String, done: bool) {
+        if done && let Some(step) = self.steps.last_mut() {
+            *step = AgentStep { label, done };
+        } else {
+            if self.steps.len() == 8 {
+                self.steps.remove(0);
+            }
+            self.steps.push(AgentStep { label, done });
+        }
+    }
+
+    fn draw_steps(&self, ui: &mut Ui, reduced_motion: bool) {
+        for step in &self.steps {
+            let intensity = if step.done || reduced_motion {
+                0.78
+            } else {
+                0.64 + 0.36 * agent_pulse(ui.ctx())
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 18.;
+                glyphs::agent_step(ui, step.done, intensity);
+                ui.label(small(&step.label).color(if step.done { BONE } else { GOLD }));
+            });
+        }
+    }
+}
+
+pub(super) struct LiveAgentDraft {
+    pub(super) doc: Arc<Document>,
+    pub(super) current: Arc<nada_core::live::ProposalToken>,
 }
 
 pub(super) struct SpokenIdea {
@@ -104,7 +143,14 @@ struct AgentJob {
     phase: AgentPhase,
     provider: AssistantProvider,
     from_sketch: bool,
-    refining_from: Option<String>,
+    base: Option<Arc<Document>>,
+    manual_selection: bool,
+    live_off: bool,
+    original_track: Option<Channel>,
+    original_clip: Option<usize>,
+    original_clips: BTreeSet<(String, usize)>,
+    original_section: Option<String>,
+    prior_proposal: Option<String>,
     panic_generation: u64,
 }
 
@@ -123,6 +169,7 @@ pub(super) struct AgentNada {
     pub(super) masters_query: String,
     masters_focus: bool,
     job: Option<AgentJob>,
+    waiting_prompt: Option<(String, u64)>,
     provider: AssistantProvider,
     configured: bool,
     launch_settings: Option<(String, String)>,
@@ -149,6 +196,7 @@ impl Default for AgentNada {
             masters_query: String::new(),
             masters_focus: false,
             job: None,
+            waiting_prompt: None,
             provider: AssistantProvider::Auto,
             configured: false,
             launch_settings: None,
@@ -162,10 +210,13 @@ impl Default for AgentNada {
 
 impl AgentNada {
     pub(super) fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.waiting_prompt.is_some()
     }
 
     fn phase_label(&self, guide: bool) -> Option<String> {
+        if self.waiting_prompt.is_some() {
+            return Some("Wacht tot je stuk is opgeslagen…".into());
+        }
         let job = self.job.as_ref()?;
         let elapsed = job.started_at.elapsed();
         let label = match job.phase {
@@ -376,9 +427,21 @@ impl Studio {
         self.agent_nada.chat_draft = None;
     }
 
+    pub(super) fn silence_agent_canvas(&mut self) {
+        if self.live_agent_draft.is_some() {
+            self.cancel_ask();
+        } else if let Some(job) = &mut self.agent_nada.job {
+            job.live_off = true;
+        }
+    }
+
     pub(super) fn cancel_ask(&mut self) {
+        self.agent_nada.waiting_prompt = None;
         if let Some(job) = self.agent_nada.job.take() {
             job.cancel.store(true, Ordering::Release);
+            if self.take_live_draft().is_some() {
+                self.rollback_live_draft(&job);
+            }
             if job.provider == AssistantProvider::Agy {
                 self.reset_agent_process();
             }
@@ -713,6 +776,15 @@ impl Studio {
     }
 
     pub(super) fn ask_agent_nada(&mut self, ctx: &Context, prompt: String) -> bool {
+        self.ask_agent_nada_from(ctx, prompt, self.panic_generation)
+    }
+
+    fn ask_agent_nada_from(
+        &mut self,
+        ctx: &Context,
+        prompt: String,
+        origin_generation: u64,
+    ) -> bool {
         let prompt = prompt.trim();
         if prompt.is_empty() || self.agent_nada.busy() || self.agent_idea_pending() {
             return false;
@@ -723,9 +795,11 @@ impl Studio {
         }
         self.sync_agent_provider();
         let provider = self.agent_nada.provider;
+        let guide_stem_busy = self.voice_mic.guide_stem_busy();
         let smoother_requested =
             self.tutorial_waiting_for_agent(self.tutorial_entry()) && requests_voice_proof(prompt);
-        if smoother_requested
+        if !guide_stem_busy
+            && smoother_requested
             && !self.agent_configured()
             && let Some((key, _, _)) = self.tutorial_context()
         {
@@ -737,6 +811,11 @@ impl Studio {
             ctx.request_repaint();
             return true;
         }
+        if guide_stem_busy || self.pending || self.queued {
+            self.agent_nada.waiting_prompt = Some((prompt.to_owned(), origin_generation));
+            ctx.request_repaint();
+            return true;
+        }
         let draft = self.pending_change.as_ref().filter(|_| self.hear_after);
         let project = match (&self.doc, draft) {
             (Some(doc), Some(change)) if doc.dir == change.dir => {
@@ -745,13 +824,11 @@ impl Studio {
             (Some(doc), _) => AskProject::Open(doc.dir.clone()),
             (None, _) => AskProject::Sketch(Box::new(self.obsidian.project())),
         };
-        let (refining_from, proposal) = match &project {
-            AskProject::Refine(change) => (
-                Some(change.proposed_text.clone()),
-                Project::parse(&change.proposed_text).ok(),
-            ),
-            _ => (None, None),
-        };
+        let proposal = draft.and_then(|change| Project::parse(&change.proposed_text).ok());
+        let prior_proposal = self
+            .pending_change
+            .as_ref()
+            .map(|change| change.proposed_text.clone());
         let studio = self.agent_studio_context(proposal.as_ref());
         let cancel = Arc::new(AtomicBool::new(false));
         let request = cloud::Request {
@@ -782,8 +859,15 @@ impl Studio {
             started_at: Instant::now(),
             phase: AgentPhase::Reading,
             from_sketch: self.doc.is_none(),
-            refining_from,
-            panic_generation: self.panic_generation,
+            base: self.doc.clone(),
+            manual_selection: false,
+            live_off: origin_generation != self.panic_generation,
+            original_track: self.track.clone(),
+            original_clip: self.clip,
+            original_clips: self.clips_selected.clone(),
+            original_section: self.section.clone(),
+            prior_proposal,
+            panic_generation: origin_generation,
         });
         ctx.request_repaint();
         true
@@ -845,8 +929,187 @@ impl Studio {
         context
     }
 
+    pub(super) fn mark_manual_selection(&mut self) {
+        if let Some(job) = &mut self.agent_nada.job {
+            job.manual_selection = true;
+        }
+    }
+
+    pub(super) fn live_agent_preview_failed(
+        &mut self,
+        current: &Arc<nada_core::live::ProposalToken>,
+    ) {
+        if !self
+            .live_agent_draft
+            .as_ref()
+            .is_some_and(|live| Arc::ptr_eq(current, &live.current))
+        {
+            return;
+        }
+        self.stop_streaming_agent_layers();
+        self.notice("Deze laag kon niet klinken. Agent Nada bouwt verder.");
+    }
+
+    fn stop_streaming_agent_layers(&mut self) {
+        self.take_live_draft();
+        if let Some(mut job) = self.agent_nada.job.take() {
+            job.live_off = true;
+            self.rollback_live_draft(&job);
+            self.agent_nada.job = Some(job);
+        }
+    }
+
+    pub(super) fn drop_live_preview_for_load(&mut self) {
+        // A reset already installed the new project's engine on the worker.
+        if self.take_live_draft().is_some() {
+            self.cancel_ask();
+        }
+    }
+
+    fn take_live_draft(&mut self) -> Option<Arc<Document>> {
+        let live = self.live_agent_draft.take()?;
+        live.current.revoke();
+        self.clear_canvas_gestures();
+        Some(live.doc)
+    }
+
+    fn rollback_live_draft(&mut self, job: &AgentJob) {
+        self.live_glow.clear();
+        let restored = self.studio_document();
+        let selection_exists = restored.as_ref().is_some_and(|doc| {
+            self.track.as_ref().is_some_and(|track| {
+                track.track(&doc.project).is_some() || track.bus(&doc.project).is_some()
+            })
+        });
+        if !job.manual_selection || !selection_exists {
+            self.track.clone_from(&job.original_track);
+            self.clip = job.original_clip;
+            self.clips_selected.clone_from(&job.original_clips);
+            self.section.clone_from(&job.original_section);
+            self.piano.change_clip();
+        } else if let Some(doc) = restored {
+            let exists = |name: &str, index: usize| {
+                doc.project
+                    .tracks
+                    .get(name)
+                    .is_some_and(|t| index < t.clips.len())
+            };
+            self.clips_selected.retain(|(name, i)| exists(name, *i));
+            if let (Some(track), Some(index)) = (&self.track, self.clip)
+                && !exists(track.name(), index)
+            {
+                self.clip = None;
+                self.piano.change_clip();
+            }
+        }
+        self.send_selected_track();
+        self.restore_heard_project();
+    }
+
+    fn show_agent_layer(&mut self, ctx: &Context, proposed_text: String) {
+        let (Some(base), Ok(project)) = (self.doc.clone(), Project::parse(&proposed_text)) else {
+            return;
+        };
+        let Some(previous) = self.studio_document() else {
+            return;
+        };
+        let changed = live_glow::diff_projects(&previous.project, &project);
+        let follow = self.main_mode == MainMode::Studio
+            && self
+                .agent_nada
+                .job
+                .as_ref()
+                .is_some_and(|job| !job.manual_selection);
+        let selection = if follow {
+            let recent = project
+                .order
+                .iter()
+                .rev()
+                .find(|name| !previous.project.tracks.contains_key(*name))
+                .or_else(|| {
+                    project.order.iter().rev().find(|name| {
+                        changed.contains(&live_glow::GlowTarget::Track((*name).clone()))
+                    })
+                });
+            recent.map(|name| {
+                let clips = &project.tracks[name].clips;
+                let clip = clips
+                    .iter()
+                    .enumerate()
+                    .rfind(|(i, _)| {
+                        changed.contains(&live_glow::GlowTarget::Clip(name.clone(), *i))
+                    })
+                    .map(|(i, _)| i)
+                    .or_else(|| (!clips.is_empty()).then_some(0));
+                (Channel::Track(name.clone()), clip)
+            })
+        } else {
+            None
+        };
+        self.live_glow.ignite(changed);
+        if self.take_live_draft().is_none() {
+            self.clear_canvas_gestures();
+            // The empty composer otherwise consumes Space after submitting with Enter.
+            if self.main_mode == MainMode::Studio && self.agent_nada.input.is_empty() {
+                ctx.memory_mut(|m| m.surrender_focus(Id::unique(INPUT_ID)));
+            }
+        }
+        self.invalidate_proposal_graph();
+        let doc = Arc::new(base.with_committed(proposed_text, project));
+        let current = Arc::new(nada_core::live::ProposalToken::default());
+        self.send(Command::LiveAgentPreview {
+            base,
+            doc: doc.clone(),
+            current: current.clone(),
+        });
+        self.live_agent_draft = Some(LiveAgentDraft { doc, current });
+        if let Some((track, clip)) = selection {
+            self.set_selection(track, clip);
+        }
+    }
+
+    pub(super) fn return_waiting_prompt_to_composer(&mut self) -> bool {
+        let Some((mut prompt, _)) = self.agent_nada.waiting_prompt.take() else {
+            return false;
+        };
+        if !self.agent_nada.input.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&self.agent_nada.input);
+        }
+        self.agent_nada.input = prompt;
+        true
+    }
+
     pub(super) fn poll_agent_nada(&mut self, ctx: &Context) {
+        if !self.pending
+            && !self.queued
+            && !self.voice_mic.guide_stem_busy()
+            && !self.agent_idea_pending()
+            && let Some((prompt, generation)) = self.agent_nada.waiting_prompt.take()
+        {
+            self.ask_agent_nada_from(ctx, prompt, generation);
+        }
         while let Some(job) = self.agent_nada.job.as_mut() {
+            let stale = job.base.as_ref().map(|base| &base.dir)
+                != self.doc.as_ref().map(|doc| &doc.dir)
+                || self
+                    .pending_change
+                    .as_ref()
+                    .map(|change| &change.proposed_text)
+                    != job.prior_proposal.as_ref();
+            let base_edited = !stale
+                && job
+                    .base
+                    .as_ref()
+                    .zip(self.doc.as_ref())
+                    .is_some_and(|(base, doc)| {
+                        !Arc::ptr_eq(doc, base)
+                            && (base.text != doc.text || base.project != doc.project)
+                    });
+            if (stale || base_edited) && self.live_agent_draft.is_some() {
+                self.stop_streaming_agent_layers();
+                continue;
+            }
             let reply = match job.rx.try_recv() {
                 Ok(reply) => reply,
                 Err(TryRecvError::Empty) => break,
@@ -860,6 +1123,25 @@ impl Studio {
                         continue;
                     };
                     match update {
+                        nada_agent::Update::LiveDraft {
+                            proposed_text,
+                            summary,
+                        } => {
+                            turn.record_step(summary, true);
+                            if !job.from_sketch
+                                && !job.live_off
+                                && !stale
+                                && !base_edited
+                                && !self.pending
+                                && !self.is_recording_any()
+                            {
+                                self.show_agent_layer(ctx, proposed_text);
+                                // Let the canvas paint this layer even when several tools and
+                                // the final reply arrived together in one provider response.
+                                ctx.request_repaint();
+                                break;
+                            }
+                        }
                         nada_agent::Update::Thinking(text) => {
                             job.phase = AgentPhase::Thinking;
                             turn.thinking.push_str(&text);
@@ -871,8 +1153,14 @@ impl Studio {
                                 }
                                 turn.answer.push_str(&text);
                             }
-                            nada_agent::Event::ToolStarted(_) => job.phase = AgentPhase::Applying,
-                            nada_agent::Event::ToolFinished(_) => job.phase = AgentPhase::Thinking,
+                            nada_agent::Event::ToolStarted(label) => {
+                                job.phase = AgentPhase::Applying;
+                                turn.record_step(label, false);
+                            }
+                            nada_agent::Event::ToolFinished(progress) => {
+                                job.phase = AgentPhase::Thinking;
+                                turn.record_step(progress, true);
+                            }
                             nada_agent::Event::Final(text) => turn.answer = text,
                             nada_agent::Event::Usage(usage) => {
                                 turn.cost = usage
@@ -891,13 +1179,14 @@ impl Studio {
                         panic_generation,
                         lesson: entry,
                         agent: true,
+                        preserve_selection: job.manual_selection,
                     };
-                    let stale = job.refining_from.as_ref().is_some_and(|text| {
-                        self.pending_change
-                            .as_ref()
-                            .is_none_or(|change| change.proposed_text != *text)
-                    });
-                    self.agent_nada.job = None;
+                    let job = self.agent_nada.job.take().unwrap();
+                    let live = self.take_live_draft();
+                    let finish_with_preview = !stale && reply.is_ok();
+                    if live.is_some() && !finish_with_preview {
+                        self.rollback_live_draft(&job);
+                    }
                     let previous_proof = self
                         .pending_change
                         .as_ref()
@@ -906,7 +1195,7 @@ impl Studio {
                     match reply {
                         Ok(completed) => {
                             let (conversation, mut outcome) = completed.take();
-                            let proposal = if from_sketch {
+                            let proposal = if from_sketch && !stale {
                                 outcome.pending.take().and_then(|draft| {
                                     // The agent validated the draft before the temporary
                                     // sketch directory was removed. Only the project travels.
@@ -950,7 +1239,32 @@ impl Studio {
                                 }
                                 outcome.studio_actions.clear();
                             }
+                            let has_proposal = outcome.pending.is_some();
+                            if live.is_some() && !stale {
+                                if !has_proposal {
+                                    self.rollback_live_draft(&job);
+                                } else if panic_generation != self.panic_generation {
+                                    // Space paused the live layer with its draft still selected.
+                                    self.hear_after = true;
+                                }
+                            }
                             self.finish_agent_outcome(ctx, outcome, origin);
+                            if let Some(previous) = &live
+                                && !stale
+                                && has_proposal
+                            {
+                                if self.pending_change.is_some()
+                                    && self.hear_after
+                                    && let Some(next) = self.studio_document()
+                                {
+                                    self.live_glow.ignite(live_glow::diff_projects(
+                                        &previous.project,
+                                        &next.project,
+                                    ));
+                                } else {
+                                    self.rollback_live_draft(&job);
+                                }
+                            }
                             if stale && let Some(turn) = self.agent_nada.messages.last_mut() {
                                 turn.result = "Het voorstel is intussen gewijzigd.".into();
                             }
@@ -971,7 +1285,9 @@ impl Studio {
                                     *q == prompt
                                         || (ask_for_proof && self.tutorial_waiting_for_agent(entry))
                                 });
-                                let local = if let Some((id, _, _)) = lesson.filter(|_| {
+                                let local = if live.is_some() {
+                                    None
+                                } else if let Some((id, _, _)) = lesson.filter(|_| {
                                     self.tutorial_entry() == entry
                                         && !stale
                                         && panic_generation == self.panic_generation
@@ -1312,6 +1628,12 @@ impl Studio {
                                 });
                         }
                     }
+                    if streaming {
+                        if self.live_agent_draft.is_some() {
+                            ui.label(strong("Agent Nada bouwt live mee…", 13.).color(GOLD));
+                        }
+                        turn.draw_steps(ui, self.prefs.reduced_motion);
+                    }
                     let parsed =
                         parse_reply_tags(if streaming || turn.stopped || turn.error.is_some() {
                             complete_stream_text(&turn.answer)
@@ -1443,7 +1765,11 @@ impl Studio {
 
     pub(super) fn run_agent_choice(&mut self, ctx: &Context, action: nada_agent::StudioAction) {
         let reply = action.sound.as_ref().and_then(|sound| sound.reply.clone());
-        self.apply_studio_actions_inner(ctx, &[action], None);
+        let origin = StudioActionOrigin {
+            agent: true,
+            ..self.studio_action_origin()
+        };
+        self.apply_studio_actions_with_origin(ctx, &[action], None, false, origin);
         if let Some(reply) = reply {
             self.ask_agent_nada(ctx, reply);
         }
@@ -1596,9 +1922,13 @@ impl Studio {
         let ready = can_send && (editing_sound || has_text);
         let mut send = false;
         let mut stop = false;
-        let phase = (!editing_sound)
-            .then(|| self.agent_nada.phase_label(guide))
-            .flatten();
+        let phase = if editing_sound {
+            None
+        } else if self.agent_nada.waiting_prompt.is_some() && self.voice_mic.guide_stem_busy() {
+            Some("Wacht op je opname…".into())
+        } else {
+            self.agent_nada.phase_label(guide)
+        };
         let composer = cockpit_frame(false)
             .inner_margin(if compact { 4 } else { 6 })
             .show(ui, |ui| {
@@ -1695,10 +2025,13 @@ impl Studio {
         } else {
             ui.horizontal(|ui| {
                 if let Some(phase) = phase {
-                    ui.label(
-                        RichText::new("(·)")
-                            .color(SAFFRON.gamma_multiply(0.55 + 0.45 * agent_pulse(&ctx))),
-                    );
+                    ui.label(RichText::new("(·)").color(SAFFRON.gamma_multiply(
+                        if self.prefs.reduced_motion {
+                            0.78
+                        } else {
+                            0.55 + 0.45 * agent_pulse(&ctx)
+                        },
+                    )));
                     let room = (ui.available_width() - 52.).max(1.);
                     ui.add_sized(vec2(room, 0.), egui::Label::new(small(&phase)).truncate())
                         .on_hover_text(phase);
@@ -1718,6 +2051,11 @@ impl Studio {
             });
         }
         if stop {
+            if self.agent_nada.input.is_empty()
+                && let Some((prompt, _)) = self.agent_nada.waiting_prompt.take()
+            {
+                self.agent_nada.input = prompt;
+            }
             self.cancel_ask();
         } else if (send || send_key) && (editing_sound || !self.agent_nada.input.trim().is_empty())
         {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::display_nl::{human_label, knob_help_nl, knob_label_nl};
+use crate::live_glow::{GlowTarget, MixerControl, channel_key};
 use crate::model::{device, pitch_name, unique};
 
 mod cards;
@@ -94,6 +95,26 @@ struct Knob<'a> {
 }
 
 impl Knob<'_> {
+    fn glow_target(self) -> GlowTarget {
+        let channel = channel_key(self.channel).into_owned();
+        let path = match self.slot {
+            Slot::Instrument => "instrument".into(),
+            Slot::Effect(i) => format!("fx.{i}"),
+            Slot::Pad(key) => format!("instrument.pads.{key}"),
+            Slot::Send(name) => {
+                return GlowTarget::Mixer {
+                    track: channel,
+                    control: MixerControl::Send(name.into()),
+                };
+            }
+        };
+        GlowTarget::Knob {
+            channel,
+            path,
+            param: self.param.name.into(),
+        }
+    }
+
     fn write(self, project: &mut Project, value: f64) {
         match self.slot {
             Slot::Instrument => {
@@ -390,7 +411,7 @@ impl Studio {
         if !self.studio_sound_lab {
             return;
         }
-        let Some(doc) = self.doc.clone().filter(|_| self.sound_lab.is_open()) else {
+        let Some(doc) = self.studio_document().filter(|_| self.sound_lab.is_open()) else {
             self.studio_sound_lab = false;
             return;
         };
@@ -431,7 +452,11 @@ impl Studio {
             });
             return;
         };
-        if let Some(change) = self.pending_change.as_ref().filter(|p| p.dir == doc.dir) {
+        if let Some(change) = self
+            .pending_change
+            .as_ref()
+            .filter(|p| self.live_agent_draft.is_none() && p.dir == doc.dir)
+        {
             if !self.rack_comparison.as_ref().is_some_and(|c| {
                 c.proposed_text == change.proposed_text && c.original_text == change.original_text
             }) {
@@ -601,6 +626,10 @@ impl Studio {
         channel: &Channel,
         instrument: Option<&Device>,
     ) {
+        let light = self.control_lights().level(|| GlowTarget::Device {
+            channel: channel_key(channel).into_owned(),
+            path: "instrument".into(),
+        });
         let kind = instrument.map_or("None", |d| d.kind.as_str());
         let key = deep_key(channel, "instrument");
         let has_deep = instrument.is_some_and(|d| primary_params(d).is_some());
@@ -635,7 +664,7 @@ impl Studio {
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ComboBox::from_id_salt(("instrument", channel))
+                    let instrument_box = ComboBox::from_id_salt(("instrument", channel))
                         .width(107.)
                         .selected_text(pretty(kind))
                         .show_ui(ui, |ui| {
@@ -700,6 +729,7 @@ impl Studio {
                                 }
                             }
                         });
+                    changed_frame(ui.painter(), instrument_box.response.rect, 4., light);
                     if let Some(d) = instrument
                         && let Some(primary) = primary_params(d)
                     {
@@ -758,6 +788,7 @@ impl Studio {
                 }
             }
         });
+        changed_frame(ui.painter(), face.rect, 7., light);
         self.rack_face_hover(&face, channel, None, kind);
     }
 
@@ -771,7 +802,7 @@ impl Studio {
     ) {
         ui.horizontal(|ui| {
             ui.label(small("Klank"));
-            ComboBox::from_id_salt(("rack_sound", channel, pad))
+            let selector = ComboBox::from_id_salt(("rack_sound", channel, pad))
                 .selected_text(if current.is_empty() {
                     "Choose sound"
                 } else {
@@ -785,6 +816,15 @@ impl Studio {
                         }
                     }
                 });
+            let light = self.control_lights().level(|| GlowTarget::Knob {
+                channel: channel_key(channel).into_owned(),
+                path: pad.map_or_else(
+                    || "instrument".into(),
+                    |key| format!("instrument.pads.{key}"),
+                ),
+                param: "sound".into(),
+            });
+            changed_frame(ui.painter(), selector.response.rect, 4., light);
         });
     }
 
@@ -843,6 +883,11 @@ impl Studio {
                                 .led(if pad.is_some() { NEON_BRIGHT } else { MUTED })
                                 .truncate(),
                             );
+                            let light = self.control_lights().level(|| GlowTarget::Device {
+                                channel: channel_key(channel).into_owned(),
+                                path: format!("instrument.pads.{key}"),
+                            });
+                            changed_frame(ui.painter(), response.rect, 4., light);
                             if response.clicked() {
                                 pitch = n;
                                 if pad.is_some() {
@@ -1038,7 +1083,7 @@ Click to audition · Drop a sound to replace"
                             .retain(|key, _| !key.starts_with(&format!("{path}.")));
                         self.edit(doc, project);
                     }
-                    if action(
+                    let bypass = action(
                         ui,
                         if effect.bypass { "Uit" } else { "Aan" },
                         !effect.bypass,
@@ -1047,9 +1092,14 @@ Click to audition · Drop a sound to replace"
                         "Uitgeschakeld · klik om in te schakelen"
                     } else {
                         "Ingeschakeld · klik om uit te schakelen"
-                    })
-                    .clicked()
-                    {
+                    });
+                    let light = self.control_lights().level(|| GlowTarget::Knob {
+                        channel: channel_key(channel).into_owned(),
+                        path: format!("fx.{i}"),
+                        param: "bypass".into(),
+                    });
+                    changed_frame(ui.painter(), bypass.rect, 4., light);
+                    if bypass.clicked() {
                         let mut project = doc.project.clone();
                         channel.fx_mut(&mut project)[i].bypass = !effect.bypass;
                         self.edit(doc, project);
@@ -1162,6 +1212,11 @@ Click to audition · Drop a sound to replace"
             }
             self.knobs(ui, doc, channel, slot, &shown, &path, cols, deep);
         });
+        let light = self.control_lights().level(|| GlowTarget::Device {
+            channel: channel_key(channel).into_owned(),
+            path: format!("fx.{i}"),
+        });
+        changed_frame(ui.painter(), face.rect, 7., light);
         self.rack_face_hover(&face, channel, Some(i), &effect.kind);
     }
 
@@ -1176,7 +1231,7 @@ Click to audition · Drop a sound to replace"
         let mut next = current;
         ui.horizontal(|ui| {
             ui.label(small("Volg spoor"));
-            ComboBox::from_id_salt((channel, index, "sidechain"))
+            let selector = ComboBox::from_id_salt((channel, index, "sidechain"))
                 .width(126.)
                 .truncate()
                 .selected_text(current.unwrap_or("Geen"))
@@ -1188,6 +1243,12 @@ Click to audition · Drop a sound to replace"
                         }
                     }
                 });
+            let light = self.control_lights().level(|| GlowTarget::Knob {
+                channel: channel_key(channel).into_owned(),
+                path: format!("fx.{index}"),
+                param: "sidechain".into(),
+            });
+            changed_frame(ui.painter(), selector.response.rect, 4., light);
         });
         if next != current {
             let mut project = doc.project.clone();
@@ -1263,6 +1324,9 @@ Click to audition · Drop a sound to replace"
     }
 
     fn graph_drag(&mut self, r: &Response) -> Option<(Vec2, GraphEdit)> {
+        if self.live_agent_draft.is_some() {
+            return None;
+        }
         if r.drag_started()
             && !self.pending
             && let Some(origin) = r.ctx.input(|i| i.pointer.press_origin())
@@ -1832,6 +1896,7 @@ Inner tint · Stereo spread",
     }
 
     fn knob(&mut self, ui: &mut Ui, doc: &Arc<Document>, knob: Knob<'_>, value: f64) {
+        let light = self.control_lights().level(|| knob.glow_target());
         let p = knob.param;
         let title_text = knob_label_nl(knob.kind, p.name);
         let help = knob_help_nl(knob.kind, p.name);
@@ -1843,7 +1908,7 @@ Inner tint · Stereo spread",
             ("kit", "style") => KIT_STYLE_EXTRA_WIDTH,
             _ => 0.,
         };
-        let (rect, _) = ui.allocate_exact_size(vec2(70. + extra_width, 62.), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(70. + extra_width, 68.), Sense::hover());
         match (knob.kind, p.name) {
             ("scanned", "tension") => spotlight(ui, SpotlightTarget::Scanned, rect),
             ("prism", "smear") => spotlight(ui, SpotlightTarget::Prisma, rect),
@@ -1856,6 +1921,9 @@ Inner tint · Stereo spread",
                     .max_rect(rect)
                     .layout(Layout::top_down(Align::Center)),
             );
+            if self.live_agent_draft.is_some() {
+                read_only_controls(ui);
+            }
             ui.spacing_mut().item_spacing = vec2(0., 1.);
             ui.spacing_mut().interact_size = vec2(12., 14.);
             ui.spacing_mut().button_padding = vec2(4., 2.);
@@ -1943,6 +2011,7 @@ Inner tint · Stereo spread",
                 Control::Switch => {
                     ui.add_space(6.);
                     let r = action(ui, if value == 0. { "Uit" } else { "Aan" }, value != 0.);
+                    changed_frame(ui.painter(), r.rect, 4., light);
                     if r.double_clicked() {
                         updated = Some(p.default);
                     } else if r.clicked() {
@@ -1972,11 +2041,12 @@ Inner tint · Stereo spread",
                                 }
                             }
                         });
+                    changed_frame(ui.painter(), r.response.rect, 4., light);
                     info(self, &r.response);
                     knob_menu(r.response, p, help, &mut select_lane, &mut updated);
                 }
                 _ => {
-                    let (dial, _) = ui.allocate_exact_size(vec2(37., 22.), Sense::hover());
+                    let (dial, _) = ui.allocate_exact_size(vec2(37., 28.), Sense::hover());
                     let r = ui
                         .interact(dial, id.with("dial"), Sense::click_and_drag())
                         .on_hover_cursor(CursorIcon::ResizeVertical);
@@ -2061,6 +2131,7 @@ Inner tint · Stereo spread",
                         .filter(|drag| drag.id == id)
                         .map_or(value, |drag| drag.value);
                     paint_rotary(ui, &r, dial.center(), 11.5, unit(p, shown) as f32);
+                    changed_ring(ui.painter(), dial.center(), 11.5, light);
                     info(self, &r);
                     knob_menu(r, p, help, &mut select_lane, &mut updated);
                     let shown_value = display_value(p, shown);

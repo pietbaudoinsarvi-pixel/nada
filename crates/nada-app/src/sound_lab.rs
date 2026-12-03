@@ -970,6 +970,10 @@ impl Studio {
     }
 
     fn apply_sound_lab(&mut self, doc: &Arc<Document>) -> bool {
+        if self.live_agent_draft.is_some() {
+            self.notice("Stop Agent Nada om je klank op het spoor te zetten.");
+            return false;
+        }
         let lab = &self.sound_lab;
         let Some(target) = &lab.target else {
             return false;

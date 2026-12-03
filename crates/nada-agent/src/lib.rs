@@ -12,7 +12,7 @@ mod tools;
 pub use space::SpaceAction;
 
 pub use agy::{agy_is_warm, agy_is_warming, reset_agy, warm_agy};
-pub use diff::ProjectDiff;
+pub use diff::{ProjectDiff, merge as merge_project_text};
 pub use masters::{
     MASTERS, MAX_ACTIVE_MASTERS, MasterProfile, compose_master_prompt, find_master,
     normalize_masters,
@@ -30,7 +30,7 @@ pub use reply::{
 use messages::Messages;
 use nada_core::{GuidePlan, Project};
 use nada_gen::{GeneratedSound, GenerationRequest};
-use project::Draft;
+use project::{Draft, SoundSourceSelection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -71,13 +71,18 @@ pub enum Event {
     Usage(Usage),
 }
 
-/// Everything `ask_directed` streams: the familiar events plus the model's thinking.
+/// Progress, reasoning and in-flight project snapshots from `ask_directed`.
 /// `Event` itself stays closed so that hosts which match on it keep compiling.
 #[derive(Clone, Debug)]
 pub enum Update {
     Event(Event),
     /// Summarized reasoning from Claude, Gemini thoughts or OpenAI reasoning, as it streams.
     Thinking(String),
+    /// A validated intermediate project, emitted after a tool changes the draft.
+    LiveDraft {
+        proposed_text: String,
+        summary: String,
+    },
 }
 
 impl From<Event> for Update {
@@ -965,7 +970,7 @@ impl Conversation {
         let mut messages = self.messages.clone();
         condense(&mut messages);
         let mut direction = direction.clone();
-        let project = Project::parse(&draft.text).ok();
+        let mut project = Project::parse(&draft.text).ok();
         if let Some(project) = &project {
             let studio = &mut direction.studio;
             studio.tuning = studio.tuning.take().or_else(|| project.tuning.clone());
@@ -1018,6 +1023,7 @@ impl Conversation {
                         for (block, error) in turn.content.iter().zip(turn.input_errors) {
                             check_cancel(cancel)?;
                             if block["type"] == "tool_use" {
+                                let before = draft.text.clone();
                                 results.push(tools::run(
                                     &mut draft,
                                     &mut studio_actions,
@@ -1029,6 +1035,16 @@ impl Conversation {
                                     &generate,
                                     &mut emit,
                                 )?);
+                                if before != draft.text
+                                    && let Ok(next) = Project::parse(&draft.text)
+                                {
+                                    let summary = diff::live_step_summary(project.as_ref(), &next);
+                                    project = Some(next);
+                                    emit(Update::LiveDraft {
+                                        proposed_text: draft.text.clone(),
+                                        summary: messages::redact(&summary, &api.key),
+                                    });
+                                }
                             }
                         }
                         if results.is_empty() {
@@ -1053,9 +1069,13 @@ impl Conversation {
                                 .or(context_plan)
                         });
                         let answer = messages::redact(&answer, &api.key);
-                        let (committed, pending) = if direction.preview_only && draft.turn_changed()
-                        {
-                            (false, Some(Box::new(draft.pending())))
+                        let (committed, pending) = if direction.preview_only {
+                            if draft.turn_changed() {
+                                (false, Some(Box::new(draft.pending())))
+                            } else {
+                                draft.discard_preview_files();
+                                (false, None)
+                            }
                         } else if draft.refining() {
                             (false, None)
                         } else {
@@ -1083,7 +1103,13 @@ impl Conversation {
             }
             Err(error) => {
                 emit(Event::Usage(usage).into());
-                Err(messages::redact(&draft.failure(error), &api.key))
+                let error = if direction.preview_only {
+                    draft.discard_preview_files();
+                    error
+                } else {
+                    draft.failure(error)
+                };
+                Err(messages::redact(&error, &api.key))
             }
         }
     }
@@ -1218,7 +1244,8 @@ fn register_sounds(
 ) -> Result<Vec<ProjectSound>> {
     let mut draft = Draft::open(dir)?;
     let result: Result<_> = (|| {
-        let sounds = draft.make_sound(request, options, generate)?;
+        let sounds =
+            draft.make_sound(request, options, SoundSourceSelection::Musician, generate)?;
         draft.commit()?;
         Ok(sounds)
     })();

@@ -2438,7 +2438,9 @@ impl Engine {
         tuning: LiveNoteTuning,
         velocity: Option<f64>,
     ) {
-        let source = &mut self.sources[track];
+        let Some(source) = self.sources.get_mut(track) else {
+            return;
+        };
         if let Some(inst) = &mut source.strip.instrument {
             if let Some(v) = velocity {
                 self.panic_idle = false;
@@ -2473,7 +2475,10 @@ impl Engine {
     }
 
     pub(crate) fn drop_stone(&mut self, track: usize, x: f32, y: f32, velocity: f32) {
-        if let Some(inst) = &mut self.sources[track].strip.instrument {
+        let Some(source) = self.sources.get_mut(track) else {
+            return;
+        };
+        if let Some(inst) = &mut source.strip.instrument {
             self.panic_idle = false;
             inst.dsp.drop_stone(x, y, velocity);
         }
@@ -2489,12 +2494,18 @@ impl Engine {
             .kala_snapshot()
     }
     pub(crate) fn sustain(&mut self, track: usize, down: bool) {
-        if let Some(inst) = &mut self.sources[track].strip.instrument {
+        let Some(source) = self.sources.get_mut(track) else {
+            return;
+        };
+        if let Some(inst) = &mut source.strip.instrument {
             inst.dsp.sustain(down, &inst.values);
         }
     }
     pub(crate) fn pitch_bend(&mut self, track: usize, semitones: f64) {
-        if let Some(inst) = &mut self.sources[track].strip.instrument {
+        let Some(source) = self.sources.get_mut(track) else {
+            return;
+        };
+        if let Some(inst) = &mut source.strip.instrument {
             inst.dsp.pitch_bend(semitones);
         }
     }

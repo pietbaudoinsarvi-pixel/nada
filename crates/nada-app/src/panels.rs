@@ -1,4 +1,5 @@
 use super::*;
+use crate::live_glow::{GlowTarget, TransportControl};
 use crate::{
     dialogs,
     glyphs::{self, Glyph as Mark},
@@ -117,6 +118,7 @@ pub fn staged_take(sound: GeneratedSound, tempo: Option<f64>) -> Staged {
             prompt: Some(provenance.prompt.clone()),
             provider: Some(provenance.provider.as_str().into()),
             model: Some(provenance.effective_model().into()),
+            share_microphone: false,
             date: Some(provenance.generated_at_utc.clone()),
             root_note: sound.analysis.root_note.map(|r| r.midi),
             source_tempo_bpm: bpm,
@@ -301,7 +303,8 @@ impl Studio {
 
     pub(crate) fn mix_breath_keycap(&mut self, ui: &mut Ui, label: &str) {
         const EXPLANATION: &str = "Maakt subtiel ruimte in het warme laag en zet dubbele begeleiding licht uit elkaar, met veilige piekruimte. Vergelijk je eigen stuk met het voorstel in PROEF.";
-        let enabled = self.pending_change.is_none()
+        let enabled = self.live_agent_draft.is_none()
+            && self.pending_change.is_none()
             && !self.pending
             && !self.queued
             && !self.voice_mic.busy();
@@ -330,6 +333,9 @@ impl Studio {
     }
 
     pub(super) fn heard_listen_mode(&self, doc: &Document) -> nada_core::ListenMode {
+        if let Some(live) = &self.live_agent_draft {
+            return live.doc.project.listen_mode;
+        }
         self.pending_change
             .as_ref()
             .filter(|_| self.hear_after)
@@ -375,6 +381,9 @@ impl Studio {
     }
 
     fn toggle_listen_mode(&mut self, doc: &Arc<Document>) -> Result<(), String> {
+        if self.live_agent_draft.is_some() {
+            return Err("Stop Agent Nada om van luisterstand te wisselen.".into());
+        }
         let mode = crate::spatial_ui::other_mode(self.heard_listen_mode(doc));
         let saved = self.saved.as_ref().unwrap_or(doc).project.listen_mode == mode;
         self.set_proef_monitor(mode, saved)?;
@@ -454,20 +463,29 @@ impl Studio {
             }
             self.voice_stop_button(ui);
             self.listening_whisper(ui);
-            let status = self.status.lines().next().unwrap_or_default();
+            let message = if self.closing.is_some() {
+                "Opname en wijzigingen worden veilig bewaard..."
+            } else {
+                &self.status
+            };
+            let status = message.lines().next().unwrap_or_default();
             if !status.is_empty() {
                 ui.separator();
                 ui.add(
                     egui::Label::new(
                         RichText::new(status)
-                            .color(if self.fault { GOLD } else { FAINT })
+                            .color(if self.fault && self.closing.is_none() {
+                                GOLD
+                            } else {
+                                FAINT
+                            })
                             .size(11.),
                     )
                     .truncate(),
                 )
-                .on_hover_text(&self.status);
+                .on_hover_text(message);
             }
-            if self.pending {
+            if self.pending && self.closing.is_none() {
                 ui.label(small("Opslaan…"));
             }
         });
@@ -752,7 +770,7 @@ impl Studio {
                 self.open_tutorial_selector();
             }
             self.visuals_toggle(ui);
-            if let Some(doc) = self.doc.clone() {
+            if let Some(doc) = self.studio_document() {
                 let keys = glyphs::button(ui, Mark::OrganismKeys, "Levende toetsen", self.organism_keys, self.glyph_motion(Mark::OrganismKeys));
                 spotlight(ui,SpotlightTarget::LiveKeys,keys.rect);
                 self.note_hover(&keys, "Levende toetsen", "Witte toetsen spelen de tonen en fijne ontstemming van het stuk. Zwarte toetsen raken het brug-hout. E–F en B–C grijpen in elkaar als je ze overlapt.", Some("MIDI-aanslag geeft kracht. Modwiel laat het licht zakken."));
@@ -969,7 +987,7 @@ impl Studio {
                     });
                     return;
                 }
-                let Some(doc) = self.doc.clone() else {
+                let Some(doc) = self.studio_document() else {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.keycap("Instellingen").clicked() {
                             self.open_settings();
@@ -1020,6 +1038,10 @@ impl Studio {
                     vec2(if narrow { 76. } else { 91. }, 44.),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        let has_key = !doc.project.key.is_empty();
+                        if has_key {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                        }
                         ui.label(label("POSITIE"));
                         let text = if self.pulse {
                             let bar = bar_beats(&doc.project);
@@ -1033,7 +1055,19 @@ impl Studio {
                         } else {
                             seconds_text(beat * 60. / doc.project.tempo_bpm)
                         };
-                        ui.label(strong(text, if narrow { 16.5 } else { 19. }).color(GOLD));
+                        let size = match (has_key, narrow) {
+                            (true, true) => 15.5,
+                            (true, false) => 17.5,
+                            (false, true) => 16.5,
+                            (false, false) => 19.,
+                        };
+                        ui.label(strong(text, size).color(GOLD));
+                        if has_key {
+                            ui.add_space(2.);
+                            let key = ui.add(egui::Label::new(small(display_nl::key_label_nl(&doc.project.key)).color(GOLD)).truncate())
+                                .on_hover_text("Toonsoort van je stuk");
+                            self.paint_transport_glow(ui, key.rect.expand2(vec2(3., 1.5)), TransportControl::Key);
+                        }
                     },
                 );
                 ui.add_space(if narrow { 3. } else { 7. });
@@ -1042,9 +1076,8 @@ impl Studio {
                     ("Vrij", false, "Vrije tijd in seconden, zonder raster"),
                     ("Puls", true, "Werk met tempo, tellen en een raster"),
                 ] {
-                    if action(ui, text, self.pulse == pulse)
-                        .on_hover_text(help)
-                        .clicked()
+                    let mode = action(ui, text, self.pulse == pulse).on_hover_text(help);
+                    if mode.clicked()
                         && self.pulse != pulse
                     {
                         self.pulse = pulse;
@@ -1179,6 +1212,16 @@ impl Studio {
         }
     }
 
+    pub(super) fn paint_transport_glow(&self, ui: &Ui, rect: Rect, control: TransportControl) {
+        changed_frame(
+            ui.painter(),
+            rect.expand(1.),
+            4.,
+            self.control_lights()
+                .level(|| GlowTarget::Transport(control)),
+        );
+    }
+
     fn light_controls(&mut self, ui: &mut Ui, doc: &Arc<Document>) {
         let light = self
             .wheel_light
@@ -1191,13 +1234,14 @@ impl Studio {
             !day,
             (1.0 - light) as f32,
         );
+        self.paint_transport_glow(ui, response.rect, TransportControl::Light);
         self.note_hover(
             &response,
             "Dag en nacht",
             "In de nacht klinken sporen aan de oppervlakte zachter. Diepe sporen blijven goed hoorbaar.",
             Some("Modulatiewiel op je MIDI-klavier"),
         );
-        if response.clicked() {
+        if response.clicked() && self.live_agent_draft.is_none() {
             let light = if day { 0. } else { 1. };
             self.wheel_light = None;
             self.audio(AudioCommand::ProjectLight(light));
@@ -1209,6 +1253,10 @@ impl Studio {
             && let Some(track) = doc.project.tracks.get(&name)
         {
             let depth_button = glyphs::button(ui, Mark::Depth, "Diepte", false, 0.0);
+            let light = self
+                .control_lights()
+                .level(|| GlowTarget::Field(name.clone()));
+            changed_frame(ui.painter(), depth_button.rect, 4., light);
             egui::Popup::menu(&depth_button).show(|ui| {
                 for (label, depth) in [
                     ("Oppervlak", 0.),
@@ -1235,13 +1283,15 @@ impl Studio {
         ui.allocate_ui_with_layout(vec2(56., 43.), Layout::top_down(Align::Min), |ui| {
             ui.label(label("BPM"));
             ui.add_space(3.);
-            if let Some(text) = text_field(
+            let (edited, field) = theme::text_field_response(
                 ui,
                 Id::unique("transport_bpm"),
                 &doc.project.tempo_bpm.to_string(),
                 44.,
                 "·",
-            ) {
+            );
+            self.paint_transport_glow(ui, field.rect, TransportControl::Tempo);
+            if let Some(text) = edited {
                 match text.trim().parse::<f64>() {
                     Ok(bpm) if (20. ..=400.).contains(&bpm) => {
                         let mut p = doc.project.clone();
@@ -1252,6 +1302,7 @@ impl Studio {
                 }
             }
         });
+
         if ui
             .small_keycap("Tap")
             .on_hover_text("Tik het tempo aan")
@@ -1309,7 +1360,19 @@ impl Studio {
         let Some(change) = &self.pending_change else {
             return;
         };
-        let can_keep = self.can_keep_proef();
+        // A pointer press belongs to the revision painted on that frame.
+        let revision = Id::unique((&change.dir, &change.proposed_text));
+        let live = self.live_agent_draft.is_some();
+        let saving = self.pending || self.queued;
+        let needs_before = !self.can_keep_proef();
+        let can_keep = !live && !saving && !needs_before;
+        let disabled_reason = if live {
+            "Stop Agent Nada om dit voorstel te kiezen"
+        } else if saving {
+            "Je bewerking wordt opgeslagen…"
+        } else {
+            "Luister eerst naar je huidige stuk"
+        };
         let chips = diff_chips(&change.diff);
         let explanation = self.proef_summary().map(|summary| summary.text.as_str());
         let mut hear = None;
@@ -1321,14 +1384,14 @@ impl Studio {
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
+                ui.push_id(revision, |ui| ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
                     ui.label(theme::preview_badge());
                     let lesson=self.tutorial_goal().is_some();
                     for (text, after) in [(if lesson{"Voor"}else{"Mijn stuk"}, false), (if lesson{"Na"}else{"Voorstel"}, true)] {
                         let key = Keycap::selectable(self.hear_after == after, text);
-                        let key = if !after && !can_keep { key.corner_light(GOLD.into()) } else { key };
-                        if ui.add(key)
+                        let key = if !after && !live && !saving && needs_before { key.corner_light(GOLD.into()) } else { key };
+                        if ui.add_enabled(!live, key)
                             .on_hover_text(if after { "Hoor het voorstel" } else { "Hoor je huidige stuk" })
                             .clicked()
                         {
@@ -1337,29 +1400,30 @@ impl Studio {
                     }
                     if ui.add_enabled(can_keep, Keycap::new(strong(if lesson{"Behoud"}else{"Zet in mijn stuk"}, 13.).color(GOLD)).accent(GOLD).selected(can_keep))
                         .on_hover_text("Bewaar als één stap die je ongedaan kunt maken")
-                        .on_disabled_hover_text("Luister eerst naar je huidige stuk")
+                        .on_disabled_hover_text(disabled_reason)
                         .clicked()
                     {
                         keep = Some(false);
                     }
                     discard = ui
-                        .keycap(if lesson {"Verwerp"} else if self.main_mode == crate::MainMode::Guide {
+                        .add_enabled(!live, Keycap::new(if lesson {"Verwerp"} else if self.main_mode == crate::MainMode::Guide {
                             "Laat vallen"
                         } else {
                             "Weggooien"
-                        })
+                        }))
+                        .on_disabled_hover_text(disabled_reason)
                         .clicked();
-                    if !can_keep {
-                        ui.label(small("Luister eerst naar je huidige stuk").color(GOLD));
+                    if !live && !can_keep {
+                        ui.label(small(disabled_reason).color(GOLD));
                     }
                     if self.keep_conflict.is_some()
-                        && ui.keycap("Bewaar AI-versie")
+                        && ui.add_enabled(!live && !saving, Keycap::new("Bewaar AI-versie"))
                             .on_hover_text("Bewaar het hele voorstel. Je eigen bewerking blijft in de geschiedenis.")
                             .clicked()
                     {
                         keep = Some(true);
                     }
-                });
+                }));
                 if let Some(explanation) = explanation {
                     ui.label(small(explanation)).on_hover_text(change.diff.summary_lines.join("\n"));
                 } else if let Some(chip) = chips.first() {
@@ -1605,14 +1669,16 @@ impl Studio {
                                 let drag =
                                     ui.dnd_drag_source(ui.scope_id().with(name), payload, |ui| {
                                         ui.vertical(|ui| {
-                                            ui.label(strong(name, 14.));
+                                            ui.add(egui::Label::new(strong(name, 14.)).truncate());
                                             ui.label(small(data.join("  ·  ")));
                                         });
                                     });
                                 if let Some(hint) = missing.or(sound.prompt.as_deref()) {
                                     drag.response.on_hover_text(hint);
                                 }
-                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            });
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if !used.contains(name.as_str())
                                         && ui
                                             .small_keycap("×")
@@ -2133,7 +2199,7 @@ impl Studio {
                     doc.project
                         .sounds
                         .values()
-                        .any(|sound| sound.file == source.file && sound.is_microphone_recording())
+                        .any(|sound| sound.file == source.file && sound.is_microphone_source())
                 })
             });
             let (make, hint) = if shares_recording {

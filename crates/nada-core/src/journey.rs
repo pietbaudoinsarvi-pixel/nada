@@ -361,6 +361,10 @@ pub fn journey_voice_onset(track: &Track) -> Option<f64> {
 
 /// Soften hard consonants and even out the syllables with local, editable inserts.
 pub fn smooth_journey_voice(project: &mut Project) -> Result<f64, String> {
+    shape_journey_voice(project, 1.3)
+}
+
+fn shape_journey_voice(project: &mut Project, makeup_db: f64) -> Result<f64, String> {
     let name = journey_voice_track(project)
         .ok_or("Neem eerst een stemzin op of kies de voorbeeldstem.")?
         .to_owned();
@@ -387,7 +391,7 @@ pub fn smooth_journey_voice(project: &mut Project) -> Result<f64, String> {
                 ("knee_db", 7.),
                 ("attack_ms", 8.),
                 ("release_ms", 110.),
-                ("makeup_db", 1.3),
+                ("makeup_db", makeup_db),
             ],
             &[],
         ),
@@ -457,11 +461,18 @@ fn add_depth_layer(
     let (name, mut layer) = match bead {
         Aarde => part(
             "bronzen_antwoord",
-            device("kielwater", &[("strike_position", 0.81)], &[]),
-            -13.,
+            device(
+                "kielwater",
+                &[
+                    ("strike_position", 0.81),
+                    ("release_ms", if finished { 2200. } else { 3200. }),
+                ],
+                &[],
+            ),
+            if finished { -5.5 } else { -13. },
             12.,
             if finished {
-                "2 G3 1.4 0.37|8 C3 3.2 0.54"
+                "0.5 G3 1.5 0.56|2.4 C4 1.3 0.49|4.5 G3 1.8 0.48|8 C4 2.8 0.55|11 G3 0.8 0.46"
             } else {
                 "8 C3 3.2 0.54"
             },
@@ -469,31 +480,50 @@ fn add_depth_layer(
         Water => part(
             "kantelglas",
             device("kantelglas", &[("tilt_deg", 43.)], &[]),
-            -14.,
+            if finished { -6.5 } else { -14. },
             10.,
             if finished {
-                "4.2 Bb3 0.8 0.55|5.3 F3 0.7 0.47|8 D4 1.95 0.51"
+                "0.5 D4 1.25 0.82|2.05 Bb4 2 0.78|4.14 F4 1.12 0.81|5.3 Bb4 0.5 0.71|6.6 F4 1.3 0.77|8 D4 1.95 0.81"
             } else {
                 "4.2 Bb3 0.8 0.55|5.3 F3 0.7 0.47|8 D4 0.75 0.51"
             },
         ),
         Vuur => part(
             "tijdskristal",
-            drum("skin", 164.814),
-            -13.,
+            if finished {
+                device(
+                    "kit",
+                    &[("gain_db", 3.2), ("tone", 0.25), ("room", 0.08)],
+                    &[("style", "metaal_en_glas")],
+                )
+            } else {
+                drum("skin", 164.814)
+            },
+            if finished { -6.5 } else { -13. },
             16.,
-            "0 E3 0.25 0.75|4 G3 0.25 0.54|8 B3 0.25 0.68|12 E3 0.25 0.62",
+            if finished {
+                "0.75 69 0.25 0.99|2.25 69 0.25 0.75|3.75 70 0.25 0.76|5.25 69 0.25 0.77|6.75 69 0.25 0.80|8.25 70 0.25 0.74|9.75 69 0.25 0.71|11.25 69 0.25 0.84|12.75 70 0.25 0.67|14.25 69 0.25 0.81"
+            } else {
+                "0 E3 0.25 0.75|4 G3 0.25 0.54|8 B3 0.25 0.68|12 E3 0.25 0.62"
+            },
         ),
         Lucht => part(
             "tegenkoor",
             choir(),
-            -18.,
+            if finished { -8.5 } else { -18. },
             16.,
             if finished {
-                "2 A3 1.6 0.52|7 C4 1.3 0.53|12 F4 2.6 0.43"
+                "0.5 A4 2.2 0.87|3.1 C5 2.6 0.80|6.4 F5 2.1 0.75|9.4 C5 1.4 0.77|12 F5 2.6 0.80"
             } else {
                 "2 A3 1.6 0.52|12 F4 2.6 0.43"
             },
+        ),
+        Stem if finished => part(
+            "voorbeeldstem",
+            device("mondzijde", &[("mouth", 0.25)], &[]),
+            -6.5,
+            14.,
+            "0.5 D4 1.1 0.81|1.8 G4 1.25 0.83|3.45 B3 1.3 0.79|5.75 D4 1.5 0.76|8.15 G4 1.55 0.80|10.35 B3 1.4 0.77|12.45 G3 1.4 0.70",
         ),
         Stem => ("voorbeeldstem".into(), journey_example_voice()),
         Licht => part(
@@ -501,15 +531,19 @@ fn add_depth_layer(
             string(0.77, 185.),
             -8.,
             14.,
-            "0 Bb3 2.4 0.66|3 C#4 1.1 0.54|4.4 D#4 1.6 0.65|7 F#4 1.9 0.64|9.5 Bb3 1.38 0.54|11 A3 2.45 0.69",
+            if finished {
+                "0 Bb3 2.4 0.80|3 C#4 1.1 0.54|4.4 D#4 1.6 0.65|7 F#4 1.9 0.64|9.5 Bb3 1.38 0.54|11 A3 2.45 0.69"
+            } else {
+                "0 Bb3 2.4 0.66|3 C#4 1.1 0.54|4.4 D#4 1.6 0.65|7 F#4 1.9 0.64|9.5 Bb3 1.38 0.54|11 A3 2.45 0.69"
+            },
         ),
         Stilte => part(
             "na_je_hand",
             device("na_je_hand", &[], &[]),
-            -11.,
+            if finished { -6.5 } else { -11. },
             12.,
             if finished {
-                "0 C3 5.2 0.60"
+                "0 C4 3.4 0.85|0.75 G4 2.3 0.75|4 G4 2.1 0.70|7 C4 3.3 0.75"
             } else {
                 "0 C3 3.2 0.60"
             },
@@ -546,21 +580,17 @@ fn add_depth_layer(
             &[],
         ));
     }
-    project.order.push(name.clone());
-    project.tracks.insert(name.clone(), layer);
-    if bead == Stem && finished {
-        smooth_journey_voice(project)?;
+    if bead == Lucht && finished {
+        layer.fx.push(device(
+            "compressor",
+            &[("ratio", 1.), ("makeup_db", 15.)],
+            &[],
+        ));
     }
-    if bead == Vuur && finished {
-        let kit = project.tracks[&name].instrument.clone();
-        let bpm = project.tempo_bpm;
-        transform_clip_for_instrument(
-            first_clip(project, &name)?,
-            4.,
-            bpm,
-            OrbitSettings::default(),
-            kit.as_ref(),
-        )?;
+    project.order.push(name.clone());
+    project.tracks.insert(name, layer);
+    if bead == Stem && finished {
+        shape_journey_voice(project, 6.5)?;
     }
     Ok(())
 }
@@ -1280,6 +1310,48 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn finished_depth_is_audibly_distinct_from_basis_for_every_bead() {
+        let failures = std::thread::scope(|scope| {
+            let jobs: Vec<_> = JourneyId::ALL
+                .into_iter()
+                .map(|bead| {
+                    scope.spawn(move || {
+                        let renders = [JourneyLevel::Basis, JourneyLevel::Diepte].map(|level| {
+                            let key = JourneyKey::new(bead, level);
+                            let project = build_journey_key(key, JourneyEdition::Finished).unwrap();
+                            let mut engine =
+                                crate::Engine::prepare(&project, Path::new("."), None).unwrap();
+                            let mut pcm = vec![[0.; 2]; engine.duration() as usize];
+                            engine.render(&mut pcm);
+                            assert!(
+                                pcm.iter().flatten().all(|sample| sample.is_finite()),
+                                "{}",
+                                key.slug()
+                            );
+                            pcm
+                        });
+                        let [mut a, mut b] = renders;
+                        let len = a.len().max(b.len());
+                        a.resize(len, [0.; 2]);
+                        b.resize(len, [0.; 2]);
+                        let first_two = 2 * crate::SAMPLE_RATE as usize;
+                        let opening =
+                            10. * difference_power(&a[..first_two], &b[..first_two]).log10();
+                        let full = 10. * difference_power(&a, &b).log10();
+                        let label = format!("{bead:?}: {opening:.2} dB opening, {full:.2} dB full");
+                        eprintln!("{label}");
+                        (opening <= -32. || full <= -32.).then_some(label)
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .filter_map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

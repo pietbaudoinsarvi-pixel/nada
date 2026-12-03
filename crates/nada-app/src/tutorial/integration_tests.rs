@@ -415,7 +415,7 @@ fn stem_requires_the_heard_after_version_and_the_musicians_own_proof() {
         .commands
         .try_iter()
         .find_map(|command| match command {
-            Command::ListenChange(Some(text), beat, _, Some(receipt)) => {
+            Command::ListenChange(Some(text), beat, _, Some(receipt), _) => {
                 Some((text, beat, receipt))
             }
             _ => None,

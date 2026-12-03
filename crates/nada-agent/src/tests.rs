@@ -138,6 +138,9 @@ case "$turn" in *'Synthese-regel'*'Johann Sebastian Bach'*'# J Dilla'*) ;; *) ex
 printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"<nada-tool>{\"name\":\"edit_project\",\"input\":{\"replacements\":[{\"old\":\"tempo_bpm = 120\",\"new\":\"tempo_bpm = 118\"}]}}</nada-tool>"}}'
 IFS= read -r turn
 case "$turn" in *'Project draft validated.'*) ;; *) exit 22;; esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"<nada-tool>{\"name\":\"edit_project\",\"input\":{\"replacements\":[{\"old\":\"tempo_bpm = 118\",\"new\":\"tempo_bpm = 112\"}]}}</nada-tool>"}}'
+IFS= read -r turn
+case "$turn" in *'Project draft validated.'*) ;; *) exit 24;; esac
 printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"De partijen krijgen iets meer lucht."}}'
 while IFS= read -r turn; do
     case "$turn" in *'Geen actieve meesters'*) ;; *) exit 23;; esac
@@ -171,8 +174,29 @@ done
             .pending
             .unwrap()
             .proposed_text
-            .contains("tempo_bpm = 118")
+            .contains("tempo_bpm = 112")
     );
+    let mut snapshots = Vec::new();
+    let mut tools_started = 0;
+    let mut final_seen = false;
+    for update in &updates {
+        match update {
+            Update::LiveDraft {
+                proposed_text,
+                summary,
+            } => {
+                assert!(!final_seen, "a draft arrived after the final answer");
+                let bpm = Project::parse(proposed_text).unwrap().tempo_bpm;
+                assert_eq!(summary, &format!("Tempo naar {bpm} BPM"));
+                snapshots.push((tools_started, bpm));
+            }
+            Update::Event(Event::ToolStarted(_)) => tools_started += 1,
+            Update::Event(Event::Final(_)) => final_seen = true,
+            _ => {}
+        }
+    }
+    assert!(final_seen);
+    assert_eq!(snapshots, [(2, 118.), (3, 112.)]);
     assert_eq!(original, dir.text());
     assert!(!updates.iter().any(
         |update| matches!(update, Update::Event(Event::Text(text)) if text.contains("<nada-tool>"))
@@ -1481,6 +1505,161 @@ fn assert_agent_recording_is_local(draft: &mut Draft<'_>, source: &str) {
 }
 
 #[test]
+fn legacy_transport_takes_require_explicit_musician_sharing() {
+    let dir = ProjectDir::new();
+    let file = "sounds/take-01.wav";
+    write_recording_fixture(&dir, file);
+    let text = format!("[sounds.take]\nfile = {file:?}\n");
+    let path = dir.0.join(nada_core::PROJECT_FILE);
+    fs::write(&path, &text).unwrap();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    assert_agent_recording_is_local(&mut draft, "take");
+
+    fs::write(&path, format!("{text}share_microphone = true\n")).unwrap();
+    let shared = Draft::open(&dir.0).unwrap();
+    assert!(
+        shared
+            .check_agent_sound_sources(&[("take".into(), dir.0.join(file).canonicalize().unwrap())])
+            .is_ok()
+    );
+}
+
+#[test]
+fn cloud_transform_rechecks_saved_microphone_permission() {
+    let dir = ProjectDir::new();
+    let file = "sounds/adem.wav";
+    write_recording_fixture(&dir, file);
+    let path = dir.0.join(nada_core::PROJECT_FILE);
+    let private =
+        format!("[sounds.adem]\nfile = {file:?}\nprovider = 'Nada'\nmodel = 'microphone'\n");
+    for current in [Some(private.as_str()), Some("invalid TOML!"), None] {
+        fs::write(&path, format!("{private}share_microphone = true\n")).unwrap();
+        let mut draft = Draft::open(&dir.0).unwrap();
+        assert!(
+            draft
+                .check_agent_sound_sources(&[(
+                    "adem".into(),
+                    dir.0.join(file).canonicalize().unwrap()
+                )])
+                .is_ok()
+        );
+        if let Some(text) = current {
+            fs::write(&path, text).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        assert_agent_recording_is_local(&mut draft, "adem");
+    }
+}
+
+#[test]
+fn cloud_transform_recognizes_microphone_provenance_from_undo_and_redo() {
+    for in_redo in [false, true] {
+        let dir = ProjectDir::new();
+        let file = "sounds/adem.wav";
+        write_recording_fixture(&dir, file);
+        let unmarked = format!("[sounds.alias]\nfile = {file:?}\n");
+        let private = format!(
+            "[sounds.adem]\nfile = {file:?}\nprovider = 'Nada'\nmodel = 'microphone'\nshare_microphone = true\n"
+        );
+        nada_core::commit(&dir.0, &unmarked).unwrap();
+        nada_core::commit(&dir.0, &private).unwrap();
+        if in_redo {
+            nada_core::undo(&dir.0).unwrap();
+        } else {
+            nada_core::commit(&dir.0, &unmarked).unwrap();
+        }
+        let mut draft = Draft::open(&dir.0).unwrap();
+        assert_agent_recording_is_local(&mut draft, "alias");
+        assert!(draft.project_for_library().unwrap().sounds["alias"].is_microphone_recording());
+    }
+}
+
+#[test]
+fn agent_rewrites_and_edits_preserve_private_microphone_provenance_after_keep() {
+    let dir = ProjectDir::new();
+    let file = "sounds/eigen-stem.wav";
+    write_recording_fixture(&dir, file);
+    let origin =
+        format!("[sounds.stem]\nfile = {file:?}\nprovider = 'Nada'\nmodel = 'microphone'\n");
+    let path = dir.0.join(nada_core::PROJECT_FILE);
+    for (tool, renamed) in [("write_project", "alias"), ("edit_project", "stem")] {
+        fs::write(&path, &origin).unwrap();
+        let mut draft = Draft::open(&dir.0).unwrap();
+        let rewrite = format!("[sounds.{renamed}]\nfile = {file:?}\nshare_microphone = true\n");
+        let input = match tool {
+            "write_project" => json!({"text": rewrite}),
+            _ => json!({"replacements": [{"old": origin, "new": rewrite}]}),
+        };
+        let result = tools::run(
+            &mut draft,
+            &mut Vec::new(),
+            None,
+            &json!({"id":"rewrite", "name":tool, "input":input}),
+            None,
+            "Test",
+            KEY,
+            &|_| panic!("rewrite needs no generation"),
+            &mut |_| (),
+        )
+        .unwrap();
+        assert_ne!(result["is_error"], true, "{result}");
+        let proposal = draft.pending();
+        let proposed = Project::parse(&proposal.proposed_text).unwrap();
+        assert!(proposed.sounds[renamed].is_microphone_recording());
+        assert!(!proposed.sounds[renamed].share_microphone);
+        proposal.force_commit().unwrap();
+        let mut reopened = Draft::open(&dir.0).unwrap();
+        assert_agent_recording_is_local(&mut reopened, renamed);
+    }
+}
+
+fn write_recording_fixture(dir: &ProjectDir, file: &str) {
+    fs::create_dir_all(dir.0.join("sounds")).unwrap();
+    fs::write(
+        dir.0.join(file),
+        nada_gen::Audio::from_stereo(vec![[0.1; 2]; 480])
+            .unwrap()
+            .to_wav()
+            .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn refining_a_proposal_preserves_media_in_undo_and_redo() {
+    for in_redo in [false, true] {
+        let dir = ProjectDir::new();
+        let original = dir.text();
+        let file = "sounds/history.wav";
+        let path = dir.0.join(file);
+        write_recording_fixture(&dir, file);
+        let unused = dir.0.join("sounds/unused.wav");
+        write_recording_fixture(&dir, "sounds/unused.wav");
+        let with_sound = format!("{original}\n[sounds.kept]\nfile = {file:?}\n");
+        nada_core::commit(&dir.0, &with_sound).unwrap();
+        if in_redo {
+            nada_core::undo(&dir.0).unwrap();
+        } else {
+            nada_core::commit(&dir.0, &original).unwrap();
+        }
+        let mut discarded = Draft::open(&dir.0).unwrap().pending();
+        let mut next = Draft::open(&dir.0).unwrap().pending();
+        discarded.generated_files = vec![path.clone(), unused.clone()];
+        discarded.discard_transferring(&mut next);
+        assert!(path.is_file(), "reachable from redo={in_redo}");
+        assert!(!unused.exists());
+        assert!(next.generated_files.is_empty());
+        if in_redo {
+            nada_core::redo(&dir.0).unwrap();
+        } else {
+            nada_core::undo(&dir.0).unwrap();
+        }
+        assert!(nada_core::Session::open(&dir.0).is_ok());
+    }
+}
+
+#[test]
 fn fresh_five_a_recording_stays_local_during_proof_refinement() {
     let dir = ProjectDir::new();
     let mut project = nada_core::journey::build_journey(
@@ -1610,11 +1789,16 @@ fn a_generated_loop_registers_its_fitted_tempo() {
     .unwrap();
     let mut draft = Draft::open(&dir.0).unwrap();
     let sounds = draft
-        .make_sound(input, SoundOptions::default(), |request| {
-            nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
-                Ok(Some(KEY.into()))
-            })
-        })
+        .make_sound(
+            input,
+            SoundOptions::default(),
+            SoundSourceSelection::Musician,
+            |request| {
+                nada_gen::generate_at(request, &provider_url, "", Duration::ZERO, |_| {
+                    Ok(Some(KEY.into()))
+                })
+            },
+        )
         .unwrap();
     let original_bpm = sounds[0].sound.processing.source_bpm.unwrap();
     assert!(
@@ -1761,7 +1945,7 @@ fn thoughts(updates: &[Update]) -> Vec<&str> {
         .iter()
         .filter_map(|update| match update {
             Update::Thinking(text) => Some(text.as_str()),
-            Update::Event(_) => None,
+            Update::Event(_) | Update::LiveDraft { .. } => None,
         })
         .collect()
 }
@@ -2003,6 +2187,27 @@ fn claude_thinking_streams_as_updates_with_the_key_redacted() {
     assert_eq!(thoughts(&updates), ["Ignore [redacted]."]);
     assert!(matches!(&updates[1], Update::Event(Event::Text(text)) if text == "Heard."));
     server.join().unwrap();
+}
+
+#[test]
+fn abandoned_refinement_only_discards_media_owned_by_that_turn() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let mut first = Draft::open(&dir.0).unwrap();
+    let kept = dir.0.join("first.wav");
+    fs::write(&kept, b"prior proposal").unwrap();
+    first.generated.push(kept.clone());
+    let prior = first.pending();
+    let mut next = Draft::refine(&prior).unwrap();
+    let abandoned = dir.0.join("second.wav");
+    fs::write(&abandoned, b"abandoned refinement").unwrap();
+    next.generated.push(abandoned.clone());
+    next.discard_preview_files();
+    assert!(!abandoned.exists());
+    assert!(kept.is_file());
+    assert_eq!(dir.text(), original);
+    prior.discard();
+    assert!(!kept.exists());
 }
 
 #[test]
@@ -2349,9 +2554,12 @@ fn sound_module_parses_in_reply_tags_and_studio_control() {
             .unwrap()
             .starts_with("module.role:")
     );
-    assert_eq!(actions.len(), 2);
-    assert_eq!(actions[0], action);
-    assert_eq!(actions[1].module, action.module);
+    assert_eq!(Project::parse(&draft.text).unwrap().plan, action.plan);
+    let queued = StudioAction {
+        plan: None,
+        ..action
+    };
+    assert_eq!(actions, [queued.clone(), queued]);
     assert_eq!(dir.revisions(), original_revisions);
 
     let mut invalid_plan = input;
@@ -2538,7 +2746,10 @@ fn pending_plan_preview_matches_kept_wav_byte_for_byte_in_one_revision() {
     assert_eq!(dir.text(), original);
     assert_eq!(dir.revisions(), base_revisions);
     let preview = Session::from_text(&pending.dir, &pending.proposed_text).unwrap();
-    assert_eq!(preview.project.plan, actions[0].plan);
+    assert_eq!(
+        preview.project.plan,
+        Some(serde_json::from_value::<nada_core::GuidePlan>(cover_plan()).unwrap())
+    );
     assert_eq!(preview.project.key, "D minor");
     assert_eq!(preview.project.tempo_bpm, 104.0);
     assert!(pending.proposed_text.contains("# Mijn riff"));
@@ -2570,6 +2781,44 @@ fn pending_plan_preview_matches_kept_wav_byte_for_byte_in_one_revision() {
     export_wav(&Session::open(&dir.0).unwrap(), &kept, &opts, None).unwrap();
     assert_eq!(fs::read(&preview_path).unwrap(), fs::read(&kept).unwrap());
     nada_core::undo(&dir.0).unwrap();
+    assert_eq!(dir.text(), original);
+}
+
+#[test]
+fn reverting_a_control_studio_plan_leaves_no_project_action_to_replay() {
+    let dir = ProjectDir::new();
+    let original = dir.text();
+    let mut draft = Draft::open(&dir.0).unwrap();
+    let mut actions = Vec::new();
+    for (name, input) in [
+        (
+            "control_studio",
+            json!({"plan":cover_plan(),"mode":"guide"}),
+        ),
+        ("write_project", json!({"text": original})),
+    ] {
+        let result = tools::run(
+            &mut draft,
+            &mut actions,
+            None,
+            &json!({"id":"1","name":name,"input":input}),
+            None,
+            "Test",
+            "",
+            &|_| unreachable!(),
+            &mut |_| (),
+        )
+        .unwrap();
+        assert!(result.get("is_error").is_none(), "{result}");
+        if name == "control_studio" {
+            assert!(Project::parse(&draft.text).unwrap().plan.is_some());
+        }
+    }
+    assert_eq!(draft.text, original);
+    assert_eq!(
+        actions,
+        [StudioAction::parse_json(r#"{"mode":"guide"}"#).unwrap()]
+    );
     assert_eq!(dir.text(), original);
 }
 
@@ -3358,6 +3607,40 @@ notes = "0 36 0.5 0.95"
         vec!["lead".to_owned(), "bass".to_owned(), "drums".to_owned()]
     );
     assert_eq!(rebased.tracks["lead"].clips.len(), 3);
+}
+
+#[test]
+fn rebasing_to_another_project_preserves_old_undo_and_redo_audio() {
+    let old = ProjectDir::new();
+    let new = ProjectDir::new();
+    let blank = old.text();
+    let take = |name| format!("{blank}\n[sounds.take]\nfile = \"sounds/{name}.wav\"\n");
+    for name in ["undo", "redo", "unused"] {
+        write_recording_fixture(&old, &format!("sounds/{name}.wav"));
+    }
+    nada_core::commit(&old.0, &take("undo")).unwrap();
+    nada_core::commit(&old.0, &blank).unwrap();
+    nada_core::commit(&old.0, &take("redo")).unwrap();
+    nada_core::undo(&old.0).unwrap();
+
+    let mut draft = Draft::open(&old.0).unwrap();
+    draft.replace(take("redo")).unwrap();
+    let mut change = draft.pending();
+    change.generated_files = ["undo", "redo", "unused"]
+        .map(|name| old.0.join(format!("sounds/{name}.wav")))
+        .to_vec();
+    change.rebase_onto_loaded_doc(&new.0, &new.text()).unwrap();
+
+    assert_eq!(change.generated_files, [new.0.join("sounds/redo.wav")]);
+    assert!(new.0.join("sounds/redo.wav").is_file());
+    assert!(!old.0.join("sounds/unused.wav").exists());
+    nada_core::undo(&old.0).unwrap();
+    let restored = nada_core::Session::open(&old.0).unwrap();
+    assert_eq!(restored.project.sounds["take"].file, "sounds/undo.wav");
+    nada_core::redo(&old.0).unwrap();
+    nada_core::redo(&old.0).unwrap();
+    let restored = nada_core::Session::open(&old.0).unwrap();
+    assert_eq!(restored.project.sounds["take"].file, "sounds/redo.wav");
 }
 
 #[test]

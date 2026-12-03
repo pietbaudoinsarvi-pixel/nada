@@ -113,11 +113,37 @@ impl VoiceMicState {
     pub(crate) fn busy(&self) -> bool {
         self.pending_target.is_some() || self.processing.is_some()
     }
+
+    pub(crate) fn recording_track(&self) -> Option<&str> {
+        let request = self
+            .pending_target
+            .as_ref()
+            .or_else(|| self.processing.as_ref().map(|job| &job.request))?;
+        match &request.target {
+            VoiceTarget::StudioTrack(track) | VoiceTarget::StudioDrumPad(track, _) => Some(track),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn guide_stem_busy(&self) -> bool {
+        self.pending_target
+            .as_ref()
+            .is_some_and(|request| request.target == VoiceTarget::GuideStem)
+            || self
+                .processing
+                .as_ref()
+                .is_some_and(|job| job.request.target == VoiceTarget::GuideStem)
+    }
 }
 
 struct VoiceJob {
     request: PendingVoice,
-    result: mpsc::Receiver<Result<PreparedVoice, String>>,
+    result: mpsc::Receiver<Result<ProcessedVoice, String>>,
+}
+
+struct ProcessedVoice {
+    prepared: PreparedVoice,
+    recovery: Option<VoiceTake>,
 }
 
 enum PreparedVoice {
@@ -130,9 +156,9 @@ enum PreparedVoice {
 }
 
 impl PreparedVoice {
-    fn new(request: &PendingVoice, capture: Capture) -> Result<Self, String> {
+    fn process(request: &PendingVoice, capture: Capture) -> Result<ProcessedVoice, String> {
         let take = VoiceTake::trim(capture).ok_or(NO_SOUND)?;
-        Ok(match request.target {
+        let prepared = match request.target {
             VoiceTarget::Composer => Self::AgentIdea(take.playback()?),
             VoiceTarget::GuideCrafterRhythm => Self::Rhythm(VoicePhrase {
                 rhythm: VoicePhrase::analyse_rhythm(&take.playback()?),
@@ -147,7 +173,21 @@ impl PreparedVoice {
                 let frames = take.playback()?;
                 Self::Kweek(ground, VoicePhrase::analyse(&frames), frames)
             }
-            _ => Self::Asset(take),
+            _ => {
+                return Ok(ProcessedVoice {
+                    prepared: Self::Asset(take),
+                    recovery: None,
+                });
+            }
+        };
+        let needs_recovery = matches!(
+            prepared,
+            Self::Rhythm(_) | Self::Melody(_) | Self::Kweek(..)
+        ) || matches!(prepared, Self::AgentIdea(_))
+            && request.project.is_none();
+        Ok(ProcessedVoice {
+            prepared,
+            recovery: needs_recovery.then_some(take),
         })
     }
 }
@@ -324,12 +364,12 @@ impl Studio {
             .map(|active| active.started_at.elapsed().as_secs_f32());
         let enabled = elapsed.is_some()
             || (!self.obsidian.creating
+                && self.live_agent_draft.is_none()
                 && !self.start_requested
                 && !self.voice_mic.busy()
                 && self.audio_capture.is_none()
                 && self.take.is_none()
-                && (target != VoiceTarget::GuideStem
-                    || (!self.pending && self.pending_change.is_none())));
+                && self.voice_target_available(&target));
         let input = elapsed.map(|seconds| {
             let pulse = (1. + (seconds * std::f32::consts::TAU).sin()) * 0.5;
             let peak = self
@@ -388,12 +428,22 @@ impl Studio {
         }
     }
 
+    fn voice_target_available(&self, target: &VoiceTarget) -> bool {
+        !self.pending
+            && self.closing.is_none()
+            && self.capture_save.is_none()
+            && (*target != VoiceTarget::GuideStem
+                || (!self.agent_nada.busy() && self.pending_change.is_none()))
+    }
+
     fn start_voice_mic(&mut self, target: VoiceTarget) {
-        if self.voice_mic.busy()
+        if self.live_agent_draft.is_some()
+            || self.voice_mic.busy()
             || self.audio_capture.is_some()
             || self.take.is_some()
             || self.obsidian.creating
             || self.start_requested
+            || !self.voice_target_available(&target)
         {
             return;
         }
@@ -583,6 +633,7 @@ impl Studio {
             && let Some(job) = self.voice_mic.processing.take()
         {
             self.complete_voice_capture(job.request, result);
+            ctx.request_repaint();
         }
     }
 
@@ -627,7 +678,7 @@ impl Studio {
             let ctx = ctx.clone();
             let job_request = request.clone();
             thread::spawn(move || {
-                let _ = send.send(PreparedVoice::new(&job_request, capture));
+                let _ = send.send(PreparedVoice::process(&job_request, capture));
                 ctx.request_repaint();
             });
             self.voice_mic.processing = Some(VoiceJob { request, result });
@@ -638,7 +689,7 @@ impl Studio {
     fn complete_voice_capture(
         &mut self,
         request: PendingVoice,
-        result: Result<PreparedVoice, String>,
+        result: Result<ProcessedVoice, String>,
     ) {
         if request.discarded {
             return;
@@ -647,7 +698,29 @@ impl Studio {
             self.error("Het stuk is gewisseld tijdens de opname.");
             return;
         }
-        if let Err(error) = result.and_then(|take| self.complete_voice_mic_take(request, take)) {
+        let saved = result.and_then(|ProcessedVoice { prepared, recovery }| {
+            if self.closing.is_some()
+                && let Some(take) = recovery
+            {
+                if let Some(doc) = self.doc.clone() {
+                    return self.save_voice_edit(
+                        doc,
+                        VoiceTarget::Sounds,
+                        take,
+                        request.beat,
+                        request.panic_generation,
+                    );
+                }
+                self.file
+                    .send(Command::SaveVoiceRecovery(take))
+                    .map_err(|e| e.to_string())?;
+                self.pending = true;
+                Ok(())
+            } else {
+                self.complete_voice_mic_take(request, prepared)
+            }
+        });
+        if let Err(error) = saved {
             self.error(error);
         }
     }
@@ -701,13 +774,12 @@ impl Studio {
             }
             PreparedVoice::Asset(take) => {
                 let doc = doc.ok_or("Open een stuk om deze opname te gebruiken.")?;
-                self.save_voice_edit(
-                    doc,
-                    request.target,
-                    take,
-                    request.beat,
-                    request.panic_generation,
-                )?;
+                let target = if self.closing.is_some() && request.target == VoiceTarget::GuideStem {
+                    VoiceTarget::Sounds
+                } else {
+                    request.target
+                };
+                self.save_voice_edit(doc, target, take, request.beat, request.panic_generation)?;
             }
         }
         Ok(())
@@ -721,50 +793,15 @@ impl Studio {
         beat: f64,
         panic_generation: u64,
     ) -> Result<(), String> {
-        let mut project = doc.project.clone();
-        let name = model::unique("stem", |name| {
-            project.sounds.contains_key(name) || doc.dir.join(voice_sound(name).file).exists()
-        });
-        project.sounds.insert(name.clone(), voice_sound(&name));
-        match &target {
-            VoiceTarget::GuideStem => {
-                let track = model::unique("Stemopname", |track| project.tracks.contains_key(track));
-                project.order.push(track.clone());
-                project.tracks.insert(
-                    track,
-                    nada_core::project::Track {
-                        clips: vec![Clip::Audio(take.clip(&name, beat, project.tempo_bpm))],
-                        ..Default::default()
-                    },
-                );
-            }
-            VoiceTarget::StudioTrack(track) => {
-                bind_track(&mut project, track, None, &name, &take, beat)?
-            }
-            VoiceTarget::StudioDrumPad(track, pad) => {
-                bind_track(&mut project, track, Some(*pad), &name, &take, beat)?
-            }
-            VoiceTarget::SongkitsVoiceDna => {
-                cadence::add_voice_neural_drone(&mut project, &name)?;
-            }
-            _ => {}
-        }
-        project.validate()?;
-        let guide_stem = target == VoiceTarget::GuideStem;
-        let next = (!guide_stem).then(|| Arc::new(doc.with_project(project.clone())));
         self.file
             .send(Command::RecordVoice(
                 doc,
-                Box::new(project),
                 target,
-                name,
                 take,
+                beat,
                 panic_generation,
             ))
             .map_err(|e| e.to_string())?;
-        if let Some(next) = next {
-            self.doc = Some(next);
-        }
         self.pending = true;
         self.preview_at = None;
         Ok(())
@@ -821,6 +858,43 @@ fn breathing_ground(voice: GroundVoice) -> Arc<[Frame]> {
         *frame = frame.map(|sample| sample * fade);
     }
     frames.into()
+}
+
+impl VoiceTarget {
+    pub(crate) fn missing_track(&self, project: &Project) -> bool {
+        matches!(self, Self::StudioTrack(track) | Self::StudioDrumPad(track, _) if !project.tracks.contains_key(track))
+    }
+
+    pub(crate) fn place_take(
+        &self,
+        project: &mut Project,
+        name: &str,
+        take: &VoiceTake,
+        beat: f64,
+    ) -> Result<(), String> {
+        match self {
+            VoiceTarget::GuideStem => {
+                let track = model::unique("Stemopname", |track| project.tracks.contains_key(track));
+                project.order.push(track.clone());
+                project.tracks.insert(
+                    track,
+                    nada_core::project::Track {
+                        clips: vec![Clip::Audio(take.clip(name, beat, project.tempo_bpm))],
+                        ..Default::default()
+                    },
+                );
+            }
+            VoiceTarget::StudioTrack(track) => bind_track(project, track, None, name, take, beat)?,
+            VoiceTarget::StudioDrumPad(track, pad) => {
+                bind_track(project, track, Some(*pad), name, take, beat)?
+            }
+            VoiceTarget::SongkitsVoiceDna => {
+                cadence::add_voice_neural_drone(project, name)?;
+            }
+            _ => {}
+        }
+        project.validate()
+    }
 }
 
 fn bind_track(
@@ -938,6 +1012,103 @@ mod tests {
         send_take(ui, hum());
         assert!(!ui.studio.voice_mic.busy());
         assert!(!ui.studio.fault, "{}", ui.studio.status);
+    }
+
+    #[test]
+    fn window_close_saves_a_spoken_take_at_start_in_a_recovery_project() {
+        use crate::test_ui::{window_frame, window_has};
+        use eframe::egui::ViewportCommand;
+
+        let mut ui = TestUi::new();
+        let root = TestProject::new();
+        let (send, _audio) = mpsc::channel();
+        let mut worker = Worker::with_project_root(send, root.0.clone());
+        ui.studio.start_voice_mic(VoiceTarget::Composer);
+        assert!(window_has(
+            &window_frame(&mut ui, true),
+            ViewportCommand::CancelClose
+        ));
+        assert!(
+            ui.audio
+                .try_iter()
+                .any(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+        );
+        send_take(&mut ui, hum());
+        assert!(!window_has(
+            &window_frame(&mut ui, false),
+            ViewportCommand::Close
+        ));
+        let save = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::SaveVoiceRecovery(_)))
+            .unwrap();
+        root.run(&mut ui, &mut worker, save);
+        let recovery = root.0.join("Herstelopname");
+        let project = nada_core::load(&recovery).unwrap();
+        let voice = &project.sounds[START_SOUND];
+        assert!(voice.is_microphone_recording());
+        assert!(recovery.join(&voice.file).is_file());
+        assert!(!window_has(
+            &window_frame(&mut ui, false),
+            ViewportCommand::Close
+        ));
+        let barrier = ui.commands.try_recv().unwrap();
+        assert!(matches!(barrier, Command::CloseBarrier(_)));
+        root.run(&mut ui, &mut worker, barrier);
+        assert!(window_has(
+            &window_frame(&mut ui, false),
+            ViewportCommand::Close
+        ));
+    }
+
+    #[test]
+    fn window_close_keeps_guide_stem_as_a_local_sound_before_or_after_worker_handoff() {
+        use crate::test_ui::{window_frame, window_has};
+        use egui::ViewportCommand;
+
+        for already_sent in [false, true] {
+            let mut ui = TestUi::new();
+            let dir = TestProject::new();
+            let (mut worker, _audio) = dir.open(&mut ui, &Project::default());
+            ui.studio.start_voice_mic(VoiceTarget::GuideStem);
+            if already_sent {
+                ui.studio.finish_voice_mic();
+                send_take(&mut ui, hum());
+            }
+            assert!(window_has(
+                &window_frame(&mut ui, true),
+                ViewportCommand::CancelClose
+            ));
+            if !already_sent {
+                send_take(&mut ui, hum());
+            }
+            let record = ui
+                .commands
+                .try_iter()
+                .find(|c| matches!(c, Command::RecordVoice(..)))
+                .unwrap();
+            dir.run(&mut ui, &mut worker, record);
+            let mut closed = false;
+            for _ in 0..4 {
+                closed = window_has(&window_frame(&mut ui, false), ViewportCommand::Close);
+                if closed {
+                    break;
+                }
+                let cmd = ui
+                    .commands
+                    .try_recv()
+                    .expect("pending save or close barrier");
+                dir.run(&mut ui, &mut worker, cmd);
+            }
+            assert!(closed);
+            let project = nada_core::load(&dir.0).unwrap();
+            let sound = &project.sounds["stem"];
+            assert!(sound.is_microphone_recording() && !sound.share_microphone);
+            assert!(dir.0.join(&sound.file).is_file());
+            assert!(project.tracks.is_empty());
+            assert!(ui.studio.pending_change.is_none());
+        }
     }
 
     fn text_with_color(output: &FullOutput, prefix: &str, color: egui::Color32) -> Pos2 {
@@ -1373,6 +1544,513 @@ mod tests {
                 .all(|command| !matches!(command, Command::ListenChange(..)))
         );
         ui.studio.discard_change();
+    }
+
+    #[test]
+    fn rack_mic_waits_for_a_pending_save() {
+        let mut ui = TestUi::new();
+        ui.open_empty_project();
+        ui.studio.pending = true;
+        ui.studio
+            .start_voice_mic(VoiceTarget::StudioTrack("Zang".into()));
+        assert!(!ui.studio.voice_mic.busy());
+        assert!(
+            ui.audio
+                .try_iter()
+                .all(|cmd| !matches!(cmd, AudioCommand::Capture(..)))
+        );
+    }
+
+    #[test]
+    fn guide_stem_waits_for_the_queued_edit_and_then_offers_the_saved_take() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let (mut worker, _audio) = dir.open(&mut ui, &Project::default());
+        route(&mut ui, VoiceTarget::GuideStem);
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::RecordVoice(..)))
+            .unwrap();
+        let doc = ui.studio.doc.clone().unwrap();
+        let mut edited = doc.project.clone();
+        edited.tempo_bpm = 97.;
+        ui.studio.edit(&doc, edited);
+        assert!(ui.studio.queued);
+        worker
+            .run(record, &|event| ui.replies.send(event).unwrap())
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+        let wave = dir.0.join(voice_sound("stem").file);
+        assert!(hound::WavReader::open(&wave).unwrap().duration() > 0);
+        assert!(ui.studio.pending_change.is_none() && !ui.studio.queued);
+        let edit = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::Edit(..)))
+            .unwrap();
+        worker
+            .run(edit, &|event| ui.replies.send(event).unwrap())
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+        assert_eq!(nada_core::load(&dir.0).unwrap().tempo_bpm, 97.);
+        let proof = ui.studio.pending_change.as_ref().unwrap();
+        assert_eq!(Project::parse(&proof.proposed_text).unwrap().tempo_bpm, 97.);
+        assert!(wave.is_file());
+    }
+
+    #[test]
+    fn guide_stem_waits_for_agent_nada_and_preserves_a_take_with_a_queued_question() {
+        let mut ui = TestUi::new();
+        ui.size = egui::vec2(1280., 760.);
+        let dir = TestProject::new();
+        let (mut worker, _audio) = dir.open(&mut ui, &Project::default());
+        ui.studio.switch_main_mode(MainMode::Guide);
+        ui.studio.open_guide_module(nada_agent::GuideModule {
+            workform: nada_core::PlanWorkform::Voice,
+            role: None,
+            offer: None,
+        });
+        let requests = crate::agent_nada::mock_worker(&mut ui.studio);
+        assert!(
+            ui.studio
+                .ask_agent_nada(&ui.ctx, "Welke grondtoon hoor je?".into())
+        );
+        let (_, reply) = requests.try_recv().unwrap();
+        ui.studio.start_voice_mic(VoiceTarget::GuideStem);
+        assert!(!ui.studio.voice_mic.busy());
+        assert!(
+            ui.audio
+                .try_iter()
+                .all(|cmd| !matches!(cmd, AudioCommand::Capture(..)))
+        );
+        reply
+            .send(crate::cloud::Reply::Done(Err("Geen verbinding".into())))
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
+
+        ui.studio.start_voice_mic(VoiceTarget::GuideStem);
+        let question = "Wat kan ik hierna zingen?";
+        assert!(ui.studio.ask_agent_nada(&ui.ctx, question.into()));
+        ui.studio.poll(&ui.ctx);
+        assert!(requests.try_recv().is_err());
+        ui.studio.finish_voice_mic();
+        send_take(&mut ui, hum());
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::RecordVoice(..)))
+            .unwrap();
+        assert!(requests.try_recv().is_err());
+        dir.run(&mut ui, &mut worker, record);
+        ui.studio.poll(&ui.ctx);
+        assert!(requests.try_recv().is_err());
+        assert!(ui.studio.pending_change.as_ref().unwrap().generated_files[0].is_file());
+        text_rect(&ui.draw(vec![]), question);
+    }
+
+    #[test]
+    fn a_prompt_waits_through_guide_stem_processing_and_sends_after_cancellation() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let (_worker, _audio) = dir.open(&mut ui, &Project::default());
+        let requests = crate::agent_nada::mock_worker(&mut ui.studio);
+        ui.studio.start_voice_mic(VoiceTarget::GuideStem);
+        ui.studio.finish_voice_mic();
+        ui.studio.voice_captured(hum(), &ui.ctx);
+        assert!(ui.studio.voice_mic.processing.is_some());
+        let question = "Wat kan ik hierna zingen?";
+        assert!(ui.studio.ask_agent_nada(&ui.ctx, question.into()));
+        ui.studio.poll(&ui.ctx);
+        assert!(requests.try_recv().is_err());
+        ui.studio.voice_document_reset();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ui.studio.voice_mic.busy() {
+            assert!(Instant::now() < deadline, "voice cancellation timed out");
+            ui.studio.voice_mic_tick(&ui.ctx);
+            thread::sleep(Duration::from_millis(2));
+        }
+        ui.studio.poll(&ui.ctx);
+        assert_eq!(requests.try_recv().unwrap().0.prompt, question);
+        assert!(ui.studio.pending_change.is_none());
+    }
+
+    #[test]
+    fn active_recording_target_stays_protected_when_another_track_is_armed() {
+        let project =
+            Project::parse("order = ['Zang', 'Bas']\n[tracks.Zang]\n[tracks.Bas]").unwrap();
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let (_worker, _audio) = dir.open(&mut ui, &project);
+        let track = Channel::Track("Zang".into());
+        let other = Channel::Track("Bas".into());
+        for target in [
+            VoiceTarget::StudioTrack("Zang".into()),
+            VoiceTarget::StudioDrumPad("Zang".into(), 36),
+        ] {
+            ui.studio.start_voice_mic(target);
+            assert!(ui.studio.recording_channel(&track));
+            assert!(!ui.studio.recording_channel(&other));
+            ui.studio.finish_voice_mic();
+            assert!(ui.studio.recording_channel(&track));
+            ui.studio.voice_capture_failed("Geen opname".into());
+        }
+        ui.studio.select(track.clone(), None);
+        ui.studio.start_record_mode("audio", None);
+        ui.studio.armed = Some("Bas".into());
+        assert!(ui.studio.recording_channel(&track));
+        assert!(!ui.studio.recording_channel(&other));
+    }
+
+    #[test]
+    fn midi_take_recovers_after_external_deletion_before_or_after_reload() {
+        for reloaded in [true, false] {
+            let mut ui = TestUi::new();
+            let dir = TestProject::new();
+            let mut project = Project::default();
+            let instrument = model::device("synth", &project.sounds);
+            let name = model::add_track(&mut project, "Toetsen", Some(instrument));
+            let (mut worker, _audio) = dir.open(&mut ui, &project);
+            ui.studio.prefs.count_in = false;
+            ui.studio.start_record_mode("notes", None);
+            assert!(ui.studio.recording_channel(&Channel::Track(name.clone())));
+            let pitch = crate::organism_keys::Pitch {
+                note: 69,
+                cents: -13.,
+            };
+            ui.studio.record_event(&name, pitch, Some(0.7), 3.);
+            ui.studio.position.beat = 5.;
+            project.tracks.clear();
+            project.order.clear();
+            project.tempo_bpm = 92.;
+            nada_core::commit(&dir.0, &project.to_text().unwrap()).unwrap();
+            if reloaded {
+                dir.run(&mut ui, &mut worker, Command::Refresh);
+            }
+            ui.studio.finish_notes();
+            let command = ui
+                .commands
+                .try_iter()
+                .find(|cmd| matches!(cmd, Command::RecordNotes(..)))
+                .unwrap();
+            dir.run(&mut ui, &mut worker, command);
+            let saved = nada_core::load(&dir.0).unwrap();
+            assert_eq!(saved.tempo_bpm, 92.);
+            assert_eq!(saved.order, ["Herstelopname"]);
+            let Clip::Notes(clip) = &saved.tracks["Herstelopname"].clips[0] else {
+                panic!("MIDI clip")
+            };
+            let notes = parse_tuned_notes(&clip.notes).unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!((notes[0].pitch, notes[0].cents), (69, -13.));
+            assert_eq!(clip.start_beats + notes[0].start_beats, 3.);
+            assert_eq!(notes[0].length_beats, 2.);
+            assert!(ui.studio.status.contains("Herstelopname"));
+        }
+    }
+
+    #[test]
+    fn midi_overdub_replays_once_and_keeps_external_and_queued_edits() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::parse("order = ['Toetsen']\n[tracks.Toetsen.instrument]\nkind = 'synth'\n[[tracks.Toetsen.clips]]\nkind = 'notes'\nstart_beats = 0\nlength_beats = 4\nnotes = '0 57 1 0.8'").unwrap();
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        ui.studio.prefs.count_in = false;
+        ui.studio.start_record_mode("notes", None);
+        let pitch = crate::organism_keys::Pitch {
+            note: 69,
+            cents: -13.,
+        };
+        ui.studio.record_event("Toetsen", pitch, Some(0.7), 1.);
+        ui.studio.position.beat = 2.;
+        ui.studio.finish_notes();
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::RecordNotes(..)))
+            .unwrap();
+        let doc = ui.studio.doc.clone().unwrap();
+        let mut queued = doc.project.clone();
+        queued.master.gain_db = -3.;
+        ui.studio.edit(&doc, queued);
+        project.tempo_bpm = 97.;
+        nada_core::commit(&dir.0, &project.to_text().unwrap()).unwrap();
+        dir.run(&mut ui, &mut worker, record);
+        let edit = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::Edit(..)))
+            .unwrap();
+        dir.run(&mut ui, &mut worker, edit);
+        let saved = nada_core::load(&dir.0).unwrap();
+        assert_eq!(saved.tempo_bpm, 97.);
+        assert_eq!(saved.master.gain_db, -3.);
+        assert_eq!(saved.order, ["Toetsen"]);
+        assert_eq!(saved.tracks["Toetsen"].clips.len(), 1);
+        let Clip::Notes(clip) = &saved.tracks["Toetsen"].clips[0] else {
+            panic!("MIDI clip")
+        };
+        let pitches: Vec<_> = parse_tuned_notes(&clip.notes)
+            .unwrap()
+            .iter()
+            .map(|note| (note.pitch, note.cents))
+            .collect();
+        assert_eq!(pitches, [(57, 0.), (69, -13.)]);
+    }
+
+    #[test]
+    fn midi_take_survives_an_unreadable_project_in_a_playable_recovery_piece() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let project =
+            Project::parse("order = ['Toetsen']\n[tracks.Toetsen.instrument]\nkind = 'synth'")
+                .unwrap();
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        ui.studio.prefs.count_in = false;
+        ui.studio.start_record_mode("notes", None);
+        ui.studio.record_event(
+            "Toetsen",
+            crate::organism_keys::Pitch {
+                note: 69,
+                cents: 0.,
+            },
+            Some(0.8),
+            0.,
+        );
+        ui.studio.position.beat = 1.;
+        ui.studio.finish_notes();
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|cmd| matches!(cmd, Command::RecordNotes(..)))
+            .unwrap();
+        fs::write(dir.0.join(nada_core::PROJECT_FILE), "broken = [").unwrap();
+        let error = worker.run(record, &|_| {}).unwrap_err();
+        let recovery = dir.0.join("Herstelopname");
+        assert!(error.contains(&recovery.display().to_string()));
+        assert_eq!(
+            fs::read_to_string(dir.0.join(nada_core::PROJECT_FILE)).unwrap(),
+            "broken = ["
+        );
+        play_some(&nada_core::load(&recovery).unwrap(), &recovery, 0.);
+    }
+
+    #[test]
+    fn keep_refuses_to_remove_a_track_while_it_is_recording() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::default();
+        let name = model::add_track(&mut project, "Mijn_stem", None);
+        let (_worker, _audio) = dir.open(&mut ui, &project);
+        let doc = ui.studio.doc.clone().unwrap();
+        ui.studio
+            .stage_project_proef(&doc, Project::default(), 0., None, None)
+            .unwrap();
+        ui.studio.guide.proef.as_mut().unwrap().heard_before = true;
+        ui.studio.hear_change(false);
+        ui.studio.select(Channel::Track(name), None);
+        ui.studio.start_record_mode("audio", None);
+        assert_eq!(ui.studio.audio_capture, Some(false));
+        for force in [false, true] {
+            assert!(ui.studio.keep_change(force).is_none());
+            assert_eq!(
+                ui.studio.status,
+                "Stop eerst je opname voordat je het voorstel in je stuk zet."
+            );
+            assert!(ui.studio.pending_change.is_some());
+            assert_eq!(nada_core::load(&dir.0).unwrap(), project);
+        }
+    }
+
+    #[test]
+    fn a_recorded_take_survives_when_its_track_has_disappeared() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::default();
+        let name = model::add_track(&mut project, "Mijn_stem", None);
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        let take = Capture {
+            base: ui.studio.doc.clone(),
+            track: Some(name),
+            ..hum()
+        };
+        nada_core::commit(&dir.0, &Project::default().to_text().unwrap()).unwrap();
+        dir.run(&mut ui, &mut worker, Command::Record(take));
+        let path = dir.0.join("sounds/take-01.wav");
+        let wav = hound::WavReader::open(&path).unwrap();
+        assert!(wav.duration() > 0);
+        assert!(ui.studio.status.contains(&path.display().to_string()));
+        let saved = nada_core::load(&dir.0).unwrap();
+        assert!(saved.tracks.is_empty());
+        assert_eq!(saved.sounds["take-01"].file, "sounds/take-01.wav");
+        assert!(saved.sounds["take-01"].is_microphone_recording());
+    }
+
+    #[test]
+    fn transport_and_rack_takes_report_unique_wavs_when_project_text_is_invalid() {
+        for rack in [false, true] {
+            let mut ui = TestUi::new();
+            let dir = TestProject::new();
+            let mut project = Project::default();
+            let track = model::add_track(&mut project, "Mijn_stem", None);
+            let (mut worker, _audio) = dir.open(&mut ui, &project);
+            let command = if rack {
+                route(&mut ui, VoiceTarget::StudioTrack(track));
+                ui.commands
+                    .try_iter()
+                    .find(|c| matches!(c, Command::RecordVoice(..)))
+                    .unwrap()
+            } else {
+                Command::Record(Capture {
+                    base: ui.studio.doc.clone(),
+                    track: Some(track),
+                    ..hum()
+                })
+            };
+            let folder = dir.0.join("sounds");
+            fs::create_dir_all(&folder).unwrap();
+            let earlier = folder.join(if rack { "stem.wav" } else { "take-01.wav" });
+            fs::write(&earlier, b"eerdere opname").unwrap();
+            fs::write(dir.0.join(nada_core::PROJECT_FILE), "broken = [").unwrap();
+            let error = worker.run(command, &|_| {}).unwrap_err();
+            let path = folder.join(if rack { "stem-2.wav" } else { "take-02.wav" });
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(hound::WavReader::open(path).unwrap().duration() >= RATE);
+            assert_eq!(fs::read(earlier).unwrap(), b"eerdere opname");
+            assert_eq!(
+                fs::read_to_string(dir.0.join(nada_core::PROJECT_FILE)).unwrap(),
+                "broken = ["
+            );
+        }
+    }
+
+    #[test]
+    fn rack_takes_survive_a_revision_conflict_and_recover_a_vanished_pad_as_a_sound() {
+        for removed in [false, true] {
+            let mut ui = TestUi::new();
+            let dir = TestProject::new();
+            let mut project = Project::default();
+            let track = model::add_track(
+                &mut project,
+                "Kit",
+                Some(model::device("drums", &Default::default())),
+            );
+            let (mut worker, _audio) = dir.open(&mut ui, &project);
+            route(&mut ui, VoiceTarget::StudioDrumPad(track.clone(), 42));
+            let command = ui
+                .commands
+                .try_iter()
+                .find(|c| matches!(c, Command::RecordVoice(..)))
+                .unwrap();
+            if removed {
+                project.tracks.remove(&track);
+                project.order.clear();
+            }
+            project.tempo_bpm += 1.;
+            nada_core::commit(&dir.0, &project.to_text().unwrap()).unwrap();
+            let path = dir.0.join("sounds/stem.wav");
+            if removed {
+                dir.run(&mut ui, &mut worker, command);
+                assert!(ui.studio.status.contains(&path.display().to_string()));
+                let after = nada_core::load(&dir.0).unwrap();
+                assert!(after.tracks.is_empty());
+                assert!(after.sounds["stem"].is_microphone_recording());
+            } else {
+                let error = worker.run(command, &|_| {}).unwrap_err();
+                assert!(error.contains(&path.display().to_string()), "{error}");
+                assert_eq!(nada_core::load(&dir.0).unwrap(), project);
+            }
+            assert!(hound::WavReader::open(path).unwrap().duration() >= RATE);
+        }
+    }
+
+    #[test]
+    fn edit_queued_while_a_rack_take_is_saving_keeps_the_take_and_the_edit() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::default();
+        let track = model::add_track(&mut project, "Mijn_stem", None);
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        route(&mut ui, VoiceTarget::StudioTrack(track.clone()));
+        let record = ui
+            .commands
+            .try_iter()
+            .find(|c| matches!(c, Command::RecordVoice(..)))
+            .unwrap();
+        let base = ui.studio.doc.clone().unwrap();
+        let mut edit = base.project.clone();
+        edit.master.gain_db = -12.;
+        ui.studio.edit(&base, edit);
+        assert!(ui.studio.queued);
+        dir.run(&mut ui, &mut worker, record);
+        let edit = ui
+            .commands
+            .try_iter()
+            .find(|c| matches!(c, Command::Edit(..)))
+            .unwrap();
+        dir.run(&mut ui, &mut worker, edit);
+        let saved = nada_core::load(&dir.0).unwrap();
+        assert_eq!(saved.master.gain_db, -12.);
+        let Clip::Audio(clip) = &saved.tracks[&track].clips[0] else {
+            panic!("expected rack recording")
+        };
+        assert!(saved.sounds[&clip.sound].is_microphone_recording());
+    }
+
+    #[test]
+    fn transport_take_keeps_its_wav_if_an_editor_wins_the_commit_race() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::default();
+        let track = model::add_track(&mut project, "Mijn_stem", None);
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        let take = Capture {
+            base: ui.studio.doc.clone(),
+            track: Some(track),
+            ..hum()
+        };
+        project.tempo_bpm += 1.;
+        nada_core::commit(&dir.0, &project.to_text().unwrap()).unwrap();
+        project.tempo_bpm += 1.;
+        let external = project.to_text().unwrap();
+        let error = worker
+            .run(Command::Record(take), &|event| {
+                if matches!(event, project_io::Event::RecordingBase(_)) {
+                    nada_core::commit(&dir.0, &external).unwrap();
+                }
+            })
+            .unwrap_err();
+        let path = dir.0.join("sounds/take-01.wav");
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert!(hound::WavReader::open(path).unwrap().duration() >= RATE);
+        assert_eq!(nada_core::load(&dir.0).unwrap(), project);
+    }
+
+    #[test]
+    fn transport_microphone_take_requires_explicit_sharing_for_a_cloud_transform() {
+        let mut ui = TestUi::new();
+        let dir = TestProject::new();
+        let mut project = Project::default();
+        let track = model::add_track(&mut project, "Zang", None);
+        let (mut worker, _audio) = dir.open(&mut ui, &project);
+        let take = Capture {
+            base: ui.studio.doc.clone(),
+            track: Some(track.clone()),
+            ..hum()
+        };
+        dir.run(&mut ui, &mut worker, Command::Record(take));
+        let doc = ui.studio.doc.clone().unwrap();
+        let Clip::Audio(clip) = &doc.project.tracks[&track].clips[0] else {
+            panic!("expected recorded clip")
+        };
+        assert!(doc.project.sounds[&clip.sound].is_microphone_recording());
+        ui.studio.sound.mode = crate::panels::Mode::Transform;
+        ui.studio.sound.sources[0] = clip.sound.clone();
+        let mut frame = ui.ctx.run_ui(egui::RawInput::default(), |body| {
+            ui.studio.sound_maker(body, &doc)
+        });
+        frame.textures_delta.clear();
+        text_rect(&frame, "Deel opname en maak takes");
     }
 
     #[test]

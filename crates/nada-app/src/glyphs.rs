@@ -36,6 +36,24 @@ pub(crate) enum GlyphState {
     Active,
 }
 
+/// A small engraved tick or a lit progress lamp, independent of font coverage.
+pub(crate) fn agent_step(ui: &mut Ui, done: bool, intensity: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(13., 15.), egui::Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let gold = crate::theme::GOLD.gamma_multiply(intensity);
+    if done {
+        p.add(Shape::line(
+            vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(5., -4.)],
+            Stroke::new(1.6, gold),
+        ));
+    } else {
+        p.circle_filled(c, 5., gold.gamma_multiply(0.16));
+        p.circle_stroke(c, 4., Stroke::new(1., gold));
+        p.circle_filled(c, 1.6, gold);
+    }
+}
+
 fn key_accent(glyph: Glyph, active: bool) -> Color32 {
     match glyph {
         Glyph::Play | Glyph::Stop => SAFFRON,

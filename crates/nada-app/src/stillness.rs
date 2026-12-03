@@ -883,17 +883,21 @@ pub(crate) fn moon_button(ui: &mut Ui, enabled: bool) -> egui::Response {
 
 impl Studio {
     pub(super) fn capture_remainder(&mut self) {
-        self.capture_remainder_from(self.tutorial_entry());
+        self.capture_remainder_from(self.tutorial_entry(), None);
     }
 
-    pub(super) fn capture_remainder_from(&mut self, lesson: Option<StepSnapshot>) {
+    pub(super) fn capture_remainder_from(
+        &mut self,
+        lesson: Option<StepSnapshot>,
+        agent_panic_generation: Option<u64>,
+    ) {
         if self.remainder.is_some() || self.doc.is_none() || self.project_replacement.is_some() {
             return;
         }
         let tag = crate::next_barrier_tag();
         if self.audio.send(AudioCommand::CaptureRemainder(tag)).is_ok() {
-            self.remainder = Some((tag, self.stillness, lesson));
-            if self.stillness {
+            self.remainder = Some((tag, self.stillness, lesson, agent_panic_generation));
+            if self.stillness && agent_panic_generation.is_none() {
                 self.stillness_state.start_coil();
             }
         } else {

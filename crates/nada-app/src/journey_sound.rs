@@ -342,10 +342,9 @@ impl Studio {
         if self.audition.is(&AuditionOwner::JourneyGround)
             || self.audition.is(&AuditionOwner::StartBed)
             || self.audition.is(&AuditionOwner::StartSketch)
+            || (preview_playing && self.audition.is(&AuditionOwner::Journey))
         {
             self.sound_gesture(Gesture::LCut(false));
-        } else if preview_playing && self.audition.is(&AuditionOwner::Journey) {
-            self.sound_gesture(Gesture::LCut(true));
         }
     }
 

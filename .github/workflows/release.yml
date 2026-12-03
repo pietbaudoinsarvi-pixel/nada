@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Versietag voor de release (bijv. v0.1.0)'
+        description: 'Versietag voor de release (leeg voor een preview)'
         required: false
         default: ''
 
@@ -15,8 +15,20 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read workspace version
+        id: manifest
+        run: |
+          python3 -c 'import tomllib; print("version=" + tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])' >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.label }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +83,8 @@ jobs:
 
       - name: Package macOS app bundle
         if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           APP="dist/Nada Shesha.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -85,7 +99,7 @@ jobs:
             sips -z $sz2 $sz2 artwork/icon-1.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
           done
           iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/NadaShesha.icns"
-          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -93,8 +107,8 @@ jobs:
             <key>CFBundleName</key><string>Nada Shesha</string>
             <key>CFBundleDisplayName</key><string>Nada Shesha</string>
             <key>CFBundleIdentifier</key><string>ai.nadashesha.studio</string>
-            <key>CFBundleVersion</key><string>0.1.0</string>
-            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleExecutable</key><string>nada-shesha</string>
             <key>CFBundleIconFile</key><string>NadaShesha</string>
@@ -130,8 +144,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
-    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    needs: [version, build]
+    if: needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -141,33 +155,85 @@ jobs:
 
       - name: Determine release tag
         id: tag
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
-            echo "name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          prerelease=false
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag=$GITHUB_REF_NAME
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag=$INPUT_TAG
           else
-            echo "name=v0.1.0-preview" >> "$GITHUB_OUTPUT"
+            SHORT_SHA=${GITHUB_SHA::7}
+            tag="v${VERSION}-preview-${SHORT_SHA}"
+            prerelease=true
           fi
+          git check-ref-format "refs/tags/$tag"
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       - name: Create or update GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.name }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
+          assets=(
+            release-assets/Nada-Shesha-Windows-x64.zip
+            release-assets/Nada-Shesha-macOS-AppleSilicon.zip
+            release-assets/Nada-Shesha-macOS-Intel.zip
+            release-assets/Nada-Shesha-Linux-x64.tar.gz
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -f "$asset" || ! -s "$asset" ]]; then
+              echo "::error::Release archive missing or empty: $asset"
+              exit 1
+            fi
+          done
           cat > release-notes.md <<'NOTES'
-          ## Nada Shesha — Klanken uit een ander heelal
+          ## Nada Shesha · Klanken uit een ander heelal
 
           Kies het pakket voor jouw computer, pak het uit en open **Nada Shesha**.
-          Geen terminal, geen code en geen AI-sleutel nodig — alle instrumenten, 14 interactieve reizen (*Leer Nada*) en voorbeelden (*Nachtbrons*, *Mond in de Zak*, *First Light*) werken direct offline.
+          Geen terminal, geen code en geen AI-sleutel nodig: alle instrumenten, 14 interactieve reizen (*Leer Nada*) en voorbeelden (*Nachtbrons*, *Mond in de Zak*, *First Light*) werken direct offline.
 
           - **Windows:** `Nada-Shesha-Windows-x64.zip` → uitpakken → dubbelklik op **Nada Shesha.exe**
           - **Mac (M1/M2/M3/M4):** `Nada-Shesha-macOS-AppleSilicon.zip` → sleep **Nada Shesha.app** naar Programma's → open (eerste keer: rechtsklik → *Open*)
           - **Mac (Intel):** `Nada-Shesha-macOS-Intel.zip` → sleep **Nada Shesha.app** naar Programma's
           - **Linux:** `Nada-Shesha-Linux-x64.tar.gz` → uitpakken → draai `./installeer.sh` (of dubbelklik direct op `nada-shesha`)
           NOTES
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          tag_ref="refs/tags/$TAG"
+          resolve_tag() {
+            # A peeled ref gives the commit for an annotated tag.
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag_ref" "$tag_ref^{}" |
+              awk -v ref="$tag_ref" '
+                $2 == ref { direct = $1 }
+                $2 == ref "^{}" { peeled = $1 }
+                END { print (peeled ? peeled : direct) }
+              '
+          }
+          tag_commit=$(resolve_tag)
+          if [[ -z "$tag_commit" ]]; then
+            if gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f ref="$tag_ref" -f sha="$GITHUB_SHA" --silent; then
+              tag_commit=$GITHUB_SHA
+            else
+              # Another publisher may have created the ref since our lookup.
+              tag_commit=$(resolve_tag)
+            fi
+          fi
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag $TAG resolves to ${tag_commit:-no commit}, expected $GITHUB_SHA."
+            exit 1
+          fi
+          if gh release view --repo "$GITHUB_REPOSITORY" -- "$TAG" >/dev/null 2>&1; then
+            gh release upload --repo "$GITHUB_REPOSITORY" --clobber -- "$TAG" "${assets[@]}"
           else
-            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "Nada Shesha $TAG" --notes-file release-notes.md
+            create_flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "Nada Shesha $TAG" --notes-file release-notes.md)
+            if [[ "$PRERELEASE" == "true" ]]; then
+              create_flags+=(--prerelease)
+            fi
+            gh release create "${create_flags[@]}" -- "$TAG" "${assets[@]}"
           fi

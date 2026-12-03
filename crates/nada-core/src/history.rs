@@ -84,14 +84,30 @@ fn append(dir: &Path, idx: &mut Index, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-struct History {
+/// A project history locked against concurrent commits, undo and redo.
+pub struct ProjectHistory {
     project: PathBuf,
     store: PathBuf,
     _lock: File,
     idx: Index,
     current: Option<String>,
 }
-impl History {
+impl ProjectHistory {
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        Self::open(dir, false)
+    }
+
+    /// The on-disk project (including direct edits) and every indexed undo/redo revision.
+    pub fn reachable_projects(&self) -> impl Iterator<Item = Result<Project, String>> + '_ {
+        self.current
+            .iter()
+            .map(|text| Project::parse(text))
+            .chain(self.idx.revisions.iter().map(|id| {
+                let text = snapshot(&self.store, *id)?;
+                Project::parse(&text)
+            }))
+    }
+
     fn open(dir: &Path, create: bool) -> Result<Self, String> {
         let store = dir.join(".nada");
         fs::create_dir_all(&store).map_err(|e| format!("{}: {e}", store.display()))?;
@@ -202,7 +218,7 @@ pub fn new_project(dir: &Path) -> Result<(), String> {
 
 /// Start a new history around a complete project and its existing assets.
 pub fn new_project_from_text(dir: &Path, text: &str) -> Result<(), String> {
-    let mut h = History::open(dir, true)?;
+    let mut h = ProjectHistory::open(dir, true)?;
     if h.current.is_some() || !h.idx.revisions.is_empty() {
         return Err(format!("{} already contains a Nada project", dir.display()));
     }
@@ -233,7 +249,7 @@ pub fn commit_if_current(dir: &Path, original: &str, text: &str) -> Result<(), S
 }
 
 fn commit_impl(dir: &Path, original: Option<&str>, text: &str) -> Result<(), String> {
-    let mut h = History::open(dir, false)?;
+    let mut h = ProjectHistory::open(dir, false)?;
     if original.is_some() && h.current.as_deref() != original {
         return Err("project.toml changed since it was read; reload and retry".into());
     }
@@ -245,7 +261,7 @@ fn commit_impl(dir: &Path, original: Option<&str>, text: &str) -> Result<(), Str
     h.apply(text)
 }
 fn step(dir: &Path, forward: bool) -> Result<(), String> {
-    let mut h = History::open(dir, false)?;
+    let mut h = ProjectHistory::open(dir, false)?;
     let valid_current = h.keep_external_edit(dir)?;
     let dest = if !valid_current && !forward && !h.idx.revisions.is_empty() {
         Some(h.idx.cursor)
@@ -327,6 +343,13 @@ mod tests {
         commit(&t.0, "tempo_bpm=88").unwrap();
         assert!(redo(&t.0).is_err());
         assert_eq!(t.text(), "tempo_bpm=88");
+        let history = ProjectHistory::read(&t.0).unwrap();
+        let tempos: Vec<_> = history
+            .reachable_projects()
+            .map(|p| p.unwrap().tempo_bpm)
+            .collect();
+        assert!(tempos.contains(&110.) && tempos.contains(&88.));
+        assert!(!tempos.contains(&99.)); // This snapshot belongs to the abandoned branch.
     }
 
     #[test]
@@ -375,7 +398,7 @@ mod tests {
         new_project(&t.0).unwrap();
         let initial = t.text();
         let candidate = "tempo_bpm=120";
-        let mut h = History::open(&t.0, false).unwrap();
+        let mut h = ProjectHistory::open(&t.0, false).unwrap();
         append(&h.store, &mut h.idx, candidate).unwrap();
         let index = h.store.join(INDEX);
         fs::remove_file(&index).unwrap();
@@ -398,7 +421,7 @@ mod tests {
         let t = Temp::new();
         new_project(&t.0).unwrap();
         let initial = t.text();
-        let mut h = History::open(&t.0, false).unwrap();
+        let mut h = ProjectHistory::open(&t.0, false).unwrap();
         let unpublished = "tempo_bpm=100";
         append(&h.store, &mut h.idx, unpublished).unwrap();
         write_atomic(&h.store.join(STAGED_PROJECT), unpublished).unwrap();

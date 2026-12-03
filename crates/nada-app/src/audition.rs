@@ -527,7 +527,10 @@ impl Studio {
                     before: pair.before_len as u64,
                     total: pair.frames.len() as u64,
                 };
-                self.audio(AudioCommand::AuditionPair(token, pair.frames));
+                self.audio(AudioCommand::AuditionPair(
+                    token,
+                    crate::audio::PairAudio::Take(pair.frames),
+                ));
             }
             Err(e) => {
                 self.stop_all_auditions();
@@ -830,9 +833,9 @@ mod tests {
         ui.studio.stop_all_auditions();
         assert!(ui.studio.running && ui.studio.hear_after);
         assert!(
-            ui.commands
-                .try_iter()
-                .any(|cmd| matches!(cmd, Command::PreviewText(ref text) if text == proposed))
+            ui.commands.try_iter().any(
+                |cmd| matches!(cmd, Command::PreviewProposal(ref text, _) if text == proposed)
+            )
         );
         assert_eq!(ui.studio.ear_preview_phase("Vlechtwerk"), 0.);
         assert!(Arc::ptr_eq(ui.studio.doc.as_ref().unwrap(), &base));
@@ -873,7 +876,7 @@ mod tests {
 
             let command = ui.commands.try_recv().unwrap();
             if after {
-                assert!(matches!(command, Command::PreviewText(text) if text == proposed));
+                assert!(matches!(command, Command::PreviewProposal(text, _) if text == proposed));
             } else {
                 assert!(matches!(command, Command::Restore));
             }

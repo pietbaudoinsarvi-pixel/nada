@@ -1,4 +1,5 @@
 use super::*;
+use crate::live_glow::{GlowTarget, MixerControl};
 use crate::{
     model::{
         add_track, clip_range, device, remove_channel, rename_channel, set_start, trim_clip, unique,
@@ -228,10 +229,14 @@ impl Studio {
         let actions = mixer::draw_mixer_with_info(
             ui,
             &doc.project,
-            heard.as_ref().map(|d| &d.project),
+            mixer::MixerView {
+                placement: heard.as_ref().map(|d| &d.project),
+                selected: self.track.as_ref(),
+                armed: self.armed.as_deref(),
+                lights: ControlLights::new(&self.live_glow, self.prefs.reduced_motion),
+                read_only: self.live_agent_draft.is_some(),
+            },
             &mut self.meters,
-            self.track.as_ref(),
-            self.armed.as_deref(),
             &mut self.hover_info,
         );
         for action in actions {
@@ -349,7 +354,7 @@ impl Studio {
                     }
                     ui.add_space(4.);
                     let mastering = self.master_job.is_some();
-                    let master = ui.add_enabled_ui(!mastering, |ui| {
+                    let master = ui.add_enabled_ui(!mastering && self.live_agent_draft.is_none(), |ui| {
                         ui.keycap_menu(
                             strong(
                                 if mastering { "Mastering…" } else { "AI Master" },
@@ -1220,7 +1225,11 @@ impl Studio {
             .chain([Channel::Master])
             .collect();
         let row_h = self.track_height;
-        let diff = self.pending_change.as_ref().map(|change| &change.diff);
+        let diff = self
+            .pending_change
+            .as_ref()
+            .filter(|_| self.live_agent_draft.is_none())
+            .map(|change| &change.diff);
         let proof_targets = diff
             .into_iter()
             .flat_map(|diff| diff.tracks_modified.iter().chain(&diff.tracks_removed))
@@ -1583,7 +1592,9 @@ impl Studio {
                 self.automation_lane(&mut body_ui, doc, channel, &path, &chart, grid, top);
             }
         }
-        if let Some(change) = &self.pending_change {
+        if let Some(change) = &self.pending_change
+            && self.live_agent_draft.is_none()
+        {
             let diff = &change.diff;
             let painter = ui.painter_at(grid);
             for (channel, y, _, height) in &rows {
@@ -2408,17 +2419,23 @@ impl Studio {
                     });
                 });
                 ui.horizontal(|ui| {
+                    if self.live_agent_draft.is_some() {
+                        read_only_controls(ui);
+                    }
                     let mute=action(ui,"M",mix.2);
                     if channel.name()=="grondtoon"{spotlight(ui,SpotlightTarget::DroneMute,mute.rect);}
+                    changed_frame(ui.painter(), mute.rect, 4., self.control_lights().mixer(channel, MixerControl::Mute));
                     if mute.on_hover_text("Dempen").clicked(){
                         mix.2 = !mix.2;
                         next_mix = true;
                     }
-                    if *channel != Channel::Master
-                        && action(ui, "S", mix.3).on_hover_text("Solo").clicked()
-                    {
-                        mix.3 = !mix.3;
-                        next_mix = true;
+                    if *channel != Channel::Master {
+                        let solo = action(ui, "S", mix.3).on_hover_text("Solo");
+                        changed_frame(ui.painter(), solo.rect, 4., self.control_lights().mixer(channel, MixerControl::Solo));
+                        if solo.clicked() {
+                            mix.3 = !mix.3;
+                            next_mix = true;
+                        }
                     }
                     if let Channel::Track(name) = channel
                         && action(ui, "R", self.armed.as_ref() == Some(name))
@@ -2428,7 +2445,8 @@ impl Studio {
                         self.armed = (self.armed.as_ref() != Some(name)).then(|| name.clone());
                     }
                     ui.add_space(2.);
-                    match mixer::inline_gain_drag(ui, mix.0 as f32) {
+                    let gain_light = self.control_lights().mixer(channel, MixerControl::Gain);
+                    match mixer::inline_gain_with_light(ui, mix.0 as f32, gain_light) {
                         mixer::DragEdit::Preview(db) => {
                             mix.0 = f64::from(db);
                             preview_mix = true;
@@ -2439,10 +2457,13 @@ impl Studio {
                         }
                         mixer::DragEdit::None => {}
                     }
+                    let pan_light = self.control_lights().mixer(channel, MixerControl::Pan);
                     if let Channel::Track(name) = channel {
                         if let Some(heard) = heard && let Some(track) = channel.track(&heard.project) {
                             let (_, rect) = ui.allocate_space(vec2(24., 24.));
                             let (response, edit) = crate::spatial_ui::puck(ui, rect, id.with("richting"), track.space, track.pan as f32);
+                            let field_light = self.control_lights().level(|| GlowTarget::Field(name.clone()));
+                            changed_ring(ui.painter(), rect.center(), rect.width() * 0.5 - 2., pan_light.max(field_light));
                             crate::info_view::HoverInfo::richting(&mut self.hover_info, &response, channel);
                             if response.clicked() { self.open_richting(name); }
                             if let mixer::DragEdit::Preview(pan) | mixer::DragEdit::Commit(pan) = edit {
@@ -2452,7 +2473,7 @@ impl Studio {
                             }
                         }
                     } else {
-                        match mixer::inline_pan_knob(ui, mix.1 as f32) {
+                        match mixer::inline_pan_with_light(ui, mix.1 as f32, pan_light) {
                             mixer::DragEdit::Preview(pan) => {
                                 mix.1 = f64::from(pan);
                                 preview_mix = true;
@@ -2575,6 +2596,15 @@ impl Studio {
                 });
             },
         );
+        if let Channel::Track(name) = channel {
+            changed_frame(
+                &p,
+                rect,
+                3.,
+                self.control_lights()
+                    .level(|| GlowTarget::Track(name.clone())),
+            );
+        }
         if next_mix || preview_mix {
             let mut project = doc.project.clone();
             channel.mix(&mut project, mix);
@@ -2664,7 +2694,15 @@ impl Studio {
                     }
                 }
             });
-            if *channel != Channel::Master && ui.keycap("Verwijder spoor").clicked() {
+            if *channel != Channel::Master
+                && ui
+                    .add_enabled(
+                        !self.recording_channel(channel),
+                        Keycap::new("Verwijder spoor"),
+                    )
+                    .on_disabled_hover_text("Rond je opname af om dit spoor te verwijderen.")
+                    .clicked()
+            {
                 let mut project = doc.project.clone();
                 remove_channel(&mut project, channel);
                 self.edit(doc, project);
@@ -2751,7 +2789,8 @@ impl Studio {
                 } else if !self.clips_selected.contains(&key)
                     && let Some((name, index)) = self.clips_selected.first().cloned()
                 {
-                    self.track = Some(Channel::Track(name));
+                    let channel = Channel::Track(name);
+                    self.track = Some(channel);
                     self.clip = Some(index);
                     self.send_selected_track();
                 }
@@ -2863,6 +2902,13 @@ impl Studio {
                 }
             }
         };
+        changed_frame(
+            &painter,
+            rect,
+            4.,
+            self.control_lights()
+                .level(|| GlowTarget::Clip(name.into(), index)),
+        );
         if rect.width() > 44. {
             painter.text(
                 pos2(bounds.left() + 8., rect.top() + 10.),
@@ -3511,7 +3557,9 @@ impl Studio {
                 }),
             ),
         };
-        let t = project.tracks.get_mut(&track).unwrap();
+        let Some(t) = project.tracks.get_mut(&track) else {
+            return;
+        };
         let index = if let Some(beat) = beat {
             let length = doc.assets.waveform(name).map_or(1., |w| {
                 w.frames() as f64 / f64::from(SAMPLE_RATE) * project.tempo_bpm / 60.

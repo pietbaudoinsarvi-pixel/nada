@@ -563,6 +563,9 @@ impl Studio {
                 .id_salt("field_top_bar")
                 .max_rect(top_bar.shrink2(vec2(14.0, 5.0))),
             |ui| {
+                if self.live_agent_draft.is_some() {
+                    theme::read_only_controls(ui);
+                }
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let move_node = action(ui, "Verplaats", !self.field.link_mode);
@@ -1241,6 +1244,10 @@ impl Studio {
                     );
                 }
             }
+            let light = self
+                .control_lights()
+                .level(|| crate::live_glow::GlowTarget::Field(name.clone()));
+            theme::changed_ring(&p, *pos, radius + 2.6, light);
             let hit = Rect::from_center_size(*pos, vec2(radius * 2.4, radius * 2.4));
             let target = if self.field.link_mode
                 && self.field.drag_link_from.as_deref() == Some("vloeibare_snaar")
@@ -1286,7 +1293,7 @@ impl Studio {
                 self.field.selected_link = None;
                 self.select(Channel::Track(name.clone()), None);
             }
-            if r.drag_started() {
+            if r.drag_started() && self.live_agent_draft.is_none() {
                 node_interacted = true;
                 self.select(Channel::Track(name.clone()), None);
                 if linking_active {
@@ -1456,6 +1463,9 @@ impl Studio {
                 .id_salt("field_bot_bar")
                 .max_rect(bot_bar.shrink2(vec2(14.0, 6.0))),
             |ui| {
+                if self.live_agent_draft.is_some() {
+                    theme::read_only_controls(ui);
+                }
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = if narrow_bot { 7.0 } else { 12.0 };
                     if let Some(li) = self.field.selected_link

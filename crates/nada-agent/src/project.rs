@@ -11,12 +11,17 @@ use nada_gen::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     num::NonZeroU8,
     path::{Path, PathBuf},
 };
 use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+pub(crate) enum SoundSourceSelection {
+    Musician,
+    Agent,
+}
 
 pub(crate) struct Draft<'a> {
     pub dir: &'a Path,
@@ -80,6 +85,7 @@ impl<'a> Draft<'a> {
     }
 
     fn set_text(&mut self, text: String) -> Result<()> {
+        let text = self.preserve_microphone_metadata(text)?;
         self.session = Some(match &self.session {
             Some(session) => session.refresh(&text)?,
             None => Session::from_text(self.dir, &text)?,
@@ -202,6 +208,14 @@ impl<'a> Draft<'a> {
         }
     }
 
+    /// Only media acquired by this turn belong to it. A refinement borrows
+    /// the previous proposal's media until the musician keeps or discards it.
+    pub fn discard_preview_files(&self) {
+        if !self.generated.is_empty() {
+            self.pending().discard();
+        }
+    }
+
     pub fn failure(&self, error: String) -> String {
         if self.generated.is_empty() {
             error
@@ -287,25 +301,34 @@ impl<'a> Draft<'a> {
 
     /// The Agent may edit and meter a voice locally. A cloud transform of the
     /// take must originate from the musician's own source selection.
-    pub fn check_agent_sound_sources(&self, sources: &[String]) -> Result<()> {
+    pub fn check_agent_sound_sources(&self, sources: &[(String, PathBuf)]) -> Result<()> {
         if sources.is_empty() {
             return Ok(());
         }
         let draft = Project::parse(&self.text)?;
-        let raw_files = self.protected_recordings(&draft)?;
-        for name in sources {
-            if let Some(sound) = draft.sounds.get(name) {
-                let file = self
-                    .dir
-                    .join(&sound.file)
-                    .canonicalize()
-                    .map_err(|e| e.to_string())?;
-                if raw_files.contains(&file) {
-                    return Err(
-                        "Je stemopname blijft lokaal. Maak de PROEF met effecten op het spoor."
-                            .into(),
-                    );
-                }
+        let original = Project::parse(&self.original)?;
+        const KEEP_LOCAL: &str =
+            "Je stemopname blijft lokaal. Maak de PROEF met effecten op het spoor.";
+        let mut raw_files = self
+            .recording_files(&original, &draft)
+            .map_err(|error| format!("{KEEP_LOCAL} {error}"))?;
+        let saved_text = fs::read_to_string(self.dir.join(PROJECT_FILE)).map_err(|_| KEEP_LOCAL)?;
+        let saved = Project::parse(&saved_text).map_err(|_| KEEP_LOCAL)?;
+        self.add_recording_files(&saved, &mut raw_files);
+        let shared_files = self.shared_recording_files(&saved);
+        for (name, requested_file) in sources {
+            let sound = draft.sounds.get(name).ok_or(KEEP_LOCAL)?;
+            // A relinked sample must be selected again. Check the file the provider will read.
+            let file = self
+                .dir
+                .join(&sound.file)
+                .canonicalize()
+                .map_err(|_| KEEP_LOCAL)?;
+            if &file != requested_file
+                || (raw_files.contains(requested_file)
+                    && !(sound.share_microphone && shared_files.contains(requested_file)))
+            {
+                return Err(KEEP_LOCAL.into());
             }
         }
         Ok(())
@@ -313,7 +336,7 @@ impl<'a> Draft<'a> {
 
     pub fn project_for_library(&self) -> Result<Project> {
         let mut project = Project::parse(&self.text)?;
-        let recordings = self.protected_recordings(&project)?;
+        let recordings = self.recording_files(&Project::parse(&self.original)?, &project)?;
         for sound in project.sounds.values_mut() {
             if !sound.is_microphone_recording()
                 && self
@@ -328,39 +351,97 @@ impl<'a> Draft<'a> {
         Ok(project)
     }
 
-    fn protected_recordings(&self, draft: &Project) -> Result<BTreeSet<PathBuf>> {
+    fn shared_recording_files(&self, original: &Project) -> BTreeSet<PathBuf> {
+        original
+            .sounds
+            .values()
+            .filter(|sound| sound.share_microphone)
+            .filter_map(|sound| self.dir.join(&sound.file).canonicalize().ok())
+            .collect()
+    }
+
+    fn preserve_microphone_metadata(&self, text: String) -> Result<String> {
+        let Ok(next) = Project::parse(&text) else {
+            return Ok(text);
+        };
+        if next.sounds.is_empty() {
+            return Ok(text);
+        }
         let original = Project::parse(&self.original)?;
+        let previous = Project::parse(&self.text)?;
+        let mut recordings = self.recording_files(&original, &previous)?;
+        self.add_recording_files(&next, &mut recordings);
+        let shared = self.shared_recording_files(&original);
+        let mut document = None;
+        for (name, sound) in &next.sounds {
+            let path = self.dir.join(&sound.file).canonicalize().ok();
+            let mark = !sound.is_microphone_recording()
+                && path.as_ref().is_some_and(|path| recordings.contains(path));
+            let revoke_share =
+                sound.share_microphone && path.as_ref().is_none_or(|path| !shared.contains(path));
+            if !mark && !revoke_share {
+                continue;
+            }
+            if document.is_none() {
+                document = Some(text.parse::<DocumentMut>().map_err(|e| e.to_string())?);
+            }
+            let entry = document.as_mut().unwrap()["sounds"][name]
+                .as_table_like_mut()
+                .ok_or("Could not preserve the sound's microphone provenance.")?;
+            if mark {
+                let mut sound = sound.clone();
+                sound.mark_microphone_recording();
+                entry.insert("provider", value(sound.provider.unwrap()));
+                entry.insert("model", value(sound.model.unwrap()));
+            }
+            if revoke_share {
+                entry.remove("share_microphone");
+            }
+        }
+        Ok(document.map_or(text, |document| document.to_string()))
+    }
+
+    fn recording_files(&self, original: &Project, draft: &Project) -> Result<BTreeSet<PathBuf>> {
         let proposal = self.refining_from.map(Project::parse).transpose()?;
         let mut raw_files = self.imported_recordings.clone();
-        for project in [&original, draft].into_iter().chain(proposal.iter()) {
-            let legacy_voice = project
-                .journey_key
-                .is_some_and(|k| k.bead == nada_core::journey::JourneyId::Stem);
-            let legacy_takes = project
-                .tracks
-                .iter()
-                .filter(|(name, _)| legacy_voice && name.starts_with("Stemopname"))
-                .flat_map(|(_, track)| &track.clips)
-                .filter_map(|clip| match clip {
-                    nada_core::project::Clip::Audio(a) => project.sounds.get(&a.sound),
-                    _ => None,
-                });
-            raw_files.extend(
-                project
-                    .sounds
-                    .values()
-                    .filter(|sound| sound.is_microphone_recording())
-                    .chain(legacy_takes)
-                    .filter_map(|sound| self.dir.join(&sound.file).canonicalize().ok()),
-            );
+        for project in [original, draft].into_iter().chain(proposal.iter()) {
+            self.add_recording_files(project, &mut raw_files);
+        }
+        let history = nada_core::ProjectHistory::read(self.dir)?;
+        for project in history.reachable_projects() {
+            self.add_recording_files(&project?, &mut raw_files);
         }
         Ok(raw_files)
+    }
+
+    fn add_recording_files(&self, project: &Project, raw_files: &mut BTreeSet<PathBuf>) {
+        let legacy_voice = project
+            .journey_key
+            .is_some_and(|k| k.bead == nada_core::journey::JourneyId::Stem);
+        let legacy_takes = project
+            .tracks
+            .iter()
+            .filter(|(name, _)| legacy_voice && name.starts_with("Stemopname"))
+            .flat_map(|(_, track)| &track.clips)
+            .filter_map(|clip| match clip {
+                nada_core::project::Clip::Audio(a) => project.sounds.get(&a.sound),
+                _ => None,
+            });
+        raw_files.extend(
+            project
+                .sounds
+                .values()
+                .filter(|sound| sound.is_microphone_source())
+                .chain(legacy_takes)
+                .filter_map(|sound| self.dir.join(&sound.file).canonicalize().ok()),
+        );
     }
 
     pub fn make_sound(
         &mut self,
         input: SoundRequest,
         options: SoundOptions,
+        selection: SoundSourceSelection,
         generate: impl FnOnce(&GenerationRequest) -> nada_gen::Result<Vec<GeneratedSound>>,
     ) -> Result<Vec<ProjectSound>> {
         let root = self
@@ -368,6 +449,7 @@ impl<'a> Draft<'a> {
             .canonicalize()
             .map_err(|e| format!("Could not open the project folder ({e})."))?;
         let project = &self.session()?.project;
+        let mut agent_sources = Vec::new();
         let source = |name: &str| -> Result<PathBuf> {
             let sound = project
                 .sounds
@@ -379,6 +461,9 @@ impl<'a> Draft<'a> {
                 .map_err(|e| format!("Could not open sound {name:?} ({e})."))?;
             if !path.starts_with(&root) {
                 return Err(format!("Sound {name:?} resolves outside the project."));
+            }
+            if matches!(selection, SoundSourceSelection::Agent) {
+                agent_sources.push((name.to_owned(), path.clone()));
             }
             Ok(path)
         };
@@ -439,6 +524,7 @@ impl<'a> Draft<'a> {
         request.beats_per_bar = Some(f64::from(numerator) * 4.0 / f64::from(denominator));
         request.fit_key = fit_key;
         request.target_scale = target_scale;
+        self.check_agent_sound_sources(&agent_sources)?;
         let generated = generate(&request).map_err(|e| e.to_string())?;
         self.generated
             .extend(generated.iter().map(|sound| sound.path.clone()));
@@ -597,7 +683,7 @@ pub struct SoundOptions {
 }
 
 impl SoundRequest {
-    fn shape(&self, source: impl Fn(&str) -> Result<PathBuf>) -> Result<Shape> {
+    fn shape(&self, mut source: impl FnMut(&str) -> Result<PathBuf>) -> Result<Shape> {
         let strength = self.strength.unwrap_or(0.5);
         if self.count.is_some() && !matches!(self.mode, SoundMode::Variations) {
             return Err("Count is for variations.".into());
@@ -732,9 +818,6 @@ impl PendingChange {
             let new_root = new_dir
                 .canonicalize()
                 .map_err(|e| format!("{}: {e}", new_dir.display()))?;
-            let referenced_by_old_disk =
-                self.referenced_paths(self.current().ok().as_deref(), old_root.as_deref());
-
             enum Media<'a> {
                 Sound(&'a str),
                 Rig(&'a str),
@@ -990,22 +1073,7 @@ impl PendingChange {
                 return Err(err);
             }
 
-            // Files still used by the old piece belong to that piece.
-            for old_file in &self.generated_files {
-                let Ok(canon_old) = old_file.canonicalize() else {
-                    continue;
-                };
-                if let Some(root) = &old_root
-                    && !canon_old.starts_with(root)
-                {
-                    continue;
-                }
-                if referenced_by_old_disk.contains(&canon_old) {
-                    continue;
-                }
-                let _ = fs::remove_file(&canon_old);
-            }
-
+            self.remove_unreferenced_media(self.current().ok().as_deref());
             self.generated_files = moved;
             self.dir = new_dir.to_path_buf();
             self.proposed_text = next_proposed;
@@ -1019,9 +1087,9 @@ impl PendingChange {
     /// Discard `self` when installing `next` in its place, transferring ownership of any generated
     /// media still referenced by `next.proposed_text` so `next` keeps those files.
     pub fn discard_transferring(&self, next: &mut Self) {
-        let root = self.dir.canonicalize().ok();
-        let referenced_by_disk =
-            self.referenced_paths(self.current().ok().as_deref(), root.as_deref());
+        let Ok(root) = self.dir.canonicalize() else {
+            return;
+        };
         let next_root = next.dir.canonicalize().ok();
         let referenced_by_next =
             self.referenced_paths(Some(next.proposed_text.as_str()), next_root.as_deref());
@@ -1029,38 +1097,31 @@ impl PendingChange {
             let Ok(canonical) = file.canonicalize() else {
                 continue;
             };
-            if let Some(root) = &root
-                && !canonical.starts_with(root)
-            {
-                continue;
-            }
-            if referenced_by_next.contains(&canonical) {
-                if !next
+            if canonical.starts_with(&root)
+                && referenced_by_next.contains(&canonical)
+                && !next
                     .generated_files
                     .iter()
                     .any(|p| p.canonicalize().ok().as_ref() == Some(&canonical))
-                {
-                    next.generated_files.push(file.clone());
-                }
-                continue;
+            {
+                next.generated_files.push(file.clone());
             }
-            if referenced_by_disk.contains(&canonical) {
-                continue;
-            }
-            let _ = fs::remove_file(&canonical);
         }
+        let committed = self.current().ok();
+        let mut protected = self.referenced_paths(committed.as_deref(), Some(&root));
+        protected.extend(referenced_by_next);
+        self.remove_unprotected_media(&root, &protected);
     }
 
-    fn referenced_paths(
-        &self,
-        text: Option<&str>,
-        root: Option<&Path>,
-    ) -> std::collections::HashSet<PathBuf> {
+    fn referenced_paths(&self, text: Option<&str>, root: Option<&Path>) -> HashSet<PathBuf> {
         let (Some(text), Some(root)) = (text, root) else {
             return Default::default();
         };
-        let mut paths: std::collections::HashSet<_> = text
-            .parse::<DocumentMut>()
+        if let Ok(project) = Project::parse(text) {
+            return Self::project_media_paths(&project, root);
+        }
+        // An incomplete edit may still contain readable sound paths.
+        text.parse::<DocumentMut>()
             .ok()
             .and_then(|doc| {
                 let sounds = doc.get("sounds")?.as_table_like()?;
@@ -1072,21 +1133,24 @@ impl PendingChange {
                         .collect(),
                 )
             })
-            .unwrap_or_default();
-        if let Ok(project) = Project::parse(text) {
-            paths.extend(
-                project
-                    .devices()
-                    .flat_map(|(_, d)| [&d.model_a, &d.model_b])
-                    .filter_map(
-                        |model| match find_rig(model.as_deref()?, Some(root)).ok()? {
-                            RigEntry::File(path) => path.canonicalize().ok(),
-                            RigEntry::BuiltIn(_) => None,
-                        },
-                    ),
+            .unwrap_or_default()
+    }
+
+    fn project_media_paths(project: &Project, root: &Path) -> HashSet<PathBuf> {
+        let sounds = project.sounds.values().map(|sound| root.join(&sound.file));
+        let rigs = project
+            .devices()
+            .flat_map(|(_, device)| [&device.model_a, &device.model_b])
+            .filter_map(
+                |model| match find_rig(model.as_deref()?, Some(root)).ok()? {
+                    RigEntry::File(path) => Some(path),
+                    RigEntry::BuiltIn(_) => None,
+                },
             );
-        }
-        paths
+        sounds
+            .chain(rigs)
+            .filter_map(|path| path.canonicalize().ok())
+            .collect()
     }
 
     /// Keep the draft exactly, over any edit made meanwhile. That edit stays in the history.
@@ -1100,21 +1164,43 @@ impl PendingChange {
 
     /// Discard the draft and remove its owned media unless the current piece uses them.
     pub fn discard(&self) {
-        let root = self.dir.canonicalize().ok();
-        let referenced = self.referenced_paths(self.current().ok().as_deref(), root.as_deref());
-        for file in &self.generated_files {
-            let Ok(canonical) = file.canonicalize() else {
-                continue;
-            };
-            if let Some(root) = &root
-                && !canonical.starts_with(root)
-            {
-                continue;
+        self.remove_unreferenced_media(self.current().ok().as_deref());
+    }
+
+    /// Keep media needed by the committed document or any reachable history revision.
+    /// If history cannot be inspected completely, leave the owned files in place.
+    pub fn remove_unreferenced_media(&self, committed_text: Option<&str>) {
+        let Ok(root) = self.dir.canonicalize() else {
+            return;
+        };
+        let protected = self.referenced_paths(committed_text, Some(&root));
+        self.remove_unprotected_media(&root, &protected);
+    }
+
+    fn remove_unprotected_media(&self, root: &Path, protected: &HashSet<PathBuf>) {
+        let mut unused: HashSet<_> = self
+            .generated_files
+            .iter()
+            .filter_map(|file| file.canonicalize().ok())
+            .filter(|file| file.starts_with(root) && !protected.contains(file))
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let Ok(history) = nada_core::ProjectHistory::read(root) else {
+            return;
+        };
+        for project in history.reachable_projects() {
+            let Ok(project) = project else { return };
+            for path in Self::project_media_paths(&project, root) {
+                unused.remove(&path);
             }
-            if referenced.contains(&canonical) {
-                continue;
+            if unused.is_empty() {
+                return;
             }
-            let _ = fs::remove_file(&canonical);
+        }
+        for file in unused {
+            let _ = fs::remove_file(file);
         }
     }
 

@@ -105,6 +105,11 @@ impl SvfMono {
     pub(crate) fn process(&mut self, x: f32, cutoff_hz: f32, q: f32) -> (f32, f32, f32) {
         let f = cutoff_hz.clamp(18.0, RATE * 0.44);
         let g = (std::f32::consts::PI * f / RATE).tan();
+        self.process_prepared(x, g, q)
+    }
+
+    #[inline]
+    pub(crate) fn process_prepared(&mut self, x: f32, g: f32, q: f32) -> (f32, f32, f32) {
         let k = 1.0 / q.clamp(0.4, 18.0);
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;

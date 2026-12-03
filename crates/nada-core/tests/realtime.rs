@@ -1662,6 +1662,28 @@ params = { wave_a="saw", osc_mix=0, attack_ms=0 }
 }
 
 #[test]
+fn suspended_engine_fades_in_on_its_first_rendered_sample() {
+    for detach in [false, true] {
+        let (mut live, mut output) = nada_core::live::Live::null(keys(120., 0.));
+        live.play().unwrap();
+        let mut block = [[0.; 2]; 1024];
+        callback(&mut output, &mut block);
+        assert!(level(&block) > 0.01);
+        // End the silent PCM just inside a DSP block, leaving room for the old
+        // fade to run out before the suspended arrangement can produce audio.
+        live.audition_pcm_pair(1, vec![[0.; 2]; if detach { 4096 } else { 129 }].into())
+            .unwrap();
+        callback(&mut output, &mut block[..256]);
+        if detach {
+            live.journey_l_cut(false).unwrap();
+        }
+        callback(&mut output, &mut block);
+        assert_eq!(block[0], [0.; 2], "detach={detach}");
+        assert!(level(&block[128..]) > 0.01);
+    }
+}
+
+#[test]
 fn structural_ear_plays_sparse_silence_and_cancels_with_a_full_queue() {
     use nada_core::live::{Live, PreparedTake};
     use std::sync::Arc;
@@ -1688,6 +1710,25 @@ fn structural_ear_plays_sparse_silence_and_cancels_with_a_full_queue() {
     callback(&mut output, &mut frames);
     assert!(frames[512..].iter().all(|f| *f == [0.; 2]));
     assert_eq!(live.take_finished_pair(), None);
+
+    // Finished journey PCM holds the project clock, then hands off its exact
+    // sample position to the same click-free journey tail used by the bed.
+    live.play().unwrap();
+    live.audition_pcm_pair(3, vec![[0.2; 2]; 4096].into())
+        .unwrap();
+    let position = live.position();
+    DEALLOCS.set(0);
+    callback(&mut output, &mut frames);
+    assert_eq!(DEALLOCS.get(), 0);
+    assert_eq!(frames[900], [0.2; 2]);
+    assert_eq!(live.position(), position);
+    live.journey_l_cut(false).unwrap();
+    live.reset_project().unwrap();
+    DEALLOCS.set(0);
+    callback(&mut output, &mut frames);
+    assert_eq!(DEALLOCS.get(), 0);
+    assert!((frames[0][0] - 0.2).abs() < 0.001);
+    assert!(frames[900][0] > 0.18);
 }
 
 const SPATIAL_LEGACY: &str = "order=['keys']
@@ -2368,6 +2409,147 @@ fn tagged_listen_waits_for_audible_arrangement_frames() {
         .unwrap();
     callback(&mut stream, &mut block);
     assert_eq!(live.take_rendered_listen(), Some(20));
+}
+
+#[test]
+fn a_revoked_comparison_retires_off_callback_and_leaves_the_sounding_deck_in_place() {
+    use nada_core::live::{ListenReceipt, Live};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let proposal = Project::parse(
+        "tempo_bpm=73\norder=['extra','keys']\n[tracks.extra]\n[tracks.keys.instrument]\nkind='synth'\n[master]\nmute=true",
+    )
+    .unwrap();
+    for receipt in [None, Some(ListenReceipt::Rendered(21))] {
+        let current = Arc::new(AtomicBool::new(true));
+        let retired_flag = Arc::downgrade(&current);
+        let (mut live, mut stream) = Live::null(keys(120., 0.));
+        let mut block = [[0.; 2]; 512];
+        live.seek(1000).unwrap();
+        live.note_on("keys", 69, 0.9).unwrap();
+        callback(&mut stream, &mut block);
+        assert!(level(&block[384..]) > 0.01);
+        assert_eq!(live.position(), 1000);
+
+        live.swap_and_listen_if_current(
+            Engine::prepare(&proposal, Path::new("."), None).unwrap(),
+            48_000,
+            receipt,
+            current.clone(),
+        )
+        .unwrap();
+        live.loop_range(Some(48_000..49_000)).unwrap();
+        current.store(false, Ordering::Release);
+        live.note_on("keys", 69, 0.9).unwrap();
+        live.sustain("keys", true).unwrap();
+        live.pitch_bend("keys", 2.).unwrap();
+        live.drop_stone("keys", 0.4, 0.6, 0.8).unwrap();
+        live.seek(30_000).unwrap();
+        drop(current);
+        callback(&mut stream, &mut block);
+        assert_eq!(live.position(), 1000);
+        assert!(level(&block[384..]) > 0.01);
+        assert_eq!(live.sounding_tempo_bpm(), 120.);
+        assert_eq!(live.take_rendered_listen(), None);
+        assert!(
+            retired_flag.upgrade().is_some(),
+            "callback must retire the graph and flag"
+        );
+        live.check().unwrap();
+        assert!(
+            retired_flag.upgrade().is_none(),
+            "control thread must drop the revoked graph"
+        );
+
+        // The next ordinary edit was planned against the skipped deck, where keys has index 1.
+        live.swap(keys(120., -3.)).unwrap();
+        callback(&mut stream, &mut block);
+        assert_eq!(live.position(), 1000);
+    }
+}
+
+#[test]
+fn releases_reach_the_sounding_tracks_after_a_revoked_swap_without_allocating() {
+    use nada_core::live::{Live, ProposalToken};
+    use std::sync::Arc;
+
+    let project = Project::parse(
+        "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\nparams={attack_ms=0,release_ms=5}",
+    )
+    .unwrap();
+    let mut proposal = project.clone();
+    proposal.order.insert(0, "extra".into());
+    proposal.tracks.insert("extra".into(), Default::default());
+    let prepare = |p| Engine::prepare(p, Path::new("."), None).unwrap();
+    let mut without_keys = proposal.clone();
+    without_keys.order.retain(|name| name != "keys");
+    without_keys.tracks.remove("keys");
+    for (preview, pedal, zero_velocity) in [
+        (&proposal, false, false),
+        (&proposal, true, false),
+        (&proposal, false, true),
+        (&without_keys, true, false),
+    ] {
+        let (mut live, mut stream) = Live::null(prepare(&project));
+        let mut block = [[0.; 2]; 512];
+        live.sustain("keys", pedal).unwrap();
+        live.note_on("keys", 69, 0.9).unwrap();
+        callback(&mut stream, &mut block);
+        assert!(level(&block) > 0.01);
+
+        let revoked = Arc::new(ProposalToken::default());
+        live.swap_proposal(prepare(preview), None, revoked.clone())
+            .unwrap();
+        revoked.revoke();
+        if zero_velocity {
+            live.note_on("keys", 69, 0.).unwrap();
+        } else {
+            live.note_off("keys", 69).unwrap();
+        }
+        callback(&mut stream, &mut block);
+        if pedal {
+            assert!(level(&block[384..]) > 0.01);
+            live.sustain("keys", false).unwrap();
+        }
+        for _ in 0..4 {
+            callback(&mut stream, &mut block);
+        }
+        assert_eq!(
+            level(&block),
+            0.,
+            "pedal={pedal}, zero_velocity={zero_velocity}"
+        );
+    }
+}
+
+#[test]
+fn queued_preview_and_beat_seek_only_reach_the_accepted_tempo() {
+    use nada_core::live::{Live, ProposalToken};
+    use std::sync::Arc;
+    let (mut live, mut stream) = Live::null(keys(120., 0.));
+    let mut block = [[0.; 2]; 256];
+    live.seek_beat(2.5).unwrap();
+    callback(&mut stream, &mut block);
+    let revoked = Arc::new(ProposalToken::default());
+    live.swap_proposal(keys(72., 0.), None, revoked.clone())
+        .unwrap();
+    live.seek_beat(4.).unwrap();
+    revoked.revoke();
+    callback(&mut stream, &mut block);
+    assert_eq!(live.sounding_tempo_bpm(), 120.);
+    assert_eq!(live.position_beats(), 2.5);
+    assert_eq!(live.position(), 60_000);
+
+    live.swap(keys(90., 0.)).unwrap();
+    live.seek_beat(1.5).unwrap();
+    assert_eq!(live.sounding_tempo_bpm(), 120.);
+    callback(&mut stream, &mut block);
+    assert_eq!(live.sounding_tempo_bpm(), 90.);
+    assert_eq!(live.position_beats(), 1.5);
+    assert_eq!(live.position(), 48_000);
 }
 
 #[test]

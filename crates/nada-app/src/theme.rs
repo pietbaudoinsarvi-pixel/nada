@@ -421,6 +421,94 @@ pub(crate) fn brushed_frame<R>(
     egui::InnerResponse::new(inner, result.response)
 }
 
+/// A frame's view of the changes. Idle controls never construct an owned target.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ControlLights<'a> {
+    glow: Option<&'a crate::live_glow::LiveGlow>,
+    reduced_motion: bool,
+}
+
+impl<'a> ControlLights<'a> {
+    pub(crate) fn new(glow: &'a crate::live_glow::LiveGlow, reduced_motion: bool) -> Self {
+        Self {
+            glow: (!glow.is_empty()).then_some(glow),
+            reduced_motion,
+        }
+    }
+
+    pub(crate) fn level(self, target: impl FnOnce() -> crate::live_glow::GlowTarget) -> f32 {
+        self.glow
+            .map_or(0., |glow| glow.strength(&target(), self.reduced_motion))
+    }
+
+    pub(crate) fn mixer(
+        self,
+        channel: &crate::model::Channel,
+        control: crate::live_glow::MixerControl,
+    ) -> f32 {
+        self.level(|| crate::live_glow::GlowTarget::Mixer {
+            track: crate::live_glow::channel_key(channel).into_owned(),
+            control,
+        })
+    }
+}
+
+impl crate::Studio {
+    pub(crate) fn control_lights(&self) -> ControlLights<'_> {
+        ControlLights::new(&self.live_glow, self.prefs.reduced_motion)
+    }
+}
+
+/// Keep the markings readable while a changing preview owns the values.
+pub(crate) fn read_only_controls(ui: &mut Ui) {
+    let opacity = ui.opacity();
+    ui.disable();
+    ui.set_opacity(opacity);
+}
+
+/// A gold bevel with a wider bronze reflection underneath. Paint inside the
+/// control so adjacent clips and densely spaced controls retain their edges.
+pub(crate) fn changed_frame(p: &egui::Painter, rect: egui::Rect, radius: f32, light: f32) {
+    if light > 0. {
+        let rect = rect.shrink(0.7);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(4.0, BRONZE.gamma_multiply(0.43 * light)),
+            egui::StrokeKind::Inside,
+        );
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.45, GOLD.gamma_multiply(light)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The circular version leaves the dial's pointer and value arc unobstructed.
+pub(crate) fn changed_ring(p: &egui::Painter, at: egui::Pos2, radius: f32, light: f32) {
+    if light > 0. {
+        let r = radius + 1.8 + 1.3 * light;
+        p.circle_stroke(
+            at,
+            r + 0.9,
+            Stroke::new(4.2, BRONZE.gamma_multiply(0.46 * light)),
+        );
+        p.circle_stroke(at, r, Stroke::new(1.5, GOLD.gamma_multiply(light)));
+        let points = (0..=12)
+            .map(|i| {
+                let a = 3.48 + i as f32 * 0.092;
+                at + vec2(a.cos(), a.sin()) * r
+            })
+            .collect();
+        p.add(egui::Shape::line(
+            points,
+            Stroke::new(1.8, BONE.gamma_multiply(0.85 * light)),
+        ));
+    }
+}
+
 pub fn paint_neon_halo(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -1446,6 +1534,16 @@ pub fn text_field(
     width: f32,
     hint: &str,
 ) -> Option<String> {
+    text_field_response(ui, id, current, width, hint).0
+}
+
+pub(crate) fn text_field_response(
+    ui: &mut Ui,
+    id: egui::Id,
+    current: &str,
+    width: f32,
+    hint: &str,
+) -> (Option<String>, egui::Response) {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.into());
@@ -1468,7 +1566,9 @@ pub fn text_field(
     } else if response.has_focus() || text != was {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
     }
-    (done && text != current && !ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text)
+    let edited = (done && text != current && !ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        .then_some(text);
+    (edited, response)
 }
 
 /// Compact progress keys in the Guide header. Holding over a key reveals its musical task.

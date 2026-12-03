@@ -2105,3 +2105,35 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 248
 
 > it says nada run failed on my gmail ci
+
+### 249
+
+> haal hem maar van prive af heb je een mooie omschrijving op gh met screenshots gezet?
+
+### 250
+
+> ik had trouwens nada shesha even geleden uitgetest en ik zat in studio mode en ik vroeg aan agent nada of die een heel nummer voor me wou maken en toen begon hij heel lang na te denken maar er verschenen geen elementen op het veld en er gebeurde niks ik wil dat je live dingen ziet veranderen kan dat?
+
+### 251
+
+> kan je knoppen ook laten oplichten op het moment dat ze veranderen
+
+### 252
+
+> Ja doe maar
+
+### 253
+
+> gebruik alle modellen
+
+### 254
+
+> maar direct in 3-4 zichtbare lagen is te weinig wat bedoel je precies ik snap het misschien niet
+
+### 255
+
+> ik krijg bij beluister eindresultaat een haperende klank of ik nou A of B aanklik het is beide dezelfde klank
+
+### 256
+
+> Kan je even een paar dogfoodrondes doen ook evt met computer use (weet niet of codex dat toevallig kan) dan kan je precies checken wat er allemaal goed en fout gaat Blijf dogfoodronde en verbeterronde alternaten geburik verschillende modellen tot er niks meer gevonden word

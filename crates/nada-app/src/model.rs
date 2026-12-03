@@ -87,6 +87,69 @@ impl Channel {
     }
 }
 
+/// A completed performance with absolute project beats. Replay it onto the latest revision.
+pub struct RecordedNotes {
+    pub track: String,
+    pub clip: Option<usize>,
+    pub notes: Vec<nada_core::TunedNote>,
+}
+
+impl RecordedNotes {
+    pub fn place(&self, project: &mut Project) -> Result<(String, usize), &'static str> {
+        use std::fmt::Write as _;
+        let bar = bar_beats(project);
+        let track = if project
+            .tracks
+            .get(&self.track)
+            .is_some_and(|track| track.instrument.is_some())
+        {
+            self.track.clone()
+        } else {
+            let instrument = device("synth", &project.sounds);
+            add_track(project, "Herstelopname", Some(instrument))
+        };
+        let target = project.tracks.get_mut(&track).unwrap();
+        let drums = target
+            .instrument
+            .as_ref()
+            .filter(|device| device.kind == "drums");
+        let mut notes = self
+            .notes
+            .iter()
+            .copied()
+            .filter(|note| {
+                drums.is_none_or(|device| device.pads.contains_key(&note.pitch.to_string()))
+            })
+            .peekable();
+        if notes.peek().is_none() {
+            return Err("Geen noten voor de drumpads opgenomen");
+        }
+        let index = self.clip.filter(|index| {
+            track == self.track && matches!(target.clips.get(*index), Some(Clip::Notes(c)) if c.loop_beats.is_none())
+        }).unwrap_or_else(|| {
+            let first = notes.clone().map(|n| n.start_beats).fold(f64::INFINITY, f64::min);
+            target.clips.push(Clip::Notes(nada_core::project::NoteClip {
+                start_beats: (first / bar).floor() * bar,
+                length_beats: bar,
+                ..Default::default()
+            }));
+            target.clips.len() - 1
+        });
+        let Clip::Notes(clip) = &mut target.clips[index] else {
+            unreachable!()
+        };
+        if !clip.notes.is_empty() && !clip.notes.ends_with('\n') {
+            clip.notes.push('\n');
+        }
+        for mut note in notes {
+            note.start_beats = (note.start_beats - clip.start_beats).max(0.);
+            clip.length_beats = clip.length_beats.max(note.start_beats + note.length_beats);
+            let _ = writeln!(clip.notes, "{}", note.to_line());
+        }
+        Ok((track, index))
+    }
+}
+
 pub fn unique(base: &str, exists: impl Fn(&str) -> bool) -> String {
     if !exists(base) {
         return base.to_owned();
@@ -254,10 +317,6 @@ pub fn set_start(c: &mut Clip, beat: f64) {
         Clip::Notes(c) => c.start_beats = beat,
     }
 }
-pub fn tuned_text(notes: &[Note], cents: &[f32]) -> String {
-    ornamented_text(notes, cents, &[])
-}
-
 pub fn ornamented_text(notes: &[Note], cents: &[f32], ornaments: &[PitchOrnament]) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
@@ -490,11 +549,11 @@ roles = [{ id = "melodie", name = "Fluit", job = "Speelt de melodie.", track = "
         let (notes, cents, _) = tuned_notes("0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n");
         assert_eq!(cents, [35., 0., -12.5]);
         assert_eq!(
-            tuned_text(&notes, &cents),
+            ornamented_text(&notes, &cents, &[]),
             "0 62+35c 1 0.8\n1 64 1 0.8\n2 65-12.5c 1 0.8\n"
         );
         assert_eq!(
-            tuned_text(&notes, &[]),
+            ornamented_text(&notes, &[], &[]),
             "0 62 1 0.8\n1 64 1 0.8\n2 65 1 0.8\n"
         );
         let removed = [notes[0], notes[2]];

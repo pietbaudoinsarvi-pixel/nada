@@ -327,14 +327,23 @@ pub enum Command {
     NewVoid,
     SaveAs(PathBuf),
     Edit(Arc<Document>, Box<Project>),
+    RecordNotes(Arc<Document>, Box<Project>, crate::model::RecordedNotes),
     SaveRemainder(u64, Arc<Document>, Vec<Frame>),
+    ProposeRemainder(u64, Arc<Document>, Option<String>, Vec<Frame>),
     /// Hear a project text that is not on disk, such as the assistant's draft.
     PreviewText(String),
+    PreviewProposal(String, Arc<nada_core::live::ProposalToken>),
+    LiveAgentPreview {
+        base: Arc<Document>,
+        doc: Arc<Document>,
+        current: Arc<nada_core::live::ProposalToken>,
+    },
     ListenChange(
         Option<String>,
         f64,
         u64,
         Option<nada_core::live::ListenReceipt>,
+        Arc<nada_core::live::ProposalToken>,
     ),
     /// Move a staged take into sounds/ and add it to the project as one step.
     Keep(Staged),
@@ -354,16 +363,11 @@ pub enum Command {
     Undo(bool),
     Refresh,
     Barrier(u64, Box<Command>),
+    CloseBarrier(u64),
     EarBarrier(u64, Box<Command>),
     Record(Capture),
-    RecordVoice(
-        Arc<Document>,
-        Box<Project>,
-        VoiceTarget,
-        String,
-        VoiceTake,
-        u64,
-    ),
+    RecordVoice(Arc<Document>, VoiceTarget, VoiceTake, f64, u64),
+    SaveVoiceRecovery(VoiceTake),
     SavePreferences(crate::preferences::Preferences),
     SaveJourneyStrike(PathBuf, Arc<[Frame]>),
 }
@@ -377,7 +381,24 @@ pub struct Capture {
     pub frames: Vec<Frame>,
 }
 
+pub enum RecordingDestination {
+    Track,
+    Notes { track: String, recovered: bool },
+    Sketch(String),
+    Voice(VoiceTarget, String, Option<VoicePhrase>),
+    MissingTrack(PathBuf),
+}
+
+pub struct VoiceProposal {
+    pub change: Box<nada_agent::PendingChange>,
+    pub name: String,
+    pub beat: f64,
+    pub panic_generation: u64,
+    pub path: PathBuf,
+}
+
 pub enum Event {
+    LiveAgentPreviewFailed(Arc<nada_core::live::ProposalToken>),
     EarPair(u64, Result<EarPair, String>),
     EarBands(u64, [f64; 4]),
     EarPrepared(u64, Result<Box<Project>, String>),
@@ -387,10 +408,10 @@ pub enum Event {
     Status(String),
     Failed(String),
     Barrier(u64, Result<(), String>),
-    Sketch(String),
     CraftSound(String),
-    VoiceSaved(VoiceTarget, PathBuf, String, Option<VoicePhrase>),
-    VoiceProposed(Box<nada_agent::PendingChange>, String, f64, u64),
+    RecordingBase(Arc<Document>),
+    Recorded(Arc<Document>, RecordingDestination, Option<Box<Project>>),
+    VoiceProposed(VoiceProposal),
     Preferences(crate::preferences::Preferences),
     JourneyStrike(Result<crate::preferences::FirstStrikeRecord, String>),
     /// A staged take is now this project sound.
@@ -401,6 +422,7 @@ pub enum Event {
         kept: bool,
         name: String,
     },
+    RemainderProposed(u64, Option<String>, Box<nada_agent::PendingChange>),
 }
 
 /// A generated take waiting in `.nada/staging`, with what the project should remember of it.
@@ -638,6 +660,74 @@ impl Worker {
             .ok_or_else(|| "Je stuk is tijdens het bewerken gewijzigd. Probeer opnieuw.".into())
     }
 
+    fn record_notes(
+        &mut self,
+        base: &Document,
+        optimistic: Box<Project>,
+        take: crate::model::RecordedNotes,
+        emit: &impl Fn(Event),
+    ) -> Result<(), String> {
+        let save = || {
+            let original = read(&base.dir)?;
+            let before = Project::parse(&original)?;
+            let mut next = before.clone();
+            let (track, _) = take.place(&mut next)?;
+            let recovered = before
+                .tracks
+                .get(&take.track)
+                .is_none_or(|t| t.instrument.is_none());
+            let text = edited_project_text(&original, &before, &next)?;
+            nada_core::commit_if_current(&base.dir, &original, &text)?;
+            Ok::<_, String>((track, recovered))
+        };
+        let (track, recovered) = match save() {
+            Ok(placement) => placement,
+            Err(error) => {
+                let mut piece = Project {
+                    tempo_bpm: base.project.tempo_bpm,
+                    ..Default::default()
+                };
+                take.place(&mut piece)?;
+                let dir = unique_studio_folder(&base.dir, "Herstelopname")?;
+                nada_core::new_project_from_text(&dir, &piece.to_text()?)?;
+                return Err(format!(
+                    "Je notenopname is bewaard in {}. {error}",
+                    dir.display()
+                ));
+            }
+        };
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(doc, _)| doc.dir == base.dir)
+        {
+            let doc = self.fresh(&|_| {})?;
+            emit(Event::Recorded(
+                doc,
+                RecordingDestination::Notes { track, recovered },
+                Some(optimistic),
+            ));
+        }
+        Ok(())
+    }
+
+    fn add_remainder(
+        dir: &Path,
+        project: &mut Project,
+        frames: &[Frame],
+    ) -> Result<(String, PathBuf), String> {
+        let saved = crate::dialogs::save_painted_wav_into_project(
+            dir,
+            project,
+            "remainder",
+            frames,
+            Some("Opgevangen tijdens het spelen"),
+        )?;
+        let path = dir.join(&saved.sound.file);
+        project.sounds.insert(saved.name.clone(), saved.sound);
+        Ok((saved.name, path))
+    }
+
     pub(super) fn run(&mut self, command: Command, emit: &impl Fn(Event)) -> Result<(), String> {
         match command {
             Command::Open(path) => self.open(path, LaunchMode::Normal, emit),
@@ -776,22 +866,54 @@ impl Worker {
                 self.open(path, LaunchMode::New, emit)
             }
             Command::Edit(base, project) => self.edit(&base, &project, emit),
+            Command::RecordNotes(base, project, take) => {
+                self.record_notes(&base, project, take, emit)
+            }
+            Command::ProposeRemainder(tag, base, source, frames) => {
+                let propose = (|| {
+                    if frames.is_empty() {
+                        return Ok(None);
+                    }
+                    self.active(&base)?;
+                    let text = source.as_deref().unwrap_or(&base.text);
+                    let before = Project::parse(text)?;
+                    let mut project = before.clone();
+                    let (_, path) = Self::add_remainder(&base.dir, &mut project, &frames)?;
+                    let proposed_text = match edited_project_text(text, &before, &project) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            let _ = fs::remove_file(path);
+                            return Err(error);
+                        }
+                    };
+                    Ok(Some(Box::new(nada_agent::PendingChange {
+                        dir: base.dir.clone(),
+                        diff: nada_agent::ProjectDiff::between(&base.text, &proposed_text),
+                        original_text: base.text.clone(),
+                        proposed_text,
+                        generated_files: vec![path],
+                        wrote_full_project: false,
+                    })))
+                })();
+                match propose {
+                    Ok(Some(change)) => emit(Event::RemainderProposed(tag, source, change)),
+                    Ok(None) => emit(Event::Remainder {
+                        tag,
+                        kept: false,
+                        name: String::new(),
+                    }),
+                    Err(error) => emit(Event::RemainderFailed(tag, error)),
+                }
+                Ok(())
+            }
             Command::SaveRemainder(tag, base, frames) => {
                 let save = (|| {
                     if frames.is_empty() {
                         return Ok(None);
                     }
                     self.active(&base)?;
-                    let saved = crate::dialogs::save_painted_wav_into_project(
-                        &base.dir,
-                        &base.project,
-                        "remainder",
-                        &frames,
-                        Some("Opgevangen tijdens het spelen"),
-                    )?;
-                    let path = base.dir.join(&saved.sound.file);
                     let mut project = base.project.clone();
-                    project.sounds.insert(saved.name.clone(), saved.sound);
+                    let (name, path) = Self::add_remainder(&base.dir, &mut project, &frames)?;
                     let commit = edited_text(&base, &project).and_then(|text| {
                         nada_core::commit_if_current(&base.dir, &base.text, &text)
                     });
@@ -800,7 +922,7 @@ impl Worker {
                         return Err(error);
                     }
                     self.reload(emit)?;
-                    Ok(Some(saved.name))
+                    Ok(Some(name))
                 })();
                 match save {
                     Ok(name) => emit(Event::Remainder {
@@ -809,6 +931,27 @@ impl Worker {
                         name: name.unwrap_or_default(),
                     }),
                     Err(error) => emit(Event::RemainderFailed(tag, error)),
+                }
+                Ok(())
+            }
+            Command::LiveAgentPreview { base, doc, current } => {
+                // Superseded queued layers cost only a flag read. Also check after decoding:
+                // Stop or a newer layer can arrive during an expensive sample load.
+                if current.is_current() {
+                    let engine = self
+                        .active(&base)
+                        .and_then(|session| session.preview(&doc.project));
+                    if current.is_current() {
+                        match engine {
+                            Ok(engine) => {
+                                self.audio
+                                    .send(AudioCommand::PreviewEngine(Box::new(engine), current))
+                                    .map_err(|e| e.to_string())?;
+                                self.previewed = true;
+                            }
+                            Err(_) => emit(Event::LiveAgentPreviewFailed(current)),
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -822,7 +965,23 @@ impl Worker {
                 }
                 Ok(())
             }
-            Command::ListenChange(draft, beat, generation, receipt) => {
+            Command::PreviewProposal(text, current) => {
+                if current.is_current()
+                    && let Some((doc, _)) = &self.current
+                {
+                    let session = Session::for_studio(&doc.dir, &text)?;
+                    let engine = Box::new(session.engine(None)?);
+                    self.audio
+                        .send(AudioCommand::PreviewEngine(engine, current))
+                        .map_err(|e| e.to_string())?;
+                    self.previewed = true;
+                }
+                Ok(())
+            }
+            Command::ListenChange(draft, beat, generation, receipt, current) => {
+                if !current.is_current() {
+                    return Ok(());
+                }
                 let (doc, original) = self.current.as_ref().ok_or("Open a project first.")?;
                 use nada_core::{
                     journey::{journey_voice_onset, journey_voice_track},
@@ -849,15 +1008,23 @@ impl Worker {
                     beat
                 };
                 let engine = session.engine(voice)?;
+                let full_mix = if voice.is_some() {
+                    Some(Box::new(session.engine(None)?))
+                } else {
+                    None
+                };
                 self.audio
                     .send(AudioCommand::ListenChange {
                         engine: Box::new(engine),
                         beat,
                         generation,
                         receipt,
+                        current,
+                        full_mix,
                     })
                     .map_err(|e| e.to_string())?;
-                self.previewed = draft.is_some() || voice.is_some();
+                // Even a return to the original can still be revoked on the audio worker.
+                self.previewed = true;
                 Ok(())
             }
             Command::Keep(take) => self.keep(take, emit),
@@ -964,48 +1131,25 @@ impl Worker {
                 emit(Event::Barrier(tag, res));
                 Ok(())
             }
+            Command::CloseBarrier(tag) => {
+                emit(Event::Barrier(tag, Ok(())));
+                Ok(())
+            }
             Command::Record(capture) => self.record(capture, emit),
-            Command::RecordVoice(base, project, target, name, take, panic_generation) => {
-                self.active(&base)?;
-                let text = edited_text(&base, &project)?;
-                let path = write_voice(&base.dir, &name, &take)?;
-                if target == VoiceTarget::GuideStem {
-                    let beat = project
-                        .order
-                        .last()
-                        .and_then(|track| project.tracks.get(track))
-                        .and_then(|track| track.clips.first())
-                        .map_or(0., |clip| crate::model::clip_range(clip).0);
-                    let change = nada_agent::PendingChange {
-                        dir: base.dir.clone(),
-                        original_text: base.text.clone(),
-                        diff: nada_agent::ProjectDiff::between(&base.text, &text),
-                        proposed_text: text,
-                        generated_files: vec![path],
-                        wrote_full_project: false,
-                    };
-                    emit(Event::VoiceProposed(
-                        Box::new(change),
-                        name,
-                        beat,
-                        panic_generation,
-                    ));
-                    return Ok(());
-                }
-                if let Err(error) = nada_core::commit_if_current(&base.dir, &base.text, &text) {
-                    let _ = fs::remove_file(path);
-                    return Err(error);
-                }
-                self.reload(emit)?;
-                let phrase = match target {
-                    VoiceTarget::KweekSpecimen(_) => self
-                        .current
-                        .as_ref()
-                        .and_then(|(doc, _)| doc.assets.sound_frames(&name))
-                        .map(|frames| VoicePhrase::analyse(&frames)),
-                    _ => None,
-                };
-                emit(Event::VoiceSaved(target, base.dir.clone(), name, phrase));
+            Command::RecordVoice(base, target, take, beat, panic_generation) => {
+                self.record_voice(&base, target, take, beat, panic_generation, emit)
+            }
+            Command::SaveVoiceRecovery(take) => {
+                let dir = unique_studio_folder(&self.project_root, "Herstelopname")?;
+                let mut project = Project::default();
+                project
+                    .sounds
+                    .insert(START_SOUND.into(), voice_sound(START_SOUND));
+                new_story(&dir, &project, Some(&voice_wave(&take)?))?;
+                emit(Event::Status(format!(
+                    "Je opname is bewaard in {}.",
+                    dir.display()
+                )));
                 Ok(())
             }
             Command::SavePreferences(prefs) => prefs.save(),
@@ -1112,6 +1256,102 @@ impl Worker {
         result.map(|()| names)
     }
 
+    fn recorded_document(
+        &mut self,
+        base: &Document,
+        emit: &impl Fn(Event),
+    ) -> Result<Arc<Document>, String> {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(doc, _)| doc.dir != base.dir)
+        {
+            return Err("De opname hoort bij het vorige stuk.".into());
+        }
+        // Explicit saves must report invalid disk edits even if the watcher reported them already.
+        self.rejected = None;
+        self.fresh(&|event| match event {
+            Event::Loaded(doc, ..) => emit(Event::RecordingBase(doc)),
+            event => emit(event),
+        })
+    }
+
+    fn commit_recording(
+        &mut self,
+        current: &Document,
+        project: &Project,
+        wav: &RecordedWave,
+    ) -> Result<Arc<Document>, String> {
+        self.edit(current, project, &|_| {})
+            .map_err(|e| wav.recovery(e))?;
+        self.current
+            .as_ref()
+            .map(|(doc, _)| doc.clone())
+            .ok_or_else(|| wav.recovery("Het stuk is gesloten.".into()))
+    }
+
+    fn record_voice(
+        &mut self,
+        base: &Document,
+        target: VoiceTarget,
+        take: VoiceTake,
+        beat: f64,
+        panic_generation: u64,
+        emit: &impl Fn(Event),
+    ) -> Result<(), String> {
+        let names = std::iter::once("stem".to_owned()).chain((2..).map(|i| format!("stem-{i}")));
+        let wav = RecordedWave::save(base, names, take.rate, take.channels, &take.frames)?;
+        let current = self
+            .recorded_document(base, emit)
+            .map_err(|e| wav.recovery(e))?;
+        let missing_track = target.missing_track(&current.project);
+        // A Guide stem adds a fresh layer, so its proposal can use the latest disk revision.
+        if !missing_track && target != VoiceTarget::GuideStem {
+            self.active(base).map_err(|e| wav.recovery(e))?;
+        }
+        let mut project = current.project.clone();
+        let name = wav.register(&mut project);
+        if !missing_track {
+            target
+                .place_take(&mut project, &name, &take, beat)
+                .map_err(|e| wav.recovery(e))?;
+        }
+        if target == VoiceTarget::GuideStem {
+            let text = edited_text(&current, &project).map_err(|e| wav.recovery(e))?;
+            let change = nada_agent::PendingChange {
+                dir: current.dir.clone(),
+                original_text: current.text.clone(),
+                diff: nada_agent::ProjectDiff::between(&current.text, &text),
+                proposed_text: text,
+                generated_files: vec![wav.path.clone()],
+                wrote_full_project: false,
+            };
+            emit(Event::VoiceProposed(VoiceProposal {
+                change: Box::new(change),
+                name,
+                beat,
+                panic_generation,
+                path: wav.path,
+            }));
+        } else {
+            let doc = self.commit_recording(&current, &project, &wav)?;
+            let destination = if missing_track {
+                RecordingDestination::MissingTrack(wav.path)
+            } else {
+                let phrase = match target {
+                    VoiceTarget::KweekSpecimen(_) => doc
+                        .assets
+                        .sound_frames(&name)
+                        .map(|frames| VoicePhrase::analyse(&frames)),
+                    _ => None,
+                };
+                RecordingDestination::Voice(target, name, phrase)
+            };
+            emit(Event::Recorded(doc, destination, None));
+        }
+        Ok(())
+    }
+
     fn record(&mut self, capture: Capture, emit: &impl Fn(Event)) -> Result<(), String> {
         let Capture {
             base,
@@ -1125,76 +1365,43 @@ impl Worker {
             return Err("Er is geen geluid opgenomen.".into());
         }
         let base = base.ok_or("Er hoort geen stuk bij deze opname.")?;
-        // A generation or edit may have completed during a take. Add to the current file.
-        self.reload(emit)?;
-        let (current, _) = self
-            .current
-            .as_ref()
-            .filter(|(doc, _)| doc.dir == base.dir)
-            .ok_or("De opname hoort bij het vorige stuk.")?;
-        let current = current.clone();
+        let wav = RecordedWave::save(
+            &base,
+            (1..).map(|i| format!("take-{i:02}")),
+            rate,
+            channels,
+            &frames,
+        )?;
+        let current = self
+            .recorded_document(&base, emit)
+            .map_err(|e| wav.recovery(e))?;
         let mut project = current.project.clone();
-        let folder = base.dir.join("sounds");
-        fs::create_dir_all(&folder).map_err(io_error)?;
-        if !folder
-            .canonicalize()
-            .map_err(io_error)?
-            .starts_with(&base.dir)
-        {
-            return Err("The sounds directory must be inside the project.".into());
-        }
-        let (name, file) = (1..)
-            .find_map(|i| {
-                let name = format!("take-{i:02}");
-                let path = folder.join(format!("{name}.wav"));
-                if project.sounds.contains_key(&name) {
-                    return None;
-                }
-                match fs::File::create_new(&path) {
-                    Ok(file) => Some(Ok((name, file))),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(e) => Some(Err(io_error(e))),
-                }
-            })
-            .expect("take number")?;
+        let name = wav.register(&mut project);
         let seconds = frames.len() as f64 / f64::from(rate);
-        let path = format!("sounds/{name}.wav");
-        let mut published = false;
-        let result = (|| {
-            write_wave(BufWriter::new(file), rate, channels, frames.into_iter())?;
-            project.sounds.insert(
-                name.clone(),
-                Sound {
-                    file: path.clone(),
-                    ..Sound::default()
-                },
-            );
-            if let Some(track) = &track {
-                let length = seconds * project.tempo_bpm / 60.;
-                project
-                    .tracks
-                    .get_mut(track)
-                    .ok_or("Het opnamespoor is verwijderd.")?
-                    .clips
-                    .push(Clip::Audio(nada_core::project::AudioClip {
-                        start_beats: beat,
-                        length_beats: length,
-                        sound: name.clone(),
-                        ..Default::default()
-                    }));
-            }
-            let text = edited_text(&current, &project)?;
-            nada_core::commit_if_current(&current.dir, &current.text, &text)?;
-            published = true;
-            self.reload(emit)
-        })();
-        if result.is_err() && !published {
-            let _ = fs::remove_file(base.dir.join(path));
+        let destination = track
+            .as_ref()
+            .and_then(|track| project.tracks.get_mut(track));
+        let missing_track = track.is_some() && destination.is_none();
+        if let Some(destination) = destination {
+            destination
+                .clips
+                .push(Clip::Audio(nada_core::project::AudioClip {
+                    start_beats: beat,
+                    length_beats: seconds * project.tempo_bpm / 60.,
+                    sound: name.clone(),
+                    ..Default::default()
+                }));
         }
-        if result.is_ok() && track.is_none() {
-            emit(Event::Sketch(name));
-        }
-        result
+        let doc = self.commit_recording(&current, &project, &wav)?;
+        let destination = if missing_track {
+            RecordingDestination::MissingTrack(wav.path)
+        } else if track.is_none() {
+            RecordingDestination::Sketch(name)
+        } else {
+            RecordingDestination::Track
+        };
+        emit(Event::Recorded(doc, destination, None));
+        Ok(())
     }
 }
 
@@ -1525,15 +1732,59 @@ fn carry_voice_into_journey(
     project.validate().map(|()| false)
 }
 
-fn write_voice(dir: &Path, name: &str, take: &VoiceTake) -> Result<PathBuf, String> {
-    create_voice_file(dir, name, |file| {
-        write_wave(
-            BufWriter::new(file),
-            take.rate,
-            take.channels,
-            take.frames.iter().copied(),
-        )
-    })
+struct RecordedWave {
+    name: String,
+    path: PathBuf,
+}
+
+impl RecordedWave {
+    fn save(
+        base: &Document,
+        names: impl Iterator<Item = String>,
+        rate: u32,
+        channels: u16,
+        frames: &[Frame],
+    ) -> Result<Self, String> {
+        let folder = sounds_folder(&base.dir)?;
+        for name in names {
+            if base.project.sounds.contains_key(&name) {
+                continue;
+            }
+            let path = folder.join(format!("{name}.wav"));
+            let file = match fs::File::create_new(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io_error(e)),
+            };
+            if let Err(error) =
+                write_wave(BufWriter::new(file), rate, channels, frames.iter().copied())
+            {
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
+            return Ok(Self { name, path });
+        }
+        Err("Geen vrije naam voor je opname gevonden.".into())
+    }
+
+    fn register(&self, project: &mut Project) -> String {
+        let name = crate::model::unique(&self.name, |s| project.sounds.contains_key(s));
+        project.sounds.insert(name.clone(), voice_sound(&self.name));
+        name
+    }
+
+    fn recovery(&self, error: String) -> String {
+        format!("Je opname is bewaard in {}. {error}", self.path.display())
+    }
+}
+
+fn sounds_folder(dir: &Path) -> Result<PathBuf, String> {
+    let folder = dir.join("sounds");
+    fs::create_dir_all(&folder).map_err(io_error)?;
+    if !folder.canonicalize().map_err(io_error)?.starts_with(dir) {
+        return Err("De map sounds moet binnen het stuk staan.".into());
+    }
+    Ok(folder)
 }
 
 fn create_voice_file(
@@ -1541,12 +1792,7 @@ fn create_voice_file(
     name: &str,
     write: impl FnOnce(fs::File) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let folder = dir.join("sounds");
-    fs::create_dir_all(&folder).map_err(io_error)?;
-    if !folder.canonicalize().map_err(io_error)?.starts_with(dir) {
-        return Err("De map sounds moet binnen het stuk staan.".into());
-    }
-    let path = dir.join(voice_sound(name).file);
+    let path = sounds_folder(dir)?.join(format!("{name}.wav"));
     let file = fs::File::create_new(&path).map_err(io_error)?;
     if let Err(error) = write(file) {
         let _ = fs::remove_file(&path);
@@ -1825,6 +2071,47 @@ notes='''0 D4 1 0.8
             output.render(&mut [[0.; 2]; 1]);
             assert_eq!(live.take_finished_pair(), Some(71));
         }
+    }
+
+    #[test]
+    fn only_latest_live_layer_reaches_audio_and_restore_recovers_original_engine() {
+        let dir = PathBuf::from(".");
+        let original = Project::default().to_text().unwrap();
+        let session = Session::for_studio(&dir, &original).unwrap();
+        let base = Arc::new(Document::new(dir.clone(), original, &session));
+        let (audio, installed) = mpsc::channel();
+        let mut worker = Worker::with_project_root(audio, dir);
+        worker.current = Some((base.clone(), session));
+        let text = "order=['bas']\n[tracks.bas.instrument]\nkind='sub808'\n[[tracks.bas.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=4\nnotes='0 D2 3 0.9'";
+        let doc = Arc::new(base.with_committed(text.into(), Project::parse(text).unwrap()));
+        let preview = |current| Command::LiveAgentPreview {
+            base: base.clone(),
+            doc: doc.clone(),
+            current,
+        };
+        let current = Arc::new(nada_core::live::ProposalToken::default());
+        let no_error = |_| panic!("unexpected worker event");
+        let revoked = Arc::new(nada_core::live::ProposalToken::default());
+        revoked.revoke();
+        worker.run(preview(revoked), &no_error).unwrap();
+        assert!(installed.try_recv().is_err());
+        worker.run(preview(current.clone()), &no_error).unwrap();
+        let AudioCommand::PreviewEngine(mut engine, token) = installed.try_recv().unwrap() else {
+            panic!("expected preview engine")
+        };
+        assert!(Arc::ptr_eq(&token, &current));
+        assert_eq!(engine.track_names(), &["bas"]);
+        let mut frames = vec![[0.; 2]; 4096];
+        engine.render(&mut frames);
+        assert!(frames.iter().flatten().any(|s| s.abs() > 0.001));
+        current.revoke();
+        worker.run(Command::Restore, &no_error).unwrap();
+        worker.run(preview(current), &no_error).unwrap();
+        let AudioCommand::Engine(engine, false) = installed.try_recv().unwrap() else {
+            panic!("expected original engine")
+        };
+        assert!(engine.track_names().is_empty());
+        assert!(installed.try_recv().is_err());
     }
 
     #[test]

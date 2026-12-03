@@ -215,41 +215,43 @@ impl Studio {
     ) {
         let dragging = egui::DragAndDrop::has_payload_of_type::<SoundDrag>(ui.ctx());
         let mut chosen = None;
-        let r = ui
-            .horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(LETTERS[i])
-                        .size(11.)
-                        .color(NEON_BRIGHT)
-                        .strong(),
-                );
-                ComboBox::from_id_salt(("chimera_corner", channel, i))
-                    .width(118.)
-                    .truncate()
-                    .selected_text(corner_label(current))
-                    .show_ui(ui, |ui| {
-                        for a in Archetype::ALL {
-                            if ui
-                                .select_keycap(
-                                    a.key() == current,
-                                    crate::display_nl::material_name(a),
-                                )
-                                .clicked()
-                            {
-                                chosen = Some(a.key().to_owned());
+        let row = ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(LETTERS[i])
+                    .size(11.)
+                    .color(NEON_BRIGHT)
+                    .strong(),
+            );
+            ComboBox::from_id_salt(("chimera_corner", channel, i))
+                .width(118.)
+                .truncate()
+                .selected_text(corner_label(current))
+                .show_ui(ui, |ui| {
+                    for a in Archetype::ALL {
+                        if ui
+                            .select_keycap(a.key() == current, crate::display_nl::material_name(a))
+                            .clicked()
+                        {
+                            chosen = Some(a.key().to_owned());
+                        }
+                    }
+                    if !doc.project.sounds.is_empty() {
+                        ui.separator();
+                        for name in doc.project.sounds.keys() {
+                            if ui.select_keycap(name == current, name).clicked() {
+                                chosen = Some(name.clone());
                             }
                         }
-                        if !doc.project.sounds.is_empty() {
-                            ui.separator();
-                            for name in doc.project.sounds.keys() {
-                                if ui.select_keycap(name == current, name).clicked() {
-                                    chosen = Some(name.clone());
-                                }
-                            }
-                        }
-                    })
-            })
-            .response;
+                    }
+                })
+        });
+        let light = self.control_lights().level(|| GlowTarget::Knob {
+            channel: channel_key(channel).into_owned(),
+            path: "instrument".into(),
+            param: format!("corners.{i}"),
+        });
+        changed_frame(ui.painter(), row.inner.response.rect, 4., light);
+        let r = row.response;
         if dragging && r.contains_pointer() {
             ui.painter()
                 .rect_stroke(r.rect, 3., Stroke::new(1., NEON_BRIGHT), StrokeKind::Inside);
@@ -405,7 +407,7 @@ impl Studio {
             {
                 let mut chosen = None;
                 ui.label(small(if slot_idx == 0 { "A" } else { "B" }));
-                ComboBox::from_id_salt((channel, index, field))
+                let selector = ComboBox::from_id_salt((channel, index, field))
                     .width(182.)
                     .truncate()
                     .selected_text(rig_label(current))
@@ -426,6 +428,12 @@ impl Studio {
                             ui.label(small("Add .nam captures to rigs/ in the project"));
                         }
                     });
+                let light = self.control_lights().level(|| GlowTarget::Knob {
+                    channel: channel_key(channel).into_owned(),
+                    path: format!("fx.{index}"),
+                    param: field.into(),
+                });
+                changed_frame(ui.painter(), selector.response.rect, 4., light);
                 if let Some(problem) = doc.assets.rig_error(current) {
                     ui.label(egui::RichText::new("!").size(11.).color(CLIP))
                         .on_hover_text(problem);

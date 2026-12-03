@@ -502,6 +502,12 @@ impl Studio {
     }
 
     fn stage_library_import(&mut self, id: &LibraryId, mode: LoadMode) -> Result<(), String> {
+        if self.pending || self.is_recording_any() {
+            return Err("Wacht tot je opname of wijziging is bewaard.".into());
+        }
+        if self.live_agent_draft.is_some() {
+            return Err("Stop Agent Nada om een bibliotheekklank toe te voegen.".into());
+        }
         if self.pending_change.is_some() {
             return Err("Rond de huidige proef af voordat je een volgende klank toevoegt.".into());
         }
@@ -1299,6 +1305,8 @@ pub(super) mod tests {
         project.tracks.get_mut(&name).unwrap().clips =
             fixture_project().tracks.into_values().next().unwrap().clips;
         let doc = document(&mut ui, &project);
+        let mut worker = project_io::Worker::for_test(ui.studio.audio.clone());
+        worker.run(Command::Open(doc.dir.clone()), &|_| {}).unwrap();
         ui.studio.open_library_drawer(false);
         click(&mut ui, "Voeg toe", 992. ..1280.);
         let draft = ui.studio.pending_change.as_ref().unwrap();
@@ -1314,6 +1322,15 @@ pub(super) mod tests {
         click(&mut ui, "Zet in mijn stuk", 0. ..600.);
         assert!(ui.studio.pending_change.is_none());
         assert_eq!(ui.studio.doc.as_ref().unwrap().project, proposed);
+        let refresh = ui
+            .commands
+            .try_iter()
+            .find(|command| matches!(command, Command::Refresh))
+            .unwrap();
+        worker
+            .run(refresh, &|event| ui.replies.send(event).unwrap())
+            .unwrap();
+        ui.studio.poll(&ui.ctx);
         click(&mut ui, "Op spoor", 992. ..1280.);
         let replacement =
             Project::parse(&ui.studio.pending_change.as_ref().unwrap().proposed_text).unwrap();
@@ -1408,6 +1425,64 @@ pub(super) mod tests {
         );
     }
 
+    fn legacy_recording(ui: &mut TestUi) -> Arc<Document> {
+        let doc = document(ui, &Project::default());
+        let file = "sounds/take-01.wav";
+        fs::create_dir(doc.dir.join("sounds")).unwrap();
+        let wav = nada_gen::Audio::from_stereo(vec![[0.1; 2]; 480])
+            .unwrap()
+            .to_wav()
+            .unwrap();
+        fs::write(doc.dir.join(file), wav).unwrap();
+        let mut project = doc.project.clone();
+        project.sounds.insert(
+            "Adem".into(),
+            Sound {
+                file: file.into(),
+                ..Default::default()
+            },
+        );
+        let text = project.to_text().unwrap();
+        nada_core::commit(&doc.dir, &text).unwrap();
+        let session = Session::from_text(&doc.dir, &text).unwrap();
+        Arc::new(Document::new(doc.dir.clone(), text, &session))
+    }
+
+    #[test]
+    fn legacy_recording_transform_asks_to_share_the_take() {
+        let mut ui = ui();
+        let doc = legacy_recording(&mut ui);
+        ui.studio.sound.mode = crate::panels::Mode::Transform;
+        ui.studio.sound.sources[0] = "Adem".into();
+        let mut frame = ui.ctx.run_ui(egui::RawInput::default(), |body| {
+            ui.studio.sound_maker(body, &doc)
+        });
+        frame.textures_delta.clear();
+        assert!(!text_rects(&frame, "Deel opname en maak takes").is_empty());
+    }
+
+    #[test]
+    fn legacy_recording_keeps_its_microphone_marker_on_library_import() {
+        let mut ui = ui();
+        let doc = legacy_recording(&mut ui);
+        ui.studio.save_library_sample(&doc, "Adem");
+        let library = ui.studio.library.open().unwrap();
+        let entries = library.list(&LibraryFilter::default()).unwrap().0;
+        assert_eq!(entries.len(), 1);
+        let import = library
+            .apply(
+                &entries[0].id,
+                &Project::default(),
+                Some(&doc.dir),
+                LoadMode::ImportSample,
+            )
+            .unwrap();
+        let sound = &import.project.sounds[&import.imported_sound.unwrap()];
+        assert_ne!(sound.file, doc.project.sounds["Adem"].file);
+        assert!(sound.is_microphone_recording());
+        assert!(!sound.share_microphone);
+    }
+
     #[test]
     fn track_and_wav_stars_save_portable_bundles_and_sample_import_owns_its_media() {
         let mut ui = ui();
@@ -1473,6 +1548,22 @@ pub(super) mod tests {
         assert_eq!(sample.kind, LibraryKind::Sample);
         assert_eq!(sample.peaks.len(), 256);
         ui.studio.open_library_drawer(false);
+        for saving in [true, false] {
+            ui.studio.pending = saving;
+            ui.studio.audio_capture = (!saving).then_some(false);
+            assert!(
+                ui.studio
+                    .stage_library_import(&sample.id, LoadMode::ImportSample)
+                    .is_err()
+            );
+            assert!(ui.studio.pending_change.is_none());
+            assert_eq!(
+                std::fs::read_dir(doc.dir.join("sounds")).unwrap().count(),
+                1
+            );
+        }
+        ui.studio.pending = false;
+        ui.studio.audio_capture = None;
         ui.studio.drop_library_entry(&sample.id, None);
         let draft = ui.studio.pending_change.as_ref().unwrap();
         assert_eq!(draft.generated_files.len(), 1);

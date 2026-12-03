@@ -8,7 +8,10 @@ use eframe::egui::Context;
 use nada_core::{
     Engine, Frame, SAMPLE_RATE,
     devices::kala::KalaSnapshot,
-    live::{self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, ListenReceipt, Live, VisualTelemetry},
+    live::{
+        self, AUDIBLE_BRIDGE, AUDIBLE_E8, Input, ListenReceipt, Live, ProposalToken,
+        VisualTelemetry,
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,9 +29,15 @@ pub(crate) const NO_MIC: &str =
 pub(crate) const NO_SOUND: &str =
     "Geen geluid opgenomen · controleer je microfoon bij Instellingen.";
 
+pub enum PairAudio {
+    Take(Arc<live::PreparedTake>),
+    Pcm(Arc<[Frame]>),
+}
+
 pub enum AudioCommand {
     Journey(crate::journey_sound::Gesture),
     Engine(Box<Engine>, bool),
+    PreviewEngine(Box<Engine>, Arc<ProposalToken>),
     Play(bool),
     Glimpse {
         channel: Channel,
@@ -45,6 +54,8 @@ pub enum AudioCommand {
         beat: f64,
         generation: u64,
         receipt: Option<ListenReceipt>,
+        current: Arc<ProposalToken>,
+        full_mix: Option<Box<Engine>>,
     },
     CancelListen(u64),
     Seek(f64),
@@ -62,7 +73,7 @@ pub enum AudioCommand {
     Audition(Option<Arc<[Frame]>>),
     AuditionBowl(nada_core::devices::sacred::SacredKind, Vec<f64>),
     Bowl(live::BowlEvent),
-    AuditionPair(u64, Arc<live::PreparedTake>),
+    AuditionPair(u64, PairAudio),
     CancelPair(u64),
     AuditionLoop(Arc<[Frame]>),
     GroundLoop(Arc<[Frame]>),
@@ -271,6 +282,12 @@ fn journey_tonic(bead: nada_core::journey::JourneyId) -> Arc<[Frame]> {
         .into()
 }
 
+struct ActiveComparison {
+    token: Arc<ProposalToken>,
+    full_mix: Option<Box<Engine>>,
+    starts_transport: bool,
+}
+
 #[derive(Default)]
 struct Audio {
     file: Option<Sender<crate::project_io::Command>>,
@@ -279,9 +296,9 @@ struct Audio {
     live: Option<Live>,
     tracks: Arc<[String]>,
     returns: Arc<[String]>,
-    tempo: f64,
     playing: bool,
-    pair_active: bool,
+    comparison: Option<ActiveComparison>,
+    pair_active: Option<u64>,
     glimpse: Option<(usize, u64, bool)>,
     cancel_glimpse_pending: bool,
     panic_generation: u64,
@@ -316,6 +333,21 @@ struct Audio {
 }
 
 impl Audio {
+    fn settle_revoked_comparison(&mut self) {
+        if let Some(comparison) = &mut self.comparison
+            && !comparison.token.is_current()
+        {
+            if comparison.starts_transport && !comparison.token.started() {
+                self.playing = false;
+            }
+            comparison.starts_transport = false;
+            // Until the committed graph arrives, Stilte still needs the full mix.
+            if comparison.full_mix.is_none() {
+                self.comparison = None;
+            }
+        }
+    }
+
     fn cancel_glimpse(&mut self) -> Result<Option<u64>, String> {
         let Some((_, token, was_playing)) = self.glimpse else {
             return Ok(None);
@@ -336,6 +368,7 @@ impl Audio {
         midi: &Sender<AudioCommand>,
         emit: &impl Fn(Event),
     ) -> Result<(), String> {
+        self.settle_revoked_comparison();
         match command {
             AudioCommand::Journey(gesture) => {
                 if let Some(live) = &mut self.live {
@@ -344,19 +377,39 @@ impl Audio {
                     self.journey_transition |= transition;
                 }
             }
-            command @ (AudioCommand::Engine(..) | AudioCommand::ListenChange { .. }) => {
-                let (engine, reset, listen) = match command {
-                    AudioCommand::Engine(engine, reset) => (engine, reset, None),
+            command @ (AudioCommand::Engine(..)
+            | AudioCommand::PreviewEngine(..)
+            | AudioCommand::ListenChange { .. }) => {
+                let (engine, reset, listen, token, full_mix) = match command {
+                    AudioCommand::Engine(engine, reset) => (engine, reset, None, None, None),
+                    AudioCommand::PreviewEngine(engine, current) => {
+                        if !current.is_current() {
+                            return Ok(());
+                        }
+                        (engine, false, None, Some(current), None)
+                    }
                     AudioCommand::ListenChange {
                         engine,
                         beat,
                         generation,
                         receipt,
+                        current,
+                        full_mix,
                     } => {
-                        if generation < self.panic_generation {
+                        if !current.is_current() {
                             return Ok(());
                         }
-                        (engine, false, Some((beat, receipt)))
+                        if generation < self.panic_generation {
+                            (full_mix.unwrap_or(engine), false, None, Some(current), None)
+                        } else {
+                            (
+                                engine,
+                                false,
+                                Some((beat, receipt)),
+                                Some(current),
+                                full_mix,
+                            )
+                        }
                     }
                     _ => unreachable!(),
                 };
@@ -373,41 +426,34 @@ impl Audio {
                 }
                 let tempo = engine.tempo_bpm();
                 let listen = listen.map(|(beat, receipt)| (frame_at(beat, tempo), receipt));
-                let comparison =
-                    listen.and_then(|(frame, receipt)| receipt.map(|receipt| (frame, receipt)));
                 let tracks = Arc::from(engine.track_names());
                 let returns = Arc::from(engine.return_names());
-                if let Some(live) = self.live.as_mut().filter(|_| !self.reopen) {
-                    if let Some((frame, receipt)) = comparison {
-                        live.swap_and_listen(*engine, frame, receipt)?;
-                    } else {
-                        live.swap(*engine)?;
-                    }
-                } else {
+                let opening = self.live.is_none() || self.reopen;
+                let mut pending = Some(engine);
+                if opening {
                     let position = self.position();
-                    let fallback = engine.duration();
-                    let output = self.prefs.output.as_deref();
-                    let forced_null = forced_null();
-                    // An explicit null output takes precedence throughout a test session.
-                    let output = if forced_null || self.silent_fallback {
+                    // A revocable graph must pass through the same callback swap even
+                    // on a fresh output. Start the new device on the saved arrangement.
+                    let base = if token.is_none() {
+                        pending.take().unwrap()
+                    } else if let Some(doc) = &self.organism_project {
+                        Box::new(Engine::with_assets(&doc.project, &doc.assets, None)?)
+                    } else {
+                        Box::new(Engine::prepare(
+                            &nada_core::Project::default(),
+                            std::path::Path::new("."),
+                            None,
+                        )?)
+                    };
+                    let cue = frame_at(position, base.tempo_bpm()).min(base.duration());
+                    let output = if forced_null() || self.silent_fallback {
                         Some("null")
                     } else {
-                        output
+                        self.prefs.output.as_deref()
                     };
                     // Let go of the old device first: a card can have one owner.
                     self.live = None;
-                    let result = if let Some((frame, receipt)) = comparison {
-                        Live::open_buffered_listen(
-                            *engine,
-                            output,
-                            self.prefs.buffer,
-                            frame,
-                            receipt,
-                        )
-                    } else {
-                        Live::open_buffered(*engine, output, self.prefs.buffer)
-                    };
-                    let opened = match result {
+                    let opened = match Live::open_buffered(*base, output, self.prefs.buffer) {
                         Ok(live) => live,
                         Err(error) if output != Some("null") => {
                             self.silent_fallback = true;
@@ -422,26 +468,38 @@ impl Audio {
                     if self.monitor {
                         self.restart_monitor(emit);
                     }
-                    if !reset && listen.is_none() {
+                    if !reset {
                         let live = self.live.as_mut().unwrap();
-                        live.seek(frame_at(position, tempo).min(fallback))?;
+                        live.seek(cue)?;
                         if self.playing {
                             live.play()?;
                         }
                     }
                 }
+                let live = self.live.as_mut().unwrap();
+                if let Some(engine) = pending {
+                    if let Some(token) = &token {
+                        live.swap_proposal(*engine, listen, token.clone())?;
+                    } else {
+                        live.swap(*engine)?;
+                    }
+                }
+                self.comparison = listen.zip(token).map(|(_, token)| ActiveComparison {
+                    token,
+                    full_mix,
+                    starts_transport: !self.playing,
+                });
                 if reset || self.tracks != tracks || self.returns != returns {
                     self.published = Position {
                         output_frame: self.published.output_frame,
                         ..Position::default()
                     };
                 }
-                self.tempo = tempo;
                 self.tracks = tracks;
                 self.returns = returns;
                 if reset {
                     self.playing = false;
-                    self.pair_active = false;
+                    self.pair_active = None;
                     self.held.clear();
                     if self
                         .take
@@ -485,10 +543,7 @@ impl Audio {
                     );
                 }
                 self.set_loop()?;
-                if let Some((frame, receipt)) = listen {
-                    if receipt.is_none() {
-                        self.live.as_mut().unwrap().listen_from(frame, None)?;
-                    }
+                if listen.is_some() {
                     self.playing = true;
                 }
             }
@@ -681,7 +736,7 @@ impl Audio {
                     };
                     let result = (|| {
                         if let Some(beat) = cue {
-                            live.seek(frame_at(beat, self.tempo))?;
+                            live.seek_beat(beat)?;
                         }
                         live.glimpse(owner, resolved, live::GLIMPSE_FRAMES, false)
                     })();
@@ -719,23 +774,49 @@ impl Audio {
                         live.stop()?;
                     }
                     self.playing = play;
+                    if let Some(comparison) = &mut self.comparison {
+                        comparison.starts_transport = false;
+                    }
                     self.cancel_glimpse_pending = false;
                     if let Some((_, token, _)) = self.glimpse.take() {
                         emit(Event::GlimpseFinished(token));
                     }
+                }
+                if !play
+                    && let Some(comparison) = self.comparison.take()
+                    && let Some(full_mix) = comparison.full_mix
+                {
+                    self.command(
+                        AudioCommand::PreviewEngine(full_mix, comparison.token),
+                        midi,
+                        emit,
+                    )?;
                 }
             }
             AudioCommand::CancelListen(generation) => {
                 self.panic_generation = self.panic_generation.max(generation);
             }
             AudioCommand::Panic(generation) => {
+                let full_mix = self.comparison.take().and_then(|c| c.full_mix);
                 self.journey.cancel();
                 self.glimpse = None;
-                self.pair_active = false;
+                self.pair_active = None;
                 self.cancel_glimpse_pending = false;
                 self.panic_generation = self.panic_generation.max(generation);
                 if let Some(live) = &mut self.live {
                     live.panic()?;
+                    if let Some(engine) = full_mix {
+                        let engine = match &self.organism_project {
+                            Some(saved) if live.project() != &saved.project => {
+                                // An After comparison can have a different arrangement.
+                                Engine::with_assets(&saved.project, &saved.assets, None)?
+                            }
+                            _ => *engine,
+                        };
+                        self.tracks = Arc::from(engine.track_names());
+                        self.returns = Arc::from(engine.return_names());
+                        live.swap(engine)?;
+                    }
                 }
                 let at = Instant::now();
                 for note in self.held.values() {
@@ -749,10 +830,13 @@ impl Audio {
             }
             AudioCommand::Seek(beat) => {
                 if let Some(live) = &mut self.live {
-                    live.seek(frame_at(beat, self.tempo))?;
+                    live.seek_beat(beat)?;
                 }
             }
             AudioCommand::CancelPair(tag) => {
+                if self.pair_active == Some(tag) {
+                    self.pair_active = None;
+                }
                 if let Some(live) = &self.live {
                     live.cancel_pair(tag);
                 }
@@ -792,16 +876,20 @@ impl Audio {
                             live.audition_bowl(kind, &values)?
                         }
                         AudioCommand::AuditionPair(tag, sound) => {
-                            if let Err(e) = live.audition_pair(tag, sound) {
-                                self.pair_active = false;
+                            let result = match sound {
+                                PairAudio::Take(take) => live.audition_pair(tag, take),
+                                PairAudio::Pcm(pcm) => live.audition_pcm_pair(tag, pcm),
+                            };
+                            if let Err(e) = result {
+                                self.pair_active = None;
                                 emit(Event::GlimpseFinished(tag));
                                 return Err(e);
                             }
-                            self.pair_active = true;
+                            self.pair_active = Some(tag);
                         }
                         AudioCommand::Audition(sound) => {
                             if sound.is_none() {
-                                self.pair_active = false;
+                                self.pair_active = None;
                             }
                             live.audition(sound)?;
                         }
@@ -813,6 +901,8 @@ impl Audio {
                         AudioCommand::AuditionContact(sound) => live.contact(Some(sound))?,
                         _ => unreachable!(),
                     }
+                } else if let AudioCommand::AuditionPair(tag, _) = cmd {
+                    emit(Event::GlimpseFinished(tag));
                 }
             }
             AudioCommand::Capture(doc, track, beat) => {
@@ -890,17 +980,16 @@ impl Audio {
     }
 
     fn position(&self) -> f64 {
-        self.live.as_ref().map_or(0., |live| {
-            live.position() as f64 * self.tempo / (60. * f64::from(SAMPLE_RATE))
-        })
+        self.live.as_ref().map_or(0., Live::position_beats)
     }
 
     fn set_loop(&mut self) -> Result<(), String> {
         if let Some(live) = &mut self.live {
+            let tempo = live.project().tempo_bpm;
             let range = self
                 .loop_range
                 .as_ref()
-                .map(|r| frame_at(r.start, self.tempo)..frame_at(r.end, self.tempo));
+                .map(|r| frame_at(r.start, tempo)..frame_at(r.end, tempo));
             live.loop_range(range)?;
         }
         Ok(())
@@ -1198,31 +1287,27 @@ impl Audio {
         let Some(mut take) = self.take.take() else {
             return;
         };
-        let failure = take.input.take().and_then(|input| {
-            input
-                .finish(&mut take.capture.frames)
-                .err()
-                .or_else(|| take.capture.frames.is_empty().then(|| NO_SOUND.into()))
-        });
-        let saved =
-            !take.capture.frames.is_empty() && (failure.is_none() || take.capture.base.is_some());
-        if saved {
-            emit(Event::CaptureEnded);
-            emit(Event::Captured(take.capture));
-            if let Some(error) = failure {
-                emit(Event::Info(format!("{error} Saving the recorded audio.")));
-            }
-        } else {
-            emit(Event::CaptureFailed(
-                if failure.is_some() && !take.capture.frames.is_empty() {
-                    "De microfoonverbinding viel weg. Neem je stem opnieuw op.".into()
-                } else {
-                    NO_SOUND.into()
-                },
-            ));
-        }
+        let interrupted = take
+            .input
+            .take()
+            .is_some_and(|input| input.finish(&mut take.capture.frames).is_err());
+        Self::publish_capture(take.capture, interrupted, emit);
         if self.monitor {
             self.restart_monitor(emit);
+        }
+    }
+
+    fn publish_capture(capture: Capture, interrupted: bool, emit: &impl Fn(Event)) {
+        if capture.frames.is_empty() {
+            emit(Event::CaptureFailed(NO_SOUND.into()));
+            return;
+        }
+        emit(Event::CaptureEnded);
+        emit(Event::Captured(capture));
+        if interrupted {
+            emit(Event::Info(
+                "Je opname is onderbroken. Het opgenomen deel wordt bewaard.".into(),
+            ));
         }
     }
 
@@ -1288,9 +1373,12 @@ impl Audio {
     }
 
     fn tick(&mut self, emit: &impl Fn(Event)) -> Result<(), String> {
+        self.settle_revoked_comparison();
         self.poll_journey(emit);
         if let Some(tag) = self.live.as_ref().and_then(Live::take_finished_pair) {
-            self.pair_active = false;
+            if self.pair_active == Some(tag) {
+                self.pair_active = None;
+            }
             emit(Event::GlimpseFinished(tag));
         }
         if let Some(tag) = self.live.as_ref().and_then(Live::take_rendered_listen) {
@@ -1400,7 +1488,7 @@ impl Audio {
             self.last_output_clock = visual.frame;
             let mut next = Position {
                 output_frame: self.published.output_frame.saturating_add(
-                    if self.playing || self.pair_active {
+                    if self.playing || self.pair_active.is_some() {
                         elapsed
                     } else {
                         0
@@ -1473,6 +1561,7 @@ impl Audio {
         let Some(take) = &mut self.take else {
             return Ok(());
         };
+        let tempo = self.live.as_ref().map_or(0., Live::sounding_tempo_bpm);
         if let Some(input) = &mut take.input {
             if input.drain(&mut take.capture.frames).is_err() {
                 self.finish(emit);
@@ -1482,8 +1571,7 @@ impl Audio {
                 emit(Event::CaptureProgress(
                     track.clone(),
                     take.capture.beat,
-                    take.capture.frames.len() as f64 * self.tempo
-                        / (60. * f64::from(input.sample_rate)),
+                    take.capture.frames.len() as f64 * tempo / (60. * f64::from(input.sample_rate)),
                 ));
             }
             if take.capture.frames.len() as u64 >= u64::from(input.sample_rate) * 600 {
@@ -1518,9 +1606,9 @@ impl Audio {
             take.input = Some(input);
             if take.capture.track.is_some() {
                 let start = take.capture.beat;
-                take.capture.beat = (start - self.prefs.latency_ms * self.tempo / 60_000.).max(0.);
+                take.capture.beat = (start - self.prefs.latency_ms * tempo / 60_000.).max(0.);
                 if let Some(live) = &mut self.live {
-                    live.seek(frame_at(start, self.tempo))?;
+                    live.seek_beat(start)?;
                     live.play()?;
                     self.playing = true;
                 }
@@ -1683,7 +1771,7 @@ params = { release_ms = 10 }
 
         let mut audio = Audio {
             live: Some(live),
-            tempo: 120.,
+
             playing: true,
             glimpse: Some((ticket, 42, false)),
             ..Default::default()
@@ -1715,7 +1803,7 @@ params = { release_ms = 10 }
         live.watch_probe(Some(owner), Some(1));
         let mut audio = Audio {
             live: Some(live),
-            tempo: 120.,
+
             ..Default::default()
         };
         let (commands, _) = mpsc::channel();
@@ -1800,7 +1888,7 @@ params = { release_ms = 10 }
         let (live, mut output) = Live::null(engine);
         let mut audio = Audio {
             live: Some(live),
-            tempo: 120.0,
+
             ..Default::default()
         };
         let (commands, _) = mpsc::channel();
@@ -1859,7 +1947,7 @@ notes = "0 D4 1 0.7"
         let (live, mut output) = Live::null(engine(&nada_core::Project::default()));
         let mut audio = Audio {
             live: Some(live),
-            tempo: 120.,
+
             ..Audio::default()
         };
         let listen = |generation| AudioCommand::ListenChange {
@@ -1867,6 +1955,8 @@ notes = "0 D4 1 0.7"
             beat: 0.,
             generation,
             receipt: Some(ListenReceipt::Rendered(12)),
+            current: Arc::new(ProposalToken::default()),
+            full_mix: None,
         };
         let (commands, _) = mpsc::channel();
         for command in [AudioCommand::Panic(1), listen(0)] {
@@ -1893,6 +1983,8 @@ notes = "0 D4 1 0.7"
                     beat: 0.,
                     generation: 1,
                     receipt: None,
+                    current: Arc::new(ProposalToken::default()),
+                    full_mix: None,
                 },
                 &commands,
                 &emit,
@@ -1905,6 +1997,314 @@ notes = "0 D4 1 0.7"
                 .try_iter()
                 .any(|e| matches!(e, Event::OriginalHeard(12)))
         );
+    }
+
+    #[test]
+    fn revoking_a_queued_ab_comparison_keeps_the_beat_before_the_file_restore() {
+        let prepare = |project: &nada_core::Project| {
+            Engine::prepare(project, std::path::Path::new("."), None).unwrap()
+        };
+        for after in [true, false] {
+            let mut ui = crate::test_ui::TestUi::new();
+            let base = ui.open_empty_project();
+            let mut proposed = base.project.clone();
+            proposed.tempo_bpm += 8.;
+            ui.studio
+                .stage_master_change(&base, proposed.clone(), 4.)
+                .unwrap();
+            ui.commands.try_iter().for_each(drop);
+            ui.studio.hear_change(after);
+            let crate::Command::ListenChange(_, beat, generation, receipt, current) =
+                ui.commands.try_iter().last().unwrap()
+            else {
+                panic!("expected A/B listen");
+            };
+            let (mut live, mut output) = Live::null(prepare(&base.project));
+            live.seek(1000).unwrap();
+            let mut block = [[0.; 2]; 256];
+            output.render(&mut block);
+            let mut audio = Audio {
+                live: Some(live),
+
+                ..Default::default()
+            };
+            let (commands, _) = mpsc::channel();
+            audio
+                .command(
+                    AudioCommand::ListenChange {
+                        engine: Box::new(prepare(if after { &proposed } else { &base.project })),
+                        beat,
+                        generation,
+                        receipt,
+                        current,
+                        full_mix: None,
+                    },
+                    &commands,
+                    &|_| {},
+                )
+                .unwrap();
+            // Discard wins before the callback and before the worker restores the project.
+            ui.studio.discard_change();
+            assert!(!ui.studio.running);
+            audio.tick(&|_| {}).unwrap();
+            assert!(!audio.playing);
+            output.render(&mut block);
+            let live = audio.live.as_ref().unwrap();
+            assert_eq!(live.position(), 1000);
+            assert_eq!(
+                audio.position(),
+                1000. * base.project.tempo_bpm / (60. * f64::from(SAMPLE_RATE))
+            );
+            assert_eq!(live.take_rendered_listen(), None);
+        }
+    }
+
+    #[test]
+    fn space_after_a_sounding_voice_comparison_resumes_the_backing_track() {
+        voice_comparison_resumes_full_mix(false, false);
+    }
+
+    #[test]
+    fn panic_during_voice_comparison_restores_the_full_mix_and_active_generation() {
+        voice_comparison_resumes_full_mix(true, false);
+        voice_comparison_resumes_full_mix(true, true);
+    }
+
+    fn voice_comparison_resumes_full_mix(panic: bool, staged: bool) {
+        let project = nada_core::Project::parse(
+            "order=['stem','bas']\n[tracks.stem]\npan=-1\n[tracks.stem.instrument]\nkind='synth'\n[[tracks.stem.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nnotes='0 C4 8 0.8'\n[tracks.bas]\npan=1\n[tracks.bas.instrument]\nkind='synth'\n[[tracks.bas.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=8\nnotes='0 G2 8 0.8'",
+        ).unwrap();
+        let prepare =
+            |project, track| Engine::prepare(project, std::path::Path::new("."), track).unwrap();
+        let (live, mut output) = Live::null(prepare(&project, None));
+        let mut audio = Audio {
+            live: Some(live),
+            ..Default::default()
+        };
+        let mut ui = crate::test_ui::TestUi::new();
+        let blank = ui.open_empty_project();
+        let base = Arc::new(blank.with_committed(project.to_text().unwrap(), project.clone()));
+        ui.studio.doc = Some(base.clone());
+        let mut candidate = project.clone();
+        candidate.master.gain_db = 1.;
+        if staged {
+            audio.organism_project = Some(base.clone());
+            candidate.tracks.get_mut("bas").unwrap().mute = true;
+        }
+        ui.studio
+            .stage_master_change(&base, candidate.clone(), 0.)
+            .unwrap();
+        let crate::Command::ListenChange(_, beat, generation, _, current) =
+            ui.commands.try_iter().last().unwrap()
+        else {
+            panic!("expected listen");
+        };
+        let (commands, _) = mpsc::channel();
+        audio
+            .command(
+                AudioCommand::ListenChange {
+                    engine: Box::new(prepare(&candidate, Some("stem"))),
+                    beat,
+                    generation,
+                    receipt: Some(ListenReceipt::Rendered(9)),
+                    current,
+                    full_mix: Some(Box::new(prepare(&candidate, None))),
+                },
+                &commands,
+                &|_| {},
+            )
+            .unwrap();
+        let mut block = [[0.; 2]; 4096];
+        output.render(&mut block);
+        let peak = |block: &[[f32; 2]], channel: usize| {
+            block.iter().map(|f| f[channel].abs()).fold(0., f32::max)
+        };
+        assert!(peak(&block[512..], 0) > 0.01);
+        assert!(peak(&block[512..], 1) < 0.001);
+        if panic {
+            ui.studio.panic_silence();
+            audio.settle_revoked_comparison();
+            for command in ui.audio.try_iter() {
+                audio.command(command, &commands, &|_| {}).unwrap();
+            }
+            output.render(&mut block);
+            assert!(!audio.playing);
+            assert!(peak(&block[512..], 0) < 0.001);
+            assert!(peak(&block[512..], 1) < 0.001);
+            assert!(
+                ui.commands
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, crate::Command::Restore))
+            );
+            let live = audio.live.as_mut().unwrap();
+            live.seek_beat(2.).unwrap();
+            live.note_on("bas", 55, 0.8).unwrap();
+            output.render(&mut block);
+            assert_eq!(live.position_beats(), 2.);
+            assert!(peak(&block[512..], 1) > 0.01);
+            live.note_off("bas", 55).unwrap();
+        } else {
+            ui.studio.play(false);
+            for command in ui.audio.try_iter() {
+                audio.command(command, &commands, &|_| {}).unwrap();
+            }
+            output.render(&mut block);
+        }
+        ui.studio.play(true);
+        assert!(ui.studio.running);
+        for command in ui.audio.try_iter() {
+            audio.command(command, &commands, &|_| {}).unwrap();
+        }
+        output.render(&mut block);
+        assert!(peak(&block[512..], 0) > 0.01);
+        assert!(peak(&block[512..], 1) > 0.01);
+    }
+
+    #[test]
+    fn reopening_the_device_checks_the_proposal_again_before_it_can_sound() {
+        for preview in [false, true] {
+            let mut ui = crate::test_ui::TestUi::new();
+            let base = ui.open_empty_project();
+            let prepare = |p| Engine::prepare(p, std::path::Path::new("."), None).unwrap();
+            let (live, _out) = Live::null(prepare(&base.project));
+            let mut audio = Audio {
+                live: Some(live),
+                reopen: true,
+                organism_project: Some(base.clone()),
+                glimpse: Some((1, 23, false)),
+                ..Default::default()
+            };
+            audio.prefs.output = Some("null".into());
+            let token = Arc::new(ProposalToken::default());
+            let mut proposal = base.project.clone();
+            proposal.tempo_bpm += 36.;
+            let engine = Box::new(prepare(&proposal));
+            let command = if preview {
+                AudioCommand::PreviewEngine(engine, token.clone())
+            } else {
+                AudioCommand::ListenChange {
+                    engine,
+                    beat: 4.,
+                    generation: 0,
+                    receipt: Some(ListenReceipt::Rendered(7)),
+                    current: token.clone(),
+                    full_mix: None,
+                }
+            };
+            let (commands, _) = mpsc::channel();
+            audio
+                .command(command, &commands, &|event| {
+                    if matches!(event, Event::GlimpseFinished(23)) {
+                        token.revoke();
+                    }
+                })
+                .unwrap();
+            let live = audio.live.as_ref().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while live.visual_telemetry().frame < live::VISUAL_HOP as u64 * 2 {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(!token.is_current() && !token.started());
+            assert_eq!(live.sounding_tempo_bpm(), base.project.tempo_bpm);
+            assert_eq!(audio.position(), 0.);
+            assert_eq!(live.take_rendered_listen(), None);
+            audio.tick(&|_| {}).unwrap();
+            assert!(!audio.playing);
+        }
+    }
+
+    #[test]
+    fn paused_transport_installs_the_current_proposal_without_seeking_or_starting() {
+        let prepare = |bpm| {
+            Box::new(
+                Engine::prepare(
+                    &nada_core::Project {
+                        tempo_bpm: bpm,
+                        ..Default::default()
+                    },
+                    std::path::Path::new("."),
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        let (live, mut output) = Live::null(*prepare(120.));
+        let mut audio = Audio {
+            live: Some(live),
+
+            ..Audio::default()
+        };
+        let (commands, _) = mpsc::channel();
+        let emit = |_| {};
+        let revoked = Arc::new(ProposalToken::default());
+        revoked.revoke();
+        audio
+            .command(
+                AudioCommand::PreviewEngine(prepare(126.), revoked.clone()),
+                &commands,
+                &emit,
+            )
+            .unwrap();
+        assert_eq!(audio.live.as_ref().unwrap().sounding_tempo_bpm(), 120.);
+        let mut ui = crate::test_ui::TestUi::new();
+        let base = ui.open_empty_project();
+        let mut proposed = base.project.clone();
+        proposed.tempo_bpm += 8.;
+        ui.studio.stage_master_change(&base, proposed, 4.).unwrap();
+        ui.studio.cue = 1.25;
+        for after in [true, false] {
+            ui.studio.hear_change(after);
+            let request = ui.commands.try_iter().last().unwrap();
+            let crate::Command::ListenChange(draft, beat, generation, receipt, current) = request
+            else {
+                panic!("expected A/B listen");
+            };
+            assert_eq!(draft.is_some(), after);
+            ui.studio.play(false);
+            for command in ui.audio.try_iter() {
+                audio.command(command, &commands, &emit).unwrap();
+            }
+            // The file worker finished after Space. A voice comparison can contain
+            // just one track; the next Play must hear the full selected side.
+            let expected = if after { 116. } else { 120. };
+            audio
+                .command(
+                    AudioCommand::ListenChange {
+                        engine: prepare(90.),
+                        beat,
+                        generation,
+                        receipt,
+                        current,
+                        full_mix: Some(prepare(expected)),
+                    },
+                    &commands,
+                    &emit,
+                )
+                .unwrap();
+            output.render(&mut [[0.; 2]; 512]);
+            assert!(!audio.playing);
+            assert_eq!(audio.live.as_ref().unwrap().sounding_tempo_bpm(), expected);
+            assert!((audio.position() - 1.25).abs() < 0.001);
+            assert_eq!(audio.live.as_ref().unwrap().take_rendered_listen(), None);
+        }
+
+        audio
+            .command(
+                AudioCommand::ListenChange {
+                    engine: prepare(128.),
+                    beat: 4.,
+                    generation: ui.studio.panic_generation,
+                    receipt: None,
+                    current: revoked,
+                    full_mix: None,
+                },
+                &commands,
+                &emit,
+            )
+            .unwrap();
+        assert_eq!(audio.live.as_ref().unwrap().sounding_tempo_bpm(), 120.);
+        assert!(!audio.playing);
     }
 
     #[test]
@@ -2018,6 +2418,33 @@ notes = "0 66-13.686286c 1 0.8"
         assert!(
             matches!(events.try_recv(), Ok(Event::CaptureFailed(message)) if message == NO_MIC)
         );
+    }
+
+    #[test]
+    fn interrupted_voice_capture_delivers_every_buffered_frame_or_reports_an_empty_take() {
+        for frames in [vec![[0.25; 2], [0.5; 2]], vec![]] {
+            let capture = Capture {
+                base: None,
+                track: None,
+                beat: 0.,
+                rate: 44_100,
+                channels: 1,
+                frames: frames.clone(),
+            };
+            let (send, events) = mpsc::channel();
+            Audio::publish_capture(capture, true, &|event| send.send(event).unwrap());
+            let events: Vec<_> = events.try_iter().collect();
+            if frames.is_empty() {
+                assert!(
+                    matches!(events.as_slice(), [Event::CaptureFailed(message)] if message == NO_SOUND)
+                );
+            } else {
+                assert!(
+                    matches!(events.as_slice(), [Event::CaptureEnded, Event::Captured(take), Event::Info(message)]
+                    if take.frames == frames && take.rate == 44_100 && take.channels == 1 && message.contains("onderbroken"))
+                );
+            }
+        }
     }
 
     #[test]

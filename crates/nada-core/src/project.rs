@@ -318,6 +318,8 @@ record!(Sound {
     prompt: Option<String> = None, false;
     provider: Option<String> = None, false;
     model: Option<String> = None, false;
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    share_microphone: bool = false, false;
     date: Option<String> = None, false;
     root_note: Option<u8> = None, false;
     source_tempo_bpm: Option<f64> = None, false;
@@ -331,6 +333,15 @@ impl Sound {
     pub fn is_microphone_recording(&self) -> bool {
         self.provider.as_deref() == Some(Self::MICROPHONE_PROVIDER)
             && self.model.as_deref() == Some(Self::MICROPHONE_MODEL)
+    }
+
+    /// Includes transport takes saved before recordings carried explicit provenance.
+    pub fn is_microphone_source(&self) -> bool {
+        self.is_microphone_recording()
+            || self
+                .file
+                .strip_prefix("sounds/take-")
+                .is_some_and(|name| name.ends_with(".wav") && !name.contains('/'))
     }
 
     pub fn mark_microphone_recording(&mut self) {

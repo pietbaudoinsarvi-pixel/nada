@@ -40,6 +40,7 @@ pub(super) fn ask(dir: &Path, args: impl Iterator<Item = OsString>) -> Result<()
                 thinking = true;
             }
             Update::Thinking(_) => {}
+            Update::LiveDraft { summary, .. } => eprintln!("{summary}"),
             Update::Event(event) => {
                 thinking = false;
                 match event {

@@ -21,7 +21,7 @@ use std::{
     sync::{
         Arc,
         atomic::{
-            AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
+            AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
             Ordering::{AcqRel, Acquire, Relaxed, Release},
             fence,
         },
@@ -267,17 +267,65 @@ struct AtomicChannelMeter {
 type Meters = Arc<Vec<AtomicChannelMeter>>;
 type FxGrMeters = Arc<Vec<AtomicU32>>;
 
+/// A preview can be revoked while the file worker, device or output callback is busy.
+/// The callback claims the transport start atomically with respect to revocation.
+#[derive(Default)]
+pub struct ProposalToken(AtomicU8);
+
+impl ProposalToken {
+    const STARTED: u8 = 1;
+    const REVOKED: u8 = 2;
+
+    pub fn is_current(&self) -> bool {
+        self.0.load(Acquire) & Self::REVOKED == 0
+    }
+
+    pub fn started(&self) -> bool {
+        self.0.load(Acquire) & Self::STARTED != 0
+    }
+
+    /// Withdraw this proposal and report whether it already started the transport.
+    pub fn revoke(&self) -> bool {
+        self.0.fetch_or(Self::REVOKED, AcqRel) & Self::STARTED != 0
+    }
+
+    fn claim_start(&self) -> bool {
+        matches!(
+            self.0.compare_exchange(0, Self::STARTED, AcqRel, Acquire),
+            Ok(_) | Err(Self::STARTED)
+        )
+    }
+}
+
+enum SwapGuard {
+    Flag(Arc<AtomicBool>),
+    Proposal(Arc<ProposalToken>),
+}
+
+impl SwapGuard {
+    fn accepts(&self, mode: SwapMode) -> bool {
+        match self {
+            Self::Flag(current) => current.load(Acquire),
+            Self::Proposal(token) if matches!(mode, SwapMode::Comparison { .. }) => {
+                token.claim_start()
+            }
+            Self::Proposal(token) => token.is_current(),
+        }
+    }
+}
+
 struct Deck {
-    edit: Option<Edit>,
+    edit: Option<(u64, Edit)>,
+    current: Option<SwapGuard>,
     loop_plan: Option<Box<LoopPlan>>,
     engine: Engine,
     meters: Meters,
     fx_gr: FxGrMeters,
     kala_gen: u32,
-    visual_gen: u32,
+    generation: u64,
 }
 impl Deck {
-    fn new(engine: Engine, kala_gen: u32, visual_gen: u32) -> Box<Self> {
+    fn new(engine: Engine, kala_gen: u32, generation: u64) -> Box<Self> {
         let meters = Arc::new(
             (0..=engine.track_names().len() + engine.return_meters().0.len())
                 .map(|_| AtomicChannelMeter::default())
@@ -293,9 +341,10 @@ impl Deck {
             meters,
             fx_gr,
             edit: None,
+            current: None,
             loop_plan: None,
             kala_gen,
-            visual_gen,
+            generation,
         })
     }
     fn publish(&mut self, audible_master: Frame, master_rms_sq: [f64; 2], block_frames: usize) {
@@ -591,7 +640,15 @@ impl ListenReceipt {
 enum SwapMode {
     Edit,
     Detach,
-    Comparison(ListenReceipt),
+    Comparison {
+        frame: u64,
+        receipt: Option<ListenReceipt>,
+    },
+}
+
+enum SeekTarget {
+    Frame(u64),
+    Beat(f64),
 }
 
 enum Command {
@@ -610,19 +667,22 @@ enum Command {
         listen: Option<(u64, Option<ListenReceipt>)>,
     },
     Panic,
-    Seek(u64),
-    Loop(Option<Box<LoopPlan>>),
-    Note(usize, u8, LiveNoteTuning, Option<f64>),
+    Seek(u64, SeekTarget),
+    Loop(u64, Option<Box<LoopPlan>>),
+    Note(u64, usize, u8, LiveNoteTuning, Option<f64>),
     Light(f64),
     Sustain {
+        generation: u64,
         track: usize,
         down: bool,
     },
     PitchBend {
+        generation: u64,
         track: usize,
         semitones: f64,
     },
     Stone {
+        generation: u64,
         track: usize,
         x: f32,
         y: f32,
@@ -770,6 +830,43 @@ impl JourneyEcho {
     }
 }
 
+struct TransportClock {
+    frame: AtomicU64,
+    tempo: AtomicU64,
+    revision: AtomicU64,
+}
+
+impl TransportClock {
+    fn new(engine: &Engine) -> Self {
+        Self {
+            frame: AtomicU64::new(engine.position()),
+            tempo: AtomicU64::new(engine.tempo_bpm().to_bits()),
+            revision: AtomicU64::new(0),
+        }
+    }
+
+    fn install(&self, engine: &Engine) {
+        let version = self.revision.load(Relaxed);
+        self.revision.store(version.wrapping_add(1), Relaxed);
+        fence(Release);
+        self.frame.store(engine.position(), Relaxed);
+        self.tempo.store(engine.tempo_bpm().to_bits(), Relaxed);
+        self.revision.store(version.wrapping_add(2), Release);
+    }
+
+    fn beat(&self) -> f64 {
+        loop {
+            let version = self.revision.load(Acquire);
+            let frame = self.frame.load(Relaxed);
+            let tempo = f64::from_bits(self.tempo.load(Relaxed));
+            fence(Acquire);
+            if version.is_multiple_of(2) && version == self.revision.load(Relaxed) {
+                return frame as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
+            }
+        }
+    }
+}
+
 struct Player {
     echo: JourneyEcho,
     journey_arrival: Arc<AtomicU64>,
@@ -788,6 +885,7 @@ struct Player {
     rendered_listen: Arc<AtomicU64>,
     current: Box<Deck>,
     cut: Declick,
+    fade_engine_resume: bool,
     commands: Consumer<Command>,
     panic_pending: Arc<AtomicBool>,
     panic_through: Arc<AtomicUsize>,
@@ -805,7 +903,7 @@ struct Player {
     remainder: Arc<RemainderTape>,
     kala: Arc<KalaSlot>,
     field_telemetry: Arc<[AtomicU32; 6]>,
-    position: Arc<AtomicU64>,
+    clock: Arc<TransportClock>,
     running: bool,
     visuals: VisualWriter,
 }
@@ -898,11 +996,17 @@ impl Player {
             if self.retired.is_full() && matches!(self.commands.peek(), Ok(Command::Swap(..))) {
                 break;
             }
-            if self.current.loop_plan.is_some()
-                && self.retired_loops.is_full()
-                && matches!(self.commands.peek(), Ok(Command::Loop(_)))
+            if self.retired_loops.is_full()
+                && let Ok(Command::Loop(generation, plan)) = self.commands.peek()
             {
-                break;
+                let retiring = if *generation == self.current.generation {
+                    self.current.loop_plan.is_some()
+                } else {
+                    plan.is_some()
+                };
+                if retiring {
+                    break;
+                }
             }
             if self.retired_sounds.is_full()
                 && matches!(self.commands.peek(),
@@ -1001,7 +1105,41 @@ impl Player {
                     }
                     self.running = on;
                 }
-                Command::Seek(pos) => {
+                // A revoked swap invalidates track indices, but releases still
+                // belong to voices on the sounding deck.
+                Command::Note(generation, _, pitch, tuning, velocity)
+                    if generation != self.current.generation
+                        && velocity.is_none_or(|v| v <= 0.) =>
+                {
+                    let engine = &mut self.current.engine;
+                    for track in 0..engine.track_names().len() {
+                        engine.note(track, pitch, tuning, None);
+                    }
+                }
+                Command::Sustain {
+                    generation,
+                    down: false,
+                    ..
+                } if generation != self.current.generation => {
+                    let engine = &mut self.current.engine;
+                    for track in 0..engine.track_names().len() {
+                        engine.sustain(track, false);
+                    }
+                }
+                Command::Seek(generation, _)
+                | Command::Note(generation, ..)
+                | Command::Sustain { generation, .. }
+                | Command::PitchBend { generation, .. }
+                | Command::Stone { generation, .. }
+                    if generation != self.current.generation => {}
+                Command::Seek(_, target) => {
+                    let pos = match target {
+                        SeekTarget::Frame(frame) => frame,
+                        SeekTarget::Beat(beat) => {
+                            let tempo = f64::from_bits(self.clock.tempo.load(Relaxed));
+                            crate::engine::frame_at(beat, tempo).min(MAX_FRAME)
+                        }
+                    };
                     self.listen_receipt = None;
                     if let Some(ear) = &mut self.glimpse
                         && ear.return_to.is_some()
@@ -1010,7 +1148,12 @@ impl Player {
                     }
                     self.current.engine.seek(pos, self.running, TRANSITION);
                 }
-                Command::Loop(plan) => {
+                Command::Loop(generation, plan) if generation != self.current.generation => {
+                    if let Some(plan) = plan {
+                        let _ = self.retired_loops.push(plan);
+                    }
+                }
+                Command::Loop(_, plan) => {
                     let end = plan.as_ref().map_or(u64::MAX, |plan| plan.range.end);
                     self.current.engine.restore_loop_events(end);
                     if let Some(old) = std::mem::replace(&mut self.current.loop_plan, plan) {
@@ -1025,18 +1168,19 @@ impl Player {
                         b.gesture(event);
                     }
                 }
-                Command::Note(i, p, c, v) => self.current.engine.note(i, p, c, v),
+                Command::Note(_, i, p, c, v) => self.current.engine.note(i, p, c, v),
                 Command::SetListenMode(mode) => self.current.engine.listen_mode = mode,
                 Command::Light(light) => self.current.engine.light(light),
-                Command::Sustain { track, down } => self.current.engine.sustain(track, down),
-                Command::PitchBend { track, semitones } => {
-                    self.current.engine.pitch_bend(track, semitones)
-                }
+                Command::Sustain { track, down, .. } => self.current.engine.sustain(track, down),
+                Command::PitchBend {
+                    track, semitones, ..
+                } => self.current.engine.pitch_bend(track, semitones),
                 Command::Stone {
                     track,
                     x,
                     y,
                     velocity,
+                    ..
                 } => self.current.engine.drop_stone(track, x, y, velocity),
                 Command::Audition {
                     lane,
@@ -1048,6 +1192,13 @@ impl Player {
                     if sound.is_some() && self.glimpse.is_some() {
                         self.cut.start(TRANSITION);
                         self.finish_glimpse();
+                    }
+                    if pair_tag != 0 && matches!(sound, Some(AuditionSound::Wave(_))) {
+                        self.journey_remaining = 0;
+                        self.echo.ticket = 0;
+                        let contact = &mut self.auditions[CONTACT_LANE];
+                        contact.cursor = usize::MAX;
+                        contact.cut.start(EDGE);
                     }
                     let voice = &mut self.auditions[lane];
                     if voice.pair_tag != 0 || pair_tag != 0 {
@@ -1103,31 +1254,52 @@ impl Player {
                         && self.journey_bed.sound.is_none()
                         && self.journey_blend.outgoing.sound.is_none()
                     {
+                        self.fade_engine_resume = true;
                         self.journey_bed = std::mem::take(voice);
                         self.journey_blend = std::mem::take(&mut self.bed_transition);
                         self.journey_remaining = JOURNEY_RELEASE;
                     }
                 }
                 Command::ResetProject => self.reset_project(),
+                Command::Swap(next, mode)
+                    if next
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| !current.accepts(mode)) =>
+                {
+                    // Retire the graph with its validity flag, even if it is the last owner.
+                    let _ = self.retired.push(next);
+                }
                 Command::Swap(mut next, mode) => {
                     let handoff = matches!(mode, SwapMode::Detach)
                         && self.running
                         && self.journey_deck.is_none();
                     self.listen_receipt = None;
-                    if matches!(mode, SwapMode::Comparison(..)) {
+                    let prepositioned = matches!(
+                        mode,
+                        SwapMode::Comparison {
+                            receipt: Some(_),
+                            ..
+                        }
+                    );
+                    if prepositioned {
                         self.finish_glimpse();
                     }
                     let previous = &mut self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
                     let remap = |frame| remap_frame(frame, ratio);
                     let target = remap(previous.position());
-                    if let Some(edit) = &next.edit {
+                    if let Some((_, edit)) = next
+                        .edit
+                        .as_ref()
+                        .filter(|(generation, _)| *generation == self.current.generation)
+                    {
                         next.engine.apply_edit(previous, edit, target, self.running);
                         if edit.discontinuity {
                             self.cut.start(TRANSITION);
                         }
                     } else {
-                        if !matches!(mode, SwapMode::Comparison(..)) {
+                        if !prepositioned {
                             next.engine.seek(target, self.running, TRANSITION);
                         }
                         if !handoff {
@@ -1149,10 +1321,15 @@ impl Player {
                             self.finish_glimpse();
                         }
                     }
-                    if let SwapMode::Comparison(receipt) = mode {
-                        self.listen_receipt = Some(receipt);
+                    if let SwapMode::Comparison { frame, receipt } = mode {
+                        if receipt.is_none() {
+                            self.finish_glimpse();
+                            self.current.engine.seek(frame, true, TRANSITION);
+                        }
+                        self.listen_receipt = receipt;
                         self.start_transport();
                     }
+                    self.clock.install(&self.current.engine);
                     if handoff {
                         self.journey_graph_cut = std::mem::take(&mut self.cut);
                         self.journey_deck = Some(old);
@@ -1208,16 +1385,28 @@ impl Player {
                 }
                 n = n.min((plan.range.end - engine.position()).min(BLOCK as u64) as usize);
             }
-            let arrangement_audible = self.auditions[PREVIEW_LANE].pair_tag == 0;
+            let preview = &self.auditions[PREVIEW_LANE];
+            let arrangement_audible = preview.pair_tag == 0;
+            let exclusive_pcm =
+                !arrangement_audible && matches!(preview.sound, Some(AuditionSound::Wave(_)));
             let (block, rest) = frames.split_at_mut(n);
-            self.visuals.arm(engine, self.current.visual_gen);
-            engine.render_transport(block, self.running);
+            self.visuals.arm(engine, self.current.generation as u32);
+            if exclusive_pcm {
+                self.fade_engine_resume = true;
+                block.fill([0.; 2]);
+            } else {
+                if std::mem::take(&mut self.fade_engine_resume) {
+                    self.cut.start(EDGE);
+                }
+                engine.render_transport(block, self.running);
+            }
             let mut heard_listen = false;
             let needs_audible = matches!(
                 self.listen_receipt,
                 Some(ListenReceipt::Audible(_) | ListenReceipt::Voice(_))
             );
-            let mon_on = self.echo.ticket == 0 && self.monitor_enabled.load(Relaxed);
+            let mon_on =
+                !exclusive_pcm && self.echo.ticket == 0 && self.monitor_enabled.load(Relaxed);
             let mon_gain = f32::from_bits(self.monitor_gain.load(Relaxed));
             if let Some(rx) = &mut self.monitor_rx {
                 if !mon_on {
@@ -1268,7 +1457,9 @@ impl Player {
                     if voice.sound.as_ref().is_none_or(|s| voice.cursor >= s.len()) {
                         self.pair_done.store(pair, Release);
                         voice.pair_tag = 0;
-                        self.cut.start(EDGE);
+                        if !exclusive_pcm {
+                            self.cut.start(EDGE);
+                        }
                     }
                 }
                 let mut mixed: Frame =
@@ -1328,7 +1519,7 @@ impl Player {
             }
             self.visuals.publish_if_due(
                 &mut self.current.engine,
-                self.current.visual_gen,
+                self.current.generation as u32,
                 self.running,
                 arrangement_audible,
                 |state| {
@@ -1376,7 +1567,9 @@ impl Player {
             {
                 self.finish_glimpse();
             }
-            self.position.store(self.current.engine.position(), Relaxed);
+            self.clock
+                .frame
+                .store(self.current.engine.position(), Relaxed);
             if let Some(receipt) = self.listen_receipt
                 && (!needs_audible || heard_listen)
             {
@@ -1428,10 +1621,10 @@ pub struct Live {
     retired_loops: Consumer<Box<LoopPlan>>,
     retired_sounds: Consumer<AuditionSound>,
     retired_monitors: Consumer<Consumer<Frame>>,
-    position: Arc<AtomicU64>,
+    clock: Arc<TransportClock>,
     tracks: Vec<(String, bool, bool)>,
     visuals: VisualReader,
-    visual_gen: u32,
+    generation: u64,
     kala_gen: u32,
     returns: Vec<String>,
     layout: Arc<EditLayout>,
@@ -1466,7 +1659,7 @@ impl Live {
         let deck = Deck::new(engine, 1, 1);
         let (visuals, visual_writer) = visual_buffer();
         let tracks = Self::tracks(&deck.engine);
-        let position = Arc::new(AtomicU64::new(deck.engine.position()));
+        let clock = Arc::new(TransportClock::new(&deck.engine));
         let (commands, rx) = RingBuffer::new(COMMANDS);
         let panic_pending = Arc::new(AtomicBool::new(false));
         let panic_through = Arc::new(AtomicUsize::new(0));
@@ -1501,11 +1694,11 @@ impl Live {
             retired_loops,
             retired_sounds,
             retired_monitors,
-            position: position.clone(),
+            clock: clock.clone(),
             tracks,
             kala_gen: 1,
             visuals,
-            visual_gen: 1,
+            generation: 1,
             returns: deck.engine.return_meters().0.to_vec(),
             layout: deck.engine.layout(),
             range: None,
@@ -1540,6 +1733,7 @@ impl Live {
             glimpse: None,
             current: deck,
             cut: Default::default(),
+            fade_engine_resume: false,
             commands: rx,
             panic_pending,
             panic_through,
@@ -1557,7 +1751,7 @@ impl Live {
             remainder,
             kala,
             field_telemetry,
-            position,
+            clock,
             running: false,
             visuals: visual_writer,
         };
@@ -1758,13 +1952,51 @@ impl Live {
     /// Install a fresh worker-prepared engine and start its tagged comparison atomically.
     pub fn swap_and_listen(
         &mut self,
-        mut engine: Engine,
+        engine: Engine,
         frame: u64,
         receipt: ListenReceipt,
     ) -> Result<(), String> {
+        self.swap_comparison(engine, frame, Some(receipt), None)
+    }
+
+    /// Swap and start a comparison only while its sender still wants to hear it.
+    pub fn swap_and_listen_if_current(
+        &mut self,
+        engine: Engine,
+        frame: u64,
+        receipt: Option<ListenReceipt>,
+        current: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        self.swap_comparison(engine, frame, receipt, Some(SwapGuard::Flag(current)))
+    }
+
+    /// Queue a revocable preview and, optionally, start its comparison from a cue.
+    pub fn swap_proposal(
+        &mut self,
+        engine: Engine,
+        listen: Option<(u64, Option<ListenReceipt>)>,
+        token: Arc<ProposalToken>,
+    ) -> Result<(), String> {
+        let guard = Some(SwapGuard::Proposal(token));
+        if let Some((frame, receipt)) = listen {
+            self.swap_comparison(engine, frame, receipt, guard)
+        } else {
+            self.swap_inner(engine, SwapMode::Edit, guard)
+        }
+    }
+
+    fn swap_comparison(
+        &mut self,
+        mut engine: Engine,
+        frame: u64,
+        receipt: Option<ListenReceipt>,
+        current: Option<SwapGuard>,
+    ) -> Result<(), String> {
         Self::check_listen_frame(frame)?;
-        engine.seek(frame, true, TRANSITION);
-        self.swap_inner(engine, SwapMode::Comparison(receipt))
+        if receipt.is_some() {
+            engine.seek(frame, true, TRANSITION);
+        }
+        self.swap_inner(engine, SwapMode::Comparison { frame, receipt }, current)
     }
 
     fn check_listen_frame(frame: u64) -> Result<(), String> {
@@ -1789,10 +2021,19 @@ impl Live {
     /// Play a pre-matched structural comparison exclusively on the monitor while
     /// the transport retains its clock. Completion is acknowledged on its final sample.
     pub fn audition_pair(&mut self, tag: u64, frames: Arc<PreparedTake>) -> Result<(), String> {
+        self.start_pair(tag, AuditionSound::Take(frames))
+    }
+
+    /// Play prerendered stereo PCM at full level while suspending the project DSP.
+    pub fn audition_pcm_pair(&mut self, tag: u64, pcm: Arc<[Frame]>) -> Result<(), String> {
+        self.start_pair(tag, AuditionSound::Wave(pcm))
+    }
+
+    fn start_pair(&mut self, tag: u64, sound: AuditionSound) -> Result<(), String> {
         self.requested_pair.store(tag, Release);
         self.send(Command::Audition {
             lane: PREVIEW_LANE,
-            sound: Some(AuditionSound::Take(frames)),
+            sound: Some(sound),
             repeat: false,
             fade_in: 0,
             pair_tag: tag,
@@ -1932,8 +2173,19 @@ impl Live {
         if frame > MAX_FRAME {
             return Err("seek must be below frame 2^53".into());
         }
-        self.send(Command::Seek(frame))
+        self.send(Command::Seek(self.generation, SeekTarget::Frame(frame)))
     }
+    /// Resolve a musical cue against the sounding tempo after preceding swaps.
+    pub fn seek_beat(&mut self, beat: f64) -> Result<(), String> {
+        if !beat.is_finite() {
+            return Err("seek beat must be finite".into());
+        }
+        self.send(Command::Seek(
+            self.generation,
+            SeekTarget::Beat(beat.max(0.)),
+        ))
+    }
+
     pub fn loop_range(&mut self, range: Option<Range<u64>>) -> Result<(), String> {
         if range
             .as_ref()
@@ -1942,7 +2194,7 @@ impl Live {
             return Err("loop needs start < end below frame 2^53".into());
         }
         let plan = range.clone().map(|range| self.layout.prepare_loop(range));
-        self.send(Command::Loop(plan))?;
+        self.send(Command::Loop(self.generation, plan))?;
         self.range = range;
         Ok(())
     }
@@ -1953,7 +2205,16 @@ impl Live {
 
     /// Apply a prepared project at the current beat, retaining compatible DSP.
     pub fn swap(&mut self, engine: Engine) -> Result<(), String> {
-        self.swap_inner(engine, SwapMode::Edit)
+        self.swap_inner(engine, SwapMode::Edit, None)
+    }
+
+    /// Install a paused comparison's full mix only while it is still selected.
+    pub fn swap_if_current(
+        &mut self,
+        engine: Engine,
+        current: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        self.swap_inner(engine, SwapMode::Edit, Some(SwapGuard::Flag(current)))
     }
 
     /// Detach the sounding preview at its exact sample position before the journey switch.
@@ -1961,7 +2222,7 @@ impl Live {
         if arrangement {
             let blank =
                 Engine::prepare(&crate::Project::default(), std::path::Path::new("."), None)?;
-            self.swap_inner(blank, SwapMode::Detach)
+            self.swap_inner(blank, SwapMode::Detach, None)
         } else {
             self.send(Command::DetachBed)
         }
@@ -1972,7 +2233,12 @@ impl Live {
         self.send(Command::ResetProject)
     }
 
-    fn swap_inner(&mut self, engine: Engine, mode: SwapMode) -> Result<(), String> {
+    fn swap_inner(
+        &mut self,
+        engine: Engine,
+        mode: SwapMode,
+        current: Option<SwapGuard>,
+    ) -> Result<(), String> {
         let tracks = Self::tracks(&engine);
         let returns = engine.return_meters().0.to_vec();
         let layout = engine.layout();
@@ -1992,10 +2258,15 @@ impl Live {
         } else {
             self.kala_gen
         };
-        let visual_gen = self.visual_gen.wrapping_add(1);
-        let mut deck = Deck::new(engine, next_gen, visual_gen);
-        if matches!(mode, SwapMode::Edit) {
-            deck.edit = Some(layout.edit_from(&self.layout));
+        let generation = self.generation.wrapping_add(1);
+        let mut deck = Deck::new(engine, next_gen, generation);
+        deck.current = current;
+        if matches!(
+            mode,
+            SwapMode::Edit | SwapMode::Comparison { receipt: None, .. }
+        ) {
+            // An edit prepared after a revoked comparison may target a graph the callback skipped.
+            deck.edit = Some((self.generation, layout.edit_from(&self.layout)));
         }
         let range = self.range.as_ref().map(|range| {
             let ratio = self.layout.project().tempo_bpm / layout.project().tempo_bpm;
@@ -2013,10 +2284,10 @@ impl Live {
             .and_then(|(name, _, _)| tracks.iter().position(|(n, _, _)| n == name));
         self.layout = layout;
         self.range = range;
-        self.visual_gen = visual_gen;
+        self.generation = generation;
         self.tracks = tracks;
         self.visuals.watch(visuals::watch_tag(
-            visual_gen,
+            generation as u32,
             watched.map_or(0, |i| i as u32 + 1),
         ));
         self.kala_gen = next_gen;
@@ -2026,8 +2297,18 @@ impl Live {
         self.fx_gr_map = fx_gr_map;
         Ok(())
     }
+    /// Tempo of the engine installed by the output callback.
+    pub fn sounding_tempo_bpm(&self) -> f64 {
+        f64::from_bits(self.clock.tempo.load(Acquire))
+    }
+
+    /// Read a position and tempo from the same sounding deck.
+    pub fn position_beats(&self) -> f64 {
+        self.clock.beat()
+    }
+
     pub fn position(&self) -> u64 {
-        self.position.load(Relaxed)
+        self.clock.frame.load(Relaxed)
     }
     fn playable_track(&self, track: &str) -> Result<usize, String> {
         let i = self
@@ -2051,15 +2332,17 @@ impl Live {
         if !(-1200.0..=1200.0).contains(&cents) {
             return Err("note tuning must be in -1200..=1200 cents".into());
         }
-        let i = self
-            .tracks
-            .iter()
-            .position(|(s, _, _)| s == track)
-            .ok_or_else(|| format!("no track named {track:?}"))?;
-        if !self.tracks[i].1 || pitch > 127 || velocity.is_some_and(|v| !(0.0..=1.).contains(&v)) {
+        if pitch > 127 || velocity.is_some_and(|v| !(0.0..=1.).contains(&v)) {
             return Err("note needs an instrument, MIDI 0..127 and velocity 0..1".into());
         }
-        self.send(Command::Note(i, pitch, tuning, velocity))
+        let target = self.playable_track(track);
+        // A release may name a track that only exists on the deck still sounding.
+        let i = if velocity.is_none_or(|v| v <= 0.) {
+            target.unwrap_or(usize::MAX)
+        } else {
+            target?
+        };
+        self.send(Command::Note(self.generation, i, pitch, tuning, velocity))
     }
     pub fn note_on(&mut self, track: &str, pitch: u8, velocity: f64) -> Result<(), String> {
         self.note_on_tuned(track, pitch, 0.0, velocity)
@@ -2105,8 +2388,17 @@ impl Live {
     }
     /// MIDI sustain pedal (CC64) on a playable instrument track.
     pub fn sustain(&mut self, track: &str, down: bool) -> Result<(), String> {
-        let i = self.playable_track(track)?;
-        self.send(Command::Sustain { track: i, down })
+        let target = self.playable_track(track);
+        let i = if down {
+            target?
+        } else {
+            target.unwrap_or(usize::MAX)
+        };
+        self.send(Command::Sustain {
+            generation: self.generation,
+            track: i,
+            down,
+        })
     }
     /// MIDI pitch bend in semitones (`-24..=24`) on a playable instrument track.
     pub fn pitch_bend(&mut self, track: &str, semitones: f64) -> Result<(), String> {
@@ -2115,6 +2407,7 @@ impl Live {
             return Err("pitch bend must be finite in -24..=24 semitones".into());
         }
         self.send(Command::PitchBend {
+            generation: self.generation,
             track: i,
             semitones,
         })
@@ -2127,6 +2420,7 @@ impl Live {
             return Err("a stone needs x, y and velocity in 0..1".into());
         }
         self.send(Command::Stone {
+            generation: self.generation,
             track: i,
             x,
             y,
@@ -2152,7 +2446,7 @@ impl Live {
             .and_then(|name| self.tracks.iter().position(|(n, _, _)| n == name))
             .map_or(0, |i| i as u32 + 1);
         self.visuals
-            .watch(visuals::watch_tag(self.visual_gen, slot));
+            .watch(visuals::watch_tag(self.generation as u32, slot));
     }
 
     /// Reserve the first telemetry record for this directed connection, even in a dense field.
@@ -2166,7 +2460,7 @@ impl Live {
         let tag = link
             .and_then(|(a, b)| Some((slot(a)?, slot(b)?)))
             .map_or(0, |(a, b)| {
-                (u64::from(self.visual_gen) << 32) | (u64::from(a) << 16) | u64::from(b)
+                (self.generation << 32) | (u64::from(a) << 16) | u64::from(b)
             });
         self.visuals.watch_link(tag);
     }
@@ -2205,7 +2499,9 @@ impl Live {
 
     /// Arm a resolved probe on the current deck. Echoed tags identify stale frames.
     pub fn watch_probe(&self, owner: Option<ProbeOwner>, fx_index: Option<usize>) -> u64 {
-        let tag = owner.map_or(0, |owner| probe_tag(self.visual_gen, owner, fx_index));
+        let tag = owner.map_or(0, |owner| {
+            probe_tag(self.generation as u32, owner, fx_index)
+        });
         self.visuals.watch_probe(tag);
         tag
     }

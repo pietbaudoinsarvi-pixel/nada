@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 use evidence::scroll_id;
 use nada_core::{
-    Engine, Project, SAMPLE_RATE,
+    Engine, Frame, ListenMode, Project, SAMPLE_RATE,
     journey::{JourneyEdition, JourneyId, JourneyKey, JourneyLevel, build_journey_key},
 };
 use std::{
@@ -922,14 +922,15 @@ impl Run {
     }
 }
 
-struct PreparedPreview {
-    song: Box<Engine>,
-    original: Box<Engine>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreviewKey {
+    journey: JourneyKey,
+    mode: ListenMode,
 }
 
 struct Preview {
-    job: Receiver<Result<PreparedPreview, String>>,
-    source: Option<Arc<Document>>,
+    key: PreviewKey,
+    job: Receiver<Result<Arc<[Frame]>, String>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -939,11 +940,9 @@ impl Drop for Preview {
     }
 }
 
-struct ListeningReturn {
-    engine: Box<Engine>,
-    source: Option<Arc<Document>>,
-    beat: f64,
-    playing: bool,
+struct JourneyListening {
+    tag: Option<u64>,
+    resume_transport: bool,
     generation: u64,
 }
 
@@ -961,7 +960,8 @@ pub(super) struct Tutorial {
     seq: u64,
     gesture: Option<StepSnapshot>,
     preview: Option<Preview>,
-    listening_return: Option<ListeningReturn>,
+    listening: Option<JourneyListening>,
+    preview_cache: Vec<(PreviewKey, Arc<[Frame]>)>,
 }
 
 const GOLD_HOLD: Duration = Duration::from_millis(1800);
@@ -1008,7 +1008,7 @@ impl Studio {
         self.tutorial.preview = None;
         self.tutorial.selector_open = false;
         self.tutorial.resume_requested = false;
-        self.tutorial.listening_return = None;
+        self.tutorial.listening = None;
         self.tutorial.project_epoch = self.tutorial.project_epoch.wrapping_add(1);
         self.tutorial.gesture = None;
     }
@@ -1263,8 +1263,17 @@ impl Studio {
             self.close_tutorial_selector();
             return;
         }
-        self.journey_l_cut(self.tutorial.listening_return.is_some());
+        let preview_playing = self
+            .tutorial
+            .listening
+            .as_ref()
+            .is_some_and(|listen| listen.tag.is_some());
+        self.journey_l_cut(preview_playing);
         if self.audition.is(&AuditionOwner::Journey) {
+            if let Some(listen) = &mut self.tutorial.listening {
+                // The callback now owns the fading PCM tail.
+                listen.tag = None;
+            }
             self.replace_audition_project();
         }
         self.close_tutorial_selector();
@@ -1381,7 +1390,19 @@ impl Studio {
         } else {
             "Rond reis af"
         };
-        if ui.add(Keycap::new(label).led(GOLD).small()).clicked() {
+        let revision = self
+            .pending_change
+            .as_ref()
+            .map(|change| &change.proposed_text);
+        let done = ui.push_id(revision, |ui| {
+            ui.add_enabled(
+                self.live_agent_draft.is_none(),
+                Keycap::new(label).led(GOLD).small(),
+            )
+            .on_disabled_hover_text("Stop Agent Nada om dit voorstel te kiezen")
+            .clicked()
+        });
+        if done.inner {
             if proof && !self.can_keep_proef() {
                 self.hear_change(false);
                 if let Some(run) = &mut self.tutorial.run {
@@ -1478,47 +1499,53 @@ impl Studio {
     }
 
     fn audition_journey(&mut self, ctx: &Context, key: JourneyKey) {
-        if self.tutorial.preview.is_some() || self.audition.is(&AuditionOwner::Journey) {
-            self.tutorial.preview = None;
-            self.release_audition(&AuditionOwner::Journey);
-            return;
-        }
         if self.is_recording_any() {
             self.notice("Rond je opname af om het eindresultaat te horen.");
             return;
         }
+        let key = PreviewKey {
+            journey: key,
+            mode: self
+                .doc
+                .as_ref()
+                .map_or_else(ListenMode::default, |doc| self.heard_listen_mode(doc)),
+        };
         self.claim_audition(AuditionOwner::Journey);
-        let source = self.doc.clone();
-        let heard = source.as_ref().and_then(|doc| self.heard_document(doc));
+        if self.tutorial.listening.is_none() {
+            // Withdraw pending A/B starts without rewinding the transport to its cue.
+            self.panic_generation += 1;
+            self.audio(AudioCommand::CancelListen(self.panic_generation));
+            if self.proposal_graph.is_some() {
+                // A prepared listen can already be ahead of CancelListen in the audio queue.
+                // Revoke its start now and leave the selected full mix ready for resume.
+                self.restore_heard_project();
+            }
+            self.tutorial.listening = Some(JourneyListening {
+                tag: None,
+                resume_transport: self.running,
+                generation: self.panic_generation,
+            });
+            self.running = false;
+            self.audio(AudioCommand::Play(false));
+        }
+        self.tutorial.preview = None;
+        if let Some((_, pcm)) = self
+            .tutorial
+            .preview_cache
+            .iter()
+            .find(|(cached, _)| *cached == key)
+        {
+            self.play_journey_pcm(pcm.clone());
+            return;
+        }
+        self.stop_journey_pcm();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let (send, job) = mpsc::channel();
         let ctx = ctx.clone();
-        self.tutorial.preview = Some(Preview {
-            job,
-            cancel,
-            source,
-        });
+        self.tutorial.preview = Some(Preview { key, job, cancel });
         std::thread::spawn(move || {
-            // Both graph allocations happen outside the audio and UI threads. Only
-            // the two prepared decks cross into the existing lock-free swap path.
-            let prepare = || {
-                let project = build_journey_key(key, JourneyEdition::Finished)?;
-                let song = Box::new(Engine::prepare(&project, Path::new("."), None)?);
-                if flag.load(Ordering::Acquire) {
-                    return Err("Luisteren gestopt.".into());
-                }
-                let original = match heard {
-                    Some(doc) => Engine::with_assets(&doc.project, &doc.assets, None)
-                        .or_else(|_| Engine::prepare(&doc.project, &doc.dir, None))?,
-                    None => Engine::prepare(&Project::default(), Path::new("."), None)?,
-                };
-                Ok(PreparedPreview {
-                    song,
-                    original: Box::new(original),
-                })
-            };
-            let _ = send.send(prepare());
+            let _ = send.send(render_journey_preview(key, &flag));
             ctx.request_repaint();
         });
     }
@@ -1527,11 +1554,12 @@ impl Studio {
         let Some(job) = &self.tutorial.preview else {
             return;
         };
-        if !self.audition.is(&AuditionOwner::Journey) || !same_document(&job.source, &self.doc) {
+        if !self.audition.is(&AuditionOwner::Journey) {
             self.tutorial.preview = None;
             self.release_audition(&AuditionOwner::Journey);
             return;
         }
+        let key = job.key;
         let result = match job.job.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -1541,25 +1569,14 @@ impl Studio {
         };
         self.tutorial.preview = None;
         match result {
-            Ok(prepared) => {
-                let duration = Duration::from_secs_f64(
-                    prepared.song.duration() as f64 / f64::from(SAMPLE_RATE),
-                );
-                self.tutorial.listening_return = Some(ListeningReturn {
-                    engine: prepared.original,
-                    source: self.doc.clone(),
-                    beat: self.position.beat,
-                    playing: self.running,
-                    generation: self.panic_generation,
-                });
-                self.audio(AudioCommand::Loop(None));
-                self.audio(AudioCommand::ListenChange {
-                    engine: prepared.song,
-                    beat: 0.,
-                    generation: self.panic_generation,
-                    receipt: None,
-                });
-                self.audition.begin(Some(duration));
+            Ok(pcm) => {
+                let cache = &mut self.tutorial.preview_cache;
+                cache.retain(|(cached, _)| cached.mode == key.mode);
+                if cache.len() == 6 {
+                    cache.remove(0);
+                }
+                cache.push((key, pcm.clone()));
+                self.play_journey_pcm(pcm);
             }
             Err(error) => {
                 self.release_audition(&AuditionOwner::Journey);
@@ -1568,39 +1585,52 @@ impl Studio {
         }
     }
 
+    fn play_journey_pcm(&mut self, pcm: Arc<[Frame]>) {
+        let tag = crate::next_barrier_tag();
+        if let Some(listen) = &mut self.tutorial.listening {
+            listen.tag = Some(tag);
+            self.audition.begin(None);
+            self.audio(AudioCommand::AuditionPair(
+                tag,
+                crate::audio::PairAudio::Pcm(pcm),
+            ));
+        }
+    }
+
+    fn stop_journey_pcm(&mut self) {
+        if let Some(tag) = self
+            .tutorial
+            .listening
+            .as_mut()
+            .and_then(|listen| listen.tag.take())
+        {
+            self.audio(AudioCommand::CancelPair(tag));
+            self.audio(AudioCommand::Audition(None));
+        }
+    }
+
+    pub(super) fn journey_preview_finished(&mut self, tag: u64) {
+        if self
+            .tutorial
+            .listening
+            .as_ref()
+            .and_then(|listen| listen.tag)
+            == Some(tag)
+        {
+            self.release_audition(&AuditionOwner::Journey);
+        }
+    }
+
     pub(super) fn end_journey_preview(&mut self, replacing: bool) {
         self.tutorial.preview = None;
-        let Some(previous) = self.tutorial.listening_return.take() else {
-            return;
-        };
-        if replacing {
-            return;
-        }
-        let resume = previous.playing && previous.generation == self.panic_generation;
-        self.audio(AudioCommand::Play(false));
-        if same_document(&previous.source, &self.doc) {
-            self.audio(AudioCommand::Engine(previous.engine, false));
-            self.set_loop();
-            self.seek(previous.beat);
-            self.audio(AudioCommand::Play(resume));
-        } else {
-            // A disk refresh may have installed a newer mix while the selector was open.
-            self.send(Command::RestartAudio);
-            self.restore_heard_project();
-            self.set_loop();
-            if resume {
-                let draft = self
-                    .pending_change
-                    .as_ref()
-                    .filter(|_| self.hear_after)
-                    .map(|p| p.proposed_text.clone());
-                self.send(Command::ListenChange(
-                    draft,
-                    previous.beat,
-                    self.panic_generation,
-                    None,
-                ));
-            }
+        self.stop_journey_pcm();
+        if let Some(previous) = self.tutorial.listening.take()
+            && !replacing
+            && previous.resume_transport
+            && previous.generation == self.panic_generation
+        {
+            self.running = true;
+            self.audio(AudioCommand::Play(true));
         }
     }
 
@@ -1795,8 +1825,9 @@ impl Studio {
                         });
                         if response.clicked() && selected != key {
                             selected = key;
-                            self.tutorial.preview = None;
-                            self.release_audition(&AuditionOwner::Journey);
+                            if self.audition.is(&AuditionOwner::Journey) {
+                                self.audition_journey(ctx, selected);
+                            }
                         }
                         let active = key == selected;
                         let travel = theme::paint_tactile_keycap(
@@ -1896,7 +1927,11 @@ impl Studio {
                                 "Beluister eindresultaat"
                             };
                             if ui.add(Keycap::new(label).selected(playing)).clicked() {
-                                self.audition_journey(ui.ctx(), selected);
+                                if playing {
+                                    self.release_audition(&AuditionOwner::Journey);
+                                } else {
+                                    self.audition_journey(ui.ctx(), selected);
+                                }
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2070,12 +2105,25 @@ pub(super) fn checkpoint_index(
         .then_some(index)
 }
 
-fn same_document(a: &Option<Arc<Document>>, b: &Option<Arc<Document>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
+fn render_journey_preview(key: PreviewKey, cancel: &AtomicBool) -> Result<Arc<[Frame]>, String> {
+    let mut project = build_journey_key(key.journey, JourneyEdition::Finished)?;
+    project.listen_mode = key.mode;
+    let mut engine = Engine::prepare(&project, Path::new("."), None)?;
+    let rate = SAMPLE_RATE as usize;
+    let len = (engine.duration() as usize).clamp(12 * rate, 16 * rate);
+    let mut pcm = vec![[0.; 2]; len];
+    for block in pcm.chunks_mut(1024) {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Luisteren gestopt.".into());
+        }
+        engine.render(block);
     }
+    let fade = rate / 3;
+    for (i, frame) in pcm[len - fade..].iter_mut().enumerate() {
+        let gain = 0.5 + 0.5 * (std::f32::consts::PI * i as f32 / (fade - 1) as f32).cos();
+        *frame = frame.map(|sample| sample * gain);
+    }
+    Ok(pcm.into())
 }
 
 impl Studio {
@@ -2577,43 +2625,113 @@ pub(crate) mod curriculum_tests {
     }
 
     #[test]
-    fn finished_listen_uses_a_live_deck_and_restores_the_original_position() {
+    fn finished_listen_caches_exclusive_pcm_and_resumes_at_the_original_position() {
         let mut ui = TestUi::new();
         let base = ui.open_empty_project();
-        ui.studio.running = true;
+        let mut proposal = base.project.clone();
+        proposal.tempo_bpm += 8.;
+        ui.studio.play(true);
+        ui.studio.stage_master_change(&base, proposal, 4.).unwrap();
+        let crate::Command::ListenChange(_, _, listen_generation, _, current) =
+            ui.commands.try_iter().last().unwrap()
+        else {
+            panic!("expected PROEF listen");
+        };
         ui.studio.position.beat = 2.25;
-        ui.studio
-            .audition_journey(&ui.ctx, JourneyId::Stilte.into());
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let key = JourneyId::Stilte.into();
+        ui.studio.audition_journey(&ui.ctx, key);
+        assert!(!current.is_current());
+        let pause: Vec<_> = ui.audio.try_iter().collect();
+        assert!(
+            pause
+                .iter()
+                .any(|cmd| matches!(cmd, AudioCommand::CancelListen(g) if *g > listen_generation))
+        );
+        assert!(matches!(pause.last(), Some(AudioCommand::Play(false))));
+        assert!(!pause.iter().any(|cmd| matches!(cmd, AudioCommand::Seek(_))));
+        // A save can publish a fresh Document while the independent lesson renders.
+        ui.studio.doc = Some(Arc::new(base.with_project(base.project.clone())));
+        let deadline = Instant::now() + Duration::from_secs(30);
         while ui.studio.tutorial.preview.is_some() {
             ui.studio.poll_journey_preview();
-            assert!(
-                Instant::now() < deadline,
-                "preparing the listening deck timed out"
-            );
+            assert!(Instant::now() < deadline, "rendering the preview timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
-        let preview = ui
-            .audio
-            .try_iter()
-            .find_map(|command| match command {
-                AudioCommand::ListenChange {
-                    engine, beat: 0., ..
-                } => Some(engine),
+        let read_pcm = || {
+            ui.audio.try_iter().find_map(|command| match command {
+                AudioCommand::AuditionPair(tag, crate::audio::PairAudio::Pcm(pcm)) => {
+                    Some((tag, pcm))
+                }
+                AudioCommand::Engine(..) | AudioCommand::Seek(_) => {
+                    panic!("listening moved the project")
+                }
                 _ => None,
             })
-            .expect("prepared full song");
-        assert_eq!(preview.track_names().len(), 7);
-        assert!(preview.duration() > u64::from(SAMPLE_RATE) * 10);
+        };
+        let (tag, pcm) = read_pcm().expect("PCM preview");
+        assert!((12 * SAMPLE_RATE as usize..=16 * SAMPLE_RATE as usize).contains(&pcm.len()));
+        assert_eq!(pcm.last(), Some(&[0., 0.]));
+        assert!(pcm.iter().flatten().any(|sample| sample.abs() > 0.1));
+        assert!(!ui.studio.running);
+        ui.studio.journey_preview_finished(tag);
+        assert!(ui.studio.running);
+        assert_eq!(ui.studio.position.beat, 2.25);
+        ui.studio.audition_journey(&ui.ctx, key);
+        assert!(
+            ui.studio.tutorial.preview.is_none(),
+            "cache should play immediately"
+        );
+        let (next, cached) = read_pcm().expect("cached PCM preview");
+        assert!(Arc::ptr_eq(&cached, &pcm));
+        ui.studio.journey_preview_finished(tag);
+        assert!(
+            !ui.studio.running,
+            "stale completion stopped the new preview"
+        );
         ui.studio.close_tutorial_selector();
         let commands: Vec<_> = ui.audio.try_iter().collect();
-        assert!(commands.iter().any(|c|matches!(c,AudioCommand::Engine(engine,false) if (engine.tempo_bpm()-base.project.tempo_bpm).abs()<0.01)));
         assert!(
             commands
                 .iter()
-                .any(|c| matches!(c, AudioCommand::Seek(2.25)))
+                .any(|c| matches!(c, AudioCommand::CancelPair(tag) if *tag == next))
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, AudioCommand::Audition(None)))
         );
         assert!(matches!(commands.last(), Some(AudioCommand::Play(true))));
+    }
+
+    #[test]
+    fn journey_cache_keeps_only_six_recent_examples_in_the_current_listening_mode() {
+        let mut ui = TestUi::new();
+        ui.studio.claim_audition(AuditionOwner::Journey);
+        let keys = JourneyKey::ALL_14;
+        for (index, journey) in keys.iter().copied().take(8).enumerate() {
+            let mode = if index < 7 {
+                ListenMode::Koptelefoon
+            } else {
+                ListenMode::Speakers
+            };
+            let key = PreviewKey { journey, mode };
+            let (send, job) = mpsc::channel();
+            send.send(Ok(Arc::from([[0., 0.]]))).unwrap();
+            ui.studio.tutorial.preview = Some(Preview {
+                key,
+                job,
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+            ui.studio.poll_journey_preview();
+            let cache = &ui.studio.tutorial.preview_cache;
+            if index == 6 {
+                assert_eq!(cache.len(), 6);
+                assert_eq!(cache[0].0.journey, keys[1]);
+            } else if index == 7 {
+                assert_eq!(cache.len(), 1);
+                assert_eq!(cache[0].0.mode, ListenMode::Speakers);
+            }
+        }
     }
 
     #[test]

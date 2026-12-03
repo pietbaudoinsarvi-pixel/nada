@@ -83,6 +83,9 @@ pub(super) fn write_creation(
                 .join(&sound.file);
             copy_fresh(&source, &dest).map_err(|error| asset_error(error, &field, &name))?;
         }
+        if sound.is_microphone_source() {
+            sound.mark_microphone_recording();
+        }
         sound.file = relative;
         project.sounds.insert(name, sound);
     }
@@ -189,6 +192,9 @@ pub(super) fn write_sample(
         name.push_str("-sample");
     }
     let leaf = numbered_leaf("n-", &name, 1, ".wav");
+    if sound.is_microphone_source() {
+        sound.mark_microphone_recording();
+    }
     sound.file = format!("sounds/{leaf}");
     ensure_dir(&dir.join("sounds"))?;
     let dest = dir.join(&sound.file);

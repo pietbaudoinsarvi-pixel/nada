@@ -37,6 +37,7 @@ Optional [[plan.roles]] records the musical parts. Each role has a unique id (AS
 
 SOUNDS
 [sounds.NAME] needs file = "sounds/pluck.wav". Use a path under the project folder with / separators and no . or .. components. Symlinks must resolve inside the project. Mono/stereo integer PCM (8, 16, 24, 32 bit) or 32-bit float WAV, resampled on load. Optional string fields are prompt, provider, model, date and key. Optional root_note is MIDI 0..127 (playback default 60). Optional source_tempo_bpm is 1..999. Tempo fit reads source_tempo_bpm.
+Microphone sounds stay local by default, including legacy sounds/take-*.wav. Only the musician can grant cloud use by setting share_microphone = true in the saved project.
 
 SECTIONS
 [sections.NAME] marks a named range such as verse or chorus. Set start_beats >= 0 and length_beats > 0 within the timeline, and optionally key = "F minor". Omit key to inherit the project key. Where ranges overlap, the latest starting section applies, with equal starts resolved by alphabetical last name.

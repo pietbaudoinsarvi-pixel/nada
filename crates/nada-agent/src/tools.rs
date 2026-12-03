@@ -1,6 +1,6 @@
 use crate::{
     CockpitAction, Event, Result, StudioAction, Update,
-    project::{Draft, Measure, Replacement, SoundOptions, SoundRequest},
+    project::{Draft, Measure, Replacement, SoundOptions, SoundRequest, SoundSourceSelection},
 };
 use nada_core::{
     GuidePlan, Project,
@@ -217,7 +217,7 @@ pub(crate) fn definitions() -> Value {
                 "capture_remainder": {"type":"boolean","description":"Freeze the last 4 seconds of sounding audio into a project sound."},
                 "start_blueprint": {"type":"string","description":"Start a tailored Guide Song Blueprint from a creative vision prompt."},
                 "clear_chat": {"type":"boolean","description":"Clear the chat conversation while keeping the musical piece intact."},
-                "preview_decision": {"type":"string","enum":["keep","discard","before","after"],"description":"Keep, discard, or audition Before/After on the active preview draft."},
+                "preview_decision": {"type":"string","enum":["discard","before","after"],"description":"Discard or audition Before/After on the active preview draft. Keeping a proposal requires the musician to click Keep in PROEF."},
                 "loop_section": {"type":"string","description":"Loop and seek to a named section in the project."},
                 "field_auto_weave": {"type":"boolean","description":"Connect tracks in the Field with STFT Sound & Cadence warp, gravity, and orbits."},
                 "show_automation": {"type":"string","description":"Show an automation lane on the timeline (e.g. 'gain_db', 'instrument.cutoff_hz', or 'track:param')."},
@@ -305,27 +305,27 @@ pub(crate) fn run(
         .next()
         .unwrap_or_default();
     let label = match name {
-        "read_project" => "Reading the draft".into(),
+        "read_project" => "Je stuk bekijken".into(),
         "browse_library" => "Zoeken in je bibliotheek".into(),
         "save_to_library" => "Bewaren in je bibliotheek".into(),
         "load_from_library" => "Klank uit je bibliotheek laden".into(),
-        "write_project" | "edit_project" => "Checking project changes".into(),
+        "write_project" | "edit_project" => "Aan je stuk werken".into(),
         "drape_songkit" => "Ziel over het stuk leggen".into(),
         "make_sound" if input["seconds"].is_number() => {
-            format!("Making sound: {sound_name}, {} s", input["seconds"])
+            format!("Klank ‘{sound_name}’ maken ({} s)", input["seconds"])
         }
-        "make_sound" => format!("Making sound: {sound_name}"),
-        "measure" => match input["compare_track"].as_str() {
-            Some(other) => format!(
-                "Comparing {} with {other}",
-                input["track"].as_str().unwrap_or("the mix")
-            ),
-            None => format!("Measuring {}", input["track"].as_str().unwrap_or("the mix")),
-        },
-        "control_studio" => "Controlling Nada Shesha DAW".into(),
-        _ => "Checking a tool call".into(),
+        "make_sound" => format!("Klank ‘{sound_name}’ maken"),
+        "measure" => {
+            let track = input["track"].as_str().unwrap_or("de mix");
+            match input["compare_track"].as_str() {
+                Some(other) => format!("Balans tussen {track} en {other} meten"),
+                None => format!("Niveau van {track} meten"),
+            }
+        }
+        "control_studio" => "Je Studio instellen".into(),
+        _ => "Bewerking controleren".into(),
     };
-    emit(Event::ToolStarted(label).into());
+    emit(Event::ToolStarted(crate::messages::redact(&label, secret_key)).into());
     let result = input_error.map_or_else(
         || execute(draft, studio_actions, context_plan, name, input, generate),
         |error| Err(error.into()),
@@ -339,13 +339,7 @@ pub(crate) fn run(
         }
         Err(error) => {
             let error = crate::messages::redact(&error, secret_key);
-            emit(
-                Event::ToolFinished(format!(
-                    "Tool returned an error: {}",
-                    error.lines().next().unwrap_or_default()
-                ))
-                .into(),
-            );
+            emit(Event::ToolFinished("Deze bewerking is niet gelukt".into()).into());
             json!({"type":"tool_result","tool_use_id":id,"content":error,"is_error":true})
         }
     })
@@ -378,30 +372,29 @@ fn execute(
         }
         "read_project" => {
             let _: Empty = parse(input)?;
-            Ok((draft.text.clone(), "Read the draft".into()))
+            Ok((draft.text.clone(), "Je stuk bekeken".into()))
         }
         "write_project" => {
             let Write { text } = parse(input)?;
             draft.replace(text)?;
             Ok((
                 "Project draft validated.".into(),
-                format!("Replaced the draft with {} bytes", draft.text.len()),
+                "Voorstel gecontroleerd".into(),
             ))
         }
         "edit_project" => {
             let Edit { replacements } = parse(input)?;
-            let count = replacements.len();
             draft.edit(replacements)?;
             Ok((
                 "Project draft validated.".into(),
-                format!("Applied {count} exact replacements to the draft"),
+                "Bewerking gecontroleerd".into(),
             ))
         }
         "make_sound" => {
             let MakeSound { options, request } = parse(input)?;
             let request: SoundRequest = parse(&Value::Object(request))?;
-            draft.check_agent_sound_sources(&request.sources)?;
-            let results = draft.make_sound(request, options, generate)?;
+            let results =
+                draft.make_sound(request, options, SoundSourceSelection::Agent, generate)?;
             let names = results
                 .iter()
                 .map(|result| result.name.as_str())
@@ -409,21 +402,32 @@ fn execute(
                 .join(", ");
             Ok((
                 serde_json::to_string(&results).map_err(|e| e.to_string())?,
-                format!("Added {names} to the draft"),
+                format!("Klank toegevoegd · {names}"),
             ))
         }
         "measure" => Ok((
             draft.measure(parse::<Measure>(input)?)?,
-            "Measured the draft".into(),
+            "Niveau gemeten".into(),
         )),
         "control_studio" => {
-            let (action, summary) = studio_action(input)?;
+            let (mut action, summary) = studio_action(input)?;
+            let requested_keep = action.preview_decision.as_deref() == Some("keep");
+            if requested_keep {
+                action.preview_decision = None;
+            }
             if let Some(plan) = &action.plan {
                 draft.set_plan(plan)?;
             } else if let Some(module) = &action.module {
                 module.validate(Project::parse(&draft.text)?.plan.as_ref().or(context_plan))?;
             }
-            let mut result = format!("Studio control queued: {summary}.");
+            let mut result = if action == StudioAction::default() && requested_keep {
+                "The musician keeps the proposal by clicking Behoud in PROEF.".into()
+            } else {
+                format!("Studio control queued: {summary}.")
+            };
+            if requested_keep && action != StudioAction::default() {
+                result.push_str(" The musician keeps the proposal by clicking Behoud in PROEF.");
+            }
             if let Some(ids) = &action.masters {
                 let brief = crate::compose_master_prompt(ids);
                 result.push_str("\n\n");
@@ -451,11 +455,15 @@ fn execute(
             .flatten()
             .collect::<Vec<_>>();
             let progress = if musical_labels.is_empty() {
-                format!("Studio: {summary}")
+                "Studio-instelling klaargezet".into()
             } else {
                 musical_labels.join(" · ")
             };
-            studio_actions.push(action);
+            // The final draft is authoritative, even if a later tool removes this plan.
+            action.plan = None;
+            if action != StudioAction::default() {
+                studio_actions.push(action);
+            }
             Ok((result, progress))
         }
         _ => Err("Unknown tool.".into()),

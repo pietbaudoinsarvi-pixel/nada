@@ -66,7 +66,7 @@ impl TestUi {
             .commands
             .try_iter()
             .find_map(|command| match command {
-                Command::ListenChange(None, _, _, Some(receipt)) => Some(receipt.tag()),
+                Command::ListenChange(None, _, _, Some(receipt), _) => Some(receipt.tag()),
                 _ => None,
             })
             .expect("original playback requested");
@@ -689,7 +689,7 @@ fn guide_compass_auditions_a_flute_hint_before_advancing() {
     Project::parse(&proposed).unwrap();
     assert!(ui.studio.hear_after);
     assert!(ui.commands.try_iter().any(|command| {
-        matches!(command, Command::ListenChange(Some(text), 0., _, None) if text == proposed)
+        matches!(command, Command::ListenChange(Some(text), 0., _, None, _) if text == proposed)
     }));
     assert!(!ui.studio.can_keep_proef());
 
@@ -1486,10 +1486,61 @@ fn returning_to_start_queues_the_captured_audio_before_closing_the_file() {
         }))
         .unwrap();
     ui.draw(vec![]);
+    assert!(ui.studio.start_requested);
+    let Command::Barrier(tag, command) = ui.commands.try_recv().unwrap() else {
+        panic!("expected a recording save");
+    };
+    assert!(matches!(*command, Command::Record(_)));
+    ui.replies.send(Event::Barrier(tag, Ok(()))).unwrap();
+    ui.draw(vec![]);
     assert!(ui.studio.on_start());
-    let commands: Vec<_> = ui.commands.try_iter().collect();
-    assert!(matches!(commands.first(), Some(Command::Record(_))));
-    assert!(matches!(commands.last(), Some(Command::Close)));
+    assert!(matches!(
+        ui.commands.try_iter().last(),
+        Some(Command::Close)
+    ));
+}
+
+#[test]
+fn timeline_delete_cannot_remove_the_recording_target() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut project = doc.project.clone();
+    let name = model::add_track(&mut project, "Mijnstem", None);
+    ui.studio.edit(&doc, project);
+    run_worker_command(&mut ui, &mut worker, |cmd| matches!(cmd, Command::Edit(..)));
+    ui.studio.select(Channel::Track(name.clone()), None);
+    ui.studio.start_record_mode("audio", None);
+    ui.draw(vec![]);
+    let header = ui
+        .ctx
+        .read_response(egui::Id::unique((
+            "track_header",
+            &Channel::Track(name.clone()),
+        )))
+        .unwrap()
+        .rect;
+    ui.click_with(
+        egui::pos2(header.left() + 4., header.center().y),
+        PointerButton::Secondary,
+        Modifiers::NONE,
+    );
+    let menu = ui.draw(vec![]);
+    ui.click(text_rect(&menu, "Verwijder spoor").center());
+    assert!(
+        ui.studio
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .tracks
+            .contains_key(&name)
+    );
+    assert!(
+        ui.commands
+            .try_iter()
+            .all(|cmd| !matches!(cmd, Command::Edit(..)))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1520,7 +1571,7 @@ fn returning_to_start_waits_for_recorded_midi_to_save() {
     let frame = ui.draw(vec![]);
     ui.click(text_rect(&frame, "Start").center());
     assert!(ui.studio.start_requested && ui.studio.pending && ui.studio.doc.is_some());
-    let Command::Edit(base, project) = ui.commands.try_recv().unwrap() else {
+    let Command::RecordNotes(base, project, _) = ui.commands.try_recv().unwrap() else {
         panic!("expected the recorded MIDI edit first");
     };
     let saved = Arc::new(base.with_committed(project.to_text().unwrap(), *project));
@@ -1564,6 +1615,289 @@ fn quick_edits_keep_both_changes_through_worker_reloads() {
     assert_eq!(saved.project.tempo_bpm, 97.0);
     assert_eq!(saved.project.field_gravity, 0.65);
     assert!(!ui.studio.pending);
+}
+
+#[test]
+fn window_close_while_hidden_waits_for_an_unflagged_file_write() {
+    use egui::{ViewportCommand, ViewportId};
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.commands.try_iter().for_each(drop);
+    let doc = ui.studio.doc.clone().unwrap();
+    ui.studio
+        .send(Command::SaveRemainder(42, doc, vec![[0.2; 2]; 480]));
+    assert!(!ui.studio.close_work_pending());
+
+    let mut hidden_tick = |close| {
+        let mut input = RawInput::default();
+        let viewport = input.viewports.get_mut(&ViewportId::ROOT).unwrap();
+        viewport.minimized = Some(true);
+        if close {
+            viewport.events.push(egui::ViewportEvent::Close);
+        }
+        let output = ui.ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(&mut ui.studio, ctx, &mut ui.frame)
+        });
+        output
+            .viewport_commands
+            .get(&ViewportId::ROOT)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let commands = hidden_tick(true);
+    assert!(commands.contains(&ViewportCommand::CancelClose));
+    assert!(commands.contains(&ViewportCommand::RequestPaintWhileHidden));
+    assert!(!hidden_tick(true).contains(&ViewportCommand::Close));
+    let write = ui.commands.try_recv().unwrap();
+    assert!(matches!(write, Command::SaveRemainder(..)));
+    worker.run(write, &|e| ui.replies.send(e).unwrap()).unwrap();
+    assert!(!hidden_tick(false).contains(&ViewportCommand::Close));
+    let barrier = ui.commands.try_recv().unwrap();
+    assert!(matches!(barrier, Command::CloseBarrier(_)));
+    assert!(ui.commands.try_recv().is_err());
+    worker
+        .run(barrier, &|e| ui.replies.send(e).unwrap())
+        .unwrap();
+    assert!(hidden_tick(false).contains(&ViewportCommand::Close));
+    assert_eq!(nada_core::load(&dir).unwrap().sounds.len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn window_close_stops_and_flushes_a_recording_before_closing() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.commands.try_iter().for_each(drop);
+    let base = ui.studio.doc.clone().unwrap();
+    ui.studio.audio_capture = Some(false);
+    let frame = window_frame(&mut ui, true);
+    assert!(window_has(&frame, egui::ViewportCommand::CancelClose));
+    assert!(!window_has(&frame, egui::ViewportCommand::Close));
+    text_rect(&frame, "Opname en wijzigingen worden veilig bewaard...");
+    assert!(
+        ui.audio
+            .try_iter()
+            .any(|cmd| matches!(cmd, AudioCommand::FinishCapture))
+    );
+    assert!(ui.commands.try_recv().is_err());
+    ui.audio_events.send(AudioEvent::CaptureEnded).unwrap();
+    assert!(!window_has(
+        &window_frame(&mut ui, true),
+        egui::ViewportCommand::Close
+    ));
+    assert!(ui.commands.try_recv().is_err());
+    ui.audio_events
+        .send(AudioEvent::Captured(project_io::Capture {
+            base: Some(base),
+            track: None,
+            beat: 0.,
+            rate: 48_000,
+            channels: 2,
+            frames: vec![[0.2; 2]; 240],
+        }))
+        .unwrap();
+    assert!(!window_has(
+        &window_frame(&mut ui, false),
+        egui::ViewportCommand::Close
+    ));
+    let record = ui.commands.try_recv().unwrap();
+    worker
+        .run(record, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    assert!(dir.join("sounds/take-01.wav").is_file());
+    assert!(!window_has(
+        &window_frame(&mut ui, false),
+        egui::ViewportCommand::Close
+    ));
+    let flush = ui.commands.try_recv().unwrap();
+    worker
+        .run(flush, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    assert!(window_has(
+        &window_frame(&mut ui, false),
+        egui::ViewportCommand::Close
+    ));
+    assert!(
+        nada_core::load(&dir)
+            .unwrap()
+            .sounds
+            .contains_key("take-01")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn window_close_saves_held_midi_notes_before_closing() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    let doc = ui.studio.doc.clone().unwrap();
+    let mut project = doc.project.clone();
+    let track = model::add_track(
+        &mut project,
+        "Toetsen",
+        Some(nada_core::project::Device {
+            kind: "synth".into(),
+            ..Default::default()
+        }),
+    );
+    ui.studio.edit(&doc, project);
+    run_worker_command(&mut ui, &mut worker, |cmd| matches!(cmd, Command::Edit(..)));
+    ui.studio.prefs.count_in = false;
+    ui.studio.select(Channel::Track(track.clone()), None);
+    ui.studio.start_record_mode("notes", None);
+    ui.audio_events
+        .send(AudioEvent::Note(
+            track.clone(),
+            organism_keys::Pitch {
+                note: 69,
+                cents: 0.,
+            },
+            Some(0.8),
+            0.,
+        ))
+        .unwrap();
+    ui.audio_events
+        .send(AudioEvent::Position(Position {
+            beat: 1.,
+            ..Default::default()
+        }))
+        .unwrap();
+    assert!(window_has(
+        &window_frame(&mut ui, true),
+        egui::ViewportCommand::CancelClose
+    ));
+    assert!(ui.studio.take.is_none());
+    run_worker_command(&mut ui, &mut worker, |cmd| {
+        matches!(cmd, Command::RecordNotes(..))
+    });
+    let saved = nada_core::load(&dir).unwrap();
+    let Clip::Notes(notes) = &saved.tracks[&track].clips[0] else {
+        panic!("expected MIDI notes")
+    };
+    let recorded = nada_core::project::parse_tuned_notes(&notes.notes).unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].pitch, 69);
+    assert_eq!(recorded[0].length_beats, 1.);
+    let barrier = ui.commands.try_recv().unwrap();
+    assert!(matches!(barrier, Command::CloseBarrier(_)));
+    worker
+        .run(barrier, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    assert!(window_has(
+        &window_frame(&mut ui, false),
+        egui::ViewportCommand::Close
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn window_close_stays_open_when_a_pending_save_fails() {
+    for event in [
+        Event::Failed("Opslaan mislukt".into()),
+        Event::Barrier(1, Err("Opslaan mislukt".into())),
+    ] {
+        let mut ui = TestUi::new();
+        let saved = ui.open_empty_project();
+        ui.studio.saved = Some(saved.clone());
+        let mut edited = saved.project.clone();
+        edited.tempo_bpm += 1.;
+        ui.studio.edit(&saved, edited);
+        ui.replies.send(event).unwrap();
+        let requested = window_frame(&mut ui, true);
+        assert!(window_has(&requested, egui::ViewportCommand::CancelClose));
+        assert!(!window_has(&requested, egui::ViewportCommand::Close));
+        assert!(!window_has(
+            &window_frame(&mut ui, false),
+            egui::ViewportCommand::Close
+        ));
+        assert!(ui.studio.fault);
+        assert_eq!(ui.studio.status, "Opslaan mislukt");
+        assert_eq!(ui.studio.doc.as_ref().unwrap().project, saved.project);
+        assert!(matches!(ui.commands.try_recv(), Ok(Command::Edit(..))));
+        assert!(ui.commands.try_recv().is_err());
+    }
+}
+
+pub(crate) fn window_frame(ui: &mut TestUi, close: bool) -> FullOutput {
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, ui.size)),
+        ..Default::default()
+    };
+    if close {
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+    }
+    let mut output = ui.ctx.run_ui(input, |root| {
+        eframe::App::logic(&mut ui.studio, root.ctx(), &mut ui.frame);
+        eframe::App::ui(&mut ui.studio, root, &mut ui.frame);
+    });
+    output.textures_delta.clear();
+    output
+}
+
+pub(crate) fn window_has(output: &FullOutput, command: egui::ViewportCommand) -> bool {
+    output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&command)
+}
+
+#[test]
+fn a_voice_proof_preserves_queued_ui_edits_alongside_external_toml_changes() {
+    let (mut ui, mut worker, dir) = moment_test_studio();
+    ui.commands.try_iter().for_each(drop);
+    let original = ui.studio.doc.clone().unwrap();
+    ui.studio.pending = true;
+    let mut edit = original.project.clone();
+    edit.field_gravity = 0.65;
+    ui.studio.edit(&original, edit);
+    let mut external = original.project.clone();
+    external.tempo_bpm = 113.;
+    std::fs::write(
+        dir.join(nada_core::PROJECT_FILE),
+        external.to_text().unwrap(),
+    )
+    .unwrap();
+    worker
+        .run(
+            Command::RecordVoice(
+                original,
+                voice_mic::VoiceTarget::GuideStem,
+                voice_mic::VoiceTake {
+                    rate: 48_000,
+                    channels: 2,
+                    frames: vec![[0.2; 2]; 4800].into(),
+                },
+                0.,
+                ui.studio.panic_generation,
+            ),
+            &|event| ui.replies.send(event).unwrap(),
+        )
+        .unwrap();
+    ui.draw(vec![]);
+    let next = ui
+        .commands
+        .try_iter()
+        .find(|cmd| matches!(cmd, Command::Edit(..)))
+        .expect("queued edit should reach the file worker");
+    worker
+        .run(next, &|event| ui.replies.send(event).unwrap())
+        .unwrap();
+    ui.draw(vec![]);
+    let saved = nada_core::load(&dir).unwrap();
+    assert_eq!(saved.tempo_bpm, 113.);
+    assert_eq!(saved.field_gravity, 0.65);
+    let pending = ui
+        .studio
+        .pending_change
+        .as_ref()
+        .expect("voice proof should still be available");
+    let proposed = Project::parse(&pending.proposed_text).unwrap();
+    assert_eq!(proposed.tempo_bpm, 113.);
+    assert_eq!(proposed.field_gravity, 0.65);
+    assert!(proposed.sounds.contains_key("stem"));
+    assert!(dir.join("sounds/stem.wav").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
