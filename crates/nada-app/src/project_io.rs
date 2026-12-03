@@ -1918,6 +1918,7 @@ notes='''0 D4 1 0.8
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn fresh_studio_folders_skip_a_dangling_link() {
         let root = nada_core::export::create_exclusive_staging_dir(
