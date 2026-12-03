@@ -26,11 +26,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: Nada-Shesha-Windows-x64.zip
           - label: macOS Apple Silicon
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             artifact: Nada-Shesha-macOS-AppleSilicon.zip
           - label: macOS Intel
-            os: macos-13
+            os: macos-latest
             target: x86_64-apple-darwin
             artifact: Nada-Shesha-macOS-Intel.zip
           - label: Linux x64
@@ -131,6 +131,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

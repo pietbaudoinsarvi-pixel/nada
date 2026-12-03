@@ -2095,3 +2095,8 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 246
 
 > Kan je ook aan de repo een totale uitleg van de belangrijkste functies geven in de beschrijving incl screenshots
+
+
+### 247
+
+> ok geef me ook een link en een seintje als de downloadpakketten klaar zijn
