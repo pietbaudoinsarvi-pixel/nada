@@ -11,7 +11,7 @@ use nada_gen::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     num::NonZeroU8,
     path::{Path, PathBuf},
@@ -24,6 +24,7 @@ pub(crate) struct Draft<'a> {
     original: String,
     refining_from: Option<&'a str>,
     session: Option<Session>,
+    imported_recordings: BTreeSet<PathBuf>,
     pub generated: Vec<PathBuf>,
     pub wrote_full_project: bool,
 }
@@ -50,6 +51,7 @@ impl<'a> Draft<'a> {
             refining_from: None,
             text,
             session: None,
+            imported_recordings: BTreeSet::new(),
             generated: Vec::new(),
             wrote_full_project: false,
         })
@@ -63,6 +65,7 @@ impl<'a> Draft<'a> {
             refining_from: Some(&change.proposed_text),
             text: change.proposed_text.clone(),
             session: Some(session),
+            imported_recordings: BTreeSet::new(),
             generated: Vec::new(),
             wrote_full_project: change.wrote_full_project,
         })
@@ -109,6 +112,14 @@ impl<'a> Draft<'a> {
             }
             return Err(error);
         }
+        self.imported_recordings.extend(
+            import
+                .project
+                .sounds
+                .values()
+                .filter(|sound| sound.is_microphone_recording())
+                .filter_map(|sound| self.dir.join(&sound.file).canonicalize().ok()),
+        );
         self.generated.extend(files);
         Ok(())
     }
@@ -280,31 +291,8 @@ impl<'a> Draft<'a> {
         if sources.is_empty() {
             return Ok(());
         }
-        let original = Project::parse(&self.original)?;
-        if !original
-            .journey_key
-            .is_some_and(|k| k.bead == nada_core::journey::JourneyId::Stem)
-        {
-            return Ok(());
-        }
-        let raw_files: Vec<_> = original
-            .tracks
-            .iter()
-            .filter(|(name, _)| name.starts_with("Stemopname"))
-            .flat_map(|(_, track)| &track.clips)
-            .filter_map(|clip| match clip {
-                nada_core::project::Clip::Audio(a) => original.sounds.get(&a.sound),
-                _ => None,
-            })
-            .chain(
-                original
-                    .sounds
-                    .values()
-                    .filter(|s| s.is_microphone_recording()),
-            )
-            .filter_map(|s| self.dir.join(&s.file).canonicalize().ok())
-            .collect();
         let draft = Project::parse(&self.text)?;
+        let raw_files = self.protected_recordings(&draft)?;
         for name in sources {
             if let Some(sound) = draft.sounds.get(name) {
                 let file = self
@@ -321,6 +309,52 @@ impl<'a> Draft<'a> {
             }
         }
         Ok(())
+    }
+
+    pub fn project_for_library(&self) -> Result<Project> {
+        let mut project = Project::parse(&self.text)?;
+        let recordings = self.protected_recordings(&project)?;
+        for sound in project.sounds.values_mut() {
+            if !sound.is_microphone_recording()
+                && self
+                    .dir
+                    .join(&sound.file)
+                    .canonicalize()
+                    .is_ok_and(|path| recordings.contains(&path))
+            {
+                sound.mark_microphone_recording();
+            }
+        }
+        Ok(project)
+    }
+
+    fn protected_recordings(&self, draft: &Project) -> Result<BTreeSet<PathBuf>> {
+        let original = Project::parse(&self.original)?;
+        let proposal = self.refining_from.map(Project::parse).transpose()?;
+        let mut raw_files = self.imported_recordings.clone();
+        for project in [&original, draft].into_iter().chain(proposal.iter()) {
+            let legacy_voice = project
+                .journey_key
+                .is_some_and(|k| k.bead == nada_core::journey::JourneyId::Stem);
+            let legacy_takes = project
+                .tracks
+                .iter()
+                .filter(|(name, _)| legacy_voice && name.starts_with("Stemopname"))
+                .flat_map(|(_, track)| &track.clips)
+                .filter_map(|clip| match clip {
+                    nada_core::project::Clip::Audio(a) => project.sounds.get(&a.sound),
+                    _ => None,
+                });
+            raw_files.extend(
+                project
+                    .sounds
+                    .values()
+                    .filter(|sound| sound.is_microphone_recording())
+                    .chain(legacy_takes)
+                    .filter_map(|sound| self.dir.join(&sound.file).canonicalize().ok()),
+            );
+        }
+        Ok(raw_files)
     }
 
     pub fn make_sound(

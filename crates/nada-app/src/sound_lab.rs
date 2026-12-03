@@ -136,7 +136,7 @@ impl SoundLab {
         let track = &doc.project.tracks[name];
         Some(LabRack {
             instrument: track.instrument.clone(),
-            initial: SoundCraftSpec::from_track(track),
+            initial: self.initial.clone(),
             fx: track.fx.clone(),
             guitar: is_guitar(track),
         })
@@ -346,6 +346,9 @@ fn merge_preview_rack(
     let instrument = rack.instrument.as_ref().and_then(|original| {
         nada_core::rigs::patch_crafted_instrument(project, original, &rack.initial, spec)
     });
+    let before = instrument
+        .as_ref()
+        .map(|_| crafted_baseline(project, &rack.initial));
     let track = project.tracks.get_mut(name).unwrap();
     if let Some(instrument) = instrument {
         track.instrument = Some(instrument);
@@ -356,7 +359,12 @@ fn merge_preview_rack(
         .instrument
         .as_ref()
         .is_some_and(|d| d.kind == "sub808");
-    merge_crafted_fx(&mut fx, std::mem::take(&mut track.fx), manage_amp, bass);
+    let crafted = std::mem::take(&mut track.fx);
+    if let Some(before) = before {
+        patch_crafted_fx(&mut fx, before.fx, crafted);
+    } else {
+        merge_crafted_fx(&mut fx, crafted, manage_amp, bass);
+    }
     let sidechains: Vec<_> = fx.iter().filter_map(|fx| fx.sidechain.clone()).collect();
     track.fx = fx;
     // External sidechains are silent in solo, but keep their rack routing intact.
@@ -402,16 +410,90 @@ fn merge_crafted_fx(
     existing.extend(crafted);
 }
 
-fn merge_crafted(existing: &mut Track, crafted: Track) {
-    let manage_amp = is_guitar(existing) || is_guitar(&crafted);
-    let bass = crafted
-        .instrument
-        .as_ref()
-        .is_some_and(|d| d.kind == "sub808");
-    merge_crafted_fx(&mut existing.fx, crafted.fx, manage_amp, bass);
+fn crafted_baseline(project: &Project, initial: &SoundCraftSpec) -> Track {
+    let mut baseline = Project {
+        key: project.key_at(0.).into(),
+        tempo_bpm: project.tempo_bpm,
+        time_signature: project.time_signature,
+        sounds: project.sounds.clone(),
+        ..Default::default()
+    };
+    let name = build_crafted_track(&mut baseline, initial);
+    baseline.tracks.remove(&name).unwrap()
+}
+
+fn patch_crafted_fx(existing: &mut Vec<Device>, before: Vec<Device>, mut after: Vec<Device>) {
+    for old in before {
+        let next = after
+            .iter()
+            .position(|fx| fx.kind == old.kind && fx.name == old.name)
+            .map(|index| after.remove(index));
+        if next.as_ref() == Some(&old) {
+            continue;
+        }
+        let current = existing
+            .iter()
+            .rposition(|fx| fx.kind == old.kind && !fx.bypass);
+        match (current, next) {
+            (Some(index), Some(next)) => {
+                let current = &mut existing[index];
+                current.params.retain(|key, _| {
+                    !old.params.contains_key(key) || next.params.contains_key(key)
+                });
+                for (key, value) in next.params {
+                    if old.params.get(&key) != Some(&value) {
+                        current.params.insert(key, value);
+                    }
+                }
+                if next.model_a != old.model_a {
+                    current.model_a = next.model_a;
+                }
+                if next.model_b != old.model_b {
+                    current.model_b = next.model_b;
+                }
+            }
+            (Some(index), None) => {
+                existing.remove(index);
+            }
+            (None, Some(next)) => after.push(next),
+            (None, None) => {}
+        }
+    }
+    for next in after {
+        if let Some(fx) = existing
+            .iter_mut()
+            .find(|fx| fx.name == next.name && next.name.is_some())
+        {
+            if fx.kind == next.kind && fx.bypass {
+                fx.bypass = false;
+                fx.params.extend(next.params);
+            }
+        } else {
+            existing.push(next);
+        }
+    }
+}
+
+fn merge_crafted(existing: &mut Track, crafted: Track, before: Option<Track>) {
+    if let Some(before) = before {
+        patch_crafted_fx(&mut existing.fx, before.fx, crafted.fx);
+        if before.depth != crafted.depth {
+            existing.depth = crafted.depth;
+        }
+        if before.chaos != crafted.chaos {
+            existing.chaos = crafted.chaos;
+        }
+    } else {
+        let manage_amp = is_guitar(existing) || is_guitar(&crafted);
+        let bass = crafted
+            .instrument
+            .as_ref()
+            .is_some_and(|d| d.kind == "sub808");
+        merge_crafted_fx(&mut existing.fx, crafted.fx, manage_amp, bass);
+        existing.depth = crafted.depth;
+        existing.chaos = crafted.chaos;
+    }
     existing.instrument = crafted.instrument;
-    existing.depth = crafted.depth;
-    existing.chaos = crafted.chaos;
     existing.sends.extend(crafted.sends);
     if !existing
         .clips
@@ -440,6 +522,7 @@ fn install_sound(
     mut project: Project,
     target: &LabTarget,
     spec: &SoundCraftSpec,
+    initial: &SoundCraftSpec,
     key: &str,
     tempo: f64,
 ) -> (Project, String) {
@@ -455,16 +538,17 @@ fn install_sound(
     let old_tide = project.tide.clone();
     let first_crafted = project.order.len();
     let crafted = build_crafted_track(&mut project, &spec);
-    if let Some(source) = linked.as_ref().and_then(|name| project.tracks.get(name))
-        && let Some(instrument) = source.instrument.as_ref().and_then(|original| {
-            nada_core::rigs::patch_crafted_instrument(
-                &project,
-                original,
-                &SoundCraftSpec::from_track(source),
-                &spec,
-            )
-        })
-    {
+    let instrument = linked
+        .as_ref()
+        .and_then(|name| project.tracks.get(name))
+        .and_then(|source| source.instrument.as_ref())
+        .and_then(|original| {
+            nada_core::rigs::patch_crafted_instrument(&project, original, initial, &spec)
+        });
+    let before = instrument
+        .as_ref()
+        .map(|_| crafted_baseline(&project, initial));
+    if let Some(instrument) = instrument {
         project.tracks.get_mut(&crafted).unwrap().instrument = Some(instrument);
     }
     let companions = project.order.split_off(first_crafted + 1);
@@ -482,7 +566,7 @@ fn install_sound(
         && let Some(new) = project.tracks.remove(&crafted)
     {
         project.order.retain(|name| name != &crafted);
-        merge_crafted(project.tracks.get_mut(&linked).unwrap(), new);
+        merge_crafted(project.tracks.get_mut(&linked).unwrap(), new, before);
         linked
     } else {
         crafted.clone()
@@ -725,6 +809,7 @@ impl Studio {
                             lab.source_project(doc),
                             lab.target.as_ref().unwrap(),
                             &lab.spec,
+                            &lab.initial,
                             &lab.key,
                             lab.tempo,
                         );
@@ -893,6 +978,7 @@ impl Studio {
             lab.source_project(doc),
             target,
             &lab.spec,
+            &lab.initial,
             &lab.key,
             lab.tempo,
         );
@@ -3070,6 +3156,7 @@ mod tests {
             project,
             &LabTarget::Track("keys".into()),
             &lab.spec,
+            &lab.initial,
             &lab.key,
             lab.tempo,
         );
@@ -3258,6 +3345,47 @@ mod tests {
     }
 
     #[test]
+    fn changing_only_sub808_glide_keeps_the_named_memory_and_its_automation() {
+        let mut ui = TestUi::new();
+        let base = ui.open_empty_project();
+        let project = Project::parse(
+            r#"
+order = ["bas"]
+[tracks.bas.instrument]
+kind = "sub808"
+params = { glide_ms = 24 }
+[[tracks.bas.fx]]
+kind = "memory"
+name = "Herinnering"
+params = { drift_cents = 17, span_ms = 640, mix = 0.36 }
+[tracks.bas.automation]
+"fx.Herinnering.mix" = [[0, 0.1], [1, 0.4]]
+"#,
+        )
+        .unwrap();
+        let doc = Arc::new(base.with_project(project));
+        ui.studio.doc = Some(doc.clone());
+        ui.studio
+            .open_sound_lab(&doc, LabTarget::Track("bas".into()));
+        let lab = &mut ui.studio.sound_lab;
+        lab.spec.sub808_glide_ms = 112.;
+        let settings = lab.phrase_settings(&doc);
+        let mut preview = Project::default();
+        let track = build_lab_solo(&mut preview, &settings);
+        let original = &doc.project.tracks["bas"];
+        assert_eq!(preview.tracks[&track].fx, original.fx);
+
+        assert!(ui.studio.apply_sound_lab(&doc));
+        let edited = &ui.studio.doc.as_ref().unwrap().project.tracks["bas"];
+        assert_eq!(
+            edited.instrument.as_ref().unwrap().params["glide_ms"],
+            nada_core::project::Setting::Number(112.)
+        );
+        assert_eq!(edited.fx, original.fx);
+        assert_eq!(edited.automation, original.automation);
+    }
+
+    #[test]
     fn changing_only_tegenstem_preserves_klei_in_preview_and_on_the_track() {
         use nada_core::nada_yoga::{ShowcaseKind, build_showcase_project};
         use nada_core::project::Setting;
@@ -3358,6 +3486,7 @@ mod tests {
             project.clone(),
             &LabTarget::Role("gitaar".into()),
             &next,
+            &SoundCraftSpec::from_track(&project.tracks[&track]),
             "D minor",
             84.,
         );
@@ -3389,7 +3518,14 @@ mod tests {
             organic_layer: OrganicLayer::ChimeraFacesMist,
             ..Default::default()
         };
-        let (draft, base) = install_sound(project, &target, &spec, "F major", 120.);
+        let (draft, base) = install_sound(
+            project,
+            &target,
+            &spec,
+            &SoundCraftSpec::default(),
+            "F major",
+            120.,
+        );
         assert_eq!(base, "Strijker-1");
         let companion = format!("{unrelated}-2");
         assert_eq!(draft.order, ["Strijker-1", unrelated, &companion]);
@@ -3401,7 +3537,14 @@ mod tests {
         draft.validate().unwrap();
 
         spec.organic_layer = OrganicLayer::NeuralSampleWeave;
-        let (again, _) = install_sound(draft.clone(), &target, &spec, "F major", 120.);
+        let (again, _) = install_sound(
+            draft.clone(),
+            &target,
+            &spec,
+            &SoundCraftSpec::default(),
+            "F major",
+            120.,
+        );
         assert_eq!(again.order, draft.order);
         assert_eq!(
             again.tracks[&companion].fx[0].sidechain.as_deref(),
@@ -3411,7 +3554,14 @@ mod tests {
         again.validate().unwrap();
 
         spec.organic_layer = OrganicLayer::None;
-        let (dry, _) = install_sound(again, &target, &spec, "F major", 120.);
+        let (dry, _) = install_sound(
+            again,
+            &target,
+            &spec,
+            &SoundCraftSpec::default(),
+            "F major",
+            120.,
+        );
         assert_eq!(dry.order, ["Strijker-1", unrelated]);
         dry.validate().unwrap();
     }

@@ -1485,6 +1485,21 @@ fn carry_voice_into_journey(
         }
     }
     let mut track = track.clone();
+    track
+        .sends
+        .retain(|bus, _| project.returns.contains_key(bus));
+    track.automation.retain(|path, _| {
+        path.strip_prefix("sends.")
+            .and_then(|path| path.strip_suffix(".gain_db"))
+            .is_none_or(|bus| track.sends.contains_key(bus))
+    });
+    for device in track.instrument.iter_mut().chain(&mut track.fx) {
+        if device.sidechain.as_ref().is_some_and(|source| {
+            source != name && (source == "voorbeeldstem" || !project.tracks.contains_key(source))
+        }) {
+            device.sidechain = None;
+        }
+    }
     let mut copied = std::collections::BTreeMap::new();
     for clip in &mut track.clips {
         let Clip::Audio(clip) = clip else { continue };
@@ -1664,6 +1679,24 @@ mod tests {
                 voice.gain_db = -12.5;
                 voice
             };
+            let mut track = track;
+            if recorded {
+                use nada_core::project::{Bus, Device, Setting};
+                basis.returns.insert("opnamegalm".into(), Bus::default());
+                track.sends.insert("opnamegalm".into(), -9.);
+                track.automation.insert(
+                    "sends.opnamegalm.gain_db".into(),
+                    vec![(0., Setting::Number(-10.))],
+                );
+                basis.order.push("trigger".into());
+                basis.tracks.insert("trigger".into(), Default::default());
+                track.fx.push(Device {
+                    kind: "compressor".into(),
+                    name: Some("duck".into()),
+                    sidechain: Some("trigger".into()),
+                    ..Default::default()
+                });
+            }
             basis.order.push(track_name.into());
             basis.tracks.insert(track_name.into(), track.clone());
             nada_core::new_project_from_text(&from, &basis.to_text().unwrap()).unwrap();
@@ -1679,6 +1712,9 @@ mod tests {
             let opened = nada_core::Session::open(&into).unwrap();
             let transferred = &opened.project.tracks[track_name];
             if recorded {
+                assert!(transferred.sends.is_empty());
+                assert!(transferred.automation.is_empty());
+                assert_eq!(transferred.fx[0].sidechain, None);
                 let Clip::Audio(clip) = &transferred.clips[0] else {
                     panic!("missing local recording")
                 };

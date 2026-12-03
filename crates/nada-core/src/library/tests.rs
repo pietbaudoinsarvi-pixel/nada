@@ -346,6 +346,49 @@ fn dependency_closure_and_import_remap_sidechains_returns_links_and_automation()
 }
 
 #[test]
+fn import_remaps_roll_sources_and_detaches_accent_only_bundles() {
+    let temp = temporary();
+    let library = Library::open(temp.0.join("library")).unwrap();
+    let source = Project::parse(
+        "order=['kit','Rolaccent']\n[tracks.kit.instrument]\nkind='kit'\n[tracks.Rolaccent.instrument]\nkind='kit'\n[tracks.Rolaccent.roll_accent]\nsource_track='kit'",
+    ).unwrap();
+    for (tracks, expected) in [
+        (vec!["kit".into(), "Rolaccent".into()], Some("kit-2")),
+        (vec!["Rolaccent".into()], None),
+    ] {
+        let entry = library
+            .save_creation(
+                new("Rolaccent"),
+                &source,
+                &tracks,
+                None,
+                None,
+                AssetSource::default(),
+                Some(&[[0.0; 2]; 8]),
+            )
+            .unwrap();
+        let import = library
+            .apply(&entry.id, &source, None, LoadMode::AddTracks)
+            .unwrap();
+        assert_eq!(
+            import.project.tracks["Rolaccent-2"]
+                .roll_accent
+                .as_ref()
+                .map(|roll| roll.source_track.as_str()),
+            expected,
+        );
+        assert_eq!(
+            import.project.tracks["Rolaccent"]
+                .roll_accent
+                .as_ref()
+                .unwrap()
+                .source_track,
+            "kit",
+        );
+    }
+}
+
+#[test]
 fn cut_out_shifts_overlaps_and_bakes_the_correct_audio_phase() {
     let temp = temporary();
     let library = Library::open(temp.0.join("library")).unwrap();

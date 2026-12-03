@@ -2128,6 +2128,25 @@ impl Studio {
                     ui.keycap_toggle(&mut self.sound.loop_audio, "Knip op hele maten");
                 }
             });
+            let shares_recording = self.sound.sources[..count].iter().any(|name| {
+                doc.project.sounds.get(name).is_some_and(|source| {
+                    doc.project
+                        .sounds
+                        .values()
+                        .any(|sound| sound.file == source.file && sound.is_microphone_recording())
+                })
+            });
+            let (make, hint) = if shares_recording {
+                (
+                    "Deel opname en maak takes",
+                    "Stuurt je opname naar de gekozen dienst om takes te maken",
+                )
+            } else {
+                (
+                    "Maak takes",
+                    "Beluister de takes hierboven en bewaar wat je wilt gebruiken",
+                )
+            };
             let titled = !self.sound.name.trim().is_empty();
             let described = !self.sound.prompt.trim().is_empty() || mode != Mode::Text;
             let ready = mode == Mode::Text
@@ -2136,11 +2155,11 @@ impl Studio {
             if ui
                 .add_enabled(
                     titled && described && ready,
-                    Keycap::new(strong("Maak takes", 13.).color(GOLD))
+                    Keycap::new(strong(make, 13.).color(GOLD))
                         .accent(GOLD)
                         .selected(true),
                 )
-                .on_hover_text("Beluister de takes hierboven en bewaar wat je wilt gebruiken")
+                .on_hover_text(hint)
                 .clicked()
             {
                 match self.generation_request(doc) {

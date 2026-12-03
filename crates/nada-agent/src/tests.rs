@@ -1452,6 +1452,137 @@ fn journey_voice_stays_local_when_an_agent_renames_the_source_in_its_draft() {
     );
 }
 
+fn assert_agent_recording_is_local(draft: &mut Draft<'_>, source: &str) {
+    let result = tools::run(
+        draft,
+        &mut Vec::new(),
+        None,
+        &json!({
+            "id": "a", "name": "make_sound",
+            "input": {
+                "mode": "transform", "name": "zachter", "prompt": "smooth",
+                "sources": [source]
+            }
+        }),
+        None,
+        "Test",
+        KEY,
+        &|_| panic!("raw voice left the project"),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert_eq!(result["is_error"], true);
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("blijft lokaal")
+    );
+}
+
+#[test]
+fn fresh_five_a_recording_stays_local_during_proof_refinement() {
+    let dir = ProjectDir::new();
+    let mut project = nada_core::journey::build_journey(
+        nada_core::journey::JourneyId::Stem,
+        nada_core::journey::JourneyEdition::Starter,
+    )
+    .unwrap();
+    let original = project.to_text().unwrap();
+    fs::write(dir.0.join(nada_core::PROJECT_FILE), &original).unwrap();
+    let sound = nada_core::project::Sound {
+        file: "sounds/stem.wav".into(),
+        provider: Some("Nada".into()),
+        model: Some("microphone".into()),
+        ..Default::default()
+    };
+    fs::create_dir(dir.0.join("sounds")).unwrap();
+    let wav = dir.0.join(&sound.file);
+    fs::write(
+        &wav,
+        nada_gen::Audio::from_stereo(vec![[0.1; 2]; 4800])
+            .unwrap()
+            .to_wav()
+            .unwrap(),
+    )
+    .unwrap();
+    project.sounds.insert("stem".into(), sound);
+    project.order.push("Stemopname".into());
+    project.tracks.insert(
+        "Stemopname".into(),
+        nada_core::project::Track {
+            clips: vec![nada_core::project::Clip::Audio(
+                nada_core::project::AudioClip {
+                    sound: "stem".into(),
+                    length_beats: 0.1,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        },
+    );
+    let proposed = project.to_text().unwrap();
+    let change = PendingChange {
+        dir: dir.0.clone(),
+        diff: crate::ProjectDiff::between(&original, &proposed),
+        original_text: original.clone(),
+        proposed_text: proposed,
+        generated_files: vec![wav],
+        wrote_full_project: false,
+    };
+    let mut draft = Draft::refine(&change).unwrap();
+    assert_agent_recording_is_local(&mut draft, "stem");
+    // The file stays protected if the model writes a second name for the take.
+    let mut alias = project.sounds["stem"].clone();
+    alias.provider = None;
+    alias.model = None;
+    project.sounds.insert("alias".into(), alias);
+    draft.replace(project.to_text().unwrap()).unwrap();
+    assert_agent_recording_is_local(&mut draft, "alias");
+    assert!(draft.project_for_library().unwrap().sounds["alias"].is_microphone_recording());
+    assert_eq!(
+        fs::read_to_string(dir.0.join(nada_core::PROJECT_FILE)).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn library_microphone_sample_stays_local_in_a_regular_project() {
+    use nada_core::library::{Library, LoadMode, NewEntry, SampleInput};
+
+    let dir = ProjectDir::new();
+    let library_path = ProjectDir::new();
+    let library = Library::open(library_path.0.join("library")).unwrap();
+    let entry = library
+        .save_sample(
+            NewEntry {
+                name: "Eigen zin".into(),
+                ..Default::default()
+            },
+            SampleInput::Frames(&[[0.1; 2]; 4800]),
+            &nada_core::project::Sound {
+                provider: Some("Nada".into()),
+                model: Some("microphone".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let target = Project::default();
+    let import = library
+        .apply(&entry.id, &target, Some(&dir.0), LoadMode::ImportSample)
+        .unwrap();
+    let name = import.imported_sound.as_ref().unwrap();
+    assert!(import.project.sounds[name].is_microphone_recording());
+    assert_eq!(import.project.journey_key, None);
+
+    let mut draft = Draft::open(&dir.0).unwrap();
+    draft.import_library(&target, &import).unwrap();
+    assert_agent_recording_is_local(&mut draft, name);
+    fs::write(dir.0.join(nada_core::PROJECT_FILE), &draft.text).unwrap();
+    let mut committed = Draft::open(&dir.0).unwrap();
+    assert_agent_recording_is_local(&mut committed, name);
+}
+
 #[test]
 fn a_generated_loop_registers_its_fitted_tempo() {
     let dir = ProjectDir::new();

@@ -137,7 +137,7 @@ fn rewrite_accents(lane: &mut Track, mut accent: NoteClip, end: f64) -> Result<(
         }
         let mut notes = parse_tuned_notes(&clip.notes)?;
         let old_len = notes.len();
-        notes.retain(|n| !span.contains(&(clip.start_beats + n.start_beats)));
+        notes.retain(|n| n.pitch != 42 || !span.contains(&(clip.start_beats + n.start_beats)));
         let fits = clip.start_beats <= span.start && existing_end + 1e-9 >= clip_end;
         if !placed && fits {
             let offset = accent.start_beats - clip.start_beats;
@@ -461,6 +461,61 @@ mod tests {
         assert_eq!(p.order.len(), 3);
         assert!(p.tracks[lane].space.is_some());
         p.validate().unwrap();
+    }
+
+    #[test]
+    fn overlapping_roll_rewrites_keep_hand_played_kicks_and_snares() {
+        use crate::nada_yoga::{ShowcaseKind, build_showcase_project};
+        let mut blank = Project::default();
+        track(&mut blank, "kit", clip("0 36 .2 1"));
+        write_hihat_roll(
+            &mut blank,
+            "kit",
+            0,
+            3.5..4.,
+            RollDivision::ThirtySecond,
+            Some(4),
+            true,
+        )
+        .unwrap();
+        let nachtbrons = build_showcase_project(ShowcaseKind::Nachtbrons).unwrap();
+        for (mut project, kit, lane) in [
+            (blank, "kit", "kit-Rolaccent"),
+            (nachtbrons, "Nacht-808", "Rolaccent"),
+        ] {
+            let Clip::Notes(accent) = &mut project.tracks.get_mut(lane).unwrap().clips[0] else {
+                panic!("expected accent clip");
+            };
+            let at = 3.5 - accent.start_beats;
+            accent.notes.push_str(&format!(
+                "\n{} 36 .05 .77\n{} 38 .08 .62",
+                at + 0.125,
+                at + 0.25
+            ));
+            let hand_played = |project: &Project| {
+                read(project, lane)
+                    .into_iter()
+                    .filter(|n| matches!(n.pitch, 36 | 38))
+                    .collect::<Vec<_>>()
+            };
+            let expected = hand_played(&project);
+            assert_eq!(expected.len(), 2);
+            for split in [true, false] {
+                assert!(
+                    write_hihat_roll(
+                        &mut project,
+                        kit,
+                        0,
+                        3.5..3.95,
+                        RollDivision::FortyEighth,
+                        Some(3),
+                        split,
+                    )
+                    .unwrap()
+                );
+                assert_eq!(hand_played(&project), expected);
+            }
+        }
     }
 
     #[test]

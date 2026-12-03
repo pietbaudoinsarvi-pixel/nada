@@ -709,6 +709,7 @@ impl Studio {
                                 self.deep_open.remove(&key);
                             } else {
                                 self.deep_open.insert(key.clone());
+                                self.deep_scroll = Some(key.clone());
                             }
                         }
                     }
@@ -1079,6 +1080,7 @@ Click to audition · Drop a sound to replace"
                                 self.deep_open.remove(&key);
                             } else {
                                 self.deep_open.insert(key.clone());
+                                self.deep_scroll = Some(key.clone());
                             }
                         }
                     }
@@ -1768,7 +1770,7 @@ Inner tint · Stereo spread",
                     .collect();
                 if !extra.is_empty() {
                     ui.add_space(4.);
-                    ui.horizontal(|ui| {
+                    let header = ui.horizontal(|ui| {
                         ui.label(label("Meer diepte"));
                         let r = ui.available_rect_before_wrap();
                         ui.painter().hline(
@@ -1777,6 +1779,10 @@ Inner tint · Stereo spread",
                             Stroke::new(1.0_f32, SOFT_LINE),
                         );
                     });
+                    if self.deep_scroll.as_deref() == Some(deep_key(channel, path).as_str()) {
+                        self.deep_scroll = None;
+                        header.response.scroll_to_me(Some(egui::Align::TOP));
+                    }
                     self.knob_rows(ui, doc, channel, slot, device, path, &extra, cols);
                 }
             }

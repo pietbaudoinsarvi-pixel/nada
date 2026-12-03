@@ -117,6 +117,16 @@ impl Library {
         };
 
         if matches!(mode, LoadMode::NewProject) {
+            let tracks = &incoming.order;
+            for track in incoming.tracks.values_mut() {
+                if track
+                    .roll_accent
+                    .as_ref()
+                    .is_some_and(|roll| !tracks.contains(&roll.source_track))
+                {
+                    track.roll_accent = None;
+                }
+            }
             let empty = Project::default();
             let files = stage_media(
                 &dir,
@@ -334,6 +344,11 @@ fn rewrite_tracks(project: &mut Project, target: &Project) -> BTreeMap<String, S
     project.tracks = std::mem::take(&mut project.tracks)
         .into_iter()
         .map(|(name, mut track)| {
+            track.roll_accent = track.roll_accent.and_then(|mut roll| {
+                roll.source_track
+                    .clone_from(tracks.get(&roll.source_track)?);
+                Some(roll)
+            });
             track.sends = std::mem::take(&mut track.sends)
                 .into_iter()
                 .map(|(bus, value)| (returns[&bus].clone(), value))

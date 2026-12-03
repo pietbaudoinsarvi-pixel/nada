@@ -2070,3 +2070,28 @@ Read Neon's complete design artifact first: `/home/piet/.gemini/antigravity-cli/
 ### 240
 
 > dankjewel heb je 14 tutorials erin en is ie op main push maar
+
+
+### 241
+
+> doe nog maar 1 keer ALLES nalopen als neon en daarna met fable grok sol en astra parallel
+
+### 242
+
+> oh ik log wel in op een ander acount
+
+### 243
+
+> oh ja staat klaar maak sne
+
+### 244
+
+> ok als je dat hebt gedaan bereid hem dan voor om geinstalleerd te worden op iemand anders zijn pc die geen agents heeft om het voor hem te doen maak het makkelijk
+
+### 245
+
+> hij is al open source toch de gh repo
+
+### 246
+
+> Kan je ook aan de repo een totale uitleg van de belangrijkste functies geven in de beschrijving incl screenshots

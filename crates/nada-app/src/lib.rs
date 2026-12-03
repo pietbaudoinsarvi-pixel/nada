@@ -297,6 +297,7 @@ struct Studio {
     knob: Option<rack::KnobDrag>,
     rack_drag: Option<rack::RackDrag>,
     deep_open: BTreeSet<String>,
+    deep_scroll: Option<String>,
     automation: Vec<(Channel, String)>,
     show_tide: bool,
     tide_drag: Option<usize>,
@@ -448,6 +449,7 @@ impl Studio {
             knob: None,
             rack_drag: None,
             deep_open: BTreeSet::new(),
+            deep_scroll: None,
             automation: Vec::new(),
             show_tide: false,
             tide_drag: None,
@@ -644,6 +646,7 @@ impl Studio {
             self.clips_selected.clear();
             self.automation.clear();
             self.deep_open.clear();
+            self.deep_scroll = None;
             self.view = View::Arrangement;
             self.field = field::FieldState::default();
             self.pending_exports_after_master.clear();

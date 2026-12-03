@@ -306,6 +306,62 @@ fn stopping_and_changing_tempo_at_the_loop_boundary_preserves_its_first_beat() {
 }
 
 #[test]
+fn short_loop_wrap_cost_ignores_distant_notes_and_resumes_the_full_schedule() {
+    use nada_core::{
+        live::Live,
+        project::{Clip, NoteClip},
+    };
+    use std::time::{Duration, Instant};
+
+    let measure = |distant: usize| {
+        let mut project = Project::parse(
+            "order=['keys']\n[tracks.keys.instrument]\nkind='synth'\nparams={attack_ms=0,release_ms=3}",
+        ).unwrap();
+        let track = project.tracks.get_mut("keys").unwrap();
+        track.clips.push(Clip::Notes(NoteClip {
+            length_beats: 1.,
+            notes: "0.025 69 .1 .9".into(),
+            ..Default::default()
+        }));
+        if distant != 0 {
+            track.clips.push(Clip::Notes(NoteClip {
+                start_beats: 32.,
+                length_beats: 4.,
+                notes: "0 60 .1 .8\n".repeat(distant),
+                ..Default::default()
+            }));
+        }
+        let engine = Engine::prepare(&project, Path::new("."), None).unwrap();
+        let (mut live, mut stream) = Live::null(engine);
+        live.loop_range(Some(0..4)).unwrap();
+        live.play().unwrap();
+        let mut block = [[0.; 2]; 2048];
+        callback(&mut stream, &mut block[..4]);
+        let time = (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                callback(&mut stream, &mut block);
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert_eq!(live.position(), 0);
+        assert_eq!(level(&block), 0.);
+        live.loop_range(None).unwrap();
+        callback(&mut stream, &mut block);
+        assert!(level(&block) > 0.02, "the note after the loop must play");
+        time
+    };
+
+    let sparse = measure(0);
+    let dense = measure(99_999);
+    assert!(
+        dense < sparse * 6 + Duration::from_millis(4),
+        "{dense:?} with distant notes, {sparse:?} without"
+    );
+}
+
+#[test]
 fn dense_140_bpm_loop_wraps_without_heap_calls_or_a_softened_downbeat() {
     let mut notes = String::from("0 C3 1.5 0.6\n1 D5 0.1 0.7\n");
     for step in 0..32 {
@@ -2312,6 +2368,54 @@ fn tagged_listen_waits_for_audible_arrangement_frames() {
         .unwrap();
     callback(&mut stream, &mut block);
     assert_eq!(live.take_rendered_listen(), Some(20));
+}
+
+#[test]
+fn tagged_comparison_at_one_bpm_uses_fresh_delay_state_within_a_callback() {
+    use nada_core::live::{ListenReceipt, Live};
+    use std::time::{Duration, Instant};
+
+    let prepare =
+        |text: &str| Engine::prepare(&Project::parse(text).unwrap(), Path::new("."), None).unwrap();
+    let song =
+        "tempo_bpm=1\norder=['lead']\n[tracks.lead.instrument]\nkind='synth'\nparams={attack_ms=0}";
+    let delays = "\n[[tracks.lead.fx]]\nkind='delay'\nname='one'\nparams={mix=0.25}\n[[tracks.lead.fx]]\nkind='delay'\nname='two'\nparams={mix=0.25}";
+    let notes = "\n[[tracks.lead.clips]]\nkind='notes'\nstart_beats=0\nlength_beats=1\nnotes='0.5 C3 .25 0.8'";
+    let mut block = [[0.; 2]; 512];
+    let cue = 1_440_000;
+    let mut fastest = Duration::MAX;
+    for tag in 1..=3 {
+        let (mut live, mut stream) = Live::null(prepare(song));
+        live.note_on("lead", 69, 0.9).unwrap();
+        callback(&mut stream, &mut block);
+        assert!(level(&block) > 0.01);
+        live.swap_and_listen(
+            prepare(&format!("{song}{delays}")),
+            cue,
+            ListenReceipt::Audible(tag),
+        )
+        .unwrap();
+        let start = Instant::now();
+        callback(&mut stream, &mut block);
+        fastest = fastest.min(start.elapsed());
+        assert_eq!(live.position(), cue + block.len() as u64);
+        assert_eq!(live.take_rendered_listen(), None);
+        assert_eq!(level(&block[384..]), 0.);
+    }
+    assert!(
+        fastest < Duration::from_millis(15),
+        "comparison callback took {fastest:?}"
+    );
+
+    let (mut live, mut stream) = Live::null(prepare(song));
+    live.swap_and_listen(
+        prepare(&format!("{song}{delays}{notes}")),
+        cue,
+        ListenReceipt::Voice(4),
+    )
+    .unwrap();
+    callback(&mut stream, &mut block);
+    assert_eq!(live.take_rendered_listen(), Some(4));
 }
 
 #[test]

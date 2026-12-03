@@ -587,6 +587,13 @@ impl ListenReceipt {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SwapMode {
+    Edit,
+    Detach,
+    Comparison(ListenReceipt),
+}
+
 enum Command {
     Bowl(BowlEvent),
     SetListenMode(crate::ListenMode),
@@ -621,7 +628,7 @@ enum Command {
         y: f32,
         velocity: f32,
     },
-    Swap(Box<Deck>, bool),
+    Swap(Box<Deck>, SwapMode),
     JourneyEcho(Option<AuditionSound>, u64),
     DetachBed,
     ResetProject,
@@ -841,6 +848,16 @@ impl Player {
         self.monitor_enabled.store(false, Relaxed);
     }
 
+    fn start_transport(&mut self) {
+        let preview = &mut self.auditions[PREVIEW_LANE];
+        self.bed_transition.interrupt();
+        if preview.repeat {
+            preview.cut.start(EDGE);
+            preview.cursor = usize::MAX;
+        }
+        self.running = true;
+    }
+
     fn commands(&mut self) {
         if self.panic_pending.swap(false, AcqRel) {
             let boundary = self.panic_through.load(Relaxed);
@@ -971,22 +988,16 @@ impl Player {
                         self.listen_receipt,
                         Some(ListenReceipt::Audible(_) | ListenReceipt::Voice(_))
                     ) {
-                        // A tagged comparison starts with only this version's sound.
                         self.current.engine.panic_silence();
                     }
                     if !on && self.running {
                         self.current.engine.silence_sequence();
                     }
                     if on && (!self.running || listen.is_some()) {
-                        let preview = &mut self.auditions[PREVIEW_LANE];
-                        self.bed_transition.interrupt();
-                        if preview.repeat {
-                            preview.cut.start(EDGE);
-                            preview.cursor = usize::MAX;
-                        }
                         let pos =
                             listen.map_or_else(|| self.current.engine.position(), |(pos, _)| pos);
                         self.current.engine.seek(pos, true, TRANSITION);
+                        self.start_transport();
                     }
                     self.running = on;
                 }
@@ -1000,6 +1011,8 @@ impl Player {
                     self.current.engine.seek(pos, self.running, TRANSITION);
                 }
                 Command::Loop(plan) => {
+                    let end = plan.as_ref().map_or(u64::MAX, |plan| plan.range.end);
+                    self.current.engine.restore_loop_events(end);
                     if let Some(old) = std::mem::replace(&mut self.current.loop_plan, plan) {
                         let _ = self.retired_loops.push(old);
                     }
@@ -1096,9 +1109,14 @@ impl Player {
                     }
                 }
                 Command::ResetProject => self.reset_project(),
-                Command::Swap(mut next, detach) => {
-                    let handoff = detach && self.running && self.journey_deck.is_none();
+                Command::Swap(mut next, mode) => {
+                    let handoff = matches!(mode, SwapMode::Detach)
+                        && self.running
+                        && self.journey_deck.is_none();
                     self.listen_receipt = None;
+                    if matches!(mode, SwapMode::Comparison(..)) {
+                        self.finish_glimpse();
+                    }
                     let previous = &mut self.current.engine;
                     let ratio = previous.tempo_bpm() / next.engine.tempo_bpm();
                     let remap = |frame| remap_frame(frame, ratio);
@@ -1109,7 +1127,9 @@ impl Player {
                             self.cut.start(TRANSITION);
                         }
                     } else {
-                        next.engine.seek(target, self.running, TRANSITION);
+                        if !matches!(mode, SwapMode::Comparison(..)) {
+                            next.engine.seek(target, self.running, TRANSITION);
+                        }
                         if !handoff {
                             self.cut.start(TRANSITION);
                         }
@@ -1128,6 +1148,10 @@ impl Player {
                         } else {
                             self.finish_glimpse();
                         }
+                    }
+                    if let SwapMode::Comparison(receipt) = mode {
+                        self.listen_receipt = Some(receipt);
+                        self.start_transport();
                     }
                     if handoff {
                         self.journey_graph_cut = std::mem::take(&mut self.cut);
@@ -1550,7 +1574,33 @@ impl Live {
         device: Option<&str>,
         buffer: Option<u32>,
     ) -> Result<Self, String> {
+        Self::open_buffered_inner(engine, device, buffer, None)
+    }
+
+    /// Open a fresh engine and start a comparison at its cue.
+    pub fn open_buffered_listen(
+        engine: Engine,
+        device: Option<&str>,
+        buffer: Option<u32>,
+        frame: u64,
+        receipt: ListenReceipt,
+    ) -> Result<Self, String> {
+        Self::open_buffered_inner(engine, device, buffer, Some((frame, receipt)))
+    }
+
+    fn open_buffered_inner(
+        engine: Engine,
+        device: Option<&str>,
+        buffer: Option<u32>,
+        listen: Option<(u64, ListenReceipt)>,
+    ) -> Result<Self, String> {
         let (mut live, mut output) = Self::null(engine);
+        if let Some((frame, receipt)) = listen {
+            Self::check_listen_frame(frame)?;
+            output.0.current.engine.seek(frame, true, TRANSITION);
+            output.0.listen_receipt = Some(receipt);
+            output.0.start_transport();
+        }
         if device == Some("null") {
             let quit = live.quit.clone();
             live.thread = Some(thread::spawn(move || {
@@ -1698,13 +1748,30 @@ impl Live {
         frame: u64,
         receipt: Option<ListenReceipt>,
     ) -> Result<(), String> {
-        if frame > MAX_FRAME {
-            return Err("seek must be below frame 2^53".into());
-        }
+        Self::check_listen_frame(frame)?;
         self.send(Command::Running {
             on: true,
             listen: Some((frame, receipt)),
         })
+    }
+
+    /// Install a fresh worker-prepared engine and start its tagged comparison atomically.
+    pub fn swap_and_listen(
+        &mut self,
+        mut engine: Engine,
+        frame: u64,
+        receipt: ListenReceipt,
+    ) -> Result<(), String> {
+        Self::check_listen_frame(frame)?;
+        engine.seek(frame, true, TRANSITION);
+        self.swap_inner(engine, SwapMode::Comparison(receipt))
+    }
+
+    fn check_listen_frame(frame: u64) -> Result<(), String> {
+        if frame > MAX_FRAME {
+            return Err("seek must be below frame 2^53".into());
+        }
+        Ok(())
     }
 
     pub fn take_rendered_listen(&self) -> Option<u64> {
@@ -1886,7 +1953,7 @@ impl Live {
 
     /// Apply a prepared project at the current beat, retaining compatible DSP.
     pub fn swap(&mut self, engine: Engine) -> Result<(), String> {
-        self.swap_inner(engine, false)
+        self.swap_inner(engine, SwapMode::Edit)
     }
 
     /// Detach the sounding preview at its exact sample position before the journey switch.
@@ -1894,7 +1961,7 @@ impl Live {
         if arrangement {
             let blank =
                 Engine::prepare(&crate::Project::default(), std::path::Path::new("."), None)?;
-            self.swap_inner(blank, true)
+            self.swap_inner(blank, SwapMode::Detach)
         } else {
             self.send(Command::DetachBed)
         }
@@ -1905,7 +1972,7 @@ impl Live {
         self.send(Command::ResetProject)
     }
 
-    fn swap_inner(&mut self, engine: Engine, detach: bool) -> Result<(), String> {
+    fn swap_inner(&mut self, engine: Engine, mode: SwapMode) -> Result<(), String> {
         let tracks = Self::tracks(&engine);
         let returns = engine.return_meters().0.to_vec();
         let layout = engine.layout();
@@ -1927,7 +1994,7 @@ impl Live {
         };
         let visual_gen = self.visual_gen.wrapping_add(1);
         let mut deck = Deck::new(engine, next_gen, visual_gen);
-        if !detach {
+        if matches!(mode, SwapMode::Edit) {
             deck.edit = Some(layout.edit_from(&self.layout));
         }
         let range = self.range.as_ref().map(|range| {
@@ -1938,7 +2005,7 @@ impl Live {
         deck.loop_plan = range.clone().map(|range| layout.prepare_loop(range));
         let meters = deck.meters.clone();
         let fx_gr = deck.fx_gr.clone();
-        self.send(Command::Swap(deck, detach))?;
+        self.send(Command::Swap(deck, mode))?;
         let old_slot = self.visuals.watched_slot();
         let watched = old_slot
             .checked_sub(1)

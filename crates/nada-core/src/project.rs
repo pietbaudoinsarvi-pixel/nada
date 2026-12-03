@@ -325,8 +325,17 @@ record!(Sound {
 });
 
 impl Sound {
+    const MICROPHONE_PROVIDER: &str = "Nada";
+    const MICROPHONE_MODEL: &str = "microphone";
+
     pub fn is_microphone_recording(&self) -> bool {
-        self.provider.as_deref() == Some("Nada") && self.model.as_deref() == Some("microphone")
+        self.provider.as_deref() == Some(Self::MICROPHONE_PROVIDER)
+            && self.model.as_deref() == Some(Self::MICROPHONE_MODEL)
+    }
+
+    pub fn mark_microphone_recording(&mut self) {
+        self.provider = Some(Self::MICROPHONE_PROVIDER.into());
+        self.model = Some(Self::MICROPHONE_MODEL.into());
     }
 }
 

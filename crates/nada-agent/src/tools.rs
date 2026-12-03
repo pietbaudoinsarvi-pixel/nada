@@ -544,7 +544,7 @@ fn save_to_library(draft: &Draft<'_>, input: &Value) -> Result<(String, String)>
     if track.is_some() && sample.is_some() {
         return Err("Choose either a track or a sample to save.".into());
     }
-    let project = Project::parse(&draft.text)?;
+    let project = draft.project_for_library()?;
     let library = Library::open_default().map_err(|error| error.to_string())?;
     let new = NewEntry {
         name,

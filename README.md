@@ -1,121 +1,151 @@
 # Nada Shesha
 
-*Sounds from another universe.*
+*Klanken uit een ander heelal.*
 
-![Sound appearing out of stillness](artwork/hero.png)
+![Geluid dat uit de stilte opkomt](artwork/hero.png)
 
-Nada Shesha is an AI-native experimental studio for making music from sounds that did not exist before you asked for them.
+**Nada Shesha** is een open-source, experimentele muziekstudio in Rust — ontworpen voor mensen die muziek willen maken uit klanken die nog niet bestonden, én voor producers die moderne ritmes, diepe bas, echte klankschalen, microtonale stemming en AI-samenwerking in één rustig instrument willen samenbrengen.
 
-You describe a sound: a guitar riff, a sitar drone, a texture nobody has heard. Nada generates it through the best cloud audio models and hands it to you as a clip or a playable instrument. Then you build the track, by hand, by prompt, or both. One prompt can change any setting in the project, as deeply as you ask.
+Alles draait **100% offline op je eigen computer** (zonder plugins, zonder terminal en zonder AI-sleutel). Wil je later wel samenwerken met **Agent Nada** of nieuwe cloud-klanken genereren, dan plak je in *Instellingen* gewoon je eigen sleutel.
 
-The name is Sanskrit: nāda, the primordial sound.
+---
 
-![The studio with the example piece](docs/screens/02-studio.png)
+## Makkelijk installeren (zonder terminal, code of AI-sleutel)
 
-## Status
+Wil je Nada Shesha gewoon downloaden en direct spelen op Windows, Mac of Linux?
+Lees **[INSTALLEREN.md](INSTALLEREN.md)** of download het kant-en-klare pakket op de [Releases-pagina](https://github.com/pietbaudoinsarvi-pixel/nada/releases/latest):
 
-Nada is built around a simple paradox: **minimalist in options, radically freer and more unique in outcome.**
+- **Windows:** pak `Nada-Shesha-Windows-x64.zip` uit → dubbelklik op **Nada Shesha.exe**.
+- **macOS:** pak de Apple Silicon- of Intel-zip uit → sleep **Nada Shesha.app** naar *Programma's* → eerste keer rechtsklik → **Open**.
+- **Linux:** pak `Nada-Shesha-Linux-x64.tar.gz` uit → draai `./installeer.sh` (zet Nada Shesha met icoon direct in je menu en op je bureaublad).
 
-What works:
+---
 
-- **Free & Pulse Studio.** Open in *Free* mode (pure seconds, no `4/4` or key cages, clips and loops drift and overlap organically) or switch with one click to *Pulse* (subtle beat lines, BPM, Tap, optional Snap & Metronome).
-- **Arrangement, Mixer & Free Pitch Canvas.** Dedicated **Mixer** view (`M`) with vertical faders, pan, sends, and peak-hold/RMS/clip-latch meters; inline draggable gain/pan controls; direct clip fade handles & Clip Inspector; multi-lane automation; Free Pitch Canvas with `Alt`-drag continuous pitch detune in cents (`D4+35c`), soft keyboard guide, and named drum rows.
-- **Visual Device Rack.** Four built-in instruments (sampler with live waveform trim/loop handles, 4×4 clickable drum pad grid, granular texture with grain-window overlay & freeze, expressive synth with exponential envelopes, 24 dB/oct filter, PWM & stateful LFO) and nine studio effects (interactive EQ curve, compressor with sidechain & live GR meter, 4× oversampled saturation with DC blocker, delay with freeze, 8-line FDN reverb with shimmer & freeze, modulation with Hilbert frequency shifter & ring mod, 3 ms lookahead true-peak limiter with engine PDC, phase-matched width, filter). No plugin hosting, by choice.
-- **Multi-Provider Sound Alchemy & Staging Tray.** Generate via **Stability** (Stable Audio 3), **ElevenLabs** (Sound Effects v3), **Google Lyria RealTime** (48 kHz stereo WebSocket with multi-prompt morphing, density & brightness), or **fal.ai**. Transform 1 clip or blend 2 clips directly from the canvas, hum/beatbox a Voice Sketch with live input metering, or generate parallel variations — all landing in a **Staging Tray** to audition before keeping.
-- **Agent Nada.** The right-hand drawer is available in Start, Guide, Kweek, Studio and Stillness. Use Ctrl+L to close it or open it with keyboard focus. Choose AGY, Claude, Gemini or OpenAI in Settings. Follow the live answer, click a musical option or DAW action, and use **Voor**, **Na**, **Bewaar** and **Weggooien** to audition a draft. The Start conversation goes with your new piece and opens again from its `chat.json`.
-- **Recording, Native Dialogs & Export.** Live input monitoring with stereo input meter, MIDI notes + sustain (CC64) + pitch bend, external WAV drag-and-drop, native OS file dialogs, in-app API key configuration, and 16/24-bit TPDF-dithered or 32-bit float export at 44.1/48/96 kHz with auto-tail, peak normalization, and full stem export.
+## Overzicht van de belangrijkste functies
 
-What still needs real-world ears & hardware sessions:
+### 1. Startscherm met levende grondtonen & speelbare voorbeelden
 
-- Live listening sessions on studio monitors (DSP is proven mathematically and by rendered audio measurements, including zero-allocation realtime callback tests).
-- Real hardware recording latency, live monitoring, MIDI sustain/pitch-bend, and native dialogs across Linux and Windows.
-- Live end-to-end API calls against Google Lyria RealTime, fal.ai, Gemini, OpenAI, and ElevenLabs (all verified against local HTTP/WebSocket mock servers).
+Zodra je Nada Shesha opent hoor je geen lege werktafel, maar kun je met één klik de grondtoon aanraken (**Voel de grondtoon**) of kiezen uit vier levende sferen (*Stil en geaard*, *Zacht ontwaken*, *Warme beweging*, *Heldere focus*). Onderaan kies je direct uit speelbare **Voorbeelden** (*Nachtbrons*, *Mond in de Zak*, *First Light*, *Kruisklank*, *Adem-reis*, *Discipline*, *Avondtrio*), open je de **Bibliotheek**, of stap je meteen in **Leer Nada**.
 
-## Start
+![Startscherm met voorbeeldenmenu](docs/screens/start-voorbeelden.png)
 
-You need a current stable Rust toolchain. On Linux also the ALSA development headers (`libasound2-dev`) and pkg-config.
+---
 
-```sh
-cargo run --release --bin nada      # opens the studio
-```
+### 2. Leer Nada · 14 interactieve reizen (7 kralen × Basis & Diepte)
 
-Choose "Open First Light" to start from the example piece.
+Geen droge handleiding, maar **14 korte, speelbare lessen** verdeeld over zeven kralen (*Aarde, Water, Vuur, Lucht, Stem, Licht, Stilte*), elk met een **Basis (A)** en **Diepte (B)**-reis. Een slimme gids wijst telkens exact de knop aan die je nodig hebt, luistert mee naar wat je speelt, en sluit in reis **7B** (*Na je hand*) de cirkel door jouw eigen eerste klankschaalslag uit **1A** weer terug te laten keren in de stilte.
 
-## Keys
+![Leer Nada 7 kralen en 14 reizen](docs/screens/leer-nada-14-reizen.png)
 
-Nada calls cloud services with your own keys. Paste and save them directly in **Studio Settings**, put them in `keys.toml` in Nada's config folder (`~/.config/nada/` on Linux, `%APPDATA%\nada\` on Windows), or set them in the environment:
+![Einde van reis 7B in Luisterstilte](docs/screens/stilte-eerste-slag.png)
+
+---
+
+### 3. Vier nieuwe klankschaal- en resonantiemotoren + 240-sterren E8-ruimte
+
+Gebouwd op echt gemeten **CC0-klankschalen** (*BigSoundBank / La Sonothèque*) en een **240-wortel E8-klankruimte** waarin elke klank een exacte tegenpool (*antipode*) heeft:
+
+- **Kielwater** — gehamerde bronzen klankschaal met bewegende waterlijn, deining, klopsnelheid en aanraakbare 5-laags bronzen schaal in **Klanklab**.
+- **Kantelglas** — dubbele glasrand gekoppeld aan de 240-sterren E8-sterrenkaart (*Naar de buurster*, *Spiegel de klank*, *Volg de ring*).
+- **Mondzijde** — zingende stem-snaar die van *oe* naar *aa* opent en zacht op een *m* wegsterft.
+- **Na je hand** — zwevende boventonen waarvan de grondtoon wegvalt zodra je loslaat, zodat je oor zelf de toon blijft aanvullen.
+
+![Klanklab met de gehamerde bronzen schaal van Kielwater](docs/screens/klanklab-kielwater.png)
+
+![Kantelglas en de 240-sterren E8-sterrenkaart in reis 6A](docs/screens/licht-6a-sterrenkaart.png)
+
+---
+
+### 4. Moderne Hip-Hop × Nada Shesha: `Sub-808`, 3 droge kits, `Raster`/`Zak` & `Rol`
+
+Volledig zero-allocation op de audiothread, ontworpen voor maximale droge punch zonder brij:
+
+- **`Sub-808`** — monofone sub-bas met vaste startfase (`0.0`), pitch-klap, continue-fase legato-glide (`0–400 ms`), asymmetrische verzadiging met DC-blocker, erft de projectstemming (*Reine klank*) en heeft vier directe knoppen: **`Glijden · Klap · Korrel · Lengte`**.
+- **Drie droge moderne drumkits** — **`Nacht-808`** (*donkere trap*), **`Fluister-Groove`** (*alt-rap / swing*) en **`Metaal & Glas`** (*drill-hybride*), met ingebouwde drum-bus clipper (**`Druk`**) en automatische kick-ducks-808.
+- **Tempo-relatieve pocket (`Raster` & `Zak`)** — kick en bas strak op de tel, snare erachter en hi-hats in de swing (automatisch schalend met elk BPM).
+- **Bewerkbare Hi-Hat Rolls (`Rol`)** — schrijft echte noten (`1/24`, `1/32`, `1/48`) met oplopende aanslag, optionele toonhoogtedaling (`-2` tot `-5 st`) en desgewenst één apart **Rolaccent**-spoor voor ruimtelijke accenten.
+- **Twee direct speelbare showcases onder *Voorbeelden*:** **`Nachtbrons`** (`142 BPM` donkere trap met in maat 8 totale stilte → één bronsslag op `Kielwater` → 808-drop) en **`Mond in de Zak`** (`100 BPM` alt-rap met `Fluister-Groove`, `Mondzijde`-hook en tempo-gelockte `Kala`-klei).
+
+![Nachtbrons in de Studio met Sub-808, Nacht-808 en Rol](docs/screens/nachtbrons-hiphop.png)
+
+![Klanklab voor de Sub-808](docs/screens/klanklab-sub808.png)
+
+---
+
+### 5. Levend ritme (`Kala`), 3D-ruimte (`Richting`), `Reine klank` & Live Info-lens
+
+- **`Kala` (*Levend ritme*)** — vijf manieren om tijd te ordenen (*Kringloop*, *Vlechtwerk*, *Stuiterstenen*, *Zwerm*, *Wortelnet*) over acht fysieke materialen (*Vel, Hout, Brons, Obsidiaan, Water, IJs, Tabla, Klei*), nu met tempo-gelockte **`Tegenstem`** (`Vrij · 1 op 4 · 3 op 8 · 3 op 2`) die precies in de gaten van kick en snare antwoordt.
+- **Reine klank (`22-Shruti`) & Levende toetsen** — hoor direct het verschil tussen gelijke zwevende stemming en zuivere verhoudingen, met begeleide toetsen en microtonale cent-offset per noot.
+- **Richting (3D binauraal) & Kamerband** — plaats elk spoor om je hoofd heen of in een gedeelde akoestische ruimte.
+- **Live Info-lens (`i`)** — beweeg over elke knop of elk instrument en zie direct een levende visuele uitleg in helder Nederlands, met één klik **Hoor het verschil**.
+
+![Mond in de Zak met Kala Tegenstem 3 op 8 en de live Info-lens](docs/screens/mond-in-de-zak-kala.png)
+
+---
+
+### 6. Drie werkmanieren: `Guide`, `Kweek` & `Studio` (+ `Luisterstilte`)
+
+- **`Start` → `Guide`** — bouw stap voor stap een compleet stuk op in dialoog, met vormbogen (*Vormgever*) en direct hoorbare keuzes.
+- **`Kweek`** — zaai één klank, akkoord of eigen stemopname en laat levende variaties uit elkaar groeien (ritme-splitsingen, spiegelingen, *Tijdskristal* en kruisingen).
+- **`Studio`** — volledige tijdlijn in **Vrij** (pure seconden) of **Puls** (BPM/raster), **Noten**, **Paint**, **Mixer**, **Klankveld**, **Klanklab**, **Momenten (A/B/C/D)** en **AI Master**.
+- **`Luisterstilte` (`Tab`)** — laat het hele scherm verdwijnen tot enkel ademend geluid; druk op **`R`** (*Vang het restant*) om de laatste vier seconden nagalm direct als zaadje in je stuk te bewaren.
+
+---
+
+### 7. Optionele `Agent Nada` met omkeerbaar `PROEF` & lokale privacy
+
+Met **`Ctrl+L`** open je op elk scherm (ook op *Start*) de zijbalk van **Agent Nada**. Elke voorgestelde bewerking landt eerst als omkeerbaar **`PROEF`** (*Voor / Na / Behoud / Verwerp*), zodat je eerst hoort wat er verandert voordat je iets bewaart. Eigen microfoonopnamen blijven standaard **altijd lokaal op jouw computer** en gaan nooit zonder jouw expliciete keuze naar een clouddienst.
+
+![Agent Nada direct vanaf Start met Ctrl+L](docs/screens/start-agent-nada.png)
+
+![Reis 5B met Agent Nada en omkeerbaar PROEF](docs/screens/stem-proef-agent.png)
+
+---
+
+## Eigen AI-sleutels (optioneel)
+
+Nada Shesha werkt volledig zonder sleutels. Wil je **Agent Nada** of cloud-klankgeneratie aanzetten, plak je eigen sleutels dan in **Instellingen** (opgeslagen in `~/.config/nada/keys.toml` op Linux, `%APPDATA%\nada\keys.toml` op Windows of `~/Library/Application Support/nada/keys.toml` op macOS):
 
 ```toml
-# Assistant (pick any)
+# Assistent (kies er een)
 ANTHROPIC_API_KEY = "..."    # Claude
-GEMINI_API_KEY = "..."       # Gemini assistant + Google Lyria RealTime audio
+GEMINI_API_KEY = "..."       # Gemini + Google Lyria RealTime
 OPENAI_API_KEY = "..."       # OpenAI
 
-# Sound generation (pick any)
-STABILITY_API_KEY = "..."    # Stable Audio 3 (text, transform, blend, sketch, variations)
-ELEVENLABS_API_KEY = "..."   # Sound Effects v3 (one-shots, loops, textures)
-FAL_KEY = "..."              # fal.ai queue audio models
+# Klankgeneratie (optioneel)
+STABILITY_API_KEY = "..."    # Stable Audio 3
+ELEVENLABS_API_KEY = "..."   # Sound Effects v3
+FAL_KEY = "..."              # fal.ai audiomodellen
 ```
 
-## The piece is a text file
+---
 
-A project is a folder with one `project.toml` and its sounds. Every track, clip, note, instrument, effect and knob is in that file by name. The engine only plays the file; the screen and the assistant both work by changing it, and every change is checked as a whole before it is accepted. That is why one prompt can change many things at once and still be one undo.
+## Het stuk is een tekstbestand (`project.toml`)
 
-This is part of a real change the assistant made:
+Elk Nada-project is een gewone map met één leesbaar `project.toml`-bestand en zijn geluiden. De motor speelt alleen dat bestand af; het scherm, de commandoregel en Agent Nada werken allemaal door dezelfde gecontroleerde wijziging. Eén keer **Ongedaan** draait dus ook een hele reeks wijzigingen in één klap terug.
 
-```toml
-[tracks.glass.automation]
-"fx.echo.mix" = [[0, 0.16], [8, 0.18], [12, 0.26], [15.5, 0.4]]
+## Bouwen uit broncode (voor ontwikkelaars)
 
-# The answer: off-beat replies an octave above, softer than the call.
-[[tracks.glass.clips]]
-kind = "notes"
-start_beats = 0
-length_beats = 16
-notes = """
-0.5   D5  0.25  0.44
-3.5   A5  0.30  0.38
-"""
-```
-
-`nada describe` prints the complete reference of the file: every device and knob with its range and what it does to the sound. It is generated from the same tables that check the file and draw the knobs, and it is the manual the assistant works from.
-
-## Command line
-
-Everything the studio does to a project can also be done from a terminal. `nada` here is the built program (`target/release/nada`, or `cargo run --release --bin nada --` in its place):
+Je hebt een recente stabiele Rust-toolchain nodig (op Linux ook `libasound2-dev`, `libudev-dev` en `pkg-config`):
 
 ```sh
-nada new my-piece
+cargo run --release --bin nada-shesha   # opent de studio (GUI)
+cargo run --release --bin nada -- --help # volledige CLI
+```
+
+Belangrijkste CLI-commando's:
+
+```sh
+nada new mijn-stuk
+nada journey mijn-reismap 1a
 nada check examples/first
 nada render examples/first -o first.wav --tail auto
 nada play examples/first --device null
-nada devices
+nada describe
 nada measure examples/first
-nada sound my-piece text drone "a slow sitar drone in D" --seconds 12
-nada ask my-piece "make the chorus hit harder"
-nada undo my-piece
+nada undo mijn-stuk
 ```
 
-`play` picks up changes to the file while it plays, so any editor or agent that writes the file is heard at once.
+## Licentie
 
-## How it is put together
-
-| Crate | What it is |
-|---|---|
-| `nada-core` | The project file, checking, revisions, the engine, the devices, live playback |
-| `nada-fit` | Time-stretch that keeps pitch and pitch-shift that keeps length |
-| `nada-gen` | Making sounds through cloud models, analysis, fitting |
-| `nada-agent` | The assistant; its instructions are in `crates/nada-agent/assistant.md` |
-| `nada-app` | The studio window |
-| `nada-cli` | The `nada` program |
-
-Nada is original code. We read how Ardour, Tracktion Engine, Zrythm, LMMS, Helio, openDAW and MAGDA solve the same problems and took ideas, never code.
-
-## Project documents
-
-- [SPEC.md](SPEC.md): what Nada is and the choices behind it
-- [PROMPTS.md](PROMPTS.md): every prompt that shaped the project, word for word
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+MIT — zie [LICENSE](LICENSE).

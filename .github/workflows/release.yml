@@ -1,0 +1,172 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Versietag voor de release (bijv. v0.1.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: Nada-Shesha-Windows-x64.zip
+          - label: macOS Apple Silicon
+            os: macos-14
+            target: aarch64-apple-darwin
+            artifact: Nada-Shesha-macOS-AppleSilicon.zip
+          - label: macOS Intel
+            os: macos-13
+            target: x86_64-apple-darwin
+            artifact: Nada-Shesha-macOS-Intel.zip
+          - label: Linux x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: Nada-Shesha-Linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Linux audio libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} --bin nada-shesha --bin nada
+
+      - name: Package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "dist/Nada-Shesha"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/nada-shesha.exe" "$stage/Nada Shesha.exe"
+          Copy-Item "target/${{ matrix.target }}/release/nada.exe" "$stage/nada.exe"
+          Copy-Item "packaging/LEESMIJ.txt" "$stage/LEESMIJ.txt"
+          Copy-Item "LICENSE" "$stage/LICENSE.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}" -Force
+
+      - name: Package macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          APP="dist/Nada Shesha.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/nada-shesha" "$APP/Contents/MacOS/nada-shesha"
+          cp "target/${{ matrix.target }}/release/nada" "$APP/Contents/MacOS/nada"
+          chmod +x "$APP/Contents/MacOS/nada-shesha" "$APP/Contents/MacOS/nada"
+          ICONSET="dist/NadaShesha.iconset"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz artwork/icon-1.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z $sz2 $sz2 artwork/icon-1.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/NadaShesha.icns"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Nada Shesha</string>
+            <key>CFBundleDisplayName</key><string>Nada Shesha</string>
+            <key>CFBundleIdentifier</key><string>ai.nadashesha.studio</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>nada-shesha</string>
+            <key>CFBundleIconFile</key><string>NadaShesha</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key><string>Nada Shesha gebruikt je microfoon alleen wanneer je zelf op opnemen drukt. Opnamen blijven lokaal op je computer.</string>
+          </dict>
+          </plist>
+          PLIST
+          cp packaging/LEESMIJ.txt dist/LEESMIJ.txt
+          cp LICENSE dist/LICENSE.txt
+          (cd dist && ditto -c -k --sequesterRsrc --keepParent "Nada Shesha.app" "../${{ matrix.artifact }}")
+          zip -j "${{ matrix.artifact }}" dist/LEESMIJ.txt dist/LICENSE.txt
+
+      - name: Package Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          STAGE="dist/Nada-Shesha"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/nada-shesha" "$STAGE/nada-shesha"
+          cp "target/${{ matrix.target }}/release/nada" "$STAGE/nada"
+          cp artwork/icon-1.png "$STAGE/nada-shesha.png"
+          cp packaging/linux/installeer.sh "$STAGE/installeer.sh"
+          cp packaging/linux/verwijder.sh "$STAGE/verwijder.sh"
+          cp packaging/LEESMIJ.txt "$STAGE/LEESMIJ.txt"
+          cp LICENSE "$STAGE/LICENSE.txt"
+          chmod +x "$STAGE/nada-shesha" "$STAGE/nada" "$STAGE/installeer.sh" "$STAGE/verwijder.sh"
+          tar -C dist -czf "${{ matrix.artifact }}" Nada-Shesha
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: ${{ matrix.artifact }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+            echo "name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=v0.1.0-preview" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          cat > release-notes.md <<'NOTES'
+          ## Nada Shesha — Klanken uit een ander heelal
+
+          Kies het pakket voor jouw computer, pak het uit en open **Nada Shesha**.
+          Geen terminal, geen code en geen AI-sleutel nodig — alle instrumenten, 14 interactieve reizen (*Leer Nada*) en voorbeelden (*Nachtbrons*, *Mond in de Zak*, *First Light*) werken direct offline.
+
+          - **Windows:** `Nada-Shesha-Windows-x64.zip` → uitpakken → dubbelklik op **Nada Shesha.exe**
+          - **Mac (M1/M2/M3/M4):** `Nada-Shesha-macOS-AppleSilicon.zip` → sleep **Nada Shesha.app** naar Programma's → open (eerste keer: rechtsklik → *Open*)
+          - **Mac (Intel):** `Nada-Shesha-macOS-Intel.zip` → sleep **Nada Shesha.app** naar Programma's
+          - **Linux:** `Nada-Shesha-Linux-x64.tar.gz` → uitpakken → draai `./installeer.sh` (of dubbelklik direct op `nada-shesha`)
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "Nada Shesha $TAG" --notes-file release-notes.md
+          fi

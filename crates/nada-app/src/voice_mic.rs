@@ -299,12 +299,12 @@ pub(crate) fn can_record_track(kind: Option<&str>) -> bool {
 }
 
 pub(crate) fn voice_sound(name: &str) -> Sound {
-    Sound {
+    let mut sound = Sound {
         file: format!("sounds/{name}.wav"),
-        provider: Some("Nada".into()),
-        model: Some("microphone".into()),
         ..Default::default()
-    }
+    };
+    sound.mark_microphone_recording();
+    sound
 }
 
 impl Studio {

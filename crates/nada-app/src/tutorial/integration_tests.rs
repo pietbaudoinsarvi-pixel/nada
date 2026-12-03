@@ -449,8 +449,8 @@ fn stem_requires_the_heard_after_version_and_the_musicians_own_proof() {
     output.render(&mut block);
     assert_eq!(live.take_rendered_listen(), None);
     assert!(!confirmed(&app));
-    live.swap(prepare(&proof)).unwrap();
-    live.listen_from(start, Some(receipt)).unwrap();
+    live.swap_and_listen(prepare(&proof), start, receipt)
+        .unwrap();
     output.render(&mut block);
     let receipt = live.take_rendered_listen().unwrap();
     app.audio_events

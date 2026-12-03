@@ -126,17 +126,23 @@ impl EditLayout {
                 let mut events = NoteEvents::new();
                 let mut held = Vec::new();
                 if source.has_instrument {
-                    position_events(&source.notes, frame, tempo, &mut events, |event, span| {
-                        held.push(HeldNote::new(
-                            &source.notes,
-                            event,
-                            span,
-                            frame,
-                            tempo,
-                            &shruti,
-                            source.shruti_follow,
-                        ));
-                    });
+                    position_events(
+                        &source.notes,
+                        range.clone(),
+                        tempo,
+                        &mut events,
+                        |event, span| {
+                            held.push(HeldNote::new(
+                                &source.notes,
+                                event,
+                                span,
+                                frame,
+                                tempo,
+                                &shruti,
+                                source.shruti_follow,
+                            ));
+                        },
+                    );
                 }
                 LoopTrack {
                     next_clip,
@@ -457,6 +463,7 @@ impl Engine {
                         );
                     } else {
                         std::mem::swap(&mut next.events, &mut before.events);
+                        next.event_end = before.event_end;
                     }
                 } else {
                     if let Some(inst) = &before.strip.instrument {

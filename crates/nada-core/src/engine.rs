@@ -1558,6 +1558,7 @@ struct Source {
     active: Vec<usize>,
     notes: Arc<[NoteOn]>,
     events: NoteEvents,
+    event_end: u64,
     last_pitch: Option<u8>,
     shruti_follow: f32,
 }
@@ -1654,11 +1655,12 @@ fn clips_at(audio: &[AudioClip], frame: u64) -> (usize, impl Iterator<Item = usi
 
 fn position_events(
     notes: &[NoteOn],
-    frame: u64,
+    range: Range<u64>,
     tempo: f64,
     events: &mut NoteEvents,
     mut resume: impl FnMut((usize, u64), Range<u64>),
 ) {
+    let frame = range.start;
     let beat = frame as f64 * tempo / (60. * f64::from(SAMPLE_RATE));
     for (i, n) in notes.iter().enumerate() {
         let clip_end = frame_at(n.clip_end, tempo);
@@ -1683,7 +1685,7 @@ fn position_events(
             lap += 1;
             at = n.span(lap, tempo).0;
         }
-        if frame_at(time(lap), tempo) < clip_end {
+        if at < range.end && frame_at(time(lap), tempo) < clip_end {
             events.push(Reverse((at, i, lap)));
         }
     }
@@ -1783,6 +1785,7 @@ impl Source {
             audio: audio.into(),
             notes: notes.into(),
             events,
+            event_end: u64::MAX,
             next_clip: 0,
             clip_cut: Default::default(),
             last_pitch: None,
@@ -1810,10 +1813,11 @@ impl Source {
             .then(|| preceding_pitch(&self.notes, frame, tempo))
             .flatten();
         self.events.clear();
+        self.event_end = u64::MAX;
         if let Some(inst) = &mut self.strip.instrument {
             position_events(
                 &self.notes,
-                frame,
+                frame..self.event_end,
                 tempo,
                 &mut self.events,
                 |event, span| {
@@ -2009,7 +2013,9 @@ impl Source {
                     let next = frame_at(n.beat_at(lap + 1), tempo);
                     if next < frame_at(n.clip_end, tempo) {
                         let at = n.span(lap + 1, tempo).0;
-                        self.events.push(Reverse((at, index, lap + 1)));
+                        if at < self.event_end {
+                            self.events.push(Reverse((at, index, lap + 1)));
+                        }
                     }
                 }
             }
@@ -2565,6 +2571,24 @@ impl Engine {
         }
         self.master.automate(frame, true);
     }
+    pub(crate) fn restore_loop_events(&mut self, next_end: u64) {
+        for source in &mut self.sources {
+            if source.event_end == u64::MAX || source.event_end == next_end {
+                continue;
+            }
+            source.events.clear();
+            source.event_end = u64::MAX;
+            // Keep sounding gates and melodic history when leaving the loop.
+            position_events(
+                &source.notes,
+                self.dsp_position..source.event_end,
+                self.tempo,
+                &mut source.events,
+                |_, _| {},
+            );
+        }
+    }
+
     pub(crate) fn wrap_loop(&mut self, plan: &LoopPlan) {
         let outgoing = self.position;
         let frame = plan.range.start;
@@ -2589,9 +2613,9 @@ impl Engine {
             }
             source.next_clip = track.next_clip;
             source.active.clone_from(&track.active);
-            // Both buffers were sized during preparation. Copy the heap's
-            // existing order and resume the held gates with their resolved tuning.
+            // The prepared heap contains only attacks before loop end.
             source.events.clone_from(&track.events);
+            source.event_end = plan.range.end;
             source.last_pitch = track.last_pitch;
             if let Some(inst) = &mut source.strip.instrument {
                 inst.dsp.end_sequence();

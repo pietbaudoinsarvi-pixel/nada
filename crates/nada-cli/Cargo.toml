@@ -8,6 +8,10 @@ license.workspace = true
 name = "nada"
 path = "src/main.rs"
 
+[[bin]]
+name = "nada-shesha"
+path = "src/gui.rs"
+
 [dependencies]
 nada-app = { path = "../nada-app" }
 nada-core = { path = "../nada-core" }

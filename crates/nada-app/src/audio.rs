@@ -344,7 +344,22 @@ impl Audio {
                     self.journey_transition |= transition;
                 }
             }
-            AudioCommand::Engine(engine, reset) => {
+            command @ (AudioCommand::Engine(..) | AudioCommand::ListenChange { .. }) => {
+                let (engine, reset, listen) = match command {
+                    AudioCommand::Engine(engine, reset) => (engine, reset, None),
+                    AudioCommand::ListenChange {
+                        engine,
+                        beat,
+                        generation,
+                        receipt,
+                    } => {
+                        if generation < self.panic_generation {
+                            return Ok(());
+                        }
+                        (engine, false, Some((beat, receipt)))
+                    }
+                    _ => unreachable!(),
+                };
                 if self.reopen {
                     self.poll_journey(emit);
                 }
@@ -357,10 +372,17 @@ impl Audio {
                     self.release_keys(|_| true, emit);
                 }
                 let tempo = engine.tempo_bpm();
+                let listen = listen.map(|(beat, receipt)| (frame_at(beat, tempo), receipt));
+                let comparison =
+                    listen.and_then(|(frame, receipt)| receipt.map(|receipt| (frame, receipt)));
                 let tracks = Arc::from(engine.track_names());
                 let returns = Arc::from(engine.return_names());
                 if let Some(live) = self.live.as_mut().filter(|_| !self.reopen) {
-                    live.swap(*engine)?;
+                    if let Some((frame, receipt)) = comparison {
+                        live.swap_and_listen(*engine, frame, receipt)?;
+                    } else {
+                        live.swap(*engine)?;
+                    }
                 } else {
                     let position = self.position();
                     let fallback = engine.duration();
@@ -374,7 +396,18 @@ impl Audio {
                     };
                     // Let go of the old device first: a card can have one owner.
                     self.live = None;
-                    let opened = match Live::open_buffered(*engine, output, self.prefs.buffer) {
+                    let result = if let Some((frame, receipt)) = comparison {
+                        Live::open_buffered_listen(
+                            *engine,
+                            output,
+                            self.prefs.buffer,
+                            frame,
+                            receipt,
+                        )
+                    } else {
+                        Live::open_buffered(*engine, output, self.prefs.buffer)
+                    };
+                    let opened = match result {
                         Ok(live) => live,
                         Err(error) if output != Some("null") => {
                             self.silent_fallback = true;
@@ -389,7 +422,7 @@ impl Audio {
                     if self.monitor {
                         self.restart_monitor(emit);
                     }
-                    if !reset {
+                    if !reset && listen.is_none() {
                         let live = self.live.as_mut().unwrap();
                         live.seek(frame_at(position, tempo).min(fallback))?;
                         if self.playing {
@@ -452,6 +485,12 @@ impl Audio {
                     );
                 }
                 self.set_loop()?;
+                if let Some((frame, receipt)) = listen {
+                    if receipt.is_none() {
+                        self.live.as_mut().unwrap().listen_from(frame, None)?;
+                    }
+                    self.playing = true;
+                }
             }
             AudioCommand::Setup(prefs) => {
                 self.reopen |=
@@ -684,21 +723,6 @@ impl Audio {
                     if let Some((_, token, _)) = self.glimpse.take() {
                         emit(Event::GlimpseFinished(token));
                     }
-                }
-            }
-            AudioCommand::ListenChange {
-                engine,
-                beat,
-                generation,
-                receipt,
-            } => {
-                if generation < self.panic_generation {
-                    return Ok(());
-                }
-                self.command(AudioCommand::Engine(engine, false), midi, emit)?;
-                if let Some(live) = &mut self.live {
-                    live.listen_from(frame_at(beat, self.tempo), receipt)?;
-                    self.playing = true;
                 }
             }
             AudioCommand::CancelListen(generation) => {

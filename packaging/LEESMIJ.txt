@@ -1,0 +1,37 @@
+NADA SHESHA - Klanken uit een ander heelal
+==========================================
+
+Geen terminal, geen programmeerkennis en geen AI-sleutel nodig.
+Alle instrumenten, klankschalen, drums, de 14 interactieve reizen (Leer Nada)
+en de voorbeelden (Nachtbrons, Mond in de Zak, First Light) werken direct offline.
+
+STARTEN
+-------
+* Windows:
+  1. Pak het zip-bestand helemaal uit in een map (niet vanuit het zip-venster starten).
+  2. Dubbelklik op "Nada Shesha.exe".
+  (Zie je een blauwe Windows SmartScreen-melding? Klik "Meer informatie" -> "Toch uitvoeren".)
+
+* macOS:
+  1. Sleep "Nada Shesha.app" naar je map Programma's (Applications).
+  2. Klik de eerste keer met rechts op "Nada Shesha" -> kies "Open" -> bevestig "Open".
+
+* Linux:
+  - Makkelijkst (zet Nada Shesha met icoon in je startmenu en op je bureaublad):
+    Open deze map en draai:  ./installeer.sh
+  - Of start direct zonder installeren: dubbelklik op "nada-shesha" (of ./nada-shesha).
+  - Verwijderen kan altijd met:  ./verwijder.sh
+
+EERSTE MINUUT IN NADA SHESHA
+----------------------------
+1. Klik in het midden op "Voel de grondtoon" om direct te horen hoe Nada klinkt.
+2. Klik onderaan op "Voorbeelden" en kies "Nachtbrons" of "Mond in de Zak" om direct te luisteren.
+3. Klik op "Leer Nada - 7 kralen" om de 14 korte, interactieve reizen te volgen (van je eerste
+   klankschaalslag tot je eigen stuk).
+
+OPTIONEEL: AGENT NADA (AI-HULP)
+-------------------------------
+Nada Shesha werkt 100% zonder AI-sleutels of agents.
+Wil je later wel met Agent Nada praten? Open rechtsboven "Instellingen" en plak daar
+een eigen sleutel van Anthropic (Claude), Google (Gemini) of OpenAI.
+Je eigen microfoonopnamen blijven altijd lokaal op jouw computer.

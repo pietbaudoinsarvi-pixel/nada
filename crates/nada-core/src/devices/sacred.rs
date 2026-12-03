@@ -959,10 +959,7 @@ impl SacredEngine {
     }
 
     pub fn sounding(&self) -> bool {
-        self.voices.iter().any(|v| v.note.active)
-            || self.dc_out.iter().any(|v| v.abs() > 1e-6)
-            || self.water.re != 0.
-            || self.water.im != 0.
+        self.voices.iter().any(|v| v.note.active) || self.dc_out.iter().any(|v| v.abs() > 1e-6)
     }
 
     pub(super) fn set_bend(&mut self, semitones: f32) {
@@ -1143,8 +1140,12 @@ mod tests {
             listen(&mut engine, &p, wait);
             assert!(engine.voices.iter().all(|v| !v.note.active));
             assert!(
-                engine.sounding(),
-                "the water must still run on a stopped transport"
+                engine.water.re != 0. || engine.water.im != 0.,
+                "the water phasor must still carry momentum after the bowl decays"
+            );
+            assert!(
+                !engine.sounding(),
+                "an inaudible water phasor must not hold auto-tail export open"
             );
             p[damp as usize] = 0.;
             let fresh = engine.note_on(48, 0., 1., &p);
