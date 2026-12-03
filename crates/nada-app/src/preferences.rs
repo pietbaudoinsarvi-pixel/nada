@@ -190,7 +190,10 @@ mod tests {
         assert_eq!(tagged.journey_key.take(), Some(JourneyId::Water.into()));
         assert_eq!(tagged, project);
         assert!(tagged_text.contains("# mijn aantekening"));
-        assert_eq!(prefs.tutorial_checkpoints["2a"].project_dir, root);
+        assert_eq!(
+            fs::canonicalize(&prefs.tutorial_checkpoints["2a"].project_dir).unwrap(),
+            fs::canonicalize(&root).unwrap()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -656,28 +656,31 @@ impl Library {
         let dir = self.bundle_dir(id, recent)?;
         let document = dir.join(crate::PROJECT_FILE);
         check_path(&document, false)?;
+        // Keep the lock file outside the bundle directory so Windows mandatory locks never block
+        // reading project.toml or renaming/trashing the bundle directory while the lock is held.
+        let locks = self.root.join(".locks");
+        ensure_dir(&locks)?;
+        let lock_path = locks.join(format!(
+            "{}-{id}.lock",
+            if recent { "recent" } else { "item" }
+        ));
+        if exists(&lock_path)? {
+            check_path(&lock_path, false)?;
+        }
         let file = at(
-            &document,
+            &lock_path,
             fs::OpenOptions::new()
                 .read(true)
-                .write(cfg!(windows))
-                .open(&document),
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path),
         )?;
-        at(&document, file.lock())?;
-        self.bundle_dir(id, recent)?;
+        check_path(&lock_path, false)?;
+        at(&lock_path, file.lock())?;
+        let dir = self.bundle_dir(id, recent)?;
+        let document = dir.join(crate::PROJECT_FILE);
         check_path(&document, false)?;
-        let held = at(&document, file.metadata())?;
-        let current = at(&document, fs::symlink_metadata(&document))?;
-        #[cfg(unix)]
-        let same_file = {
-            use std::os::unix::fs::MetadataExt;
-            (held.dev(), held.ino()) == (current.dev(), current.ino())
-        };
-        #[cfg(not(unix))]
-        let same_file = held.created().ok() == current.created().ok();
-        if !same_file {
-            return Err(LibraryError::NotFound(id.clone()));
-        }
         Ok((dir, file))
     }
 

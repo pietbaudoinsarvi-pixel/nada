@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "nada-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "libc",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "nada-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "hound",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "nada-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "hound",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "nada-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alsa",
  "cpal",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "nada-fit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "timestretch",
 ]
